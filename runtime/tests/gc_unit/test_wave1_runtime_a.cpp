@@ -27,10 +27,10 @@
 #include "Heap/z/zUncommitter.hpp"
 #include "Mutator/MutatorManager.h"
 #include "RuntimeConfig.h"
-#include "gc_capacity_objects.hpp"
-#include "gc_allocation_flags.hpp"
-#include "gc_cycle_sequence_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "gc_allocation_flags.hpp"
+#include "gc_capacity_objects.hpp"
+#include "gc_cycle_sequence_fixture.hpp"
 #include "gc_worker_fixture.hpp"
 
 using namespace MapleRuntime;
