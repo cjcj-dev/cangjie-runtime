@@ -5,9 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include "Base/Globals.h"
+#include "Common/Runtime.h"
 #include "os/Processor.h"
 
-#include "Heap/z/zCPU.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zNUMA.inline.hpp"
 #include "Heap/z/z_globals.hpp"
@@ -69,11 +70,47 @@ size_t ZHeuristics::relocation_headroom()
     return per_numa * std::max<size_t>(1, NumaTopology::SealProcessTopology().Count());
 }
 
+size_t ZHeuristics::effective_medium_page_size(size_t effective_capacity)
+{
+    if (!ZPageSizeMediumEnabled) {
+        return 0;
+    }
+    return std::max(ZPageSizeMediumMin, std::min(ZPageSizeMediumMax, round_down_pow2(effective_capacity / 32)));
+}
+
+size_t ZHeuristics::relocation_headroom(size_t effective_capacity, bool has_medium_pages)
+{
+    // ZGC zHeuristics.cpp:61-73: reserve relocation targets per NUMA partition.
+    const size_t small_workers = std::min<size_t>(ConcGCThreads,
+        std::max<size_t>(1, effective_capacity / 50 / ZPageSizeSmall));
+    const size_t medium = has_medium_pages ? effective_medium_page_size(effective_capacity) : 0;
+    return (small_workers * ZPageSizeSmall + medium) * ZPerNUMAStorage::count();
+}
+
+size_t ZHeuristics::initial_soft_max(size_t max_capacity)
+{
+    const size_t target = std::max<size_t>(32 * MB, std::min<size_t>(64 * MB, max_capacity / 64));
+    return std::min(max_capacity, AlignUp(target, ZGranuleSize));
+}
+
 bool ZHeuristics::use_per_cpu_shared_small_pages()
 {
-    const uint32_t ncpu = std::max(1u, ZCPU::count());
-    const size_t per_cpu_share = significant_heap_overhead() / ncpu;
-    return per_cpu_share >= ZPageSizeSmall;
+    // The first per-age allocator is constructed before Heap::GetHeap() exists.
+    return use_per_cpu_shared_small_pages(soft_max_capacity(max_heap_size()));
+}
+
+size_t ZHeuristics::soft_max_capacity(size_t max_capacity)
+{
+    const size_t soft = SoftMaxHeapSize.load(std::memory_order_acquire);
+    // A stand-alone collected heap can be constructed without VM arguments.
+    // A zero limit from an initialized runtime is an explicit user value.
+    return soft == 0 && Runtime::CurrentRef() == nullptr ? max_capacity : std::min(max_capacity, soft);
+}
+
+bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
+{
+    const size_t overhead = static_cast<size_t>(soft_capacity * (ZFragmentationLimit / 100));
+    return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
 }
 
 uint32_t ZHeuristics::nparallel_workers() { return std::max(nworkers(60.0), 1u); }

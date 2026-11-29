@@ -1,0 +1,263 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Licensed under Apache-2.0 with Runtime Library Exception.
+
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+#if defined(__linux__)
+#include <sched.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+#include "Cangjie.h"
+#include "CangjieRuntime.h"
+#include "Common/ScopedObjectAccess.h"
+#include "Heap/z/zDirector.hpp"
+#include "Heap/z/zForwardingAllocator.inline.hpp"
+#include "Heap/z/zGlobals.hpp"
+#include "Heap/z/zHeap.hpp"
+#include "Heap/z/zHeuristics.hpp"
+#include "Heap/z/zPageAllocator.hpp"
+#include "Heap/z/zUncommitter.hpp"
+#include "Mutator/MutatorManager.h"
+#include "RuntimeConfig.h"
+#include "gc_capacity_objects.hpp"
+#include "gc_unittest.hpp"
+
+using namespace MapleRuntime;
+using namespace MapleRuntime::GcUnit;
+
+extern "C" void CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1*, size_t);
+
+namespace {
+void Start(const char* soft = nullptr, const char* dynamic = nullptr, bool default_processors = false,
+           const char* hard = "2GB")
+{
+    GC_EXPECT_EQ(setenv("cjHeapSize", hard, 1), 0);
+    GC_EXPECT_EQ(setenv("cjUncommit", "0", 1), 0);
+    GC_EXPECT_EQ(soft != nullptr ? setenv("cjSoftMaxHeapSize", soft, 1) : unsetenv("cjSoftMaxHeapSize"), 0);
+    GC_EXPECT_EQ(dynamic != nullptr ? setenv("cjDynamicSoftMaxHeapSize", dynamic, 1) :
+                 unsetenv("cjDynamicSoftMaxHeapSize"), 0);
+    RuntimeParam params{};
+    params.coParam.processorNum = default_processors ? 0 : 1;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+}
+
+template <class Predicate>
+bool Until(Predicate predicate)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+        if (predicate()) { return true; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < end);
+    return predicate();
+}
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, AutomaticSoftLimitGrowsOnBurst)
+{
+    Start();
+    auto& heap = Heap::GetHeap();
+    GC_EXPECT_EQ(heap.GetMaxCapacity(), size_t{2} * GB);
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{32} * MB);
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::vector<U64> roots;
+    {
+        ScopedObjectAccess access;
+        roots = AllocateRootedCapacity(192 * MB, true);
+    }
+    GC_EXPECT_TRUE(Until([&] { return heap.soft_max_capacity() > 256 * MB; }));
+    GC_EXPECT_EQ(heap.GetMaxCapacity(), size_t{2} * GB);
+    for (const U64 root : roots) {
+        heap.cross_vm().export_roots().RemoveExportRoot(root);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitSoftLimitOverridesAutomatic)
+{
+    Start("512MB", "true");
+    GC_EXPECT_EQ(Heap::GetHeap().soft_max_capacity(), size_t{512} * MB);
+    GC_EXPECT_EQ(Heap::GetHeap().GetMaxCapacity(), size_t{2} * GB);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, AutomaticSoftLimitCanBeDisabled)
+{
+    Start(nullptr, "0");
+    GC_EXPECT_EQ(Heap::GetHeap().soft_max_capacity(), size_t{2} * GB);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, SmallHardHeapRecyclesSeveralHeapfuls)
+{
+    Start(nullptr, nullptr, false, "32MB");
+    auto& heap = Heap::GetHeap();
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    constexpr unsigned kBatches = 6;
+    for (unsigned batch = 0; batch < kBatches; ++batch) {
+        {
+            ScopedObjectAccess access;
+            const auto roots = AllocateRootedCapacity(12 * MB, true);
+            for (const U64 root : roots) {
+                heap.cross_vm().export_roots().RemoveExportRoot(root);
+            }
+        }
+        heap.RequestGC(GC_REASON_USER);
+    }
+    GC_EXPECT_EQ(heap.GetMaxCapacity(), size_t{32} * MB);
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{32} * MB);
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, SmallHeadroomAndMediumPageSize)
+{
+    // Use a stand-alone allocator to exercise page state without a racing GC.
+    SoftMaxHeapSize.store(32 * MB);
+    ZHeuristics::set_max_heap_size(2 * GB);
+    ZHeuristics::set_medium_page_size();
+    CreateStandaloneHeap(1024);
+    ZStat::Initialize();
+    auto& heap = Heap::GetHeap();
+    auto& regions = heap.page_allocator();
+    GC_EXPECT_FALSE(regions.has_medium_pages());
+    for (const size_t capacity : {32 * MB, 42 * MB, 48 * MB}) {
+        GC_EXPECT_EQ(ZHeuristics::relocation_headroom(capacity, regions.has_medium_pages()), ZGranuleSize);
+    }
+    GC_EXPECT_FALSE(heap.object_allocator().allocator(PageAge::eden)->usePerCpuSharedSmallPages);
+    const uintptr_t address = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
+    GC_EXPECT_TRUE(address != 0);
+    const auto* page = Heap::page(address);
+    GC_EXPECT_TRUE(page != nullptr && page->is_medium());
+    GC_EXPECT_EQ(page->size(), ZPageSizeMediumMin);
+    GC_EXPECT_TRUE(regions.has_medium_pages());
+    GC_EXPECT_EQ(ZHeuristics::relocation_headroom(32 * MB, regions.has_medium_pages()),
+                 ZGranuleSize + page->size());
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, StableCyclesGateShrink)
+{
+    ZSoftMaxPolicy policy;
+    const auto sample = [&](bool completed, bool stalling) {
+        return policy.update(256 * MB, 2 * GB, 16 * MB, 8 * MB, ZGranuleSize, 0, 0, 0, 32,
+                             true, stalling, completed);
+    };
+    GC_EXPECT_EQ(sample(true, false), size_t{256} * MB);
+    GC_EXPECT_EQ(sample(false, false), size_t{256} * MB);
+    GC_EXPECT_EQ(sample(true, false), size_t{212} * MB);
+    GC_EXPECT_EQ(sample(false, true), size_t{384} * MB);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupFloorAndProactiveVariance)
+{
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 0), size_t{8} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 1), size_t{16} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2), size_t{24} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::proactive_time(2.0, 0.0), 2.0);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::proactive_time(2.0, 100.0), 4.0);
+}
+
+#if defined(__linux__) || defined(hongmeng)
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReadyReserveStopsAtSoftBudget)
+{
+    Start("12MB");
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{8} * MB);
+    GC_EXPECT_FALSE(Uncommitter::Enabled());
+    // 32 MiB of desired stock, but only 4 MiB of heap growth is admissible.
+    regions.request_ready_reserve(32.0 * GB);
+    GC_EXPECT_TRUE(Until([&] { return regions.GetCachedBytes() == 12 * MB; }));
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{12} * MB);
+    for (int i = 0; i < 3; ++i) {
+        regions.request_ready_reserve(32.0 * GB);
+    }
+    // A larger budget proves this request can actually produce more mapped
+    // pages. The next increase is still bounded by the new budget.
+    GC_EXPECT_EQ(regions.set_soft_max_capacity(16 * MB), size_t{16} * MB);
+    regions.request_ready_reserve(32.0 * GB);
+    GC_EXPECT_TRUE(Until([&] { return regions.GetCachedBytes() == 16 * MB; }));
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{16} * MB);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+#endif
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, HarvestsFragmentedCacheBeforeGrowth)
+{
+    SoftMaxHeapSize.store(8 * MB);
+    CreateStandaloneHeap(32);
+    ZStat::Initialize();
+    ZAllocationFlags flags;
+    flags.set_non_blocking();
+    ZPage* pages[4];
+    for (auto& page : pages) {
+        page = Heap::alloc_page(ZGranuleSize, ZPageType::large, PageAge::old, flags);
+        GC_EXPECT_TRUE(page != nullptr);
+    }
+    Heap::free_page(pages[0]);
+    Heap::free_page(pages[2]);
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{4} * MB);
+    ZPage* reclaimed = Heap::alloc_page(2 * ZGranuleSize, ZPageType::large, PageAge::old, flags);
+    GC_EXPECT_TRUE(reclaimed != nullptr);
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{0});
+    Heap::free_page(reclaimed);
+    Heap::free_page(pages[1]);
+    Heap::free_page(pages[3]);
+}
+
+#if defined(__linux__)
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, NativeSchedulerUsesAffinity)
+{
+    Start(nullptr, "0", true);
+    cpu_set_t mask;
+    GC_EXPECT_EQ(sched_getaffinity(0, sizeof(mask), &mask), 0);
+    GC_EXPECT_EQ(CangjieRuntime::GetConcurrencyParam().processorNum, static_cast<uint32_t>(CPU_COUNT(&mask)));
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ManagedSchedulerUsesAffinity)
+{
+    GC_EXPECT_EQ(unsetenv("cjProcessorNum"), 0);
+    static const RuntimeConfigEntryV1 entries[] = {{"cjHeapSize", "2GB"}};
+    CJ_MRT_CjRuntimeInitWithConfigV1(entries, 1);
+    cpu_set_t mask;
+    GC_EXPECT_EQ(sched_getaffinity(0, sizeof(mask), &mask), 0);
+    GC_EXPECT_EQ(CangjieRuntime::GetConcurrencyParam().processorNum, static_cast<uint32_t>(CPU_COUNT(&mask)));
+}
+#endif
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, UncommitDelayDefaultAndOverride)
+{
+    GC_EXPECT_EQ(Uncommitter::ParseDelayNs(nullptr), 10ULL * SECOND_TO_NANO_SECOND);
+    GC_EXPECT_EQ(Uncommitter::ParseDelayNs("25s"), 25ULL * SECOND_TO_NANO_SECOND);
+}
+
+#if defined(__linux__) && defined(__GLIBC__)
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, ForwardingShrinkReleasesMappedPeak)
+{
+    // Force a dedicated mmap for the peak arena in this subprocess.
+    GC_EXPECT_EQ(mallopt(M_MMAP_THRESHOLD, 128 * KB), 1);
+    ZForwardingAllocator arena(4 * MB);
+    const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t old_page = AlignDown(reinterpret_cast<uintptr_t>(arena.alloc(16)), page_size);
+    unsigned char resident = 0;
+    GC_EXPECT_EQ(mincore(reinterpret_cast<void*>(old_page), page_size, &resident), 0);
+    arena.reset(4 * KB);
+    GC_EXPECT_EQ(arena.size(), size_t{4} * KB);
+    GC_EXPECT_TRUE(arena.alloc(16) != nullptr);
+    GC_EXPECT_EQ(mincore(reinterpret_cast<void*>(old_page), page_size, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
+}
+#endif

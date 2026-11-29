@@ -30,7 +30,7 @@ public:
     void Stop();
     void run_thread() override;
     void terminate() override;
-    static constexpr uint64_t kDefaultDelayNs = 300ULL * SECOND_TO_NANO_SECOND;
+    static constexpr uint64_t kDefaultDelayNs = 10ULL * SECOND_TO_NANO_SECOND;
     static constexpr size_t kMaxUncommitChunk = 256 * MB;
 
     static uint64_t DelayNs();
@@ -50,6 +50,7 @@ public:
 
     // The allocation producer already holds the partition page allocator lock.
     void Cancel();
+    void RequestReserve(double allocationRate);
 
 private:
     bool Wait(uint64_t timeout);
@@ -71,6 +72,7 @@ private:
     bool started = false;
     std::mutex lock;
     std::condition_variable condition;
+    double reserveRate = 0; // latest pending request, protected by lock
     std::atomic<bool> stopped{false};
     // Cycle state is protected by the partition page allocator lock.
     // Only the worker consumes progress between chunks.

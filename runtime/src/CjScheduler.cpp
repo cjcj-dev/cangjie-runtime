@@ -8,7 +8,6 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <thread>
 #if defined(_WIN64)
 #include <windows.h>
 #elif defined(__APPLE__)
@@ -25,6 +24,7 @@
 #include "CangjieRuntime.h"
 #include "Mutator/MutatorManager.h"
 #include "RuntimeConfig.h"
+#include "os/Processor.h"
 #include "Heap/shared/gcArguments.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "schedule.h"
@@ -306,8 +306,8 @@ static bool InitStaticGCThreads()
 
 static uint32_t InitProcessorNum()
 {
-    unsigned int cpus = std::thread::hardware_concurrency();
-    uint32_t defaultProcs = cpus != 0 ? static_cast<uint32_t>(cpus) : 8;
+    OS::InitializeProcessorCount();
+    const uint32_t defaultProcs = OS::InitialActiveProcessorCount();
     auto env = CString(GetRuntimeConfigValue("cjProcessorNum"));
     // ⛔ IsEmpty(), not Str() == nullptr: CString(nullptr) allocates an empty buffer, so
     // Str() is never null (CString.cpp:27-35). The old guard never fired; the fall-through
@@ -319,12 +319,12 @@ static uint32_t InitProcessorNum()
     if (CString::IsPosNumber(s)) {
         uint32_t custom = std::strtol(s.Str(), nullptr, 0);
         const unsigned int maxMultiple = 2;
-        if (custom > 0 && custom <= (cpus * maxMultiple)) {
+        if (custom > 0 && custom <= (defaultProcs * maxMultiple)) {
             return custom;
         } else {
             LOG(RTLOG_ERROR,
                 "Unsupported cjProcessorNum parameter. The value must be a positive integer. "
-                "Valid cjProcessorNum range is (0, 2 * hardware_concurrency].\n");
+                "Valid cjProcessorNum range is (0, 2 * available processors].\n");
         }
     }
     return defaultProcs;

@@ -41,6 +41,7 @@
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/zRelocationSetSelector.hpp"
 #include "Common/BaseObject.h"
+#include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zRememberedSet.hpp"
 #include "Heap/shared/collectedHeap.hpp"
@@ -103,6 +104,110 @@ void RegionManager::StartUncommitters()
 void RegionManager::StopUncommitters()
 {
     for (auto& partition : partitions) { partition->uncommitter.Stop(); }
+}
+
+void RegionManager::request_ready_reserve(double allocationRate)
+{
+#if defined(__linux__) || defined(hongmeng)
+    if (!partitions.empty()) {
+        partitions.front()->uncommitter.RequestReserve(allocationRate);
+    }
+#else
+    (void)allocationRate;
+#endif
+}
+
+bool RegionManager::refill_ready_reserve(double allocationRate)
+{
+    ZPartition* selected = nullptr;
+    size_t size = 0;
+    {
+        ScopedObjectAccess participation;
+        std::lock_guard<std::mutex> lock(pageAllocatorMutex);
+        // Mapped cache already provides the reserve. Charge the pending refill
+        // to capacity and claimed before making it unavailable outside the lock.
+        const size_t committed = capacity();
+        const size_t soft = soft_max_capacity();
+        if (committed >= soft || stallClosed) {
+            return false;
+        }
+        const size_t target = AlignUp(static_cast<size_t>(
+            std::max(double(8 * MB), std::min(double(32 * MB), allocationRate * 0.002))), ZGranuleSize);
+        size_t ready = 0;
+        for (const auto& partition : partitions) {
+            ready += partition->cache.size();
+        }
+        const size_t budget = AlignDown(std::min(target - std::min(target, ready), soft - committed), ZGranuleSize);
+        if (budget == 0) {
+            return false;
+        }
+        // One worker supplies all partitions of this backing file.
+        for (const auto& partition : partitions) {
+            const size_t available = partition->currentMaxCapacity.load() - partition->capacity.load();
+            const size_t chunk = std::min(budget, available);
+            if (chunk > 0 && (selected == nullptr || partition->cache.size() < selected->cache.size())) {
+                selected = partition.get();
+                size = chunk;
+            }
+        }
+        if (selected == nullptr) {
+            return false;
+        }
+        const size_t reserved = selected->increase_capacity(size);
+        CHECK(reserved == size);
+        selected->claimed += size;
+    }
+
+    // As in zUncommitter.cpp:405-411, backing I/O runs outside both the
+    // allocator's critical section and safepoint participation.
+    const ZVirtualMemory vmem = selected->claim_virtual(size);
+    size_t committed = 0;
+    if (!vmem.is_null()) {
+        selected->claim_physical(vmem);
+        committed = selected->commit_physical(vmem);
+        if (committed < size) {
+            const ZVirtualMemory failed = vmem.last_part(committed);
+            selected->free_physical(failed);
+            selected->free_virtual(failed);
+        }
+        if (committed > 0) {
+            selected->map_virtual(vmem.first_part(committed));
+        }
+    }
+
+    {
+        ScopedObjectAccess participation;
+        std::lock_guard<std::mutex> lock(pageAllocatorMutex);
+        selected->claimed -= size - committed;
+        selected->decrease_capacity(size - committed, false);
+        // Foreground growth or a smaller soft limit may have removed headroom
+        // during the commit. Publish only while the completed batch fits.
+        if (committed > 0 && !stallClosed && capacity() <= soft_max_capacity()) {
+            selected->cache.insert(vmem.first_part(committed));
+            selected->claimed -= committed;
+            SatisfyStalledAllocations();
+            VLOG(REPORT, "Ready reserve: mapped %zuM in partition %u", committed / MB, selected->numaId);
+            return true;
+        }
+        if (committed == 0) {
+            SatisfyStalledAllocations();
+            return false;
+        }
+    }
+
+    const ZVirtualMemory discarded = vmem.first_part(committed);
+    selected->unmap_virtual(discarded);
+    selected->uncommit_physical(discarded);
+    selected->free_physical(discarded);
+    selected->free_virtual(discarded);
+    {
+        ScopedObjectAccess participation;
+        std::lock_guard<std::mutex> lock(pageAllocatorMutex);
+        selected->claimed -= committed;
+        selected->decrease_capacity(committed, false);
+        SatisfyStalledAllocations();
+    }
+    return false;
 }
 
 ZVirtualMemory RegionManager::VirtualMemoryOf(size_t index, size_t count)
@@ -203,10 +308,17 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
         allocation->set_satisfied_from_cache_vmem(vmem);
         return;
     }
-    const size_t increased = increase_capacity(size);
+    // Prefer mapped backing above the soft limit, even when the cache
+    // consists of several extents. A partial harvest only commits the remainder.
+    const size_t soft = regionManager.soft_max_capacity();
+    const size_t committed = regionManager.capacity();
+    const bool aboveSoft = size > soft - std::min(soft, committed);
+    size_t harvested = aboveSoft ? cache.remove_discontiguous(size, allocation->partial_vmems()) : 0;
+    const size_t increased = increase_capacity(size - harvested);
     allocation->set_increased_capacity(increased);
-    if (increased == size) { return; }
-    const size_t harvested = cache.remove_discontiguous(size - increased, allocation->partial_vmems());
+    if (harvested + increased < size) {
+        harvested += cache.remove_discontiguous(size - harvested - increased, allocation->partial_vmems());
+    }
     allocation->set_harvested(allocation->partial_vmems()->length(), harvested);
     CHECK(harvested + increased == size);
 }
@@ -222,7 +334,7 @@ bool ZPartition::claim_capacity(ZMemoryAllocation* allocation)
 bool ZPartition::claim_capacity_fast_medium(ZMemoryAllocation* allocation)
 {
     CHECK(ZPageSizeMediumEnabled);
-    const ZVirtualMemory vmem = cache.remove_contiguous_power_of_2(ZPageSizeMediumMin, ZPageSizeMediumMax);
+    const ZVirtualMemory vmem = cache.remove_contiguous_power_of_2(ZPageSizeMediumMin, allocation->size());
     if (vmem.is_null()) { return false; }
     allocation->set_satisfied_from_cache_vmem_fast_medium(vmem);
     allocation->set_partition(this);
@@ -498,8 +610,15 @@ std::vector<ZPage::ReservedSegment> RegionManager::ReservedSegments(ZVirtualMemo
 
 size_t RegionManager::soft_max_capacity() const
 {
-    return std::min(SoftMaxHeapSize.load(std::memory_order_acquire),
-                    current_max_capacity());
+    return ZHeuristics::soft_max_capacity(current_max_capacity());
+}
+
+size_t RegionManager::set_soft_max_capacity(size_t size)
+{
+    std::lock_guard<std::mutex> lock(pageAllocatorMutex);
+    const size_t soft = std::min(size, current_max_capacity());
+    SoftMaxHeapSize.store(soft, std::memory_order_release);
+    return soft;
 }
 
 void RegionManager::Initialize(size_t pageSize, uintptr_t regionInfoAddr, ZVirtualMemoryManager& virtualMemory,
@@ -581,6 +700,9 @@ void RegionManager::disable_safe_destroy() const
 void RegionManager::prepare_memory_for_free(ZPage* page, ZArray<ZVirtualMemory>* vmems)
 {
     const ZVirtualMemory vmem = page->virtual_memory();
+    if (page->is_medium()) {
+        CHECK(mediumPages.fetch_sub(1, std::memory_order_relaxed) > 0);
+    }
     safe_destroy_page(page);
     vmems->push(vmem);
 }
@@ -799,6 +921,9 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
     // ZGC zPageAllocator.cpp:2053-2075 creates the page and accounts generation usage here.
     ZPage* const page = ZPage::InitRegion(IndexOf(vmem), vmem.size(),
                                         static_cast<ZPageType>(allocation->GetRole()), allocation->Age());
+    if (page->is_medium()) {
+        mediumPages.fetch_add(1, std::memory_order_relaxed);
+    }
     NoteUsedGenerationDelta(page->GetOwnerGeneration(), static_cast<ssize_t>(vmem.size()));
     return page;
 }

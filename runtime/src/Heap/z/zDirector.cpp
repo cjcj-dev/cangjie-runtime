@@ -20,10 +20,64 @@
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/z_globals.hpp"
+#include "os/Processor.h"
 
 namespace MapleRuntime {
 
 constexpr double one_in_1000 = 3.290527;
+
+size_t ZSoftMaxPolicy::warmup_threshold(size_t soft, uint32_t completed)
+{
+    const size_t step = completed + 1;
+    return std::max(static_cast<size_t>(soft * (step * 0.1)), step * 8 * MB);
+}
+
+double ZSoftMaxPolicy::proactive_time(double average, double deviation)
+{
+    return average + std::min(deviation * one_in_1000, average);
+}
+
+size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
+                             double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
+                             bool warm, bool stalling, bool completed_cycle)
+{
+    if (completed_cycle) {
+        live_envelope = std::max(double(live), live_envelope * 0.8 + live * 0.2);
+    }
+    const double target_live = std::max(live_envelope * 2.2, live_envelope + 24 * MB);
+    const double cpu_window = std::min(0.12, std::max(0.03, gc_cpu_time / (0.05 * active_cpus)));
+    const double target_rate = live_envelope + allocation_rate * cpu_window + headroom;
+    const auto aligned = [maximum](double target) {
+        if (target >= maximum) {
+            return maximum;
+        }
+        return std::min(maximum, AlignUp(static_cast<size_t>(std::ceil(target)), ZGranuleSize));
+    };
+    const size_t target = aligned(std::max({target_live, target_rate, double(32 * MB)}));
+    if (stalling || used > soft * 0.90 || gc_cpu_load > 0.10 * active_cpus) {
+        stable_cycles = 0;
+        return aligned(std::max({double(target), used + 2.0 * headroom, soft * 1.5}));
+    }
+    // Give the initial warmup collections a chance to sample the small heap.
+    if (!warm) {
+        return soft;
+    }
+    if (target > soft) {
+        stable_cycles = 0;
+        return target;
+    }
+    if (!completed_cycle) {
+        return soft;
+    }
+    if (target >= soft * 0.85 || used > target) {
+        stable_cycles = 0;
+        return soft;
+    }
+    if (stable_cycles < 2) {
+        ++stable_cycles;
+    }
+    return stable_cycles >= 2 ? aligned(soft * 0.8 + target * 0.2) : soft;
+}
 
 ZDirector* ZDirector::_director = nullptr;
 
@@ -37,6 +91,7 @@ struct ZWorkerResizeStats {
 struct ZDirectorHeapStats {
     size_t soft_max_heap_size = 0;
     size_t used = 0;
+    bool has_medium_pages = false;
     uint32_t total_collections = 0;
 };
 
@@ -47,6 +102,7 @@ struct ZDirectorGenerationGeneralStats {
 
 struct ZDirectorGenerationStats {
     ZStatCycleStats cycle;
+    uint64_t cycle_end = 0;
     ZStatWorkersStats workers{};
     ZWorkerResizeStats resize;
     ZStatHeapStats stat_heap;
@@ -84,7 +140,7 @@ bool ZDirector::wait_for_tick()
         return false;
     }
     condition.wait_for(lock, std::chrono::milliseconds(interval_ms));
-    return true;
+    return !stopped;
 }
 
 static uint32_t young_gc_threads(const ZDirectorStats&)
@@ -165,7 +221,8 @@ static ZDriverRequest rule_minor_allocation_rate_dynamic(const ZDirectorStats& s
     }
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = capacity - std::min(capacity, used);
-    const size_t free = free_including_headroom - std::min(free_including_headroom, ZHeuristics::relocation_headroom());
+    const size_t headroom = ZHeuristics::relocation_headroom(capacity, stats.heap.has_medium_pages);
+    const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const auto alloc_rate_stats = stats.mutator_alloc_rate;
     const double alloc_rate_sd_percent = alloc_rate_stats.sd / (alloc_rate_stats.avg + 1.0);
     const double alloc_rate_conservative =
@@ -224,7 +281,8 @@ static bool rule_minor_allocation_rate_static(const ZDirectorStats& stats)
     const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = soft_max_capacity - std::min(soft_max_capacity, used);
-    const size_t free = free_including_headroom - std::min(free_including_headroom, ZHeuristics::relocation_headroom());
+    const size_t headroom = ZHeuristics::relocation_headroom(soft_max_capacity, stats.heap.has_medium_pages);
+    const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const auto alloc_rate_stats = stats.mutator_alloc_rate;
     const double max_alloc_rate =
         (alloc_rate_stats.avg * ZAllocationSpikeTolerance) + (alloc_rate_stats.sd * one_in_1000);
@@ -260,7 +318,8 @@ static bool is_high_usage(const ZDirectorStats& stats, bool log = false)
     }
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = soft_max_capacity - std::min(soft_max_capacity, used);
-    const size_t free = free_including_headroom - std::min(free_including_headroom, ZHeuristics::relocation_headroom());
+    const size_t headroom = ZHeuristics::relocation_headroom(soft_max_capacity, stats.heap.has_medium_pages);
+    const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const double free_percent = 100.0 * static_cast<double>(free) / static_cast<double>(soft_max_capacity);
     if (log) {
         VLOG(REPORT, "Rule Minor: High Usage, Free: %zuMB(%.1f%%)\n", free / MB, free_percent);
@@ -333,7 +392,7 @@ static bool rule_major_warmup(const ZDirectorStats& stats)
     }
     const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
     const double used_threshold_percent = (stats.old_stats.cycle.warmupCycles + 1) * 0.1;
-    const size_t used_threshold = static_cast<size_t>(soft_max_capacity * used_threshold_percent);
+    const size_t used_threshold = ZSoftMaxPolicy::warmup_threshold(soft_max_capacity, stats.old_stats.cycle.warmupCycles);
     VLOG(REPORT, "Rule Major: Warmup %.0f%%, Used: %zuMB, UsedThreshold: %zuMB\n",
         used_threshold_percent * 100, stats.heap.used / MB, used_threshold / MB);
     return stats.heap.used >= used_threshold;
@@ -427,8 +486,12 @@ static bool rule_major_proactive(const ZDirectorStats& stats)
             (used_threshold - stats.heap.used) / MB, 5 * 60 - stats.old_stats.cycle.timeSinceLast);
         return false;
     }
-    const double serial_gc_time = gc_time(stats.old_stats) + gc_time(stats.young_stats);
-    const double acceptable_gc_interval = serial_gc_time * ((0.50 / 0.01) - 1.0);
+    const auto proactive_cpu_time = [](const ZStatCycleStats& cycle) {
+        return ZSoftMaxPolicy::proactive_time(cycle.serialTime, cycle.serialTimeSd) +
+            ZSoftMaxPolicy::proactive_time(cycle.parallelTime, cycle.parallelTimeSd);
+    };
+    const double cpu_time = proactive_cpu_time(stats.old_stats.cycle) + proactive_cpu_time(stats.young_stats.cycle);
+    const double acceptable_gc_interval = cpu_time * ((0.50 / 0.01) - 1.0);
     const double time_until_gc = acceptable_gc_interval - stats.old_stats.cycle.timeSinceLast;
     VLOG(REPORT, "Rule Major: Proactive, AcceptableGCInterval: %.3fs, TimeSinceLastGC: %.3fs, TimeUntilGC: %.3fs\n",
         acceptable_gc_interval, stats.old_stats.cycle.timeSinceLast, time_until_gc);
@@ -620,10 +683,17 @@ static ZDirectorStats sample_stats()
     ZDirectorStats stats;
     stats.mutator_alloc_rate = ZStatMutatorAllocRate::stats();
     stats.heap.soft_max_heap_size = Heap::GetHeap().soft_max_capacity();
-    stats.heap.used = Heap::GetHeap().page_allocator().GetAllocatedSize();
+    stats.heap.used = regions.GetAllocatedSize();
+    stats.heap.has_medium_pages = regions.has_medium_pages();
     stats.heap.total_collections = ZCollectedHeap::heap()->total_collections();
     stats.young_stats.cycle = (*ZGeneration::young()).CycleStats().Stats(now);
     stats.old_stats.cycle = (*ZGeneration::old()).CycleStats().Stats(now);
+    // Stats returns time since cycle end against this exact sample timestamp.
+    const auto end = [now](const ZStatCycleStats& cycle) {
+        return now - static_cast<uint64_t>(std::llround(cycle.timeSinceLast * SECOND_TO_NANO_SECOND));
+    };
+    stats.young_stats.cycle_end = end(stats.young_stats.cycle);
+    stats.old_stats.cycle_end = end(stats.old_stats.cycle);
     stats.young_stats.workers = (*ZGeneration::young()).StatWorkers()->stats();
     stats.old_stats.workers = (*ZGeneration::old()).StatWorkers()->stats();
     stats.young_stats.resize = sample_worker_resize_stats(stats.young_stats.cycle, stats.young_stats.workers,
@@ -640,10 +710,47 @@ static ZDirectorStats sample_stats()
 
 void ZDirector::run_thread()
 {
+    ZSoftMaxPolicy sizing;
+    uint64_t previous_young_end = 0;
+    uint64_t previous_old_end = 0;
+    double previous_allocation_rate = 0.0;
     while (wait_for_tick()) {
-        const ZDirectorStats stats = sample_stats();
         if (!ConcurrentGCThread::IsRuntimeInitialized()) {
             continue;
+        }
+        ZDirectorStats stats = sample_stats();
+        auto& regions = Heap::GetHeap().page_allocator();
+        const double rate = stats.mutator_alloc_rate.avg;
+        const bool rate_changed = rate != previous_allocation_rate;
+        previous_allocation_rate = rate;
+        if (ZAutomaticHeapSizing) {
+            const auto& young = stats.young_stats;
+            const auto& old = stats.old_stats;
+            const bool new_young = young.cycle_end != previous_young_end;
+            const bool new_old = old.cycle_end != previous_old_end;
+            const bool completed = previous_young_end != 0 && (new_young || new_old);
+            previous_young_end = young.cycle_end;
+            previous_old_end = old.cycle_end;
+            // Relocate-end used is a whole-heap sample; use the latest one.
+            const size_t used_at_end = young.cycle_end >= old.cycle_end ?
+                young.stat_heap.usedAtRelocateEnd : old.stat_heap.usedAtRelocateEnd;
+            const size_t live_at_mark = std::min(young.stat_heap.liveAtMarkEnd, young.general.used) +
+                std::min(old.stat_heap.liveAtMarkEnd, old.general.used);
+            const double cpu_time = young.cycle.serialTime + young.cycle.parallelTime;
+            const double interval = std::max(young.cycle.avgCycleInterval, young.cycle.timeSinceLast);
+            const double cpu_load = completed && interval > 0 ? cpu_time / interval : 0.0;
+            const size_t soft = stats.heap.soft_max_heap_size;
+            const size_t headroom = ZHeuristics::relocation_headroom(soft, stats.heap.has_medium_pages);
+            const size_t next = sizing.update(soft, regions.current_max_capacity(), stats.heap.used,
+                std::max(live_at_mark, used_at_end), headroom, rate, cpu_time, cpu_load,
+                OS::InitialActiveProcessorCount(), old.cycle.isWarm, regions.IsAllocationStalling(), completed);
+            if (next != soft) {
+                stats.heap.soft_max_heap_size = regions.set_soft_max_capacity(next);
+                VLOG(REPORT, "SoftMaxHeapSize: %zuM -> %zuM", soft / MB, stats.heap.soft_max_heap_size / MB);
+            }
+        }
+        if (rate_changed && rate > 0) {
+            regions.request_ready_reserve(rate);
         }
         if (!MapleRuntime::start_gc(stats)) {
             adjust_gc(stats);

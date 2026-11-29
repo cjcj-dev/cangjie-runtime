@@ -3,10 +3,27 @@
 
 #include "Heap/z/zThread.hpp"
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include "Base/Macros.h"
 
 namespace MapleRuntime {
+// The director owns this state. Each distinct completed cycle supplies at
+// most one sample to the live envelope and shrink hysteresis.
+class ZSoftMaxPolicy {
+public:
+    static size_t warmup_threshold(size_t soft, uint32_t completed);
+    static double proactive_time(double average, double deviation);
+    size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
+                  double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
+                  bool warm, bool stalling, bool completed_cycle);
+
+private:
+    double live_envelope = 0;
+    unsigned stable_cycles = 0;
+};
+
 class ZDirector : public ZThread {
 private:
     static const uint64_t DecisionHz = 100;

@@ -58,7 +58,7 @@ uint64_t Uncommitter::ParseDelayNs(const char* env)
     }
     LOG(RTLOG_ERROR,
         "Unsupported cjUncommitDelay parameter. Use 0 to disable, or a duration with unit (ns/us/ms/s). "
-        "Default is 300s.");
+        "Default is 10s.");
     return kDefaultDelayNs;
 }
 
@@ -144,26 +144,38 @@ void Uncommitter::terminate()
     condition.notify_all();
 }
 
-// ZGC zUncommitter.cpp:58-94: disabled wait, then relative cycle/chunk timeout.
+void Uncommitter::RequestReserve(double allocationRate)
+{
+    std::lock_guard<std::mutex> guard(lock);
+    if (!stopped.load(std::memory_order_relaxed)) {
+        reserveRate = allocationRate;
+        condition.notify_one();
+    }
+}
+
+// ZGC zUncommitter.cpp:58-94: delay uncommit independently of refill work.
+// Partition zero alone services refill requests, including with uncommit off.
 bool Uncommitter::Wait(uint64_t timeout)
 {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     std::unique_lock<std::mutex> guard(lock);
-    while (!Enabled() && !stopped.load(std::memory_order_acquire)) {
-        condition.wait(guard);
+    while (!stopped.load(std::memory_order_acquire)) {
+        if (Enabled() && std::chrono::steady_clock::now() >= deadline) {
+            return true;
+        }
+        if (reserveRate > 0) {
+            const double rate = reserveRate;
+            reserveRate = 0;
+            guard.unlock();
+            partition.regionManager.refill_ready_reserve(rate);
+            guard.lock();
+        } else if (Enabled()) {
+            condition.wait_until(guard, deadline);
+        } else {
+            condition.wait(guard);
+        }
     }
-    if (!stopped.load(std::memory_order_acquire) && timeout > 0) {
-        double now = double(TimeUtil::NanoSeconds()) / SECOND_TO_NANO_SECOND;
-        const double waitUntil = now + double(timeout) / 1000.0;
-        do {
-            const uint64_t remaining = ToMillis(waitUntil - now);
-            if (remaining == 0) {
-                break;
-            }
-            condition.wait_for(guard, std::chrono::milliseconds(remaining));
-            now = double(TimeUtil::NanoSeconds()) / SECOND_TO_NANO_SECOND;
-        } while (!stopped.load(std::memory_order_acquire) && now < waitUntil);
-    }
-    return !stopped.load(std::memory_order_acquire);
+    return false;
 }
 
 bool Uncommitter::ShouldContinue()

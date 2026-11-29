@@ -339,6 +339,9 @@ public:
 
     size_t GetHeapCapacity() const { return heapCapacity; }
     size_t soft_max_capacity() const;
+    size_t set_soft_max_capacity(size_t size);
+    bool has_medium_pages() const { return mediumPages.load(std::memory_order_relaxed) != 0; }
+    void request_ready_reserve(double allocationRate);
 
 
     // zPageAllocator.cpp:1201-1260: page resource ownership belongs to
@@ -503,6 +506,7 @@ private:
     std::vector<std::unique_ptr<ZPartition>> partitions;
     size_t nextPartition{0}; // A03n: preferred NUMA routing is deferred.
     void InitializePartitions(size_t maxCapacity);
+    bool refill_ready_reserve(double allocationRate);
     void PrintCacheOn() const;
     bool claim_capacity(ZPageAllocation* allocation);
     bool claim_capacity_fast_medium(ZPageAllocation* allocation);
@@ -556,6 +560,7 @@ private:
     void NotifyOutOfMemory();
     void RestartGC() const;
     std::atomic<size_t> pageAllocatorUsed{ 0 };
+    std::atomic<size_t> mediumPages{ 0 };
 
     uintptr_t regionHeapStart = 0; // the address of first region to allocate object
     uintptr_t regionHeapEnd = 0;

@@ -158,18 +158,19 @@ uintptr_t ZObjectAllocator::PerAge::alloc_object_in_medium_page(size_t size, ZAl
         std::lock_guard<ZLock> lock(mediumPageAllocLock);
         ZAllocationFlags nonBlocking = flags;
         nonBlocking.set_non_blocking();
-        if (ZPageSizeMediumMin != ZPageSizeMediumMax) {
-            CHECK(ZPageSizeMediumEnabled);
+        const size_t pageSize = ZHeuristics::effective_medium_page_size(Heap::GetHeap().soft_max_capacity());
+        if (ZPageSizeMediumMin < pageSize) {
             ZAllocationFlags fastMedium = nonBlocking;
             fastMedium.set_fast_medium();
-            addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, fastMedium);
+            addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, fastMedium);
         }
         if (addr == 0) {
-            addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, nonBlocking);
+            addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, nonBlocking);
         }
     }
     if (addr == 0 && !flags.non_blocking()) {
-        addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, flags);
+        const size_t pageSize = ZHeuristics::effective_medium_page_size(Heap::GetHeap().soft_max_capacity());
+        addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, flags);
     }
     return addr;
 }
@@ -234,6 +235,8 @@ void ZObjectAllocator::PerAge::retire_pages()
 
     sharedMediumPage.set(nullptr);
     sharedSmallPage.set_all(nullptr);
+    usePerCpuSharedSmallPages.store(
+        ZHeuristics::use_per_cpu_shared_small_pages(Heap::GetHeap().soft_max_capacity()), std::memory_order_relaxed);
 }
 
 // ZObjectAllocator::retire_pages (zObjectAllocator.cpp:220-224).

@@ -24,7 +24,7 @@ inline bool ZForwardingAllocator::add_to_budget(size_t size, size_t* budget)
     return true;
 }
 
-inline size_t ZForwardingAllocator::size() const { return static_cast<size_t>(_end - _start); }
+inline size_t ZForwardingAllocator::size() const { return _start == nullptr ? 0 : static_cast<size_t>(_end - _start); }
 
 inline bool ZForwardingAllocator::is_full() const { return _top.load(std::memory_order_relaxed) == _end; }
 
@@ -32,11 +32,15 @@ inline bool ZForwardingAllocator::valid() const { return _start != nullptr || si
 
 inline size_t ZForwardingAllocator::used() const
 {
-    return static_cast<size_t>(_top.load(std::memory_order_relaxed) - _start);
+    return _start == nullptr ? 0 : static_cast<size_t>(_top.load(std::memory_order_relaxed) - _start);
 }
 
 inline void* ZForwardingAllocator::alloc(size_t size)
 {
+    if (_start == nullptr) {
+        CHECK(size == 0);
+        return nullptr;
+    }
     char* const addr = _top.fetch_add(size, std::memory_order_relaxed);
     CHECK(addr + size <= _end);
     return addr;

@@ -14,6 +14,8 @@
 
 namespace MapleRuntime {
 
+bool ZAutomaticHeapSizing = ZAutomaticHeapSizingDefault;
+
 void ZArguments::initialize_alignments() {}
 
 void ZArguments::initialize_heap_flags_and_sizes()
@@ -21,10 +23,16 @@ void ZArguments::initialize_heap_flags_and_sizes()
     const HeapParam param = CangjieRuntime::GetHeapParam();
     const bool soft_is_explicit = param.softHeapSizeSet;
     size_t soft = SoftMaxHeapSize.load(std::memory_order_acquire);
-    // GCArguments:282-283 initializes default soft to max. ZArguments:43-50
-    // applies ergonomics only without explicit sizing. No MaxRAMPercentage
-    // parameter exists in this runtime, so that origin condition is true.
-    if (!param.heapSizeSet && !soft_is_explicit) {
+    const char* dynamic = GetRuntimeConfigValue("cjDynamicSoftMaxHeapSize");
+    // Keep the 0/1 spelling of cjUseDynamicNumberOfGCThreads, and accept the
+    // boolean spelling used by embedded runtime configurations.
+    const bool enabled = dynamic == nullptr ? ZAutomaticHeapSizingDefault :
+        (std::strcmp(dynamic, "0") != 0 && std::strcmp(dynamic, "false") != 0);
+    ZAutomaticHeapSizing = !soft_is_explicit && enabled;
+    if (ZAutomaticHeapSizing) {
+        soft = ZHeuristics::initial_soft_max(ZHeuristics::max_heap_size());
+    } else if (!param.heapSizeSet && !soft_is_explicit) {
+        // ZGC zArguments.cpp:43-50: default ergonomics with no explicit sizing.
         soft = ZHeuristics::max_heap_size() * 90 / 100;
     }
     SoftMaxHeapSize.store(soft, std::memory_order_release);
