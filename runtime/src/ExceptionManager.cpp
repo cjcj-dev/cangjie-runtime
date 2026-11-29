@@ -3,6 +3,7 @@
 // with Runtime Library Exception.
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
+#include <cinttypes>
 #include "RuntimeConfig.h"
 #ifndef _WIN64
 #include <unistd.h>
@@ -406,7 +407,7 @@ void ExceptionManager::ThrowException(const ExceptionRef& exception)
     DLOG(EXCEPTION, "Struct ExceptionWrapper");
     DLOG(EXCEPTION, "  ExceptionRef\t:\t%p", mExceptionWrapper.GetExceptionRef());
     DLOG(EXCEPTION, "  isCaught\t:\t%d", mExceptionWrapper.IsCaught());
-    DLOG(EXCEPTION, "  typeIndex\t:\t%lu", mExceptionWrapper.GetTypeIndex());
+    DLOG(EXCEPTION, "  typeIndex\t:\t%" PRIu32, mExceptionWrapper.GetTypeIndex());
     DLOG(EXCEPTION, "  throwingOOME\t:\t%d", mExceptionWrapper.IsThrowingOOME());
     DLOG(EXCEPTION, "  fatalException\t:\t%d", mExceptionWrapper.IsFatalException());
     DLOG(EXCEPTION, "  ExceptionType\t:\t%s", mExceptionWrapper.GetExceptionTypeName());

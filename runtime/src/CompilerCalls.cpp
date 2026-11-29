@@ -48,6 +48,7 @@
 #include "ObjectModel/MArray.inline.h"
 #include "ObjectModel/RefField.inline.h"
 #include <atomic>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -126,7 +127,7 @@ extern "C" ObjRef MCC_NewObject(const TypeInfo* klass, MSize size)
     DCHECK(size == (AlignUp<size_t>(klass->GetInstanceSize(), 8) + TYPEINFO_PTR_SIZE)); // 8-byte alignment
     ObjRef obj = ObjectManager::NewObject(klass, size);
     if (obj == nullptr) {
-        VLOG(REPORT, "Allocating object %s (%zu B) failed and throw OutOfMemoryError", klass->GetName(), size);
+        VLOG(REPORT, "Allocating object %s (%" PRIu32 " B) failed and throw OutOfMemoryError", klass->GetName(), size);
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewObject return nullptr");
         return {};
     }
@@ -139,7 +140,8 @@ extern "C" ObjRef MCC_NewWeakRefObject(const TypeInfo* klass, MSize size)
     DCHECK(size == (AlignUp<size_t>(klass->GetInstanceSize(), 8) + TYPEINFO_PTR_SIZE)); // 8-byte alignment
     ObjRef obj = ObjectManager::NewWeakRefObject(klass, size);
     if (obj == nullptr) {
-        VLOG(REPORT, "Allocating weak reference %s (%zu B) failed and throw OutOfMemoryError", klass->GetName(), size);
+        VLOG(REPORT, "Allocating weak reference %s (%" PRIu32 " B) failed and throw OutOfMemoryError",
+             klass->GetName(), size);
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewWeakRefObject return nullptr");
         return {};
     }
@@ -151,7 +153,7 @@ extern "C" ObjRef MCC_NewPinnedObject(const TypeInfo* klass, MSize size)
     DCHECK(size == (AlignUp<size_t>(klass->GetInstanceSize(), 8) + TYPEINFO_PTR_SIZE)); // 8-byte alignment
     ObjRef obj = ObjectManager::NewPinnedObject(klass, size);
     if (obj == nullptr) {
-        VLOG(REPORT, "Allocating object %s (%zu B) failed and throw OutOfMemoryError", klass->GetName(), size);
+        VLOG(REPORT, "Allocating object %s (%" PRIu32 " B) failed and throw OutOfMemoryError", klass->GetName(), size);
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewPinnedObject return nullptr");
         return nullptr;
     }
@@ -665,7 +667,8 @@ extern "C" ArrayRef MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const Ar
         DLOG(EXCEPTION, "fill in stack info");
         DLOG(EXCEPTION, "layer\tframePC\t\tframeFuncStart\tsize : %zu", (arraySize / frameInfoPairLen));
         for (MIndex i = 0; i < arraySize; i += frameInfoPairLen) {
-            DLOG(EXCEPTION, "#%x\t0x%x\t0x%x", (i / frameInfoPairLen), result[i], result[i + 1]);
+            DLOG(EXCEPTION, "#%" PRIx64 "\t0x%" PRIx64 "\t0x%" PRIx64,
+                 i / frameInfoPairLen, result[i], result[i + 1]);
         }
     }
 #endif
@@ -1691,7 +1694,7 @@ extern "C" ObjRef MCC_NewAndInitEnumTupleObject(TypeInfo* ti, void* args)
     }
 
     if (obj == nullptr) {
-        VLOG(REPORT, "Allocating object %s (%zu B) failed and throw OutOfMemoryError",
+        VLOG(REPORT, "Allocating object %s (%" PRIu32 " B) failed and throw OutOfMemoryError",
              ti->GetName(), size);
         ExceptionManager::CheckAndThrowPendingException("MCC_NewAndInitEnumTupleObject: Object creation failed");
         return nullptr;
@@ -2377,7 +2380,8 @@ extern "C" ObjRef MCC_NewGenericObject(const TypeInfo* klass, MSize size)
 {
     ObjRef obj = ObjectManager::NewObject(klass, size);
     if (obj == nullptr) {
-        VLOG(REPORT, "Allocation generic object %s (%zu B) failed and throw OutOfMemoryError", klass->GetName(), size);
+        VLOG(REPORT, "Allocation generic object %s (%" PRIu32 " B) failed and throw OutOfMemoryError",
+             klass->GetName(), size);
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewObject return nullptr");
         return {};
     }
