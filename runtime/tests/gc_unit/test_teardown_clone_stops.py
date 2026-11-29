@@ -105,6 +105,29 @@ class CloneStops(unittest.TestCase):
         self.assertEqual(self.tracees.owned, {self.pid})
 
 
+class PeerExit(unittest.TestCase):
+    def test_peer_still_running_after_exit_stop(self):
+        parent, held, peer = 70, 71, 72
+        tracees = probe.Tracees(parent)
+        tracees.owned.update((held, peer))
+        states = {held: 't', peer: 't'}
+
+        def resume(request, tid):
+            self.assertEqual(request, probe.CONT)
+            states[tid] = 'R'
+
+        def terminal(tid, options):
+            self.assertEqual((tid, options, states[tid]), (peer, probe.WALL, 'R'))
+            del states[tid]
+            return tid, 0
+
+        with patch.object(probe, 'trace', side_effect=resume), \
+                patch.object(probe.os, 'waitpid', side_effect=terminal):
+            tracees.finish_peer_exit(peer)
+        self.assertEqual(states, {held: 't'})
+        self.assertEqual(tracees.reaped, {peer})
+
+
 class HeldWorkerJoin(unittest.TestCase):
     worker = 73
 

@@ -211,6 +211,15 @@ class Tracees:
         if self.early_clone_stops:
             raise RuntimeError(f'unpaired early clone stops: {sorted(self.early_clone_stops)}')
 
+    def finish_peer_exit(self, tid):
+        # PTRACE_EVENT_EXIT is a stop *before* exit. Even pthread_join can
+        # return while procfs still reports R. Consume this worker's terminal
+        # status now; only the held worker belongs in the classifier sample.
+        trace(CONT, tid)
+        _, status = self.wait(tid)
+        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+            raise RuntimeError(f'worker exit did not complete normally tid={tid} status={status:#x}')
+
     def kill_and_reap(self):
         # SIGKILL targets the fork's thread group, including unpaired children.
         if self.pid not in self.reaped:
@@ -467,7 +476,7 @@ def main():
                         held = tid
                         print(f'CONSTRUCT_HOLD_EXIT tid={tid} name={name}', flush=True)
                     else:
-                        trace(CONT, tid)
+                        tracees.finish_peer_exit(tid)
                 else:
                     trace(CONT, tid)
             elif tid == pid and sig == signal.SIGTRAP | 128:

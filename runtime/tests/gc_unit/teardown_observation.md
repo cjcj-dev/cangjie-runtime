@@ -28,6 +28,12 @@ The other two processes preserve the existing classifier controls:
 - `live`: a stopped, still-live worker is rejected, target assertion FAIL and
   rc 1, while the product itself must subsequently exit 0.
 
+Both constructions hold worker #0. For each other runtime worker, the tracer
+continues its exit stop and waits for that TID's terminal status. The exit
+stop alone is too early: even after the join's clear-word wakeup, procfs can
+still report a peer as running. Settling the peers before releasing #0 keeps
+the full-pool classifier and the independent GDB observation unchanged.
+
 `check_teardown_records.py` requires these distinct results, identity/order
 records, and complete cleanup. A live-control rc 1 is expected; a GDB-arm rc 1
 is not. No child result may be overwritten to make the aggregate pass.
