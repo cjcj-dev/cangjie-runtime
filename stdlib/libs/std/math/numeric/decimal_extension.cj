@@ -12,7 +12,8 @@ import std.convert.*
 
 extend Decimal <: Parsable<Decimal> {
     public static func parse(value: String): Decimal {
-        return Decimal(text: value)
+        let (unscaled, scale, precision) = Decimal.parseComponents(value)
+        Decimal(unscaled, scale, precision)
     }
 
     public static func tryParse(value: String): ?Decimal {

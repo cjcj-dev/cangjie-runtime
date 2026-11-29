@@ -176,11 +176,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      */
     @Deprecated[message: "Use member function `public static func parse(value: String): Decimal` instead."]
     public init(val: String) {
-        this(text: val)
+        (this._value, this._scale, this._precision) = parseComponents(val)
+        this._sign = this._value.sign
     }
 
-    init(text!: String) {
-        let val = text
+    static func parseComponents(val: String): (BigInt, Int32, Int64) {
         if (val.isEmpty()) {
             throw IllegalArgumentException("String value is empty.")
         }
@@ -270,13 +270,7 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
         }
         // 5. process context precison and do round if necessary.
         let valString = String.fromUtf8(newValArr[0..newArrIndex])
-        var val_bigint = BigInt(valString)
-
-        // 6. build decimal 
-        this._scale = val_scale
-        this._precision = val_precision
-        this._value = val_bigint
-        this._sign = this._value.sign
+        return (BigInt.parse(valString, radix: 10), val_scale, val_precision)
     }
 
     /**
