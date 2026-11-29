@@ -839,39 +839,72 @@ bool ZGenerationOld::mark_end()
     return true;
 }
 
-// ZGC zGeneration.cpp:993-1010: the destructor body deactivates workers
-// before the unlocker member reacquires the driver lock.
-class ZGenerationCollectionScopeOld {
-private:
-    ZStatTimer _stat_timer;
-    DriverUnlocker _unlocker;
+#if defined(MRT_TESTABLE_INTERNALS)
+namespace {
+std::mutex g_testBeforeEpilogueMutex;
+std::function<void()> g_testBeforeEpilogueLock;
 
-public:
-    ZGenerationCollectionScopeOld(void* gc_timer)
-        : _stat_timer(ZPhaseGenerationOld), _unlocker()
+void InvokeTestBeforeEpilogueLock()
+{
+    std::function<void()> hook;
     {
-        ZGeneration::old()->at_collection_start(gc_timer);
+        std::lock_guard<std::mutex> lock(g_testBeforeEpilogueMutex);
+        hook = std::move(g_testBeforeEpilogueLock);
     }
-
-    ~ZGenerationCollectionScopeOld()
-    {
-        ZGeneration::old()->at_collection_end();
+    if (hook) {
+        hook();
     }
-};
+}
+} // namespace
 
-// Publish deterministic wait state before acquiring DriverLocker so ZDirector
-// and direct allocation-stall dispatchers yield minor GC requests until the
-// in-flight old collection acquires DriverLocker (ZGC zGeneration.cpp:1220).
+void ZGenerationOld::SetTestBeforeEpilogueLock(std::function<void()> callback)
+{
+    std::lock_guard<std::mutex> lock(g_testBeforeEpilogueMutex);
+    g_testBeforeEpilogueLock = std::move(callback);
+}
+#endif
+
+void ZGenerationOld::begin_driver_lock_wait()
+{
+    std::lock_guard<std::mutex> lock(_driver_handoff_mutex);
+    _waiting_for_driver_lock.store(true, std::memory_order_release);
+}
+
+void ZGenerationOld::end_driver_lock_wait()
+{
+    std::lock_guard<std::mutex> lock(_driver_handoff_mutex);
+    _waiting_for_driver_lock.store(false, std::memory_order_release);
+}
+
+bool ZGenerationOld::dispatch_minor_unless_major_waiting(const ZDriverRequest& request)
+{
+    ZGenerationOld* const old_gen = ZGeneration::old();
+    if (old_gen == nullptr) {
+        ZDriver::minor()->collect(request);
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(old_gen->_driver_handoff_mutex);
+    if (old_gen->_waiting_for_driver_lock.load(std::memory_order_acquire)) {
+        return false;
+    }
+    ZDriver::minor()->collect(request);
+    return true;
+}
+
+// Publish deterministic wait state under _driver_handoff_mutex before acquiring
+// DriverLocker so ZDirector and direct allocation-stall dispatchers serialize
+// minor admission against all three old-generation DriverLocker re-acquisitions
+// (ZGC zGeneration.cpp:999,1055,1165; zDirector.cpp:607; zPageAllocator.cpp:1443,2334).
 class ZMajorDriverLockWaitScope {
 public:
     explicit ZMajorDriverLockWaitScope(ZGenerationOld& old_gen) : _old_gen(old_gen), _active(true)
     {
-        _old_gen.set_waiting_for_driver_lock(true);
+        _old_gen.begin_driver_lock_wait();
     }
     void acquired()
     {
         if (_active) {
-            _old_gen.set_waiting_for_driver_lock(false);
+            _old_gen.end_driver_lock_wait();
             _active = false;
         }
     }
@@ -880,6 +913,54 @@ public:
 private:
     ZGenerationOld& _old_gen;
     bool _active;
+};
+
+// Declared immediately before DriverUnlocker in ZGenerationCollectionScopeOld
+// so begin_wait() publishes waiting state before ~DriverUnlocker() calls
+// ZDriver::lock(), and ~ZMajorDriverLockReacquireGuard() clears it right after.
+class ZMajorDriverLockReacquireGuard {
+public:
+    void begin_wait()
+    {
+        if (!_waiting) {
+            ZGeneration::old()->begin_driver_lock_wait();
+            _waiting = true;
+        }
+    }
+    ~ZMajorDriverLockReacquireGuard()
+    {
+        if (_waiting) {
+            ZGeneration::old()->end_driver_lock_wait();
+        }
+    }
+
+private:
+    bool _waiting = false;
+};
+
+// ZGC zGeneration.cpp:993-1010: the destructor body deactivates workers and
+// publishes the major lock-wait state before _unlocker reacquires DriverLocker.
+class ZGenerationCollectionScopeOld {
+private:
+    ZStatTimer _stat_timer;
+    ZMajorDriverLockReacquireGuard _reacquire_guard;
+    DriverUnlocker _unlocker;
+
+public:
+    ZGenerationCollectionScopeOld(void* gc_timer)
+        : _stat_timer(ZPhaseGenerationOld), _reacquire_guard(), _unlocker()
+    {
+        ZGeneration::old()->at_collection_start(gc_timer);
+    }
+
+    ~ZGenerationCollectionScopeOld()
+    {
+#if defined(MRT_TESTABLE_INTERNALS)
+        InvokeTestBeforeEpilogueLock();
+#endif
+        ZGeneration::old()->at_collection_end();
+        _reacquire_guard.begin_wait();
+    }
 };
 
 void ZGenerationOld::collect(void* timer)

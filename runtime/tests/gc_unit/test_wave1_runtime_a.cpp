@@ -358,6 +358,212 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorProgressesUnderTight32MBPressure)
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockHandoffClosesToctouAndEpilogue)
+{
+    Start(nullptr, nullptr, false, "32MB");
+    auto& heap = Heap::GetHeap();
+    auto& regions = heap.page_allocator();
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::vector<U64> roots;
+    {
+        ScopedObjectAccess access;
+        roots = AllocateRootedCapacity(24 * MB, true);
+    }
+    GC_EXPECT_TRUE(Until([&] {
+        return heap.old().CycleStats().Stats(TimeUtil::NanoSeconds()).isWarm;
+    }));
+    const uint32_t oldBefore = heap.old().seqnum();
+    ConcurrentGCBreakpoints::AcquireControl();
+    GC_EXPECT_TRUE(ConcurrentGCBreakpoints::RunTo("AFTER MARKING STARTED"));
+    GC_EXPECT_TRUE(Until([&] { return !ZDriver::minor()->is_busy(); }));
+
+    // Part A: Pin ZDirector strictly after make_minor_gc_decision() has decided
+    // to dispatch minor (while major waiting == false), then let Major reach
+    // zGeneration.cpp:905 and publish waiting == true before Director resumes
+    // into dispatch_minor_unless_major_waiting().
+    std::atomic<bool> toctouReached{ false };
+    std::atomic<bool> toctouResume{ false };
+    std::atomic<uint64_t> toctouTick{ 0 };
+    std::atomic<bool> atEpilogue{ false };
+    std::atomic<bool> epilogueHoldAcquired{ false };
+    bool majorParkedInToctou = false;
+    bool minorBusyAfterToctou = true;
+    bool epilogueWaitPublished = false;
+    bool minorRejectedAtEpilogue = false;
+    bool minorBusyAtEpilogue = true;
+
+    ZGenerationOld::SetTestBeforeEpilogueLock([&] {
+        atEpilogue.store(true, std::memory_order_release);
+        (void)Until([&] { return epilogueHoldAcquired.load(std::memory_order_acquire); });
+    });
+
+    {
+        DriverLocker driverHold;
+        std::vector<ZPage*> pressurePages;
+        while (regions.GetAllocatedSize() < 30 * MB) {
+            ZPage* page = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::eden,
+                                           NonBlockingAllocationFlags());
+            if (page == nullptr) { break; }
+            pressurePages.push_back(page);
+        }
+        ZDirector::SetTestBeforeMinorDispatch([&] {
+            toctouTick.store(ZDirector::TestTickCount(), std::memory_order_release);
+            toctouReached.store(true, std::memory_order_release);
+            (void)Until([&] { return toctouResume.load(std::memory_order_acquire); });
+        });
+        ZDirector::evaluate_rules();
+        const bool enteredToctou = Until([&] { return toctouReached.load(std::memory_order_acquire); });
+        // Now release Major from concurrent_mark() while Director is parked right
+        // before minor submission, so Major publishes _waiting_for_driver_lock=true.
+        ConcurrentGCBreakpoints::ReleaseControl();
+        majorParkedInToctou = Until([&] { return ZGenerationOld::is_any_waiting_for_driver_lock(); });
+        toctouResume.store(true, std::memory_order_release);
+        if (enteredToctou) {
+            (void)Until([&] {
+                return ZDirector::TestTickCount() > toctouTick.load(std::memory_order_acquire);
+            });
+        }
+        ZDirector::SetTestBeforeMinorDispatch(nullptr);
+        minorBusyAfterToctou = ZDriver::minor()->is_busy();
+        for (ZPage* page : pressurePages) {
+            Heap::free_page(page);
+        }
+        GC_EXPECT_TRUE(enteredToctou);
+    }
+
+    // Part B: Verify ZGenerationCollectionScopeOld epilogue re-acquire publishes
+    // _waiting_for_driver_lock=true before ~DriverUnlocker() acquires DriverLocker.
+    const bool reachedEpilogue = Until([&] { return atEpilogue.load(std::memory_order_acquire); });
+    if (reachedEpilogue) {
+        DriverLocker epilogueHold;
+        epilogueHoldAcquired.store(true, std::memory_order_release);
+        epilogueWaitPublished = Until([&] {
+            return ZGenerationOld::is_any_waiting_for_driver_lock();
+        }, std::chrono::milliseconds(400));
+        if (epilogueWaitPublished) {
+            minorRejectedAtEpilogue = !ZGenerationOld::dispatch_minor_unless_major_waiting(
+                ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, 0));
+            minorBusyAtEpilogue = ZDriver::minor()->is_busy();
+        }
+    } else {
+        epilogueHoldAcquired.store(true, std::memory_order_release);
+    }
+    ZGenerationOld::SetTestBeforeEpilogueLock(nullptr);
+
+    GC_EXPECT_TRUE(Until([&] {
+        return !ZGenerationOld::is_any_waiting_for_driver_lock() &&
+               heap.old().seqnum() > oldBefore && !ZDriver::major()->is_busy();
+    }));
+    GC_EXPECT_TRUE(majorParkedInToctou);
+    GC_EXPECT_FALSE(minorBusyAfterToctou);
+    GC_EXPECT_TRUE(reachedEpilogue);
+    GC_EXPECT_TRUE(epilogueWaitPublished);
+    GC_EXPECT_TRUE(minorRejectedAtEpilogue);
+    GC_EXPECT_FALSE(minorBusyAtEpilogue);
+    for (const U64 root : roots) {
+        heap.cross_vm().export_roots().RemoveExportRoot(root);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockReleaseWakesDeferredYoungStall)
+{
+    // Static 64 MiB heap before warmup completes (isTimeTrustable == false) with
+    // 62 MiB old + 2 MiB unrooted eden (young_used = 3.125% <= 5% -> is_young_small).
+    // All three ZDirector minor rules are false, and Major is held before epilogue
+    // HandleAllocStallingForOld(), so ONLY the post-DriverLocker callback
+    // HandleAllocStallingForYoung() can wake the deferred young stall without any
+    // manual page freeing.
+    Start("64MB", "0", false, "64MB");
+    auto& heap = Heap::GetHeap();
+    auto& regions = heap.page_allocator();
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+
+    ConcurrentGCBreakpoints::AcquireControl();
+    GC_EXPECT_TRUE(ConcurrentGCBreakpoints::RunTo("AFTER MARKING STARTED"));
+    GC_EXPECT_TRUE(Until([&] { return !ZDriver::minor()->is_busy(); }));
+
+    std::atomic<bool> atEpilogue{ false };
+    std::atomic<bool> releaseEpilogue{ false };
+    ZGenerationOld::SetTestBeforeEpilogueLock([&] {
+        atEpilogue.store(true, std::memory_order_release);
+        (void)Until([&] { return releaseEpilogue.load(std::memory_order_acquire); });
+    });
+
+    std::vector<ZPage*> oldPages;
+    ZPage* unrootedEden = nullptr;
+    std::atomic<ZPage*> stalledPage{ nullptr };
+    std::atomic<bool> stalledDone{ false };
+    bool enteredStall = false;
+    bool minorBusyWhileMajorWaiting = true;
+    std::thread staller;
+    {
+        DriverLocker driverHold;
+        ConcurrentGCBreakpoints::ReleaseControl();
+        GC_EXPECT_TRUE(Until([&] { return ZGenerationOld::is_any_waiting_for_driver_lock(); }));
+        while (regions.GetAllocatedSize() < 62 * MB) {
+            ZPage* page = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::old,
+                                           NonBlockingAllocationFlags());
+            if (page == nullptr) { break; }
+            oldPages.push_back(page);
+        }
+        unrootedEden = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::eden,
+                                        NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(unrootedEden != nullptr);
+        GC_EXPECT_EQ(regions.GetAllocatedSize(), size_t{64} * MB);
+        staller = std::thread([&] {
+            stalledPage.store(Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::old,
+                                               ZAllocationFlags()), std::memory_order_release);
+            stalledDone.store(true, std::memory_order_release);
+        });
+        enteredStall = Until([&] { return regions.IsAllocationStalling(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        minorBusyWhileMajorWaiting = ZDriver::minor()->is_busy();
+        // Release DriverLocker WITHOUT freeing any page: only Major's post-lock
+        // HandleAllocStallingForYoung() can dispatch Minor to reclaim unrootedEden.
+    }
+
+    const bool wokeByUnlockCallback = Until([&] {
+        return stalledDone.load(std::memory_order_acquire);
+    }, std::chrono::milliseconds(600));
+    const bool reachedEpilogue = Until([&] { return atEpilogue.load(std::memory_order_acquire); });
+
+    // Cleanup before throwing assertions: if the cut disabled the post-lock wakeup,
+    // free one page now only so staller joins cleanly.
+    if (!wokeByUnlockCallback && !oldPages.empty()) {
+        Heap::free_page(oldPages.back());
+        oldPages.pop_back();
+    }
+    if (staller.joinable()) {
+        staller.join();
+    }
+    ZPage* got = stalledPage.load(std::memory_order_acquire);
+    const bool stalledPageValid = (got != nullptr);
+    if (got != nullptr) {
+        Heap::free_page(got);
+    }
+    if (!wokeByUnlockCallback && unrootedEden != nullptr) {
+        Heap::free_page(unrootedEden);
+    }
+    for (ZPage* page : oldPages) {
+        Heap::free_page(page);
+    }
+    releaseEpilogue.store(true, std::memory_order_release);
+    ZGenerationOld::SetTestBeforeEpilogueLock(nullptr);
+    GC_EXPECT_TRUE(Until([&] { return !ZDriver::major()->is_busy(); }));
+
+    GC_EXPECT_TRUE(enteredStall);
+    GC_EXPECT_FALSE(minorBusyWhileMajorWaiting);
+    GC_EXPECT_TRUE(reachedEpilogue);
+    GC_EXPECT_TRUE(wokeByUnlockCallback);
+    GC_EXPECT_TRUE(stalledPageValid);
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
 GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitZeroSoftLimitPreservesBaseline)
 {
     GC_EXPECT_EQ(setenv("cjHeapSize", "2GB", 1), 0);

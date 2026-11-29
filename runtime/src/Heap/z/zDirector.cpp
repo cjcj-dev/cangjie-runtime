@@ -535,12 +535,6 @@ static GCReason make_minor_gc_decision(const ZDirectorStats& stats)
     if (ZDriver::minor()->is_busy()) {
         return GC_REASON_INVALID;
     }
-    // Yield minor dispatch deterministically while an in-flight old collection
-    // is waiting on DriverLocker (zGeneration.cpp:882,947) instead of relying
-    // on a potentially stale cycle-end snapshot.
-    if (ZGenerationOld::is_any_waiting_for_driver_lock()) {
-        return GC_REASON_INVALID;
-    }
     if (ZDriver::major()->is_busy() && !stats.old_stats.resize.is_active) {
         return GC_REASON_INVALID;
     }
@@ -665,12 +659,23 @@ static void start_major_gc(const ZDirectorStats& stats, GCReason cause)
         ZDriverRequest(cause, selection.young_workers, selection.old_workers));
 }
 
-static void start_minor_gc(const ZDirectorStats& stats, GCReason cause)
+#if defined(MRT_TESTABLE_INTERNALS)
+static void InvokeTestBeforeMinorDispatch();
+#endif
+
+static bool start_minor_gc(const ZDirectorStats& stats, GCReason cause)
 {
     const ZWorkerSelectionType type =
         ZDriver::major()->is_busy() ? ZWorkerSelectionType::minor_during_old :
                                                                 ZWorkerSelectionType::normal;
     const ZWorkerCounts selection = initial_workers(stats, type);
+#if defined(MRT_TESTABLE_INTERNALS)
+    InvokeTestBeforeMinorDispatch();
+#endif
+    if (!ZGenerationOld::dispatch_minor_unless_major_waiting(
+            ZDriverRequest(cause, selection.young_workers, 0))) {
+        return false;
+    }
     if (UseDynamicNumberOfGCThreads && ZDriver::major()->is_busy()) {
         const ZWorkerResizeStats old_resize_stats = stats.old_stats.resize;
         const uint32_t old_current_workers = old_resize_stats.nworkers_current;
@@ -679,7 +684,7 @@ static void start_minor_gc(const ZDirectorStats& stats, GCReason cause)
             Heap::GetHeap().old().Workers()->request_resize_workers(selection.old_workers);
         }
     }
-    ZDriver::minor()->collect(ZDriverRequest(cause, selection.young_workers, 0));
+    return true;
 }
 
 static bool start_gc(const ZDirectorStats& stats)
@@ -693,10 +698,9 @@ static bool start_gc(const ZDirectorStats& stats)
     if (minor_cause != GC_REASON_INVALID) {
         if (!ZDriver::major()->is_busy() && rule_major_allocation_rate(stats)) {
             start_major_gc(stats, GC_REASON_ALLOCATION_RATE);
-        } else {
-            start_minor_gc(stats, minor_cause);
+            return true;
         }
-        return true;
+        return start_minor_gc(stats, minor_cause);
     }
     return false;
 }
@@ -748,15 +752,16 @@ static ZDirectorStats sample_stats()
 
 #if defined(MRT_TESTABLE_INTERNALS)
 namespace {
-std::mutex g_testAfterEpochMutex;
+std::mutex g_testDirectorHookMutex;
 std::function<void()> g_testAfterEpochSample;
+std::function<void()> g_testBeforeMinorDispatch;
 std::atomic<uint64_t> g_testDirectorTicks{ 0 };
 
 void InvokeTestAfterEpochSample()
 {
     std::function<void()> hook;
     {
-        std::lock_guard<std::mutex> lock(g_testAfterEpochMutex);
+        std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
         hook = g_testAfterEpochSample;
     }
     if (hook) {
@@ -765,10 +770,28 @@ void InvokeTestAfterEpochSample()
 }
 } // namespace
 
+static void InvokeTestBeforeMinorDispatch()
+{
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
+        hook = std::move(g_testBeforeMinorDispatch);
+    }
+    if (hook) {
+        hook();
+    }
+}
+
 void ZDirector::SetTestAfterEpochSample(std::function<void()> callback)
 {
-    std::lock_guard<std::mutex> lock(g_testAfterEpochMutex);
+    std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
     g_testAfterEpochSample = std::move(callback);
+}
+
+void ZDirector::SetTestBeforeMinorDispatch(std::function<void()> callback)
+{
+    std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
+    g_testBeforeMinorDispatch = std::move(callback);
 }
 
 uint64_t ZDirector::TestTickCount()
