@@ -8,15 +8,26 @@ ZForwardingAllocator::ZForwardingAllocator() : _start(nullptr), _end(nullptr), _
 
 ZForwardingAllocator::~ZForwardingAllocator() { std::free(_start); }
 
+bool ZForwardingAllocator::release_if_large()
+{
+    if (size() <= MB) {
+        return false;
+    }
+    reset(0);
+    return true;
+}
+
 void ZForwardingAllocator::reset(size_t size)
 {
     // The previous set's forwardings have been destroyed before reuse.
     // Drop peak storage explicitly when downsizing a large forwarding arena.
-    if (size == 0 || (this->size() > MB && size < this->size())) {
+    if (size == 0) {
         std::free(_start);
         _start = nullptr;
-    }
-    if (size != 0) {
+    } else {
+        if (size < this->size()) {
+            release_if_large();
+        }
         _start = static_cast<char*>(std::realloc(_start, size));
         CHECK_DETAIL(_start != nullptr, "Cannot allocate %zu bytes for forwarding", size);
     }

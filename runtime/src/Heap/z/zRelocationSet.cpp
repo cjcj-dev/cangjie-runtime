@@ -161,6 +161,9 @@ void ZRelocationSet::reset(RegionManager* page_allocator)
         forwarding->~ZForwarding();
     }
     _nforwardings = 0;
+    if (_allocator.release_if_large()) {
+        _forwardings = nullptr;
+    }
     destroy_and_clear(page_allocator, &_in_place_relocate_promoted_pages);
     destroy_and_clear(page_allocator, &_flip_promoted_pages);
     _relocate_promoted_pages.clear();
