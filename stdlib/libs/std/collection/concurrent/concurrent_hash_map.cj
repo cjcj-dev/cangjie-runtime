@@ -645,6 +645,7 @@ class ConcurrentHashMapEntryView<K, V> <: MapEntryView<K, V> {
             throw UnimplementedException("ConcurrentHashMapEntryView does not support local mode")
         }
         set(val) {
+            match (val) { case _ => () }
             throw UnimplementedException("ConcurrentHashMapEntryView does not support local mode")
         }
     }
