@@ -235,8 +235,8 @@ void ZObjectAllocator::PerAge::retire_pages()
 
     sharedMediumPage.set(nullptr);
     sharedSmallPage.set_all(nullptr);
-    usePerCpuSharedSmallPages.store(
-        ZHeuristics::use_per_cpu_shared_small_pages(Heap::GetHeap().soft_max_capacity()), std::memory_order_relaxed);
+    __atomic_store_n(&usePerCpuSharedSmallPages,
+        ZHeuristics::use_per_cpu_shared_small_pages(Heap::GetHeap().soft_max_capacity()), __ATOMIC_RELAXED);
 }
 
 // ZObjectAllocator::retire_pages (zObjectAllocator.cpp:220-224).
