@@ -361,13 +361,9 @@ public:
     }
 #if defined(MRT_TESTABLE_INTERNALS)
     bool TestRefillReadyReserve(double allocationRate) { return refill_ready_reserve(allocationRate); }
-    uint64_t TestReserveCommitAttempts() const { return testReserveCommitAttempts.load(std::memory_order_acquire); }
-    void ResetTestReserveHooks()
-    {
-        testReserveCommitAttempts.store(0, std::memory_order_release);
-        testReserveBeforePublish = nullptr;
-    }
-    void SetTestReserveBeforePublish(std::function<void()> hook) { testReserveBeforePublish = std::move(hook); }
+    uint64_t TestReserveCommitAttempts() const;
+    void ResetTestReserveHooks();
+    void SetTestReserveBeforePublish(std::function<void()> hook);
 #endif
 
 
@@ -598,10 +594,6 @@ private:
     std::atomic<size_t> mediumPagesByShift[kMediumSizeClasses]{};
     std::atomic<uint64_t> mutatorAllocEpoch{ 0 };
     std::atomic<uint64_t> reserveEpochBaseline{ 0 };
-#if defined(MRT_TESTABLE_INTERNALS)
-    std::atomic<uint64_t> testReserveCommitAttempts{ 0 };
-    std::function<void()> testReserveBeforePublish;
-#endif
 
     uintptr_t regionHeapStart = 0; // the address of first region to allocate object
     uintptr_t regionHeapEnd = 0;

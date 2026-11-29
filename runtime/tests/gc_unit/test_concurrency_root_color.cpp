@@ -340,6 +340,7 @@ GC_OTHER_VM_TEST(ConcurrencyRootColor, ThreadObjectOverwriteKeepsOldGroupAlive)
 
 GC_RUNTIME_OTHER_VM_TEST(ConcurrencyRootColor, ExclusiveProducerSeparatesTypeInfo)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param {};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;

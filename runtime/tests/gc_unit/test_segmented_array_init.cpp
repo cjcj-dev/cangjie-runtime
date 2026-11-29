@@ -846,6 +846,7 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, DirtySmallPrimitiveArrayClearsAlign
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, LargeReferenceArrayPublishesClearedPayload)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 0), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, LargePrimitiveArrayUsesSegmentedClearing)
@@ -892,6 +893,7 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, PrimitivePayloadSurvivesFullGcWindo
 #endif
 GC_RUNTIME_OTHER_VM_TEST(LargePageGeneration, AllocationPublishesYoungEden)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunLargePageIdentityCase, 0), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(P1Mark, OrdinaryAllocationRetiresPageAcrossCollection)

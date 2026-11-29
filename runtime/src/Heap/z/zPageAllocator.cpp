@@ -106,6 +106,44 @@ void RegionManager::StopUncommitters()
     for (auto& partition : partitions) { partition->uncommitter.Stop(); }
 }
 
+#if defined(MRT_TESTABLE_INTERNALS)
+namespace {
+std::atomic<uint64_t> g_testReserveCommitAttempts{ 0 };
+std::mutex g_testReserveHookMutex;
+std::function<void()> g_testReserveBeforePublish;
+
+void InvokeTestReserveBeforePublish()
+{
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_testReserveHookMutex);
+        hook = g_testReserveBeforePublish;
+    }
+    if (hook) {
+        hook();
+    }
+}
+} // namespace
+
+uint64_t RegionManager::TestReserveCommitAttempts() const
+{
+    return g_testReserveCommitAttempts.load(std::memory_order_acquire);
+}
+
+void RegionManager::ResetTestReserveHooks()
+{
+    g_testReserveCommitAttempts.store(0, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_testReserveHookMutex);
+    g_testReserveBeforePublish = nullptr;
+}
+
+void RegionManager::SetTestReserveBeforePublish(std::function<void()> hook)
+{
+    std::lock_guard<std::mutex> lock(g_testReserveHookMutex);
+    g_testReserveBeforePublish = std::move(hook);
+}
+#endif
+
 void RegionManager::request_ready_reserve(double allocationRate)
 {
 #if defined(__linux__) || defined(hongmeng)
@@ -175,7 +213,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
     }
 
 #if defined(MRT_TESTABLE_INTERNALS)
-    testReserveCommitAttempts.fetch_add(1, std::memory_order_release);
+    g_testReserveCommitAttempts.fetch_add(1, std::memory_order_release);
 #endif
     // As in zUncommitter.cpp:405-411, backing I/O runs outside both the
     // allocator's critical section and safepoint participation.
@@ -194,9 +232,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         }
     }
 #if defined(MRT_TESTABLE_INTERNALS)
-    if (testReserveBeforePublish) {
-        testReserveBeforePublish();
-    }
+    InvokeTestReserveBeforePublish();
 #endif
 
     {
@@ -1052,6 +1088,9 @@ RegionManager::MetadataMapping::~MetadataMapping()
 
 RegionManager::~RegionManager()
 {
+#if defined(MRT_TESTABLE_INTERNALS)
+    ResetTestReserveHooks();
+#endif
 #if defined(CANGJIE_SANITIZER_SUPPORT) || defined(CANGJIE_GWPASAN_SUPPORT)
     if (reservedEnd > reservedStart) {
         Sanitizer::OnHeapDeallocated(reinterpret_cast<void*>(reservedStart), reservedEnd - reservedStart);
@@ -1061,6 +1100,9 @@ RegionManager::~RegionManager()
 
 RegionManager::RegionManager(const HeapParam& vmHeapParam, double garbageThreshold) : RegionManager()
 {
+#if defined(MRT_TESTABLE_INTERNALS)
+    ResetTestReserveHooks();
+#endif
     const size_t alignedHeapSize = RegionManager::GetAlignedHeapSize(ZHeuristics::max_heap_size());
     const size_t maxCapacity = alignedHeapSize;
 
