@@ -169,6 +169,10 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, HighUsageWithoutStallAndRateCapStayBou
     GC_EXPECT_EQ(policy.update(64 * MB, 2 * GB, 61 * MB, 4 * MB, ZGranuleSize,
                                200.0 * MB, 0.004, 0.05, 16, true, false, false),
                  size_t{64} * MB);
+    // Tiny upward drift (< max(8 MiB, soft/8)) is suppressed to avoid lock thrashing.
+    GC_EXPECT_EQ(policy.update(100 * MB, 2 * GB, 60 * MB, 4 * MB, ZGranuleSize,
+                               3.4 * GB, 0.004, 0.05, 16, true, false, false),
+                 size_t{100} * MB);
     // Extreme allocation rate with a small live set is bounded by the 480 MiB rate cap.
     GC_EXPECT_EQ(policy.update(32 * MB, 2 * GB, 30 * MB, 8 * MB, ZGranuleSize,
                                24.0 * GB, 0.006, 0.30, 16, true, false, true),

@@ -78,7 +78,11 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
     }
     if (target > soft) {
         stable_cycles = 0;
-        return target;
+        const size_t min_step = std::max<size_t>(8 * MB, soft / 8);
+        if (target >= soft + min_step || target >= aligned(rate_cap) || target == maximum) {
+            return aligned(std::max<double>(target, std::min<double>(rate_cap, soft * 1.25)));
+        }
+        return soft;
     }
     if (!completed_cycle) {
         return soft;

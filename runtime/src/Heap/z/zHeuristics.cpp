@@ -109,7 +109,10 @@ size_t ZHeuristics::soft_max_capacity(size_t max_capacity)
 
 bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 {
-    const size_t overhead = static_cast<size_t>(soft_capacity * (ZFragmentationLimit / 100));
+    // ZGC zHeuristics.cpp:69-75: avoid single shared small-page CAS contention
+    // once the working-set soft limit can absorb per-CPU small pages, while
+    // keeping tiny AHS heaps (32-128 MiB) on a single shared page.
+    const size_t overhead = static_cast<size_t>(soft_capacity * (2.0 * ZFragmentationLimit / 100.0));
     return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
 }
 
