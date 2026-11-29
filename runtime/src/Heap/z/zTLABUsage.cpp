@@ -38,11 +38,11 @@ void ZTLABUsage::reset()
 
 size_t ZTLABUsage::tlab_used() const
 {
-    return _used_history.last();
+    return static_cast<size_t>(_used_history.last());
 }
 
 size_t ZTLABUsage::tlab_capacity() const
 {
-    return _used_history.davg();
+    return static_cast<size_t>(_used_history.davg());
 }
 }

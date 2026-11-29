@@ -71,7 +71,7 @@ public:
 
     void wait()
     {
-        const ZDriverRequest message = _result.get();
+        [[maybe_unused]] const ZDriverRequest message = _result.get();
         MRT_ASSERT(message == _message, "Message mismatch");
     }
 

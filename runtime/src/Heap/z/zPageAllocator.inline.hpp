@@ -14,12 +14,8 @@ namespace MapleRuntime {
 
 inline __attribute__((visibility("hidden"))) size_t RegionManager::GetHeapMemorySize(size_t heapSize)
     {
-        size_t alignedHeapSize = GetAlignedHeapSize(heapSize);
-        size_t metadataSize = GetMetadataSize();
-        size_t roundedHeapSize = 0;
-        CHECK_DETAIL(CheckedRoundUpSize(heapSize, ZGranuleSize, roundedHeapSize),
-                     "heap size round-up overflows: heapSize=%zu unitSize=%zu", heapSize,
-                     ZGranuleSize);
+        const size_t roundedHeapSize = GetAlignedHeapSize(heapSize);
+        const size_t metadataSize = GetMetadataSize();
         size_t totalSize = 0;
         CHECK_DETAIL(CheckedAddSize(metadataSize, roundedHeapSize, totalSize),
                      "heap reservation geometry overflows: metadataSize=%zu heapSize=%zu",
@@ -33,9 +29,7 @@ inline __attribute__((visibility("hidden"))) size_t RegionManager::GetAlignedHea
         CHECK_DETAIL(CheckedRoundUpSize(heapSize, ZGranuleSize, roundedHeapSize),
                      "heap unit geometry overflows: heapSize=%zu unitSize=%zu", heapSize,
                      ZGranuleSize);
-        heapSize = roundedHeapSize;
-        size_t alignedHeapSize = heapSize;
-        return alignedHeapSize;
+        return roundedHeapSize;
     }
 
 inline __attribute__((visibility("hidden"))) size_t RegionManager::GetMetadataSize()

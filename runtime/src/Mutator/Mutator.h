@@ -459,7 +459,7 @@ public:
 
     void MutatorUnlock() { mutatorLock.unlock(); }
 
-    void PreparedToRun(ThreadLocalData* tlData)
+    void PreparedToRun(ThreadLocalData*)
     {
         RegisterCurrentMarkFlushThread();
         DoLeaveSaferegion();

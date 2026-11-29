@@ -193,7 +193,7 @@ public:
     explicit VM_ZOperation(GCReason cause) : gcId(GCIdMark::Current()), gcCause(cause) {}
     virtual ~VM_ZOperation() = default;
     virtual bool do_operation() = 0;
-    virtual const char* name() const = 0;
+    const char* name() const override = 0;
     bool skip_thread_oop_barriers() const override { return true; }
     bool is_gc_operation() const override { return true; }
     // ZGC 5b2d6991 zGeneration.cpp: VM_ZOperation's caller holds Heap_lock
@@ -423,12 +423,8 @@ void ZGenerationYoung::mark_start()
     ZGlobalsPointers::flip_young_mark_start();
     ZVerify::OnColorFlip();
 
-    auto& space = Heap::GetHeap().page_allocator();
-    auto& manager = space;
-    {
-        Heap::GetHeap().reset_tlab_used();
-        Heap::GetHeap().object_allocator().retire_pages(kPageAgeRangeYoung);
-    }
+    Heap::GetHeap().reset_tlab_used();
+    Heap::GetHeap().object_allocator().retire_pages(kPageAgeRangeYoung);
     reset_statistics();
     _seqnum++;
     set_phase(Phase::Mark);

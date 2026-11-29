@@ -125,8 +125,6 @@ void CartesianTree::DumpTree(const char* msg) const
 
 void CartesianTree::Node::RefreshFreeZPage()
 {
-    Index idx = GetIndex();
-    Count cnt = GetCount();
 }
 
 size_t CartesianTree::GetNodeCount() const

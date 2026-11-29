@@ -132,18 +132,6 @@ void WriteAsSafe(const char* buf, size_t len)
     (void)write(STDERR_FILENO, buf, len);
 }
 
-void WriteAsSafeCStr(const char* str)
-{
-    if (str == nullptr) {
-        return;
-    }
-    size_t len = 0;
-    while (str[len] != '\0') {
-        ++len;
-    }
-    WriteAsSafe(str, len);
-}
-
 // Match FLOG(RTLOG_ERROR, "CJNative Handle signal: %d.") byte sequence exactly:
 // "<tid> E CJNative Handle signal: <n>.\n"
 void LogHandleSignalAsSafe(int signal)

@@ -123,7 +123,7 @@ private:
 };
 
 struct ZStatSamplerData;
-struct ZStatSamplerHistory;
+class ZStatSamplerHistory;
 class ZStatValue;
 class ZStatSampler;
 

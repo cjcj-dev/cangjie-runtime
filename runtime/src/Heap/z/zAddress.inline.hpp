@@ -710,7 +710,7 @@ extern const bool ZVerifyOops;
 void VerifyAccessedOop(zaddress address);
 #endif
 // ZGC zAddress.inline.hpp:505-518: shared oop checks for loads and marking.
-inline void assert_is_oop_or_null(zaddress a)
+inline void assert_is_oop_or_null([[maybe_unused]] zaddress a)
 {
 #if defined(MRT_DEBUG) && MRT_DEBUG == 1
     if (ZVerifyOops && a != zaddress::null) { VerifyAccessedOop(a); }

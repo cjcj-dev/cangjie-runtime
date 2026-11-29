@@ -371,7 +371,6 @@ bool MethodInfo::CheckMethodActualArgs(void* genericArgsArray, void* actualArgsA
     if (actualArgCnt != GetNumOfActualParameterInfos()) {
         return false;
     }
-    ObjRef rawArray = reinterpret_cast<ObjRef>(cjRawArray);
     HeapSlot<false>* refField = &HeapSlotAt<false>(&(cjRawArray->data)) + actualArgs->start;
     for (U64 actualArgIdx = 0; actualArgIdx < actualArgCnt; ++actualArgIdx) {
         ObjRef argObj = static_cast<ObjRef>(HeapAccess<>::oop_load(&(*refField)));
@@ -1089,7 +1088,6 @@ void* DynamicMethodInfo::ApplyCangjieMethod(void* argsArray)
     // boxed element (checkArgsSizeAndType). The closure callee therefore
     // takes the boxed Any as a reference. Value-parameter unboxing lives on
     // MethodInfo::AddCJArg, used by the named-method apply path only.
-    ObjRef rawArray = reinterpret_cast<ObjRef>(cjRawArray);
     HeapSlot<false>* refField = &HeapSlotAt<false>(&(cjRawArray->data)) + viewStart;
     for (U64 actualArgIdx = 0; actualArgIdx < actualArgCount; ++actualArgIdx) {
         ObjRef argObj = static_cast<ObjRef>(HeapAccess<>::oop_load(&(*refField)));
