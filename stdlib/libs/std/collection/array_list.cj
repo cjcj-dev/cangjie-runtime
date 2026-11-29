@@ -3242,14 +3242,17 @@ func invalidSizeMessage(size: Int64): String {
     "Invalid size '${size}': expected a non-negative value."
 }
 
+@When[env != "ohos"]
 func invalidStepCountMessage(count: Int64): String {
     "Invalid step count '${count}': expected a positive value."
 }
 
+@When[env != "ohos"]
 func invalidTakeCountMessage(count: Int64): String {
     "Invalid take count '${count}': expected a non-negative value."
 }
 
+@When[env != "ohos"]
 func invalidSkipCountMessage(count: Int64): String {
     "Invalid skip count '${count}': expected a non-negative value."
 }
