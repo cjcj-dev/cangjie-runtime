@@ -4,6 +4,7 @@
 #include <cmath>
 #include "Heap/Allocator/RegionSpace.h"
 #include "Base/MemUtils.h"
+#include "Base/TimeUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/shared/collectedHeap.hpp"
 #include "Mutator/Mutator.h"
@@ -129,6 +130,11 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
     if (tlab.start == 0) { return; }
+    if (gcWaste) {
+        refillRate = TLABRefillRate{};
+    } else {
+        refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
+    }
     const size_t waste = tlab.end - tlab.top;
     CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, true);
     if (gcWaste) { tlabStatistics.gcWaste += waste; }
@@ -144,16 +150,14 @@ size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const
 {
     maxSize = AlignDown(maxSize, size_t{8});
     if (objectSize > maxSize || maxSize < MinTLABSize) { return 0; }
-    constexpr size_t normalCap = 32 * 1024;
-    constexpr size_t busyCap = 64 * 1024;
+    constexpr size_t largeThreshold = 64 * 1024;
     constexpr size_t largeSlack = 8 * 1024;
-    // Keep the history-based estimate for quiet threads. A thread which
-    // refilled fifty times this cycle can amortize its next slice over 64 KiB.
     const bool busy = tlabRefills.load(std::memory_order_relaxed) >= 50;
-    const size_t cap = objectSize > busyCap ? maxSize :
-        std::min(maxSize, std::max(objectSize, busy ? busyCap : normalCap));
-    const size_t spare = objectSize > busyCap ? largeSlack :
-        (busy ? busyCap : desiredTLABSize.load(std::memory_order_relaxed));
+    const size_t smallCap = refillRate.SmallObjectCap(busy);
+    const size_t cap = objectSize > largeThreshold ? maxSize :
+        std::min(maxSize, std::max(objectSize, smallCap));
+    const size_t spare = objectSize > largeThreshold ? largeSlack :
+        (busy ? smallCap : desiredTLABSize.load(std::memory_order_relaxed));
     return AlignUp(objectSize + std::min(spare, cap - objectSize), size_t{8});
 }
 

@@ -32,6 +32,23 @@ GC_TEST(Wave1Refill, QuietBusyLargeAndReset)
     GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 32 * kb);
 }
 
+GC_TEST(Wave1Refill, SustainedRateAdmitsAndIdleRevokesLargeSlice)
+{
+    TLABRefillRate rate;
+    constexpr uint64_t window = 4000000;
+    constexpr size_t fastBytes = 4 * window;
+    uint64_t now = 1;
+    rate.Observe(0, now);
+    rate.Observe(fastBytes, now += window);
+    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{64 * 1024});
+    rate.Observe(fastBytes, now += window);
+    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{256 * 1024});
+    rate.Observe(0, now += 5 * window);
+    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{64 * 1024});
+    rate.Observe(fastBytes, now += window);
+    rate.Observe(window, now += window);
+    GC_EXPECT_EQ(rate.SmallObjectCap(false), size_t{32 * 1024});
+}
 
 GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, RequestsKeepGlobalPollArmedUntilLastRemoval)
 {

@@ -71,6 +71,37 @@ private:
     static ZPerWorker<TLABStatistics>* statistics;
 };
 
+// Refill-time policy, private to each allocation buffer. Count consumed
+// bytes (not requested capacity) in successive monotonic time windows.
+class TLABRefillRate {
+public:
+    void Observe(size_t used, uint64_t now)
+    {
+        if (start == 0) { start = now; return; }
+        bytes += used;
+        const uint64_t elapsed = now - start;
+        constexpr uint64_t windowNs = 4000000;
+        if (elapsed < windowNs) { return; }
+        // Two full windows above 3 GB/s admit a larger slice. An idle
+        // interval or a slow window immediately returns to the normal cap.
+        highWindows = elapsed <= 4 * windowNs && bytes > 3 * elapsed
+            ? std::min(highWindows + 1, 2u) : 0;
+        bytes = 0;
+        start = now;
+    }
+
+    size_t SmallObjectCap(bool busy) const
+    {
+        if (highWindows == 2) { return 256 * 1024; }
+        return (busy ? 64 : 32) * 1024;
+    }
+
+private:
+    uint64_t start = 0;
+    uint64_t bytes = 0;
+    unsigned highWindows = 0;
+};
+
 // HotSpot gcUtil.cpp:29-56, TLABAllocationWeight=35. Startup samples
 // use 1/n until the configured weight dominates.
 class AllocBuffer {
@@ -129,6 +160,7 @@ private:
     size_t refillWasteLimit = 0;
     TLABStatistics tlabStatistics;
     TLABAllocationAverage tlabAllocationFraction;
+    TLABRefillRate refillRate;
     std::atomic<size_t> desiredTLABSize{ MinTLABSize };
     std::atomic<size_t> tlabRefills{ 0 };
 };
