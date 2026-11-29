@@ -6,7 +6,11 @@
 
 #pragma once
 #include <atomic>
+#if defined(MRT_TESTABLE_INTERNALS)
+#include <functional>
+#endif
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -253,12 +257,35 @@ public:
     bool active_remset_is_current() const;
     void pause_relocate_start();
     void concurrent_relocate();
+    bool is_waiting_for_driver_lock() const
+    {
+        return _waiting_for_driver_lock.load(std::memory_order_acquire);
+    }
+    void begin_driver_lock_wait();
+    void end_driver_lock_wait();
+    static bool is_any_waiting_for_driver_lock()
+    {
+        ZGenerationOld* const old_gen = ZGeneration::old();
+        return old_gen != nullptr && old_gen->is_waiting_for_driver_lock();
+    }
+    // Atomically check _waiting_for_driver_lock and enqueue an async minor
+    // collection under _driver_handoff_mutex so no minor request can be
+    // submitted after major publishes a driver-lock wait.
+    static bool dispatch_minor_unless_major_waiting(const ZDriverRequest& request);
 private:
     uint32_t _young_seqnum_at_reloc_start = 0;
     uint32_t _total_collections_at_start = 0;
+    std::mutex _driver_handoff_mutex;
+    std::atomic<bool> _waiting_for_driver_lock{ false };
     // zGeneration.hpp:274: discovered references belong to their generation.
     // Foreign ownership discovery is performed only by the old cycle.
     ValueRootMap discoveredExternObjects;
 };
+
+#if defined(MRT_TESTABLE_INTERNALS)
+struct ZWave1GenerationTestAccess {
+    static void SetTestBeforeEpilogueLock(std::function<void()> callback);
+};
+#endif
 
 }

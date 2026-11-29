@@ -158,18 +158,19 @@ uintptr_t ZObjectAllocator::PerAge::alloc_object_in_medium_page(size_t size, ZAl
         std::lock_guard<ZLock> lock(mediumPageAllocLock);
         ZAllocationFlags nonBlocking = flags;
         nonBlocking.set_non_blocking();
-        if (ZPageSizeMediumMin != ZPageSizeMediumMax) {
-            CHECK(ZPageSizeMediumEnabled);
+        const size_t pageSize = ZHeuristics::effective_medium_page_size(Heap::GetHeap().soft_max_capacity());
+        if (ZPageSizeMediumMin < pageSize) {
             ZAllocationFlags fastMedium = nonBlocking;
             fastMedium.set_fast_medium();
-            addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, fastMedium);
+            addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, fastMedium);
         }
         if (addr == 0) {
-            addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, nonBlocking);
+            addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, nonBlocking);
         }
     }
     if (addr == 0 && !flags.non_blocking()) {
-        addr = alloc_object_in_shared_page(shared, ZPageType::medium, ZPageSizeMediumMax, size, flags);
+        const size_t pageSize = ZHeuristics::effective_medium_page_size(Heap::GetHeap().soft_max_capacity());
+        addr = alloc_object_in_shared_page(shared, ZPageType::medium, pageSize, size, flags);
     }
     return addr;
 }
@@ -234,6 +235,10 @@ void ZObjectAllocator::PerAge::retire_pages()
 
     sharedMediumPage.set(nullptr);
     sharedSmallPage.set_all(nullptr);
+    if (ZHeuristics::use_dynamic_soft_max()) {
+        __atomic_store_n(&usePerCpuSharedSmallPages,
+            ZHeuristics::use_per_cpu_shared_small_pages(Heap::GetHeap().soft_max_capacity()), __ATOMIC_RELAXED);
+    }
 }
 
 // ZObjectAllocator::retire_pages (zObjectAllocator.cpp:220-224).
@@ -283,6 +288,9 @@ namespace MapleRuntime {
 namespace MapleRuntime {
 RegionManager::RegionManager()
     {
+#if defined(MRT_TESTABLE_INTERNALS)
+        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
+#endif
         tlabAllocatingThreads.Sample(1);
         tlabRequestedFraction.Sample(0.1);
     }

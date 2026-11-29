@@ -22,7 +22,7 @@ public:
     struct PerAge {
         explicit PerAge(PageAge pageAge);
         const PageAge age;
-        const bool usePerCpuSharedSmallPages;
+        bool usePerCpuSharedSmallPages;
         ZPerCPU<ZPage*> sharedSmallPage;
         ZContended<ZPage*> sharedMediumPage;
         ZLock mediumPageAllocLock;
@@ -59,12 +59,12 @@ private:
 // ZHeuristics::use_per_cpu_shared_small_pages belongs to the allocator package).
 inline ZPage** ZObjectAllocator::PerAge::shared_small_page_addr()
 {
-    return usePerCpuSharedSmallPages ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
+    return __atomic_load_n(&usePerCpuSharedSmallPages, __ATOMIC_RELAXED) ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
 }
 
 inline ZPage* const* ZObjectAllocator::PerAge::shared_small_page_addr() const
 {
-    return usePerCpuSharedSmallPages ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
+    return __atomic_load_n(&usePerCpuSharedSmallPages, __ATOMIC_RELAXED) ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
 }
 
 inline ZPage** ZObjectAllocator::PerAge::shared_medium_page_addr()

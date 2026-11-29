@@ -58,7 +58,7 @@ uint64_t Uncommitter::ParseDelayNs(const char* env)
     }
     LOG(RTLOG_ERROR,
         "Unsupported cjUncommitDelay parameter. Use 0 to disable, or a duration with unit (ns/us/ms/s). "
-        "Default is 300s.");
+        "Default is 10s.");
     return kDefaultDelayNs;
 }
 
@@ -114,7 +114,12 @@ size_t Uncommitter::ChunkLimit(size_t maxCapacity)
 void Uncommitter::Start()
 {
     CHECK(!started);
-    stopped.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        reserveRate = 0;
+        partition.regionManager.mark_reserve_epoch_baseline();
+        stopped.store(false, std::memory_order_release);
+    }
     started = true;
     char name[64];
     std::snprintf(name, sizeof(name), "ZUncommitter#%u", partition.numaId);
@@ -144,26 +149,42 @@ void Uncommitter::terminate()
     condition.notify_all();
 }
 
-// ZGC zUncommitter.cpp:58-94: disabled wait, then relative cycle/chunk timeout.
+void Uncommitter::RequestReserve(double allocationRate)
+{
+    std::lock_guard<std::mutex> guard(lock);
+    if (!stopped.load(std::memory_order_relaxed)) {
+        reserveRate = allocationRate;
+        condition.notify_one();
+    }
+}
+
+// ZGC zUncommitter.cpp:58-94: delay uncommit independently of refill work.
+// Partition zero alone services refill requests, including with uncommit off.
 bool Uncommitter::Wait(uint64_t timeout)
 {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     std::unique_lock<std::mutex> guard(lock);
-    while (!Enabled() && !stopped.load(std::memory_order_acquire)) {
-        condition.wait(guard);
-    }
-    if (!stopped.load(std::memory_order_acquire) && timeout > 0) {
-        double now = double(TimeUtil::NanoSeconds()) / SECOND_TO_NANO_SECOND;
-        const double waitUntil = now + double(timeout) / 1000.0;
-        do {
-            const uint64_t remaining = ToMillis(waitUntil - now);
-            if (remaining == 0) {
-                break;
+    while (!stopped.load(std::memory_order_acquire)) {
+        if (Enabled() && std::chrono::steady_clock::now() >= deadline) {
+            return true;
+        }
+        if (reserveRate > 0) {
+            const double rate = reserveRate;
+            reserveRate = 0;
+            guard.unlock();
+            for (unsigned batch = 0; batch < 8 && !stopped.load(std::memory_order_acquire); ++batch) {
+                if (!partition.regionManager.refill_ready_reserve(rate)) {
+                    break;
+                }
             }
-            condition.wait_for(guard, std::chrono::milliseconds(remaining));
-            now = double(TimeUtil::NanoSeconds()) / SECOND_TO_NANO_SECOND;
-        } while (!stopped.load(std::memory_order_acquire) && now < waitUntil);
+            guard.lock();
+        } else if (Enabled()) {
+            condition.wait_until(guard, deadline);
+        } else {
+            condition.wait(guard);
+        }
     }
-    return !stopped.load(std::memory_order_acquire);
+    return false;
 }
 
 bool Uncommitter::ShouldContinue()

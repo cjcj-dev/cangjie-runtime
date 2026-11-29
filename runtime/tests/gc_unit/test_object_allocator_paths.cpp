@@ -354,7 +354,11 @@ GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, ManagedFastMediumConsumesCachedPa
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, RelocationCapacityDoesNotStartCollection) { RunAllocatorCase(AllocateRelocationCapacity); }
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, NonBlockingCapacityDoesNotStartCollection) { RunAllocatorCase(AllocateNonBlockingCapacity); }
 
-GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, MediumNonBlockingAllocatesAfterCacheMiss) { RunAllocatorCase(AllocateMediumNonBlocking); }
+GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, MediumNonBlockingAllocatesAfterCacheMiss)
+{
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
+    RunAllocatorCase(AllocateMediumNonBlocking);
+}
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, MediumBlockingFailureAttemptsCollection) { RunAllocatorCase(AllocateMediumBlockingFailure); }
 
 #if defined(MRT_TESTABLE_INTERNALS)

@@ -203,6 +203,8 @@ void ZPhysicalMemoryManager::free(const ZVirtualMemory& vmem, uint32_t numa_id) 
 
 // ZGC zPhysicalMemoryManager.cpp:217-224; develop flag is compile-time gated.
 #if defined(MRT_TESTABLE_INTERNALS)
+size_t ZFailUncommitLimit = ~size_t{0};
+
 static size_t inject_commit_limit(const ZVirtualMemory& vmem)
 {
     return AlignUp(std::min(ZFailLargerCommits / ZPerNUMAStorage::count(), vmem.size()), ZGranuleSize);
@@ -235,7 +237,16 @@ size_t ZPhysicalMemoryManager::commit(const ZVirtualMemory& vmem, uint32_t numa_
 
 size_t ZPhysicalMemoryManager::uncommit(const ZVirtualMemory& vmem) {
   zbacking_index* const pmem = _physical_mappings.addr(vmem.start());
+#if defined(MRT_TESTABLE_INTERNALS)
+  const size_t size = ZFailUncommitLimit != ~size_t{0}
+      ? AlignDown(std::min(ZFailUncommitLimit, vmem.size()), ZGranuleSize)
+      : vmem.size();
+  if (size == 0) {
+    return 0;
+  }
+#else
   const size_t size = vmem.size();
+#endif
 
   size_t total_uncommitted = 0;
 

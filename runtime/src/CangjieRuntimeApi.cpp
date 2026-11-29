@@ -6,7 +6,6 @@
 
 
 #include <condition_variable>
-#include <thread>
 #include <set>
 #if defined(_WIN64)
 #include <windows.h>
@@ -25,6 +24,7 @@
 #include "Heap/z/zDriver.hpp"
 #include "RuntimeConfig.h"
 #include "RuntimeStartup.h"
+#include "os/Processor.h"
 #include "UnwindStack/MangleNameHelper.h"
 #include "Loader/CjFileLoader/CjFileLoader.h"
 #include "Loader/ElfUnloadQuiescence.h"
@@ -206,8 +206,8 @@ RTErrorCode InitCJRuntime(const struct RuntimeParam* param)
 #else
     size_t defaultStackSize = 128; // default 128KB, measured in KB
 #endif
-    unsigned int cpus = std::thread::hardware_concurrency();
-    uint32_t defaultProcs = cpus != 0 ? static_cast<uint32_t>(cpus) : 8;
+    MapleRuntime::OS::InitializeProcessorCount();
+    const uint32_t defaultProcs = MapleRuntime::OS::InitialActiveProcessorCount();
     size_t initHeapSize = param->heapParam.heapSize == 0 ? 64 * 1024 : param->heapParam.heapSize;
 #if defined(__OHOS__)
     // use limited heap size in OHOS devices --

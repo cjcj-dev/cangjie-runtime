@@ -978,14 +978,17 @@ GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ExplicitHardLimit)
 
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, DefaultErgonomics)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     CheckSoftMax(0, nullptr, 0, false, 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ExplicitMaxEqualsDefault)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     CheckSoftMax(64 * 1024, nullptr, 0, false, size_t(64) * MB);
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ExplicitMax512)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     CheckSoftMax(512 * 1024, nullptr, 0, false, size_t(512) * MB);
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ExplicitParameter)
@@ -998,10 +1001,12 @@ GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, EnvironmentPrecedesParameter)
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ManagedDefaultErgonomics)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     CheckSoftMax(0, nullptr, 0, false, 0, true);
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ManagedExplicitMax)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     CheckSoftMax(256 * 1024, nullptr, 0, false, size_t(256) * MB, true);
 }
 GC_RUNTIME_OTHER_VM_TEST(SoftMaxHeapSize, ManagedExplicitSoft)

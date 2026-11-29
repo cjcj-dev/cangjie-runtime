@@ -13,8 +13,13 @@
 namespace MapleRuntime {
 #if defined(MRT_TESTABLE_INTERNALS)
 extern size_t ZFailLargerCommits; // ZGC z_globals.hpp:122 develop flag, bytes.
+extern size_t ZFailUncommitLimit; // Develop-only uncommit cap (~size_t{0} disables).
 #endif
 extern bool UseDynamicNumberOfGCThreads;
+// Resolved at startup; explicit soft limits always take precedence.
+extern bool ZAutomaticHeapSizing;
+extern bool ZSoftMaxExplicitlySet;
+constexpr bool ZAutomaticHeapSizingDefault = true;
 // ZGC z_globals.hpp:62-66: independent minor/major timer flags, disabled by default.
 extern double ZCollectionIntervalMinor;
 extern double ZCollectionIntervalMajor;

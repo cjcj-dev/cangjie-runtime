@@ -20,6 +20,7 @@ public:
     ZForwardingAllocator& operator=(const ZForwardingAllocator&) = delete;
 
     void reset(size_t size);
+    bool release_if_large();
     size_t size() const;
     bool is_full() const;
     void* alloc(size_t size);

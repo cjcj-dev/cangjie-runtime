@@ -3,13 +3,36 @@
 
 #include "Heap/z/zThread.hpp"
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#if defined(MRT_TESTABLE_INTERNALS)
+#include <functional>
+#endif
 #include <mutex>
 #include "Base/Macros.h"
 
 namespace MapleRuntime {
-class ZDirector : public ZThread {
+// The director owns this state. Each distinct completed cycle supplies at
+// most one sample to the live envelope and shrink hysteresis.
+class ZSoftMaxPolicy {
+public:
+    static size_t warmup_threshold(size_t soft, size_t max_capacity, uint32_t completed);
+    static double proactive_time(double average, double deviation);
+    size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
+                  double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
+                  bool warm, bool stalling, bool completed_cycle);
+
 private:
-    static const uint64_t DecisionHz = 100;
+    double live_envelope = 0;
+    unsigned stable_cycles = 0;
+    unsigned high_cpu_cycles = 0;
+};
+
+class ZDirector : public ZThread {
+public:
+    static constexpr uint64_t DecisionHz = 100;
+
+private:
     static ZDirector* _director;
     std::mutex monitor;
     std::condition_variable condition;
@@ -26,6 +49,14 @@ public:
 
     static void evaluate_rules();
 };
+
+#if defined(MRT_TESTABLE_INTERNALS)
+struct ZWave1DirectorTestAccess {
+    static void SetTestAfterEpochSample(std::function<void()> callback);
+    static void SetTestBeforeMinorDispatch(std::function<void()> callback);
+    static uint64_t TestTickCount();
+};
+#endif
 } // namespace MapleRuntime
 
 #endif

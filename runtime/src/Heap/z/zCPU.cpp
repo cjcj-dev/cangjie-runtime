@@ -7,11 +7,10 @@
 // gc/z/zCPU.cpp:24-66
 #include "Heap/z/zCPU.inline.hpp"
 
-#ifdef _WIN64
-#include <windows.h>
-#else
+#if defined(__linux__) || defined(hongmeng)
 #include <sched.h>
 #endif
+#include "os/Processor.h"
 
 #include "Base/Log.h"
 #include "Base/LogFile.h"
@@ -46,16 +45,18 @@ void ZCPU::initialize()
         _affinity[i]._thread = ZCPU_UNKNOWN_AFFINITY;
     }
 
-#ifdef _WIN64
-    // Native processor query, also used by CJThread::GetSystemProcessorsNums.
-    SYSTEM_INFO systemInfo;
-    GetSystemInfo(&systemInfo);
-    const unsigned available = systemInfo.dwNumberOfProcessors;
-#else
-    const long online = sysconf(_SC_NPROCESSORS_ONLN);
-    const unsigned available = static_cast<unsigned>(online > 0 ? online : 1);
+    // The table uses raw processor IDs, which need not be dense within the
+    // affinity mask. Query the current affinity for logging without latching
+    // OS::InitializeProcessorCount() before runtime startup.
+    uint32_t available = ncpus;
+#if defined(__linux__) || defined(hongmeng)
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) > 0) {
+        available = static_cast<uint32_t>(CPU_COUNT(&mask));
+    }
 #endif
-    VLOG(REPORT, "CPUs: %u total, %u available", count(), available);
+    VLOG(REPORT, "CPUs: %u total, %u available", ncpus, available);
 }
 
 // zCPU.cpp:54-66

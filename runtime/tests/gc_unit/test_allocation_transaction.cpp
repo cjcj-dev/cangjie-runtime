@@ -33,6 +33,7 @@ RegionManager& InitAllocationRuntime(size_t heapKiB = 64 * 1024)
 {
     setenv("cjUncommit", "0", 1);
     setenv("cjEnableGC", "0", 1);
+    setenv("cjDynamicSoftMaxHeapSize", "0", 1);
     RuntimeParam params{};
     params.heapParam.heapSize = heapKiB;
     params.coParam.processorNum = 1;
