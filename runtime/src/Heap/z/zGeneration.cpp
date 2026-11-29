@@ -859,6 +859,29 @@ public:
     }
 };
 
+// Publish deterministic wait state before acquiring DriverLocker so ZDirector
+// and direct allocation-stall dispatchers yield minor GC requests until the
+// in-flight old collection acquires DriverLocker (ZGC zGeneration.cpp:1220).
+class ZMajorDriverLockWaitScope {
+public:
+    explicit ZMajorDriverLockWaitScope(ZGenerationOld& old_gen) : _old_gen(old_gen), _active(true)
+    {
+        _old_gen.set_waiting_for_driver_lock(true);
+    }
+    void acquired()
+    {
+        if (_active) {
+            _old_gen.set_waiting_for_driver_lock(false);
+            _active = false;
+        }
+    }
+    ~ZMajorDriverLockWaitScope() { acquired(); }
+
+private:
+    ZGenerationOld& _old_gen;
+    bool _active;
+};
+
 void ZGenerationOld::collect(void* timer)
 {
     ZGenerationCollectionScopeOld scope(timer);
@@ -879,12 +902,15 @@ void ZGenerationOld::collect(void* timer)
     concurrent_select_relocation_set();
     abortpoint();
     {
+        ZMajorDriverLockWaitScope wait_scope(*this);
         DriverLocker locker;
+        wait_scope.acquired();
         concurrent_remap_young_roots();
         abortpoint();
         drop_raw_data_held_pages();
         pause_relocate_start();
     }
+    Heap::GetHeap().page_allocator().HandleAllocStallingForYoung();
     rawDataSelection.close();
     concurrent_relocate();
 }
@@ -944,9 +970,14 @@ void ZGenerationOld::pause_verify()
     // ZGC zGeneration.cpp:1155-1168: exclude young collections while verifying
     // old fields, so store barrier buffer lookup cannot race with base pointer installation.
     if (ZVerifyRoots || ZVerifyObjects) {
-        DriverLocker locker;
-        VM_ZVerifyOld op;
-        (void)op.pause();
+        {
+            ZMajorDriverLockWaitScope wait_scope(*this);
+            DriverLocker locker;
+            wait_scope.acquired();
+            VM_ZVerifyOld op;
+            (void)op.pause();
+        }
+        Heap::GetHeap().page_allocator().HandleAllocStallingForYoung();
     }
 }
 

@@ -253,9 +253,23 @@ public:
     bool active_remset_is_current() const;
     void pause_relocate_start();
     void concurrent_relocate();
+    bool is_waiting_for_driver_lock() const
+    {
+        return _waiting_for_driver_lock.load(std::memory_order_seq_cst);
+    }
+    void set_waiting_for_driver_lock(bool waiting)
+    {
+        _waiting_for_driver_lock.store(waiting, std::memory_order_seq_cst);
+    }
+    static bool is_any_waiting_for_driver_lock()
+    {
+        ZGenerationOld* const old_gen = ZGeneration::old();
+        return old_gen != nullptr && old_gen->is_waiting_for_driver_lock();
+    }
 private:
     uint32_t _young_seqnum_at_reloc_start = 0;
     uint32_t _total_collections_at_start = 0;
+    std::atomic<bool> _waiting_for_driver_lock{ false };
     // zGeneration.hpp:274: discovered references belong to their generation.
     // Foreign ownership discovery is performed only by the old cycle.
     ValueRootMap discoveredExternObjects;

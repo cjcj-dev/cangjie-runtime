@@ -797,7 +797,12 @@ bool RegionManager::StallAllocation(AllocationStallRequest& request)
 {
     ZStatTimer timer(ZCriticalPhaseAllocationStall);
     // ZGC zPageAllocator.cpp:1443-1448: asynchronous minor request, then one wait.
-    ZDriver::minor()->collect(ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, 0));
+    // Yield direct minor dispatch while an in-flight old collection is waiting
+    // on DriverLocker (zGeneration.cpp:882,947); old completion or its post-lock
+    // HandleAllocStallingForYoung()/HandleAllocStallingForOld() wakes stalled waiters.
+    if (!ZGenerationOld::is_any_waiting_for_driver_lock()) {
+        ZDriver::minor()->collect(ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, 0));
+    }
 
     const bool satisfied = request.Wait();
     // Pair with the posting owner before the caller destroys its request.
@@ -872,7 +877,9 @@ void RegionManager::RestartGC() const
     const ZPageAllocation* request = stalled.first();
     if (request == nullptr) { return; }
     if (!HasAllocSeenYoung(request)) {
-        ZDriver::minor()->collect(ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, 0));
+        if (!ZGenerationOld::is_any_waiting_for_driver_lock()) {
+            ZDriver::minor()->collect(ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, 0));
+        }
     } else {
         ZDriver::major()->collect(ZDriverRequest(GC_REASON_ALLOCATION_STALL, ZYoungGCThreads, ZOldGCThreads));
     }

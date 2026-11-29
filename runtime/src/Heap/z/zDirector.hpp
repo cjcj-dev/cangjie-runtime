@@ -5,6 +5,9 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#if defined(MRT_TESTABLE_INTERNALS)
+#include <functional>
+#endif
 #include <mutex>
 #include "Base/Macros.h"
 
@@ -15,7 +18,6 @@ class ZSoftMaxPolicy {
 public:
     static size_t warmup_threshold(size_t soft, size_t max_capacity, uint32_t completed);
     static double proactive_time(double average, double deviation);
-    static bool should_yield_minor_to_major(bool major_busy, double young_time_since_last);
     size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
                   double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
                   bool warm, bool stalling, bool completed_cycle);
@@ -46,6 +48,10 @@ public:
     ZDirector();
 
     static void evaluate_rules();
+#if defined(MRT_TESTABLE_INTERNALS)
+    static void SetTestAfterEpochSample(std::function<void()> callback);
+    static uint64_t TestTickCount();
+#endif
 };
 } // namespace MapleRuntime
 

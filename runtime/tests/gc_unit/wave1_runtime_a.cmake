@@ -8,5 +8,9 @@ function(add_wave1_runtime_a_tests)
         target_sources(cj_gc_unit PRIVATE
             "${CMAKE_SOURCE_DIR}/tests/gc_unit/test_wave1_runtime_a.cpp")
     endif()
+    if(TARGET cj_gc_allocation_stall_unit)
+        target_sources(cj_gc_allocation_stall_unit PRIVATE
+            "${CMAKE_SOURCE_DIR}/tests/gc_unit/test_allocation_stall_queue.cpp")
+    endif()
 endfunction()
 cmake_language(DEFER CALL add_wave1_runtime_a_tests)

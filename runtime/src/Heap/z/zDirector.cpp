@@ -30,7 +30,7 @@ size_t ZSoftMaxPolicy::warmup_threshold(size_t soft, size_t max_capacity, uint32
 {
     const size_t step = completed + 1;
     const double pct = step * 0.1;
-    if (!ZAutomaticHeapSizing || ZSoftMaxExplicitlySet) {
+    if (!ZHeuristics::use_dynamic_soft_max()) {
         return static_cast<size_t>(soft * pct);
     }
     // Anchor AHS warmup against initial_soft_max so soft-max expansion during
@@ -46,15 +46,6 @@ size_t ZSoftMaxPolicy::warmup_threshold(size_t soft, size_t max_capacity, uint32
 double ZSoftMaxPolicy::proactive_time(double average, double deviation)
 {
     return average + std::min(deviation * one_in_1000, average);
-}
-
-bool ZSoftMaxPolicy::should_yield_minor_to_major(bool major_busy, double young_time_since_last)
-{
-    // ZDriverMinor calls ZDirector::evaluate_rules() while still holding
-    // DriverLocker (zDriver.cpp:98-105). Yield one director tick after a minor
-    // cycle finishes so an in-flight old collection waiting on DriverLocker
-    // (zGeneration.cpp:882,947) always acquires the lock.
-    return major_busy && young_time_since_last < (1.0 / ZDirector::DecisionHz);
 }
 
 size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
@@ -544,9 +535,13 @@ static GCReason make_minor_gc_decision(const ZDirectorStats& stats)
     if (ZDriver::minor()->is_busy()) {
         return GC_REASON_INVALID;
     }
-    if (ZDriver::major()->is_busy() &&
-        (!stats.old_stats.resize.is_active ||
-         ZSoftMaxPolicy::should_yield_minor_to_major(true, stats.young_stats.cycle.timeSinceLast))) {
+    // Yield minor dispatch deterministically while an in-flight old collection
+    // is waiting on DriverLocker (zGeneration.cpp:882,947) instead of relying
+    // on a potentially stale cycle-end snapshot.
+    if (ZGenerationOld::is_any_waiting_for_driver_lock()) {
+        return GC_REASON_INVALID;
+    }
+    if (ZDriver::major()->is_busy() && !stats.old_stats.resize.is_active) {
         return GC_REASON_INVALID;
     }
     if (rule_minor_timer(stats)) {
@@ -751,6 +746,37 @@ static ZDirectorStats sample_stats()
     return stats;
 }
 
+#if defined(MRT_TESTABLE_INTERNALS)
+namespace {
+std::mutex g_testAfterEpochMutex;
+std::function<void()> g_testAfterEpochSample;
+std::atomic<uint64_t> g_testDirectorTicks{ 0 };
+
+void InvokeTestAfterEpochSample()
+{
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_testAfterEpochMutex);
+        hook = g_testAfterEpochSample;
+    }
+    if (hook) {
+        hook();
+    }
+}
+} // namespace
+
+void ZDirector::SetTestAfterEpochSample(std::function<void()> callback)
+{
+    std::lock_guard<std::mutex> lock(g_testAfterEpochMutex);
+    g_testAfterEpochSample = std::move(callback);
+}
+
+uint64_t ZDirector::TestTickCount()
+{
+    return g_testDirectorTicks.load(std::memory_order_acquire);
+}
+#endif
+
 void ZDirector::run_thread()
 {
     ZSoftMaxPolicy sizing;
@@ -775,12 +801,15 @@ void ZDirector::run_thread()
         } else if (last_seen_alloc_epoch < baseline_epoch) {
             last_seen_alloc_epoch = baseline_epoch;
         }
+#if defined(MRT_TESTABLE_INTERNALS)
+        InvokeTestAfterEpochSample();
+#endif
         ZDirectorStats stats = sample_stats();
         // A larger soft limit helps an allocation burst, but must not erase
         // the collection request that the current limit already calls for.
         const bool started = start_gc(stats);
         const double rate = stats.mutator_alloc_rate.avg;
-        if (ZAutomaticHeapSizing) {
+        if (ZHeuristics::use_dynamic_soft_max()) {
             const auto& young = stats.young_stats;
             const auto& old = stats.old_stats;
             // ZStatCycle::Stats reports timeSinceLast in double seconds, so
@@ -834,6 +863,9 @@ void ZDirector::run_thread()
         if (!started) {
             adjust_gc(stats);
         }
+#if defined(MRT_TESTABLE_INTERNALS)
+        g_testDirectorTicks.fetch_add(1, std::memory_order_release);
+#endif
     }
 }
 
