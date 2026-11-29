@@ -320,7 +320,7 @@ static inline void WriteLogOnOhos(RTLogLevel level, const char* buf, bool printT
             PRINT_WARN("%{public}s\n", buf);
             break;
         case RTLOG_REPORT:
-            VLOG(REPORT, "%{public}s\n", buf)
+            VLOG(REPORT, "%s\n", buf)
         default:
             PRINT_INFO("%{public}s\n", buf);
     }
@@ -346,7 +346,7 @@ static inline void WriteLogOnAndroid(RTLogLevel level, const char* buf)
             PRINT_FATAL("%s\n", buf);
             break;
         case RTLOG_REPORT:
-            VLOG(REPORT, "%{public}s\n", buf)
+            VLOG(REPORT, "%s\n", buf)
         default:
             PRINT_INFO("%s\n", buf);
     }
@@ -373,7 +373,7 @@ static inline void WriteLogOnIos(RTLogLevel level, const char* buf)
             break;
         }
         case RTLOG_REPORT:
-            VLOG(REPORT, "%{public}s\n", buf)
+            VLOG(REPORT, "%s\n", buf)
         default:
             PRINT_INFO("%{public}s", buf);
     }
@@ -453,7 +453,7 @@ void Logger::FormatLog(RTLogLevel level, bool notInSigHandler, const char* forma
             }
         }
         if (level == RTLOG_REPORT) {
-            VLOG(REPORT, "%{public}s\n", buf);
+            VLOG(REPORT, "%s\n", buf);
         }
         if (level == RTLOG_FATAL || level == RTLOG_ERROR) {
             fflush(fd);

@@ -5,6 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
+#include <cinttypes>
 #include <new>
 
 #include "Heap/z/zHeuristics.hpp"
@@ -217,7 +218,7 @@ void CangjieRuntime::Init()
     VLOG(REPORT,
         "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\tExemption threshold: %.2f\n\t"
         "Heap utilization: %.2f\n\tHeap growth: %.2f\n\t"
-        "GC Threshold: %zu(KB)\n\tGarbage threshold: %.2f\n\tGC interval: %llums\n\tBackup GC interval: %llus\n\t"
+        "GC Threshold: %zu(KB)\n\tGarbage threshold: %.2f\n\tGC interval: %" PRIu64 "ms\n\tBackup GC interval: %" PRIu64 "s\n\t"
         "Log level: %d\n\tThread stack size: %zu(KB)\n\tCangjie stack size: %zu(KB)\n\t"
         "Processor number: %d", param.heapParam.heapSize, param.heapParam.regionSize,
         param.heapParam.exemptionThreshold, param.heapParam.heapUtilization, 1 + param.heapParam.heapGrowth,
@@ -230,7 +231,7 @@ void CangjieRuntime::Init()
         "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\tExemption threshold: %.2f\n\t"
         "Heap utilization: %.2f\n\tCache Ratio: %.2f\n\tHeap growth: %.2f\n\t"
         "GC Threshold: %zu(KB)\n\t"
-        "Garbage threshold: %.2f\n\tGC interval: %zums\n\tBackup GC interval: %zus\n\t"
+        "Garbage threshold: %.2f\n\tGC interval: %" PRIu64 "ms\n\tBackup GC interval: %" PRIu64 "s\n\t"
         "Log level: %d\n\tThread stack size: %zu(KB)\n\tCangjie stack size: %zu(KB)\n\tProcessor number: %d",
         param.heapParam.heapSize, param.heapParam.regionSize, param.heapParam.exemptionThreshold,
         param.heapParam.heapUtilization, Heap::GetHeap().page_allocator().GetCacheRatio(), 1 + param.heapParam.heapGrowth,
