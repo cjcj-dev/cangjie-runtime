@@ -9,6 +9,7 @@
 #include "Common/Runtime.h"
 #include "os/Processor.h"
 
+#include "Heap/z/zCPU.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zNUMA.inline.hpp"
 #include "Heap/z/z_globals.hpp"
@@ -102,18 +103,23 @@ bool ZHeuristics::use_per_cpu_shared_small_pages()
 size_t ZHeuristics::soft_max_capacity(size_t max_capacity)
 {
     const size_t soft = SoftMaxHeapSize.load(std::memory_order_acquire);
-    // A stand-alone collected heap can be constructed without VM arguments.
-    // A zero limit from an initialized runtime is an explicit user value.
-    return soft == 0 && Runtime::CurrentRef() == nullptr ? max_capacity : std::min(max_capacity, soft);
+    // A stand-alone or fixture heap can be constructed without ZArguments.
+    // Zero is only honored as an explicit user soft limit.
+    return soft == 0 && !ZSoftMaxExplicitlySet ? max_capacity : std::min(max_capacity, soft);
 }
 
 bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 {
-    // ZGC zHeuristics.cpp:69-75: avoid single shared small-page CAS contention
-    // once the working-set soft limit can absorb per-CPU small pages, while
-    // keeping tiny AHS heaps (32-128 MiB) on a single shared page.
-    const size_t overhead = static_cast<size_t>(soft_capacity * (2.0 * ZFragmentationLimit / 100.0));
-    return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
+    // ZGC zHeuristics.cpp:69-75: under AHS, soft_capacity tracks the working
+    // set across InitialActiveProcessorCount(); static/standalone heaps follow
+    // ZCPU::count() and ZFragmentationLimit directly.
+    if (ZAutomaticHeapSizing && SoftMaxHeapSize.load(std::memory_order_acquire) != 0) {
+        const size_t overhead = static_cast<size_t>(soft_capacity * (2.0 * ZFragmentationLimit / 100.0));
+        return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
+    }
+    const uint32_t ncpu = std::max(1u, ZCPU::count());
+    const size_t overhead = static_cast<size_t>(soft_capacity * (ZFragmentationLimit / 100.0));
+    return overhead / ncpu >= ZPageSizeSmall;
 }
 
 uint32_t ZHeuristics::nparallel_workers() { return std::max(nworkers(60.0), 1u); }

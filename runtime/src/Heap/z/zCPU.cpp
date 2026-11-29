@@ -46,9 +46,17 @@ void ZCPU::initialize()
     }
 
     // The table uses raw processor IDs, which need not be dense within the
-    // affinity mask. Only the available count uses the startup affinity.
-    OS::InitializeProcessorCount();
-    VLOG(REPORT, "CPUs: %u total, %u available", ncpus, OS::InitialActiveProcessorCount());
+    // affinity mask. Query the current affinity for logging without latching
+    // OS::InitializeProcessorCount() before runtime startup.
+    uint32_t available = ncpus;
+#if defined(__linux__) || defined(hongmeng)
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) > 0) {
+        available = static_cast<uint32_t>(CPU_COUNT(&mask));
+    }
+#endif
+    VLOG(REPORT, "CPUs: %u total, %u available", ncpus, available);
 }
 
 // zCPU.cpp:54-66

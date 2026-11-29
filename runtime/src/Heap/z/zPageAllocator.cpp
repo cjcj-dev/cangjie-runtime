@@ -318,7 +318,8 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
     // consists of several extents. A partial harvest only commits the remainder.
     const size_t soft = regionManager.soft_max_capacity();
     const size_t committed = regionManager.capacity();
-    const bool aboveSoft = size > soft - std::min(soft, committed);
+    const bool aboveSoft = soft < regionManager.current_max_capacity() &&
+        size > soft - std::min(soft, committed);
     // A size-class scan expects some backing to remain until its request is
     // satisfied. A partial harvest must stop at the amount already mapped.
     const size_t harvest = aboveSoft ? std::min(size, cached_bytes()) : 0;
@@ -899,7 +900,7 @@ ZPage* RegionManager::TakeRegion(size_t num, ZPageType type, PageAge age, ZAlloc
     if (page != nullptr && !flags.gc_relocation() && ConcurrentGCThread::IsRuntimeInitialized()) {
         ZStatInc(ZStatMutatorAllocRate::counter(), allocation.GetSize());
         ZStatMutatorAllocRate::sample_allocation(allocation.GetSize());
-        if (capacity() < soft_max_capacity()) {
+        if (ZAutomaticHeapSizing && capacity() < soft_max_capacity()) {
             const double rate = ZStatMutatorAllocRate::stats().avg;
             if (rate > 0) {
                 request_ready_reserve(rate);

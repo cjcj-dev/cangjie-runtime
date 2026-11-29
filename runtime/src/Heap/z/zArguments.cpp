@@ -15,6 +15,7 @@
 namespace MapleRuntime {
 
 bool ZAutomaticHeapSizing = ZAutomaticHeapSizingDefault;
+bool ZSoftMaxExplicitlySet = false;
 
 void ZArguments::initialize_alignments() {}
 
@@ -28,6 +29,7 @@ void ZArguments::initialize_heap_flags_and_sizes()
     // boolean spelling used by embedded runtime configurations.
     const bool enabled = dynamic == nullptr ? ZAutomaticHeapSizingDefault :
         (std::strcmp(dynamic, "0") != 0 && std::strcmp(dynamic, "false") != 0);
+    ZSoftMaxExplicitlySet = soft_is_explicit;
     ZAutomaticHeapSizing = !soft_is_explicit && enabled;
     if (ZAutomaticHeapSizing) {
         soft = ZHeuristics::initial_soft_max(ZHeuristics::max_heap_size());
