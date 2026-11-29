@@ -719,6 +719,9 @@ void ZDirector::run_thread()
             continue;
         }
         ZDirectorStats stats = sample_stats();
+        // A larger soft limit helps an allocation burst, but must not erase
+        // the collection request that the current limit already calls for.
+        const bool started = start_gc(stats);
         auto& regions = Heap::GetHeap().page_allocator();
         const double rate = stats.mutator_alloc_rate.avg;
         const bool rate_changed = rate != previous_allocation_rate;
@@ -737,8 +740,10 @@ void ZDirector::run_thread()
             const size_t live_at_mark = std::min(young.stat_heap.liveAtMarkEnd, young.general.used) +
                 std::min(old.stat_heap.liveAtMarkEnd, old.general.used);
             const double cpu_time = young.cycle.serialTime + young.cycle.parallelTime;
-            const double interval = std::max(young.cycle.avgCycleInterval, young.cycle.timeSinceLast);
-            const double cpu_load = completed && interval > 0 ? cpu_time / interval : 0.0;
+            // A just-finished cycle has nearly zero timeSinceLast. Use the
+            // sampled interval between young cycles once warmup is complete.
+            const double interval = young.cycle.avgCycleInterval;
+            const double cpu_load = old.cycle.isWarm && new_young && interval > 0 ? cpu_time / interval : 0.0;
             const size_t soft = stats.heap.soft_max_heap_size;
             const size_t headroom = ZHeuristics::relocation_headroom(soft, stats.heap.has_medium_pages);
             const size_t next = sizing.update(soft, regions.current_max_capacity(), stats.heap.used,
@@ -752,7 +757,7 @@ void ZDirector::run_thread()
         if (rate_changed && rate > 0) {
             regions.request_ready_reserve(rate);
         }
-        if (!MapleRuntime::start_gc(stats)) {
+        if (!started) {
             adjust_gc(stats);
         }
     }

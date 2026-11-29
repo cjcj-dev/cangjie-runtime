@@ -313,7 +313,10 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
     const size_t soft = regionManager.soft_max_capacity();
     const size_t committed = regionManager.capacity();
     const bool aboveSoft = size > soft - std::min(soft, committed);
-    size_t harvested = aboveSoft ? cache.remove_discontiguous(size, allocation->partial_vmems()) : 0;
+    // A size-class scan expects some backing to remain until its request is
+    // satisfied. A partial harvest must stop at the amount already mapped.
+    const size_t harvest = aboveSoft ? std::min(size, cached_bytes()) : 0;
+    size_t harvested = harvest == 0 ? 0 : cache.remove_discontiguous(harvest, allocation->partial_vmems());
     const size_t increased = increase_capacity(size - harvested);
     allocation->set_increased_capacity(increased);
     if (harvested + increased < size) {

@@ -221,6 +221,24 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, HarvestsFragmentedCacheBeforeGrowth)
     Heap::free_page(pages[3]);
 }
 
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, AboveSoftCanGrowWithEmptyMappedCache)
+{
+    SoftMaxHeapSize.store(8 * MB);
+    CreateStandaloneHeap(32);
+    ZStat::Initialize();
+    constexpr size_t initial = 8 * MB;
+    auto* first = Heap::alloc_page(initial, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+    GC_EXPECT_TRUE(first != nullptr);
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{0});
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), initial);
+    auto* second = Heap::alloc_page(2 * ZGranuleSize, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+    GC_EXPECT_TRUE(second != nullptr);
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), initial + 2 * ZGranuleSize);
+    Heap::free_page(second);
+    Heap::free_page(first);
+}
+
 #if defined(__linux__)
 GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, NativeSchedulerUsesAffinity)
 {
