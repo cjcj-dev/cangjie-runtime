@@ -184,6 +184,8 @@ public:
     ZPartition(uint32_t id, RegionManager& manager)
         : regionManager(manager), numaId(id), uncommitter(*this) {}
     size_t available() const { return currentMaxCapacity.load() - used - claimed.load(); }
+    // Caller holds pageAllocatorMutex.
+    size_t cached_bytes() const { return capacity.load() - used - claimed.load(); }
     size_t increase_capacity(size_t size);
     void decrease_capacity(size_t size, bool set_max_capacity);
     void free_memory(const ZVirtualMemory& vmem);

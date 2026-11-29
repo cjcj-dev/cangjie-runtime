@@ -23,11 +23,15 @@
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zPageAllocator.hpp"
+#include "Heap/z/zRelocationSet.inline.hpp"
 #include "Heap/z/zUncommitter.hpp"
 #include "Mutator/MutatorManager.h"
 #include "RuntimeConfig.h"
 #include "gc_capacity_objects.hpp"
+#include "gc_allocation_flags.hpp"
+#include "gc_cycle_sequence_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "gc_worker_fixture.hpp"
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -259,5 +263,44 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, ForwardingShrinkReleasesMappedPeak)
     GC_EXPECT_TRUE(arena.alloc(16) != nullptr);
     GC_EXPECT_EQ(mincore(reinterpret_cast<void*>(old_page), page_size, &resident), -1);
     GC_EXPECT_EQ(errno, ENOMEM);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, RelocationSetResetReleasesMappedPeak)
+{
+    GC_EXPECT_EQ(mallopt(M_MMAP_THRESHOLD, 128 * KB), 1);
+    CreateStandaloneHeap(32);
+    ThreadLocal::SetThreadType(ThreadType::FP_THREAD);
+    ZStat::Initialize();
+    auto& generation = *ZGeneration::old();
+    ZPage* pages[2];
+    for (auto& page : pages) {
+        page = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(page != nullptr);
+    }
+    GenerationSequenceFixture::Advance(generation);
+    for (ZPage* page : pages) {
+        bool increment = false;
+        page->livemap().set(ZGenerationId::old, 0, false, increment);
+        page->inc_live(33000, 528000);
+    }
+    InitializeGenerationWorkers(generation, 1);
+    generation.Workers()->set_active_workers(1);
+    generation.select_relocation_set(false);
+    GC_EXPECT_EQ(generation.relocation_set().nforwardings(), size_t{2});
+    ZRelocationSetIterator iterator(&generation.relocation_set());
+    ZForwarding* forwarding = nullptr;
+    GC_EXPECT_TRUE(iterator.next(&forwarding));
+    GC_EXPECT_TRUE(forwarding->length() * sizeof(ZForwardingEntry) >= MB);
+    const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t arena_page = AlignDown(reinterpret_cast<uintptr_t>(forwarding), page_size);
+    unsigned char resident = 0;
+    GC_EXPECT_EQ(mincore(reinterpret_cast<void*>(arena_page), page_size, &resident), 0);
+    generation.reset_relocation_set();
+    GC_EXPECT_EQ(generation.relocation_set().nforwardings(), size_t{0});
+    GC_EXPECT_EQ(mincore(reinterpret_cast<void*>(arena_page), page_size, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
+    for (ZPage* page : pages) {
+        Heap::free_page(page);
+    }
 }
 #endif

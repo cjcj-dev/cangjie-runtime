@@ -135,7 +135,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
             std::max(double(8 * MB), std::min(double(32 * MB), allocationRate * 0.002))), ZGranuleSize);
         size_t ready = 0;
         for (const auto& partition : partitions) {
-            ready += partition->cache.size();
+            ready += partition->cached_bytes();
         }
         const size_t budget = AlignDown(std::min(target - std::min(target, ready), soft - committed), ZGranuleSize);
         if (budget == 0) {
@@ -145,7 +145,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         for (const auto& partition : partitions) {
             const size_t available = partition->currentMaxCapacity.load() - partition->capacity.load();
             const size_t chunk = std::min(budget, available);
-            if (chunk > 0 && (selected == nullptr || partition->cache.size() < selected->cache.size())) {
+            if (chunk > 0 && (selected == nullptr || partition->cached_bytes() < selected->cached_bytes())) {
                 selected = partition.get();
                 size = chunk;
             }
@@ -530,7 +530,7 @@ size_t RegionManager::GetCachedBytes() const
     std::lock_guard<std::mutex> lock(pageAllocatorMutex);
     size_t bytes = 0;
     for (const auto& partition : partitions) {
-        bytes += partition->capacity.load() - partition->used - partition->claimed.load();
+        bytes += partition->cached_bytes();
     }
     return bytes;
 }
