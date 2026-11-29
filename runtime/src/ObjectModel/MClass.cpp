@@ -291,6 +291,24 @@ inline void FusedLookupFill(TypeInfo* receiver, TypeInfo* itf, U64 index, FuncPt
 } // namespace
 #endif
 
+namespace {
+// A new publication gets a process-unique identity, even if a descriptor
+// address is reused. Entries contain only the API result, never map storage.
+std::atomic<U64> nextTablePublication{1};
+struct TableLookupEntry {
+    U64 publication;
+    U32 interfaceId;
+    FuncPtr* result;
+};
+thread_local TableLookupEntry tableCache[32]{};
+
+inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId)
+{
+    const uintptr_t address = reinterpret_cast<uintptr_t>(desc);
+    return tableCache[((address >> 4) ^ (address >> 9) ^ interfaceId) & 31];
+}
+} // namespace
+
 MTableDesc::MTableDesc(ArchUInt bitmap_)
 {
     mTableBitmap.tag = bitmap_;
@@ -316,6 +334,9 @@ void MTableDesc::PublishStableTable()
     if (!stableTable.compare_exchange_strong(expected, candidate,
                                              std::memory_order_release, std::memory_order_acquire)) {
         delete candidate;
+    } else if (ElfUnloadQuiescence::RetainsNativeImages()) {
+        tablePublication.store(nextTablePublication.fetch_add(1, std::memory_order_relaxed),
+                               std::memory_order_release);
     }
 }
 
@@ -810,6 +831,17 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
     MTableDesc* desc = GetMTableDesc();
     if (LIKELY(!IsMTableDescUnInitialized() && desc != nullptr && desc->IsFullyHandled())) {
         const U32 itfUUID = itf->GetUUIDInReadScope();
+        // Unloadable images keep the counted read path. On retained images,
+        // a hit copies the same independently live pointer the API returns;
+        // only a miss dereferences the snapshot and therefore needs its guard.
+        const U64 publication = ElfUnloadQuiescence::RetainsNativeImages()
+            ? desc->tablePublication.load(std::memory_order_acquire) : 0;
+        if (publication != 0) {
+            const auto& slot = TableLookupSlot(desc, itfUUID);
+            if (slot.publication == publication && slot.interfaceId == itfUUID) {
+                return slot.result;
+            }
+        }
         {
             MTableDesc::StableReadGuard stableRead(*desc);
             if (auto stable = stableRead.Get()) {
@@ -820,7 +852,11 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
                         StableHitTestPause(0);
 #endif
-                        return ed->GetFuncTable();
+                        FuncPtr* const result = ed->GetFuncTable();
+                        if (publication != 0) {
+                            TableLookupSlot(desc, itfUUID) = {publication, itfUUID, result};
+                        }
+                        return result;
                     }
                 }
             }

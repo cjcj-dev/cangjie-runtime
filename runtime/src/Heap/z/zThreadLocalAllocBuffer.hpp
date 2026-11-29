@@ -105,6 +105,12 @@ public:
 
 private:
 
+    // Ordinary callers can install an uninitialized slice. Only the allocator
+    // that cleared the owned extent can publish precleared=true.
+    friend class ThreadLocalMemAllocator;
+    void FillTLAB(uintptr_t start, size_t size, bool precleared);
+    bool IsTLABPrecleared() const { return tlabPrecleared; }
+
     // Inline TLAB bounds, as in HotSpot ThreadLocalAllocBuffer.
     // Compiler offsets are checked by check-cangjie-tlab-layout.py.
     struct TLAB {
@@ -114,6 +120,7 @@ private:
     };
     TLAB tlab;
     bool initialized = false;
+    bool tlabPrecleared = false;
     static constexpr size_t MinTLABSize = 2 * 1024;
     uintptr_t AllocateInTLAB(size_t size);
 

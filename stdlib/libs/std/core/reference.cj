@@ -51,6 +51,7 @@ class NullReferenceQueue <: ReferenceQueue {
 
 protected open class ReferenceQueue {
     private var head: Option<Reference> = None
+    private var producerFinished = false
     private var queueLength: Int64 = 0
     private let lock: ReferenceMonitor
 
@@ -118,6 +119,31 @@ protected open class ReferenceQueue {
     func remove(timeout: Int64): Option<Reference> {
         lock.lock()
         try { remove0(timeout) } finally { lock.unlock() }
+    }
+
+    // Only the finalizer queue uses this end-of-stream signal. Enqueues,
+    // the final drain, and both sides of the wakeup use the same monitor.
+    func finishProducing(): Unit {
+        lock.lock()
+        try {
+            producerFinished = true
+            lock.notifyAll()
+        } finally { lock.unlock() }
+    }
+
+    func removeUntilFinished(): Option<Reference> {
+        lock.lock()
+        try {
+            while (true) {
+                if (let Some(reference) <- poll0()) { return Some(reference) }
+                if (producerFinished) {
+                    producerFinished = false
+                    return None
+                }
+                lock.wait(Int64.Max)
+            }
+            None
+        } finally { lock.unlock() }
     }
 
     func remove(): Reference {
@@ -189,8 +215,12 @@ class Finalizer <: FinalReference {
 func registerReferenceFinalizer(finalizee: Object): Unit { Finalizer(finalizee) }
 
 func runReferenceHandler(): Unit {
-    while (referenceRuntimeRunning()) {
+    while (true) {
         var pending = referenceWaitPending()
+        // WaitPending returns None only when stopped and the native list is
+        // empty. Finish publishing the last detached batch before waking up
+        // the consumer for the last time.
+        if (pending.isNone()) { break }
         while (let Some(reference) <- pending) {
             pending = reference._discovered
             reference._discovered = None
@@ -198,13 +228,12 @@ func runReferenceHandler(): Unit {
             if (!refEq(queue, referenceNullQueue)) { queue.enqueue(reference) }
         }
     }
+    finalizerQueue.finishProducing()
 }
 
 func runReferenceFinalizers(): Unit {
-    while (referenceRuntimeRunning()) {
-        if (let Some(reference) <- finalizerQueue.remove(1_000_000_000)) {
-            (reference as Finalizer).getOrThrow().runFinalizer()
-        }
+    while (let Some(reference) <- finalizerQueue.removeUntilFinished()) {
+        (reference as Finalizer).getOrThrow().runFinalizer()
     }
 }
 

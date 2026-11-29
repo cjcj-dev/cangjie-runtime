@@ -1,0 +1,59 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Licensed under Apache-2.0 with Runtime Library Exception.
+#include "Heap/z/zThreadLocalAllocBuffer.hpp"
+#include "Cangjie.h"
+#include "Mutator/Handshake.h"
+#include "Mutator/Mutator.h"
+#include "gc_unittest.hpp"
+
+using namespace MapleRuntime;
+
+// Fill/allocate consume each slice completely, so destruction has no
+// outstanding dummy-object tail. No synthetic local heap header is parsed.
+GC_TEST(Wave1Refill, QuietBusyLargeAndReset)
+{
+    AllocBuffer buffer;
+    constexpr size_t kb = 1024;
+    constexpr size_t maximum = 256 * kb;
+    buffer.ResizeTLAB(128 * 1024 * kb, 1.0, maximum);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 32 * kb);
+    alignas(uintptr_t) uintptr_t word = 0;
+    for (int i = 0; i < 50; ++i) {
+        buffer.FillTLAB(reinterpret_cast<uintptr_t>(&word), sizeof(word));
+        GC_EXPECT_EQ(buffer.Allocate(sizeof(word), AllocType::MOVEABLE_OBJECT), reinterpret_cast<uintptr_t>(&word));
+    }
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 64 * kb);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(72 * kb, maximum), 80 * kb);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(252 * kb, maximum), maximum);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(maximum + 8, maximum), size_t{0});
+    TLABStatistics total;
+    buffer.AccumulateTLABStatistics(total, 0, maximum);
+    GC_EXPECT_EQ(total.refills, size_t{50});
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 32 * kb);
+}
+
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, RequestsKeepGlobalPollArmedUntilLastRemoval)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    {
+        Mutator a;
+        Mutator b;
+        PublishCpuProfileRequest(&a);
+        PublishCpuProfileRequest(&b);
+        GC_EXPECT_TRUE(HasPendingCpuProfileRequest());
+        GC_EXPECT_TRUE(ClaimCpuProfileRequest(&a));
+        GC_EXPECT_TRUE(HasPendingCpuProfileRequest());
+        CompleteCpuProfileRequest(&a);
+        ConsumeCpuProfileRequest(&b);
+        GC_EXPECT_TRUE(!HasPendingCpuProfileRequest());
+        PublishCpuProfileRequest(&a);
+        GC_EXPECT_TRUE(ClaimCpuProfileRequest(&a));
+        GC_EXPECT_TRUE(!HasPendingCpuProfileRequest());
+        CompleteCpuProfileRequest(&a);
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}

@@ -125,6 +125,10 @@ private:
     void* registerMethod = nullptr;
     void* handlerMethod = nullptr;
     void* finalizerMethod = nullptr;
+    // Protected by HeapMonitor. A consumer may block on the managed queue
+    // only after a bound producer is committed to closing it.
+    enum class HandlerState { Waiting, Bound, Unavailable };
+    HandlerState handlerState = HandlerState::Waiting;
     bool firstPending = false;
     std::mutex startedLock;
     std::condition_variable startedCondition;

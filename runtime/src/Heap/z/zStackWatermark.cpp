@@ -438,9 +438,30 @@ void ZStackWatermark::save_old_watermark()
 // is known, or past the last one) is held by native code: the head heals it
 // with the head colour, as it heals the native roots themselves. A field that
 // a frame reaches and no frame holds, or one below a processed frame, is fatal.
-static void HealOnce(StackWatermarkProcessOopClosure& closure, std::unordered_set<const void*>& healed, RootSlot& slot)
+class HealedSlots {
+public:
+    bool insert(const void* slot)
+    {
+        // Keep the common frame entirely on the stack. Do not copy those
+        // keys to the overflow set: the prefix remains searchable.
+        for (size_t i = 0; i < used; ++i) {
+            if (slots[i] == slot) { return false; }
+        }
+        if (used < sizeof(slots) / sizeof(slots[0])) {
+            slots[used++] = slot;
+            return true;
+        }
+        return overflow.insert(slot).second;
+    }
+private:
+    const void* slots[8];
+    size_t used = 0;
+    std::unordered_set<const void*> overflow;
+};
+
+static void HealOnce(StackWatermarkProcessOopClosure& closure, HealedSlots& healed, RootSlot& slot)
 {
-    if (!healed.insert(static_cast<const void*>(&slot)).second) {
+    if (!healed.insert(&slot)) {
         return;
     }
     static_cast<OopClosure&>(closure).do_oop(&HeapSlotAt<>(static_cast<void*>(&slot)));
@@ -459,7 +480,7 @@ void ZStackWatermark::assign_field(void* slot, uintptr_t end, bool head)
 void ZStackWatermark::close_stack(void* context)
 {
     StackWatermarkProcessOopClosure closure(context, prev_head_color());
-    std::unordered_set<const void*> healed;
+    HealedSlots healed;
     for (const PendingField& field : pendingFields) {
         if (!field.head) {
             LOG(RTLOG_FATAL, "expanded stack field %p has no managed owner frame", field.slot);
@@ -472,7 +493,7 @@ void ZStackWatermark::close_stack(void* context)
 void ZStackWatermark::process_head(void* context)
 {
     StackWatermarkProcessOopClosure closure(context, prev_head_color());
-    std::unordered_set<const void*> healed;
+    HealedSlots healed;
     // Head roots have no frame: every expanded field belongs to a managed frame
     // of this stack and is healed in that frame's turn of the first segment.
     RootVisitor roots = [&](RootSlot& root) {
@@ -515,7 +536,7 @@ void ZStackWatermark::process(const FrameInfo& frame, const RegSlotsMap& registe
 {
     StackWatermarkProcessOopClosure closure(context, prev_frame_color(frame));
     const uintptr_t end = frame.ManagedFrameEnd();
-    std::unordered_set<const void*> healed;
+    HealedSlots healed;
     auto field = [&](RootSlot& slot) {
         assign_field(static_cast<void*>(&slot), end, false);
         if (reinterpret_cast<uintptr_t>(&slot) < end) { HealOnce(closure, healed, slot); }
@@ -550,7 +571,7 @@ void ZStackWatermark::process(const FrameInfo& frame, const RegSlotsMap& registe
     // head field below it lies in native code between managed frames.
     const uintptr_t low = frame.mFrame.GetSP();
     StackWatermarkProcessOopClosure headClosure(context, prev_head_color());
-    std::unordered_set<const void*> headHealed;
+    HealedSlots headHealed;
     size_t kept = 0;
     for (const PendingField& field : pendingFields) {
         const uintptr_t at = reinterpret_cast<uintptr_t>(field.slot);

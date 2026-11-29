@@ -6,14 +6,16 @@
 
 
 #include "Base/Log.h"
+#include "Heap/shared/threadLocalMemAllocator.hpp"
 #include "MObject.inline.h"
 #include "Inspector/CjAllocData.h"
 namespace MapleRuntime {
 MObject* MObject::NewObject(TypeInfo* ti, MSize size, AllocType allocType)
 {
-    auto addr = HeapManager::Allocate(size, allocType);
+    bool alreadyZeroed;
+    auto addr = ThreadLocalMemAllocator::AllocateForInitialization(size, allocType, alreadyZeroed);
     if (LIKELY(addr != NULL_ADDRESS)) {
-        ClearMemory(addr, size);
+        if (!alreadyZeroed) { ClearMemory(addr, size); }
         (void)SetClassInfo(addr, ti);
     } else {
         return nullptr;

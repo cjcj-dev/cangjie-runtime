@@ -47,6 +47,8 @@ public:
     Mutator* handshakee() const { return handshakee_; }
 
     void add_operation(HandshakeOperation* op);
+    // A batch issuer must fence and arm all carrier polls after the last enqueue.
+    void enqueue_operation(HandshakeOperation* op) { queue_.push(op); }
     // HotSpot handshake.hpp:130: a lock-free acquire of the queue head.
     bool has_operation() { return !queue_.is_empty(); }
     bool operation_pending(HandshakeOperation* op);

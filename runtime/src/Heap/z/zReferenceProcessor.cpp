@@ -388,6 +388,7 @@ FinalizerProcessor::~FinalizerProcessor() { strongStorage.Release(referencePendi
 void FinalizerProcessor::Start()
 {
     Heap::GetHeap().page_allocator().StartUncommitters();
+    handlerState = HandlerState::Waiting;
     running.store(true, std::memory_order_release);
     pthread_attr_t attr;
     size_t stackSize = CangjieRuntime::GetConcurrencyParam().thStackSize * KB;
@@ -498,12 +499,25 @@ void FinalizerProcessor::RunWorker(bool handler)
     NotifyStarted();
     {
         MonitorLocker lock(HeapMonitor());
-        while (IsRunning() && !(firstPending && methodsReady.load(std::memory_order_acquire))) {
-            lock.wait();
+        if (handler) {
+            while (IsRunning() && !(firstPending && methodsReady.load(std::memory_order_acquire))) {
+                lock.wait();
+            }
+            if (!(firstPending && methodsReady.load(std::memory_order_acquire))) {
+                handlerState = HandlerState::Unavailable;
+                lock.notify_all();
+                return;
+            }
+        } else {
+            while (handlerState == HandlerState::Waiting) { lock.wait(); }
+            if (handlerState != HandlerState::Bound) { return; }
         }
-        if (!IsRunning()) { return; }
     }
-    (void)RunBoundWorker(handler, NewFinalizerCJThread());
+    if (!RunBoundWorker(handler, NewFinalizerCJThread()) && handler) {
+        MonitorLocker lock(HeapMonitor());
+        handlerState = HandlerState::Unavailable;
+        lock.notify_all();
+    }
 }
 
 // jvm.cpp:2992-3004 / javaThread.cpp:2017-2021: a service thread whose native
@@ -518,7 +532,11 @@ bool FinalizerProcessor::RunBoundWorker(bool handler, void* carrier)
             handler ? "reference handler" : "finalizer", carrier);
         return false;
     }
-    if (!handler) {
+    if (handler) {
+        MonitorLocker lock(HeapMonitor());
+        handlerState = HandlerState::Bound;
+        lock.notify_all();
+    } else {
         PublishWorkerMutator(*mutator);
     }
     {

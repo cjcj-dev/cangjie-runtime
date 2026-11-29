@@ -310,6 +310,7 @@ struct MTableDesc {
     // mutable cache/function-table storage. Unload uses the same retirement
     // rule after ElfUnloadQuiescence has drained readers.
     std::atomic<StableTable*> stableTable { nullptr };
+    std::atomic<U64> tablePublication { 0 };
 #if defined(MRT_HAS_FUSED_LOOKUP_CACHE)
     // Retiring a snapshot invalidates values sampled from it. The generation
     // cannot drain a reader that has already accepted a hit. Cache hits are
@@ -339,6 +340,7 @@ struct MTableDesc {
     void PublishStableTable();
     void InvalidateStableTable()
     {
+        tablePublication.store(0, std::memory_order_release);
         auto* old = stableTable.exchange(nullptr, std::memory_order_seq_cst);
         if (old == nullptr) {
             return;

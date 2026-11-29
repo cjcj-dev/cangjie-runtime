@@ -98,6 +98,12 @@ void AllocBuffer::Fini()
 // ThreadLocalAllocBuffer::fill (threadLocalAllocBuffer.cpp:201).
 void AllocBuffer::FillTLAB(uintptr_t start, size_t size)
 {
+    FillTLAB(start, size, false);
+}
+
+void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
+{
+    tlabPrecleared = precleared;
     tlab.start = start;
     tlab.top = start;
     tlab.end = start + size;
@@ -136,10 +142,19 @@ void AllocBuffer::FlushRegion() { RetireTLAB(true); }
 // threadLocalAllocBuffer.inline.hpp:57-91, byte units in this runtime.
 size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const
 {
+    maxSize = AlignDown(maxSize, size_t{8});
     if (objectSize > maxSize || maxSize < MinTLABSize) { return 0; }
-    const size_t desired = desiredTLABSize.load(std::memory_order_relaxed);
-    const size_t size = desired > maxSize - objectSize ? maxSize : desired + objectSize;
-    return AlignUp(size, size_t{8});
+    constexpr size_t normalCap = 32 * 1024;
+    constexpr size_t busyCap = 64 * 1024;
+    constexpr size_t largeSlack = 8 * 1024;
+    // Keep the history-based estimate for quiet threads. A thread which
+    // refilled fifty times this cycle can amortize its next slice over 64 KiB.
+    const bool busy = tlabRefills.load(std::memory_order_relaxed) >= 50;
+    const size_t cap = objectSize > busyCap ? maxSize :
+        std::min(maxSize, std::max(objectSize, busy ? busyCap : normalCap));
+    const size_t spare = objectSize > busyCap ? largeSlack :
+        (busy ? busyCap : desiredTLABSize.load(std::memory_order_relaxed));
+    return AlignUp(objectSize + std::min(spare, cap - objectSize), size_t{8});
 }
 
 void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t maxSize)
@@ -148,7 +163,8 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
     double fraction = tlabAllocationFraction.Average();
     if (std::fpclassify(fraction) == FP_ZERO) { fraction = fallbackFraction; }
     const size_t allocation = static_cast<size_t>(fraction * capacity);
-    const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize), maxSize);
+    const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize),
+                                    std::min(maxSize, size_t{32 * 1024}));
     desiredTLABSize.store(AlignUp(desired, size_t{8}), std::memory_order_relaxed);
     refillWasteLimit = InitialRefillWasteLimit();
 }

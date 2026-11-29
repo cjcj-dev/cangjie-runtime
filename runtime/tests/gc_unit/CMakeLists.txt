@@ -10,6 +10,9 @@
 set(GC_UNIT_SOURCES
     gc_unit_main.cpp
     test_vmthread.cpp
+    test_wave1_refill.cpp
+    test_wave1_outside.cpp
+    test_wave1_mtable.cpp
     gc_worker_fixture.cpp
     gc_cycle_sequence_fixture.cpp
     test_colour_address.cpp
