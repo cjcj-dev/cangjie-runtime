@@ -82,7 +82,7 @@ func parseFuncParam(input: Tokens): FuncParam {
     } catch (_: ASTException) {
         throw ASTException("Cannot construct the 'FuncParam' node.")
     }
-    if (params.size == 0) {
+    if (params.size != 1) {
         throw ASTException("Cannot construct the 'FuncParam' node.")
     }
     params[0]
