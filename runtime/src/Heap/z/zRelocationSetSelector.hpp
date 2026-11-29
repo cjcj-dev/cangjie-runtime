@@ -154,7 +154,7 @@ private:
     static constexpr int NumPartitionsShift = 11;
     static constexpr int NumPartitions = int(1) << NumPartitionsShift;
 
-    const char* const _name;
+    [[maybe_unused]] const char* const _name;
     const ZPageType _page_type;
     const size_t _max_page_size;
     const size_t _object_size_limit;

@@ -42,7 +42,7 @@ private:
     size_t _addr_size;
     size_t _count;
     size_t _count_skipped;
-    ZPage* const _page;
+    [[maybe_unused]] ZPage* const _page;
 
 public:
     explicit ZRememberedSetContainingInLiveIterator(ZPage* page);

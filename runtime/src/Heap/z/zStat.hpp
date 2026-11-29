@@ -367,7 +367,7 @@ public:
 
 private:
     const ZStatCounter counter;
-    const bool verbose;
+    [[maybe_unused]] const bool verbose;
 };
 
 // zStat.hpp:301-342. The Young/Old variants select the generation's timer in
@@ -602,7 +602,7 @@ private:
     size_t _nterminateflush;
     size_t _ntrycomplete;
     size_t _ncontinue;
-    size_t _markStackUsage;
+    [[maybe_unused]] size_t _markStackUsage;
 };
 
 // zStat.hpp:514-553, zStat.cpp:1460-1620 — per-generation relocation account:
@@ -631,9 +631,9 @@ public:
 private:
     ZRelocationSetSelectorStats _selectorStats;
     size_t _forwardingUsage = 0;
-    size_t _smallSelected = 0;
+    [[maybe_unused]] size_t _smallSelected = 0;
     size_t _smallInPlaceCount = 0;
-    size_t _mediumSelected = 0;
+    [[maybe_unused]] size_t _mediumSelected = 0;
     size_t _mediumInPlaceCount = 0;
 };
 

@@ -187,7 +187,7 @@ bool ZGenerationOld::active_remset_is_current() const
 class VM_ZOperation : public VMOperation {
 private:
     const uint64_t gcId;
-    const GCReason gcCause;
+    [[maybe_unused]] const GCReason gcCause;
     bool success = false;
 public:
     explicit VM_ZOperation(GCReason cause) : gcId(GCIdMark::Current()), gcCause(cause) {}

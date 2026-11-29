@@ -77,7 +77,7 @@ public:
     void report_num_dead();
 private:
     std::array<OopStorage::ParState<true>, 2> states;
-    ZGenerationIdOptional generation;
+    [[maybe_unused]] ZGenerationIdOptional generation;
 };
 class StaticRootsAdapterIterator {
 public:
@@ -94,7 +94,7 @@ public:
 private:
     ThreadsListHandle threads;
     volatile uint32_t claimed;
-    ZGenerationIdOptional generation;
+    [[maybe_unused]] ZGenerationIdOptional generation;
 };
 class RootsIteratorStrongColored {
 public:

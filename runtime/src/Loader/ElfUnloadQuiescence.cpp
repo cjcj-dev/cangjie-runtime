@@ -701,7 +701,7 @@ ElfUnloadQuiescence::PendingTask::PendingTask(Uptr entryAddress, const SharedTas
     : entry(entryAddress)
 {
     CHECK_DETAIL(admission.admissionLock.owns_lock(), "ELF task registration requires shared admission");
-    image = RegisteredImageForAddress(entryAddress);
+    image = RegisteredImageForAddress(entry);
     CHECK_DETAIL(image == nullptr || !IsImageClosing(image->metadata),
                  "ELF task registration cannot cross a committed image close");
     std::lock_guard<std::mutex> lock(PendingTaskMutex());

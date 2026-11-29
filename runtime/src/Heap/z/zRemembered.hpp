@@ -31,7 +31,7 @@ class ZRemembered {
 private:
     ZPageTable* const _page_table;
     const ZForwardingTable* const _old_forwarding_table;
-    RegionManager* const _page_allocator;
+    [[maybe_unused]] RegionManager* const _page_allocator;
 
     struct FoundOld {
         CHeapBitMap _allocated_bitmap_0;
@@ -76,7 +76,7 @@ struct ZRemsetTableEntry {
 
 class ZRemsetTableIterator {
 private:
-    ZRemembered* const _remembered;
+    [[maybe_unused]] ZRemembered* const _remembered;
     BitMap* _bm;
     ZPageTable* const _page_table;
     const ZForwardingTable* const _old_forwarding_table;

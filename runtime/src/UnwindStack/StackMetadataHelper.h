@@ -125,7 +125,7 @@ public:
 private:
     // Keep the image mapped for the complete helper lifetime, not only while
     // ResolveFuncDesc decodes the pointer.
-    ElfUnloadQuiescence::ReadScope metadataReader;
+    [[maybe_unused]] ElfUnloadQuiescence::ReadScope metadataReader;
 
     // function pc address.
     const uint32_t* funcPC;
