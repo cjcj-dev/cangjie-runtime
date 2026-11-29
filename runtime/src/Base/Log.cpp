@@ -321,6 +321,7 @@ static inline void WriteLogOnOhos(RTLogLevel level, const char* buf, bool printT
             break;
         case RTLOG_REPORT:
             VLOG(REPORT, "%s\n", buf)
+            break;
         default:
             PRINT_INFO("%{public}s\n", buf);
     }
