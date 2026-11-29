@@ -114,7 +114,11 @@ size_t Uncommitter::ChunkLimit(size_t maxCapacity)
 void Uncommitter::Start()
 {
     CHECK(!started);
-    stopped.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        reserveRate = 0;
+        stopped.store(false, std::memory_order_release);
+    }
     started = true;
     char name[64];
     std::snprintf(name, sizeof(name), "ZUncommitter#%u", partition.numaId);

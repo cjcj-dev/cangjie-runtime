@@ -787,9 +787,6 @@ void ZDirector::run_thread()
                 VLOG(REPORT, "SoftMaxHeapSize: %zuM -> %zuM", soft / MB, stats.heap.soft_max_heap_size / MB);
             }
         }
-        if (rate > 0 && regions.capacity() < stats.heap.soft_max_heap_size) {
-            regions.request_ready_reserve(rate);
-        }
         if (!started) {
             adjust_gc(stats);
         }

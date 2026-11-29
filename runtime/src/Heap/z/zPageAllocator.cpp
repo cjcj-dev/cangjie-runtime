@@ -899,6 +899,12 @@ ZPage* RegionManager::TakeRegion(size_t num, ZPageType type, PageAge age, ZAlloc
     if (page != nullptr && !flags.gc_relocation() && ConcurrentGCThread::IsRuntimeInitialized()) {
         ZStatInc(ZStatMutatorAllocRate::counter(), allocation.GetSize());
         ZStatMutatorAllocRate::sample_allocation(allocation.GetSize());
+        if (capacity() < soft_max_capacity()) {
+            const double rate = ZStatMutatorAllocRate::stats().avg;
+            if (rate > 0) {
+                request_ready_reserve(rate);
+            }
+        }
     }
     return page;
 }
