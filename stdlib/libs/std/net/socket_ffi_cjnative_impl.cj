@@ -663,7 +663,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
                 socketProcessErrno(ErrnoLabel.Write)
             }
 
-            return Int64(writeLen)
+            Int64(writeLen)
         }
     }
 

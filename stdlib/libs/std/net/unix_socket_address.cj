@@ -72,7 +72,7 @@ public class UnixSocketAddress <: SocketAddress & Equatable<UnixSocketAddress> {
             _isAbstract = false
         } else if (path[0] == 0) {
             let un = path[1..]
-            if (let Some(idx) <- un.indexOf(0)) {
+            if (let Some(_) <- un.indexOf(0)) {
                 throw IllegalArgumentException(
                     "Unix domain socket path must not contain interior null bytes: '${un.toArray()}'.")
             }
@@ -80,7 +80,7 @@ public class UnixSocketAddress <: SocketAddress & Equatable<UnixSocketAddress> {
             _rawBytes = path.toArray()
             _isAbstract = true
         } else {
-            if (let Some(idx) <- path.indexOf(0)) {
+            if (let Some(_) <- path.indexOf(0)) {
                 throw IllegalArgumentException(
                     "Unix domain socket path must not contain interior null bytes: '${path.toArray()}'.")
             }

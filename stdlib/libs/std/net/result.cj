@@ -13,8 +13,8 @@ enum Result<T> {
 
     func isOk(): Bool {
         match (this) {
-            case Ok(v) => true
-            case Err(v) => false
+            case Ok(_) => true
+            case Err(_) => false
         }
     }
 
@@ -31,7 +31,7 @@ enum Result<T> {
 
     func unwrapErr(): Exception {
         match (this) {
-            case Ok(v) => throw Exception("Called `Result.unwrapErr()` on an `Ok` value.")
+            case Ok(_) => throw Exception("Called `Result.unwrapErr()` on an `Ok` value.")
             case Err(v) => v
         }
     }
@@ -39,7 +39,7 @@ enum Result<T> {
     func toOption(): Option<T> {
         match (this) {
             case Ok(v) => v
-            case Err(v) => None
+            case Err(_) => None
         }
     }
 }

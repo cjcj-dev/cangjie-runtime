@@ -19,9 +19,8 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
     public prop size: Int64 {
         get() {
             match (this) {
-                case v4: IPv4Address => 4
-                case v6: IPv6Address => 16
-                case _ => 0
+                case _: IPv4Address => 4
+                case _: IPv6Address => 16
             }
         }
     }
@@ -90,24 +89,21 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
                 let arr = Array<Byte>(IPV6_ADDRESS_LEN, repeat: 0)
                 v6.writeBigEndian(arr)
                 return arr
-            case _ => return Array<Byte>()
         }
     }
 
     // is ipv4 addr
     public func isIPv4(): Bool {
         match (this) {
-            case v4: IPv4Address => true
-            case v6: IPv6Address => false
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
+            case _: IPv4Address => true
+            case _: IPv6Address => false
         }
     }
     // is ipv6 addr
     public func isIPv6(): Bool {
         match (this) {
-            case v4: IPv4Address => false
-            case v6: IPv6Address => true
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
+            case _: IPv4Address => false
+            case _: IPv6Address => true
         }
     }
 
@@ -116,7 +112,6 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
         match (this) {
             case v4: IPv4Address => v4.isUnspecified()
             case v6: IPv6Address => v6.isUnspecified()
-            case _ => false
         }
     }
 
@@ -126,7 +121,6 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
         match (this) {
             case v4: IPv4Address => v4.isLoopback()
             case v6: IPv6Address => v6.isLoopback()
-            case _ => false
         }
     }
 
@@ -147,7 +141,6 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
         match (this) {
             case v4: IPv4Address => v4.getPrefix(prefixLen)
             case v6: IPv6Address => v6.getPrefix(prefixLen)
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
         }
     }
 
@@ -155,7 +148,6 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
         match (this) {
             case v4: IPv4Address => v4.writeBigEndian(buffer)
             case v6: IPv6Address => v6.writeBigEndian(buffer)
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
         }
     }
 
@@ -190,7 +182,6 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
                     df.write(scopeId)
                 }
             }
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
         }
         df.finish()
     }
@@ -269,7 +260,7 @@ func parseNumber(part: String, radix: UInt32, minDigits: UInt8, maxDigits: UInt8
     } else if (!allowZeroPrefix && hasLeadingZero && digitCount > 1) {
         return Err(IllegalFormatException("Failed to parse '${origin}': leading zero not allowed."))
     } else {
-        return Ok((result, Int64(digitCount)))
+        Ok((result, Int64(digitCount)))
     }
 }
 

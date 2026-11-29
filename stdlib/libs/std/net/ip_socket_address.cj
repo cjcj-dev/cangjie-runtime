@@ -82,12 +82,9 @@ public class IPSocketAddress <: SocketAddress & Equatable<IPSocketAddress> {
             }
             if (let Some(port) <- UInt16.tryParse(portstr)) {
                 return IPSocketAddress(ipaddr, port)
-            } else {
-                return None
             }
-        } else {
-            return None
         }
+        None
     }
 
     public prop address: IPAddress {
@@ -119,7 +116,6 @@ public class IPSocketAddress <: SocketAddress & Equatable<IPSocketAddress> {
                 // 4bytes scopeId
                 let scopeId = v6.scopeId ?? 0
                 scopeId.writeLittleEndian(buf[24..])
-            case _ => throw Exception("Internal error: unexpected IPAddress type.")
         }
 
         return buf
