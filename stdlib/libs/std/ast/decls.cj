@@ -56,7 +56,7 @@ public open class Decl <: Node {
             this.annotations_ = decl.annotations
             this.modifiers_ = decl.modifiers
             this.identifier_ = match (decl) {
-                case extDecl: ExtendDecl => Token()
+                case _: ExtendDecl => Token()
                 case _ => decl.identifier
             }
             this.keyword_ = decl.keyword

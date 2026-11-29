@@ -433,12 +433,12 @@ class ConcatTokens <: Tokens {
 
         let leftChildSize = leftChild.size
 
-        if (end <= leftChildSize) {
-            return leftChild[start..end]
+        return if (end <= leftChildSize) {
+            leftChild[start..end]
         } else if (start >= leftChildSize) {
-            return rightChild[(start - leftChildSize)..(end - leftChildSize)]
+            rightChild[(start - leftChildSize)..(end - leftChildSize)]
         } else {
-            return leftChild[start..leftChildSize] + rightChild[0..(end - leftChildSize)]
+            leftChild[start..leftChildSize] + rightChild[0..(end - leftChildSize)]
         }
     }
 

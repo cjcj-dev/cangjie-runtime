@@ -1917,85 +1917,90 @@ public class Constructor <: Node {
 
 extend<T> ArrayList<T> <: ToTokens {
     public func toTokens(): Tokens {
-        var ret: Tokens = Tokens()
-        match (this) {
-            case decls: ArrayList<Decl> =>
-                for (i in 0..decls.size) {
-                    ret.append(decls[i].toTokens()).append(Token(TokenKind.NL))
+        return listToTokens(this)
+    }
+}
+
+// Dispatch on the runtime list type once, independent of the caller's T.
+private func listToTokens(list: Object): Tokens {
+    var ret: Tokens = Tokens()
+    match (list) {
+        case decls: ArrayList<Decl> =>
+            for (i in 0..decls.size) {
+                ret.append(decls[i].toTokens()).append(Token(TokenKind.NL))
+            }
+            ret
+        case nodes: ArrayList<Node> =>
+            for (i in 0..nodes.size) {
+                ret.append(nodes[i].toTokens())
+                if (i != nodes.size - 1) {
+                    ret.append(Token(TokenKind.NL))
                 }
-                ret
-            case nodes: ArrayList<Node> =>
-                for (i in 0..nodes.size) {
-                    ret.append(nodes[i].toTokens())
-                    if (i != nodes.size - 1) {
-                        ret.append(Token(TokenKind.NL))
-                    }
+            }
+            ret
+        case constructors: ArrayList<Constructor> =>
+            for (i in 0..constructors.size) {
+                ret.append(constructors[i].toTokens())
+                if (i != constructors.size - 1) {
+                    ret.append(Token(TokenKind.BITOR))
                 }
-                ret
-            case constructors: ArrayList<Constructor> =>
-                for (i in 0..constructors.size) {
-                    ret.append(constructors[i].toTokens())
-                    if (i != constructors.size - 1) {
-                        ret.append(Token(TokenKind.BITOR))
-                    }
+            }
+            ret
+        case arguments: ArrayList<Argument> =>
+            for (i in 0..arguments.size) {
+                ret.append(arguments[i].toTokens())
+                if (ret.size != 0 && ret[ret.size - 1].kind != COMMA && i != arguments.size - 1) {
+                    ret.append(Token(COMMA))
                 }
-                ret
-            case arguments: ArrayList<Argument> =>
-                for (i in 0..arguments.size) {
-                    ret.append(arguments[i].toTokens())
-                    if (ret.size != 0 && ret[ret.size - 1].kind != COMMA && i != arguments.size - 1) {
-                        ret.append(Token(COMMA))
-                    }
+            }
+            if (ret.size != 0 && ret[ret.size - 1].kind == COMMA) {
+                ret.remove(ret.size - 1)
+            }
+            ret
+        case funcParams: ArrayList<FuncParam> =>
+            for (i in 0..funcParams.size) {
+                ret.append(funcParams[i].toTokens())
+                if (ret.size != 0 && ret[ret.size - 1].kind != COMMA && i != funcParams.size - 1) {
+                    ret.append(Token(COMMA))
                 }
-                if (ret.size != 0 && ret[ret.size - 1].kind == COMMA) {
-                    ret.remove(ret.size - 1)
+            }
+            if (ret.size != 0 && ret[ret.size - 1].kind == COMMA) {
+                ret.remove(ret.size - 1)
+            }
+            ret
+        case matchCases: ArrayList<MatchCase> =>
+            for (m in matchCases) {
+                ret.append(m)
+            }
+            ret
+        case modifiers: ArrayList<Modifier> =>
+            for (i in 0..modifiers.size) {
+                ret.append(modifiers[i].toTokens())
+            }
+            ret
+        case annotations: ArrayList<Annotation> =>
+            for (i in 0..annotations.size) {
+                ret.append(annotations[i])
+            }
+            ret
+        case importLists: ArrayList<ImportList> => getImportSpecTokens(importLists)
+        case patterns: ArrayList<Pattern> =>
+            for (i in 0..patterns.size) {
+                ret.append(patterns[i].toTokens())
+                if (i != patterns.size - 1) {
+                    ret.append(Token(TokenKind.BITOR))
                 }
-                ret
-            case funcParams: ArrayList<FuncParam> =>
-                for (i in 0..funcParams.size) {
-                    ret.append(funcParams[i].toTokens())
-                    if (ret.size != 0 && ret[ret.size - 1].kind != COMMA && i != funcParams.size - 1) {
-                        ret.append(Token(COMMA))
-                    }
+            }
+            ret
+        case tys: ArrayList<TypeNode> =>
+            for (i in 0..tys.size) {
+                ret.append(tys[i].toTokens())
+                if (i != tys.size - 1) {
+                    ret.append(Token(TokenKind.BITAND))
                 }
-                if (ret.size != 0 && ret[ret.size - 1].kind == COMMA) {
-                    ret.remove(ret.size - 1)
-                }
-                ret
-            case matchCases: ArrayList<MatchCase> =>
-                for (m in matchCases) {
-                    ret.append(m)
-                }
-                ret
-            case modifiers: ArrayList<Modifier> =>
-                for (i in 0..modifiers.size) {
-                    ret.append(modifiers[i].toTokens())
-                }
-                ret
-            case annotations: ArrayList<Annotation> =>
-                for (i in 0..annotations.size) {
-                    ret.append(annotations[i])
-                }
-                ret
-            case importLists: ArrayList<ImportList> => getImportSpecTokens(importLists)
-            case patterns: ArrayList<Pattern> =>
-                for (i in 0..patterns.size) {
-                    ret.append(patterns[i].toTokens())
-                    if (i != patterns.size - 1) {
-                        ret.append(Token(TokenKind.BITOR))
-                    }
-                }
-                ret
-            case tys: ArrayList<TypeNode> =>
-                for (i in 0..tys.size) {
-                    ret.append(tys[i].toTokens())
-                    if (i != tys.size - 1) {
-                        ret.append(Token(TokenKind.BITAND))
-                    }
-                }
-                ret
-            case _ => throw IllegalArgumentException("Unsupported 'ArrayList<T>' in function toTokens().")
-        }
+            }
+            ret
+        case _ => throw IllegalArgumentException("Unsupported 'ArrayList<T>' in function toTokens().")
     }
 }
 

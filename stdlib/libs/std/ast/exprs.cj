@@ -3988,7 +3988,7 @@ public class QuoteExpr <: Expr {
                 case dollarRef: RefExpr where dollarRef.identifier.kind == TokenKind.DOLLAR_IDENTIFIER => ret.append(
                     dollarRef)
                 case qt: QuoteToken => ret.append(qt)
-                case parenExpr: ParenExpr =>
+                case _: ParenExpr =>
                     ret.append(Token(TokenKind.DOLLAR))
                        .append(expr)
                 case _ => ret

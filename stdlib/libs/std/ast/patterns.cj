@@ -243,17 +243,13 @@ public class ExceptTypePattern <: Pattern {
                 .append(Token(LCURL))
                 .append(Token(RCURL));
             let tryExpr = (parseExpr(tokens) as TryExpr).getOrThrow().catchPatterns[0]
-            var exceptTypePa = (tryExpr as ExceptTypePattern).getOrThrow()
-            match (exceptTypePa as ExceptTypePattern) {
-                case Some(v) =>
-                    this.begin_ = v.beginPos
-                    this.end_ = v.endPos
-                    this.pattern_ = v.pattern_
-                    this.colon_ = v.colon_
-                    this.types_ = v.types_
-                    this.bitOr_ = v.bitOr_
-                case None => throw ASTException("Cannot construct the 'ExceptTypePattern' node.")
-            }
+            let exceptPattern = (tryExpr as ExceptTypePattern).getOrThrow()
+            this.begin_ = exceptPattern.beginPos
+            this.end_ = exceptPattern.endPos
+            this.pattern_ = exceptPattern.pattern_
+            this.colon_ = exceptPattern.colon_
+            this.types_ = exceptPattern.types_
+            this.bitOr_ = exceptPattern.bitOr_
         } catch (e: ParseASTException | NoneValueException) {
             throw ASTException("Cannot construct the 'ExceptTypePattern' node.")
         }

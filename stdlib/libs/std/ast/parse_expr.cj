@@ -70,7 +70,7 @@ func generateExprAST(exprNode: Option<ASTFormat_Expr>): Expr {
         case "optional_expr" => createOptionalExpr(expr)
         case "optional_chain_expr" => createOptionalChainExpr(expr)
         case "primitive_type_expr" => createPrimitiveTypeExpr(expr, exprBase)
-        case "exclave_expr" => createExclaveExpr(expr, exprBase)
+        case "exclave_expr" => createExclaveExpr(expr)
         case "return_expr" => createReturnExpr(expr)
         case "lit_const_expr" => createLitConstExpr(expr, exprBase)
         case "assign_expr" => createAssignExpr(expr)
@@ -315,7 +315,7 @@ func createResumeExpr(expr: ASTFormat_Expr): Expr {
     match(resumeExpr.GetWithExpr()) {
         case Some(v) =>
             with_ = Some(Token(TokenKind.WITH).addPosition(resumeExpr.GetWithPos()))
-            withExpr_ = Some(generateExprAST(resumeExpr.GetWithExpr()))
+            withExpr_ = Some(generateExprAST(v))
         case None => ()
     }
     var throwing_ = None<Token>
@@ -323,7 +323,7 @@ func createResumeExpr(expr: ASTFormat_Expr): Expr {
     match(resumeExpr.GetThrowingExpr()) {
         case Some(v) =>
             throwing_ = Some(Token(TokenKind.THROWING).addPosition(resumeExpr.GetThrowingPos()))
-            throwingExpr_ = Some(generateExprAST(resumeExpr.GetThrowingExpr()))
+            throwingExpr_ = Some(generateExprAST(v))
         case None => ()
     }
     return ResumeExpr(resume_, with_, withExpr_, throwing_, throwingExpr_)
@@ -410,7 +410,6 @@ func createLetPatternExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase) {
     var pattern = generatePatternAST(letPattern.GetPatterns()[0])
     var backArrow = Token(TokenKind.BACKARROW).addPosition(letPattern.GetBackarrowPos())
     var exprNode = generateExprAST(letPattern.GetInitializer())
-    let bitOrs = Tokens()
     return LetPatternExpr(letTk, pattern, backArrow, exprNode)
 }
 
@@ -648,7 +647,7 @@ func createPrimitiveTypeExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase)
     return primExpr
 }
 
-func createExclaveExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
+func createExclaveExpr(expr: ASTFormat_Expr): Expr {
     var exclaveExpr = match (expr.GetExprAsExclaveExpr()) {
         case Some(v) => v
         case None => throw ParseASTException()

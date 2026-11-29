@@ -463,7 +463,7 @@ func createFuncParam(param: Option<ASTFormat_FuncParam>, index: Int64, length: I
     } catch (e: ParseASTException) {
         None<Expr>
     }
-    if (let Some(v) <- expr) {
+    if (let Some(_) <- expr) {
         assign_ = Token(TokenKind.ASSIGN).addPosition(varDecl.GetAssignPos())
     }
     var isMemberParam = pm.GetIsMemberParam()

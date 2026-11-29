@@ -73,18 +73,6 @@ let DECL_LIST: Array<String> = [
     "var_with_pattern_decl",
     "macro_expand_decl"
 ]
-let TYPE_LIST: Array<String> = [
-    "ref_type",
-    "qualified_type",
-    "option_type",
-    "constant_type",
-    "varray_type",
-    "primitive_type",
-    "paren_type",
-    "func_type",
-    "tuple_type",
-    "this_type"
-]
 let PATTERN_LIST: Array<String> = [
     "var_pattern",
     "const_pattern",
@@ -110,10 +98,7 @@ public func parseProgram(input: Tokens): Program {
             throw ParseASTException("Failed to parse program.")
         }
     }
-    return match (createProgram(node.GetRootAsFile()) as Program) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to obtain the 'Program' node.")
-    }
+    return createProgram(node.GetRootAsFile())
 }
 
 func addPositionInfo(node: Node, nodeBase: ASTFormat_NodeBase) {
@@ -178,7 +163,7 @@ func createAnnotation(anno: Option<ASTFormat_Annotation>): Annotation {
         attrs.append(Token(TokenKind.IDENTIFIER, attr.getOrThrow()))
     }
     var cond = match (annotation.GetCondExpr()) {
-        case Some(v) => Some<Expr>(generateExprAST(annotation.GetCondExpr()))
+        case Some(v) => Some<Expr>(generateExprAST(v))
         case None => None<Expr>
     }
     return Annotation(at, identifier, lSquare, args, rSquare, attrs, cond)
@@ -278,10 +263,7 @@ func createGenericConstraint(flag: Bool, cons: Option<ASTFormat_GenericConstrain
     var upbound: Token = Token(TokenKind.UPPERBOUND).addPosition(constraint.GetOperatorPos())
     var upperBounds: ArrayList<TypeNode> = ArrayList<TypeNode>()
     for (ups in constraint.GetUpperBound()) {
-        match (generateTypeAST(ups) as TypeNode) {
-            case Some(v) => upperBounds.add(v)
-            case None => throw ParseASTException()
-        }
+        upperBounds.add(generateTypeAST(ups))
     }
     let bitAnds = Tokens()
     for (bitAndPos in constraint.GetBitAndPosVec()) {
