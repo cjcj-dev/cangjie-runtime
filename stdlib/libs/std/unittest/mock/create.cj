@@ -36,7 +36,11 @@ public enum StubMode {
  */
 @Frozen
 public func mock<T>(): T {
-    return create<T>(Mock, []) { handler: CallHandlerImpl => unsafe { createMock<T>(handler) }}
+    return create<T>(Mock, []) { handler: CallHandlerImpl =>
+        // createMock consumes this argument during compiler lowering.
+        let _ = handler
+        unsafe { createMock<T>(handler) }
+    }
 }
 
 /**
@@ -48,7 +52,11 @@ public func mock<T>(): T {
  */
 @Frozen
 public func mock<T>(modes: Array<StubMode>): T {
-    return create<T>(Mock, modes) { handler: CallHandlerImpl => unsafe { createMock<T>(handler) }}
+    return create<T>(Mock, modes) { handler: CallHandlerImpl =>
+        // createMock consumes this argument during compiler lowering.
+        let _ = handler
+        unsafe { createMock<T>(handler) }
+    }
 }
 
 /**
@@ -60,7 +68,12 @@ public func mock<T>(modes: Array<StubMode>): T {
  */
 @Frozen
 public func spy<T>(objectToSpyOn: T): T {
-    return create<T>(Spy, []) { handler: CallHandlerImpl => unsafe { createSpy<T>(handler, objectToSpyOn) }}
+    return create<T>(Spy, []) { handler: CallHandlerImpl =>
+        // createSpy consumes both arguments during compiler lowering.
+        let _ = handler
+        let _ = objectToSpyOn
+        unsafe { createSpy<T>(handler, objectToSpyOn) }
+    }
 }
 
 func create<T>(kind: MockKind, modes: Array<StubMode>, constructor: (CallHandlerImpl) -> T): T {

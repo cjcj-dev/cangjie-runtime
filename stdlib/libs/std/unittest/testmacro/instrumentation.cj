@@ -60,8 +60,6 @@ class InstrumentedBench <: InstrumentedFunction {
 
         let destructuring = nestedTuple(namesTokens).ifEmpty(quote(_))
 
-        let isOriginalTopLevel = original.loadRepeatable(TEST_MACRO).size == 1
-
         let doCall = quote(
                 if (q___ < count) {
                     var x___ = $funIdent($(commaSeparated(namesTokens)))
@@ -269,9 +267,6 @@ open class InstrumentedFunction {
         }
     }
 
-    public func toTokens() {
-        original.toTokens()
-    }
 }
 
 struct ClassDescriptor {

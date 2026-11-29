@@ -127,7 +127,7 @@ extend MeasurementUnitTable {
     }
 
     func suitablePair(value: Float64): (Float64, String) {
-        this.sortBy(comparator: { a, b =>
+        sort(this, by: { a, b =>
             let (aMultiplier, _) = a
             let (bMultiplier, _) = b
             aMultiplier.compare(bMultiplier)

@@ -204,7 +204,7 @@ class Framework {
         instance.transport?.channel?.delimitOutput()
 
         match (channel.receive(limit: 1).next()) {
-            case Some(ExecutionPermitPart) => ()
+            case Some(_) => ()
             case _ => throw Exception("Expected execution permission from the main process.")
         }
     }

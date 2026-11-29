@@ -91,7 +91,7 @@ class Template {
             let field = variable.matchString(1)
             hadArrays = hadArrays || values.getOrNull(field) is JsonArray
             let values = values.getIndexed(field, index) ?? return None
-            if (variable.groupNumber() == 1) {
+            if (variable.groupCount() == 1) {
                 data.append(values.render())
             } else {
                 let substitutionName = variable.matchString(2)

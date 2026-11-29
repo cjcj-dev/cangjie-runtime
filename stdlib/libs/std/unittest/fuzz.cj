@@ -538,8 +538,8 @@ class GaussianGenerator {
         let _ = random.nextFloat64()
 
         let mag = sigma * sqrt(-2.0 * log(u1))
-        let z0 = mag * cos(2.0 * Float64.GetPI()) + mean
-        let z1 = mag * sin(2.0 * Float64.GetPI()) + mean
+        let z0 = mag * cos(2.0 * Float64.getPI()) + mean
+        let z1 = mag * sin(2.0 * Float64.getPI()) + mean
         this.cached = z1
         return z0
     }

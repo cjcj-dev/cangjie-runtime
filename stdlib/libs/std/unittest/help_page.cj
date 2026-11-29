@@ -51,7 +51,7 @@ func printUnittestHelpPageIfRequested(): Bool {
 }
 
 private func needToPrintHelpPage(): Bool {
-    let args = Process.current.arguments
+    let args = Process.runtimeArgs
     if (args.size == 0) {
         return false
     }

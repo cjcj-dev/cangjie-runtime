@@ -9,8 +9,7 @@ package std.unittest
 
 import std.collection.*
 import std.collection.*
-import std.collection.concurrent.NonBlockingQueue
-import std.math.abs
+import std.collection.concurrent.ConcurrentLinkedQueue
 import std.time.*
 import std.unittest.common.*
 
@@ -69,7 +68,7 @@ class TestProgressReporter <: UTProgressReporter {
         booker = TestProgressCollector(testCasesParallelism)
     }
 
-    public override prop updateQueue: NonBlockingQueue<UTProgress> {
+    public override prop updateQueue: ConcurrentLinkedQueue<UTProgress> {
         get() {
             booker.updateQueue
         }
@@ -207,10 +206,7 @@ class TestProgressReporter <: UTProgressReporter {
     }
 
     private func adjustSize(terminalHeight: ?UInt64, terminalWidth: ?UInt64) {
-        let prevWidth = width
-        let prevHeight = height
-
-        let availableHeight = match (terminalHeight) {
+        let _ = match (terminalHeight) {
             case Some(h) => Int64(h) - 1
             case _ => DEFAULT_HEIGHT
         }
@@ -235,7 +231,7 @@ class TestProgressReporter <: UTProgressReporter {
 }
 
 private class TestProgressCollector {
-    let updateQueue = NonBlockingQueue<UTProgress>()
+    let updateQueue = ConcurrentLinkedQueue<UTProgress>()
 
     /**
      * Stores workers that were registered respective the related packages.
@@ -366,7 +362,7 @@ private class TestProgressCollector {
     func flushChanges() {
         clearFinishedPackages()
         while (true) {
-            let element = match (updateQueue.dequeue()) {
+            let element = match (updateQueue.remove()) {
                 case None => break
                 case Some(n: TestProgressData) => n
                 case _ => continue
@@ -376,7 +372,7 @@ private class TestProgressCollector {
                 case body: ExecutionResultBody => updateBody(body, element.workerId)
                 case r: TestCasesRegistrationPart => registerWorkerIfRequired(r.casesCount, id: r.workerId, pack: r.packageName)
                 case header: ExecutionResultHeader => updateHeader(header, element.workerId)
-                case registrationFailure: TestCasesRegistrationFailed => addWorkerCrash()
+                case _: TestCasesRegistrationFailed => addWorkerCrash()
                 case _ => ()
             }
         }

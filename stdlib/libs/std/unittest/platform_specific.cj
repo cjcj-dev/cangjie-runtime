@@ -9,10 +9,21 @@ package std.unittest
 
 import std.process.Process
 
+// Keep the process snapshot and its ProcessException behavior for the runner.
+func runnerProcessSnapshot() { Process.current }
+
+// The runner's own options use the runtime argument vector, which can differ
+// from the OS command line used to relaunch a worker.
+extend Process {
+    static prop runtimeArgs: Array<String> {
+        get() { runnerProcessSnapshot().arguments }
+    }
+}
+
 @When[os == "Windows"]
 extend Process {
     static prop currentArgs: Array<String> {
-        get() { Process.current.arguments }
+        get() { Process.runtimeArgs }
     }
 }
 
@@ -20,7 +31,7 @@ extend Process {
 extend Process {
     static prop currentArgs: Array<String> {
         get() {
-            var cmdl = Process.current.commandLine
+            var cmdl = runnerProcessSnapshot().commandLine
             cmdl[1..cmdl.size]
         }
     }

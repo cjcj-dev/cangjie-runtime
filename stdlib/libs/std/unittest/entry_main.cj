@@ -114,8 +114,8 @@ private struct ExecutableTestProject <: Serializable<ExecutableTestProject> {
         let dms = dm as DataModelStruct ?? throw Exception("Data format for ExecutableTestProject is expected to be a DataModelStruct.")
         if (Int64.deserialize(dms.get("apiVersion")) != API_VERSION) {
             let actualVersion = Int64.deserialize(dms.get("apiVersion"))
-            throw Exception("This version of CJPM is not compatible with std.unittest."
-                + " Expected API version: '${API_VERSION}', actual API version: '${actualVersion}'.")
+            throw Exception("This version of CJPM is not compatible with std.unittest." +
+                " Expected API version: '${API_VERSION}', actual API version: '${actualVersion}'.")
         }
         ExecutableTestProject(
             Array<ExecutableTestModule>.deserialize(dms.get("testModules"))
@@ -256,11 +256,16 @@ struct TestPackageExecuteCommand <: Serializable<TestPackageExecuteCommand> {
         )
     }
 
-    func overridingCurrentEnv(): TestPackageExecuteCommand {
+    private static func currentEnvironment(): HashMap<String, String> {
         let env = HashMap<String, String>()
         try {
-            env.add(all: Process.current.environment)
+            env.add(all: runnerProcessSnapshot().environment)
         } catch (_: ProcessException) { /* do nothing */ }
+        env
+    }
+
+    func overridingCurrentEnv(): TestPackageExecuteCommand {
+        let env = currentEnvironment()
         env.add(all: this.env)
         TestPackageExecuteCommand(command, args, env)
     }
@@ -292,11 +297,8 @@ struct TestPackageExecuteCommand <: Serializable<TestPackageExecuteCommand> {
     }
 
     static func fromCurrentProcess(): TestPackageExecuteCommand {
-        let env = HashMap<String, String>()
-        try {
-            env.add(all: Process.current.environment)
-        } catch (_: ProcessException) { /* do nothing */ }
-        TestPackageExecuteCommand(Process.current.command, Process.currentArgs, env)
+        let env = currentEnvironment()
+        TestPackageExecuteCommand(runnerProcessSnapshot().command, Process.currentArgs, env)
     }
 }
 
@@ -340,7 +342,7 @@ private func isParallelEnabled(): Bool {
     let parallelInfo = ParallelInfo.fromDefaultConfiguration()
     match (parallelInfo) {
         case Parallel(_) => true
-        case NoParalell => false
+        case NoParallel => false
     }
 }
 

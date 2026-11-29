@@ -15,6 +15,7 @@ abstract class Location {
     public func getEntry(): Option<TraceEntry>
 }
 
+@When[env == "ohos"]
 let UNKNOWN_LOCATION = LocationImpl.unknown()
 let UNKNOWN_LOCATION_STRING = "<unknown location>"
 
@@ -51,6 +52,7 @@ class LocationImpl <: Location {
         return LocationImpl()
     }
 
+    @When[env == "ohos"]
     static func unknown(): Location {
         return LocationImpl()
     }
@@ -63,6 +65,7 @@ class LocationImpl <: Location {
         this.entry = Option<TraceEntry>.None
     }
     
+    @When[env == "ohos"]
     private init() {
         this.rawStackTrace = []
         this.entry = Option<TraceEntry>.None

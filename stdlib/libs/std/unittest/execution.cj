@@ -440,14 +440,6 @@ class WorkerProcess {
         }
     }
 
-    private static func reportWorkerInternalCrash(output: WorkerOutput, code: Int64): Nothing {
-        printDebugOutput(output)
-        throw Exception(
-            "Worker test process unexpectedly failed with code '${code}'. " +
-            "Some code crashed outside of the @TestCase or lifecycle methods."
-        )
-    }
-
     private static func printDebugOutput(output: WorkerOutput): Unit {
         eprintln("STDOUT:")
         for (out in output.stdouts) {
@@ -600,10 +592,6 @@ private struct ExecutionResult {
 
     prop suiteInfo: TestSuiteReportInfo {
         get() { header.suiteInfo }
-    }
-
-    prop startTime: DateTime {
-        get() { header.startTime }
     }
 
     prop stepResult: TestCaseResult {

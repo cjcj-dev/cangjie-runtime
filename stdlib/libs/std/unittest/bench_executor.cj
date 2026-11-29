@@ -7,6 +7,7 @@
  */
 package std.unittest
 
+import std.sort.sort
 import std.collection.*
 import std.convert.Formattable
 import std.math.abs
@@ -136,7 +137,7 @@ protected struct StatisticsSample {
 
     protected func finish() {
         sample.data.removeIf { x => x.isNaN() }
-        sample.data.sort()
+        sort(sample.data)
     }
 
     protected prop mean: Float64 { get() {

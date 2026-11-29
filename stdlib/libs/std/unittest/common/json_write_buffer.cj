@@ -59,7 +59,7 @@ class WriteBuffer {
      * buff must be filled with blank
      */
     func checkAndExpend(addition: Int64): Unit {
-        let minCapacity = _size + addition
+        let minCapacity = size + addition
         let oldCapacity: Int64 = _buffer.size
         if (minCapacity < oldCapacity) {
             return

@@ -759,7 +759,7 @@ var gnuplotAvailable: Bool = true
 extend TestGroupResult {
     func reportHtml(dir: Path): Unit {
         let rc = try {
-            Process.run("gnuplot", ["--version"], stdOut: Discard, stdErr: Discard)
+            execute("gnuplot", ["--version"], stdOut: Discard, stdErr: Discard)
         } catch (_: ProcessException) {
             1
         }
@@ -1102,7 +1102,7 @@ extend StatisticsSample {
                 ${mode2line}
                 [t=0:${maxy}] '+' using (${sample.percentile(0.95)}):(t) with lines lw 1 title "p95";
             """
-        let (rc, _, _) = Process.runOutput("gnuplot", ["-e", script])
+        let (rc, _, _) = executeWithOutput("gnuplot", ["-e", script])
 
         if (rc != 0) {
             eprintln("Error: gnuplot call failed.")
@@ -1171,7 +1171,7 @@ extend BenchmarkResult {
                 ${data}
                 ${lines};
             """
-        let (rc, _, _) = Process.runOutput("gnuplot", ["-e", script])
+        let (rc, _, _) = executeWithOutput("gnuplot", ["-e", script])
         if (rc != 0) {
             eprintln("Error: gnuplot call failed.")
         }
@@ -1215,7 +1215,7 @@ let NO_INFO = "Could not retrieve information"
 
 @When[os == "Windows"]
 func getOsVersion(): String {
-    let (rc, stdout, _) = Process.runOutput("cmd", ["/c", "ver"])
+    let (rc, stdout, _) = executeWithOutput("cmd", ["/c", "ver"])
     if (rc != 0) { return NO_INFO }
 
     String.fromUtf8(stdout)
@@ -1223,7 +1223,7 @@ func getOsVersion(): String {
 
 @When[os == "Linux"]
 func getOsVersion(): String {
-    let (rc, stdout, _) = Process.runOutput("uname", ["-a"])
+    let (rc, stdout, _) = executeWithOutput("uname", ["-a"])
     if (rc != 0) { return NO_INFO }
 
     String.fromUtf8(stdout)
@@ -1253,22 +1253,22 @@ func getCpuName(): String {
 
 @When[os == "Linux"]
 func getCpuName(): String {
-    let (rc, stdout, _) = Process.runOutput("lscpu", [])
+    let (rc, stdout, _) = executeWithOutput("lscpu", [])
     if (rc != 0) { return NO_INFO }
     let intermediate = String.fromUtf8(stdout)
 
-    let matched = Regex("Model name:[\\s]*([^\\r\\n]+)").matcher(intermediate).find()
+    let matched = Regex("Model name:[\\s]*([^\\r\\n]+)").find(intermediate, group: true)
 
     matched?.matchString(1) ?? return NO_INFO
 }
 
 @When[os == "macOS"]
 func getCpuName(): String {
-    let (rc, stdout, _) = Process.runOutput("sysctl", ["-a"])
+    let (rc, stdout, _) = executeWithOutput("sysctl", ["-a"])
     if (rc != 0) { return NO_INFO }
     let intermediate = String.fromUtf8(stdout)
 
-    let matched = Regex("machdep.cpu.brand_string:[\\s]*([^\\r\\n]+)").matcher(intermediate).find()
+    let matched = Regex("machdep.cpu.brand_string:[\\s]*([^\\r\\n]+)").find(intermediate, group: true)
 
     matched?.matchString(1) ?? return NO_INFO
 }
@@ -1280,23 +1280,23 @@ func getCpuName(): String {
 
 @When[os == "Windows"]
 func getCpuName(): String {
-    let (rc, stdout, _) = Process.runOutput("cmd", ["/c", "wmic", "cpu", "get", "name"])
+    let (rc, stdout, _) = executeWithOutput("cmd", ["/c", "wmic", "cpu", "get", "name"])
     if (rc != 0) { return NO_INFO }
     String.fromUtf8(stdout)
 }
 
 func getCompilerVersion(): String {
-    let (rc, stdout, _) = Process.runOutput("cjc", ["--version"])
+    let (rc, stdout, _) = executeWithOutput("cjc", ["--version"])
     if (rc != 0) { return NO_INFO }
     String.fromUtf8(stdout).lines().next() ?? return NO_INFO
 }
 
 func getTargetTriple(): String {
-    let (rc, stdout, _) = Process.runOutput("cjc", ["--version"])
+    let (rc, stdout, _) = executeWithOutput("cjc", ["--version"])
     if (rc != 0) { return NO_INFO }
     let intermediate = String.fromUtf8(stdout)
 
-    let matched = Regex("Target:[\\s]*([^\\r\\n]+)").matcher(intermediate).find()
+    let matched = Regex("Target:[\\s]*([^\\r\\n]+)").find(intermediate, group: true)
 
     matched?.matchString(1) ?? return NO_INFO
 }

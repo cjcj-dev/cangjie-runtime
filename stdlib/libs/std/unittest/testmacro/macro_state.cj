@@ -73,28 +73,6 @@ class MacroStorage {
     static func markTestGenerated(tb: TokensBuilder) {
         tb.append(testGeneratedPrefix)
     }
-
-    static func verifyNotYetGenerated(generating: MacroKey, originalTokens: Tokens): Unit {
-        if (let Some(alreadyGenerated) <- findAlreadyGenerated(originalTokens)) {
-            if (alreadyGenerated == generating) {
-                MacroErrors.doThrow("${generating} macro is not repeatable.")
-            } else {
-                MacroErrors.doThrow("${generating} cannot be used with ${alreadyGenerated}.")
-            }
-        }
-    }
-
-    static func findAlreadyGenerated(tokens: Tokens): ?MacroKey {
-        if (tokens.startsWith(testGeneratedPrefix)) {
-            return TEST_MACRO
-        }
-        let isTestBuilderGenerated = tokens.startsWith(attrPrefix) &&
-            tokens.size >= 4 && tokens[3].value.startsWith(TEST_BUILDER_MACRO.attrPrefix)
-        if (isTestBuilderGenerated) {
-            return TEST_BUILDER_MACRO
-        }
-        return None
-    }
 }
 
 extend Decl {

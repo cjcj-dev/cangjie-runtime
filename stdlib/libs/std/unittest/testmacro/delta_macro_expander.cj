@@ -50,7 +50,6 @@ class DeltaMacroExpander {
     static func expandCompareExpr(args: Array<Expr>, macroName: String): (FullMacroExpansion, OpLiteral) {
         let expr = parseDeltaAssertFirstArg(args[0].toTokens(), macroName)
         let (l, r) = (quote(($(expr.leftExpr))), quote(($(expr.rightExpr))))
-        let isNearMacroExpansion = quote()
         let funcName = Token(IDENTIFIER, EXPANDED_FUNC_NAME)
         let (deltaCompareTokens, opLiteral) = match (expr.op.kind) {
             case GT => (quote($funcName($l, $r, delta: $(args[1]), cmpType: "GT")), ">")

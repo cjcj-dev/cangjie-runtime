@@ -12,9 +12,6 @@ import std.sync.AtomicOptionReference
 import std.fs.*
 @When[os == "Windows"]
 import std.convert.Parsable
-import std.collection.*
-import std.random.Random
-import std.sync.ReentrantMutex
 
 private let TEMP_DIR = TempDirectory()
 

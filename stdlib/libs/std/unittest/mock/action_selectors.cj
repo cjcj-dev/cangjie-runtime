@@ -12,7 +12,7 @@ import std.collection.ArrayList
 /**
  * Part of the stub chain. Specifies an action to be performed by the stub.
  */
-public sealed abstract class ActionSelector {
+sealed abstract class ActionSelector {
     ActionSelector(
         let sc: Scenario
     ) {}

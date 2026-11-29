@@ -17,18 +17,6 @@ class RecordingHandler {
     private var data: ?RecordedCall = None
 
     func record(call: Call, object: Option<MockObject>) {
-        let isStatic = match (call.funcInfo.kind) {
-            case DeclKind.TopLevelFunction(_) => true
-            case DeclKind.StaticMethod(_) => true
-            case DeclKind.StaticPropertyGetter(_) => true
-            case DeclKind.StaticPropertySetter(_) => true
-            case DeclKind.StaticFieldGetter(_) => true
-            case DeclKind.StaticFieldSetter(_) => true
-            case DeclKind.TopLevelVariableGetter(name) => true
-            case DeclKind.TopLevelVariableSetter(name) => true
-            case _ => false
-        }
-
         match (data) {
             case None => data = RecordedCall(
                 object, StubId(call.funcInfo, object?.id ?? 0), LocationImpl.fromTrace(), call.typeArgs)

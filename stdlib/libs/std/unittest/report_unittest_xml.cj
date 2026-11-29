@@ -65,7 +65,7 @@ class XmlElementBuilder <: ToString {
         this
     }
 
-    public open func attribute(key: ToString, value: ToString): This {
+    public func attribute(key: ToString, value: ToString): This {
         attributes.add((key, value.toString().toXmlEscapedString()))
         this
     }
@@ -80,14 +80,14 @@ class XmlElementBuilder <: ToString {
         this
     }
 
-    public open func optionalAttribute(key: ToString, value: ?String): This {
+    public func optionalAttribute(key: ToString, value: ?String): This {
         if (let Some(value) <- value) {
             attribute(key, value)
         }
         this
     }
 
-    public open func element(name: ToString, childBuilder: (XmlElementBuilder) -> Unit): This {
+    public func element(name: ToString, childBuilder: (XmlElementBuilder) -> Unit): This {
         let child = XmlElementBuilder(level: level + 1)
         name |> child.name
         child |> childBuilder
@@ -137,7 +137,7 @@ class XmlElementBuilder <: ToString {
         }
     }
 
-    public open func toString(): String {
+    public func toString(): String {
         let sb = StringBuilder()
         build(sb)
         sb.toString()

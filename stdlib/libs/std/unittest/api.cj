@@ -351,7 +351,7 @@ public class Benchmark {
         body!: (T) -> Unit
     ): Benchmark {
         configuration.set(KeyMeasurementInfo.measurementInfo, measurement.info)
-        createWithExplicitLoop<T>(name, strategy, configuration, measurement, createBenchmarkLoop<T>(measurement, body))
+        createWithExplicitLoop<T>(name, strategy, configuration, measurement, createBenchmarkLoop<T>(body))
     }
 
     // Creates parameterized benchmark from given lambda.
@@ -372,10 +372,9 @@ public class Benchmark {
     // however users can use more convenient APIs for macrobenchmarks
     // this is how we transform one into the other
     private static func createBenchmarkLoop<T>(
-        measurement: Measurement,
         singleRun: (T) -> Unit
     ): (T, Int64, Int64, Int64, Measurement) -> Float64 {
-        { value, count: Int64, max: Int64, batchSize___: Int64,  measurement: Measurement =>
+        { value, count: Int64, max: Int64, _: Int64, measurement: Measurement =>
             let start = measurement.measure()
             for (i in 0..max) {
                 if (i < count) {

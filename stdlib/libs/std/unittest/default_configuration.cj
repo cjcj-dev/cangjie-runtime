@@ -70,7 +70,7 @@ func setValueWithGuessedType(configuration: Configuration, key: String, value: S
 }
 
 func buildDefaultConfiguration(): Configuration {
-    let programArgs = Process.current.arguments
+    let programArgs = Process.runtimeArgs
     let result = Configuration()
 
     for (arg in programArgs) {
@@ -142,8 +142,8 @@ func setValuesFromJsonConfiguration(configuration: Configuration, rawJson: Strin
             case int: JsonInt => configuration.setIfAbsentByName(camelKey, int.getValue())
             case float: JsonFloat => configuration.setIfAbsentByName(camelKey, float.getValue())
             case string: JsonString => configuration.setIfAbsentByName(camelKey, string.getValue())
-            case _ => throw UnittestCliOptionsFormatException("Invalid configuration value specified in JSON format: "
-                        + "expected a string, a number or a boolean value, got '${jsonValue}'.")
+            case _ => throw UnittestCliOptionsFormatException("Invalid configuration value specified in JSON format: " +
+                        "expected a string, a number or a boolean value, got '${jsonValue}'.")
         }
     }
 }

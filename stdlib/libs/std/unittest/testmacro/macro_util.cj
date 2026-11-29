@@ -96,14 +96,14 @@ func nestedTuple<T>(things: Array<T>): Tokens where T <: ToTokens {
     func buildTuple(tb: TokensBuilder, i: Int64): Unit {
         let item = things[i]
         if (i == 0) {
-            tb.append(things[i])
+            tb.append(item)
             return
         }
 
         tb.append(TokenKind.LPAREN)
         buildTuple(tb, i - 1)
         tb.append(TokenKind.COMMA)
-        tb.append(things[i])
+        tb.append(item)
         tb.append(TokenKind.RPAREN)
     }
 

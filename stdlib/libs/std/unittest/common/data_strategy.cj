@@ -69,6 +69,7 @@ public interface DataStrategy<T> {
      * @return the data shrinker
      */
     func shrinker(configuration: Configuration): DataShrinker<T> {
+        let _ = configuration
         NoShrinker<T>.instance()
     }
 

@@ -223,8 +223,8 @@ struct WorkerOutput {
             let errs = stderrs
             if (outs.size != errs.size) {
                 throw IllegalStateException(
-                    "Internal error: number of stdout outputs from workers is expected to be the same as stderr outputs, got "
-                    + "'${outs.size}' stdout outputs and '${errs.size}' stderr outputs.")
+                    "Internal error: number of stdout outputs from workers is expected to be the same as stderr outputs, got " +
+                    "'${outs.size}' stdout outputs and '${errs.size}' stderr outputs.")
             }
 
             outs |> zip(errs) |> map<(String, String), CapturedOutput> { pair =>

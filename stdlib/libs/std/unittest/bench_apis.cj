@@ -171,8 +171,8 @@ struct EmptyBenchmark <: BenchmarkWrapper {}
 interface BenchmarkWrapper {
     prop measurement: Measurement { get() { TimeNow() }}
 
-    func measureLoopOnce(times: Int64, max: Int64, batchSize: Int64): Float64 { 0.0 }
-    func timeLoopOnce(times: Int64, max: Int64, batchSize: Int64): Float64 { 0.0 }
+    func measureLoopOnce(_: Int64, _: Int64, _: Int64): Float64 { 0.0 }
+    func timeLoopOnce(_: Int64, _: Int64, _: Int64): Float64 { 0.0 }
 }
 
 public interface BenchmarkConfig {

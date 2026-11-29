@@ -7,7 +7,7 @@
  */
 package std.unittest
 
-import std.sync.ReentrantMutex
+import std.sync.Mutex
 import std.random.Random
 import std.fs.*
 import std.env.getTempDirectory
@@ -20,7 +20,7 @@ class TempDirectory {
     private static const BUFFER_SIZE: Int64 = 100
     private static let VOCAB = "abcdefghijklmnopqrstuvwxyz0123456789".toRuneArray()
 
-    private let lock = ReentrantMutex()
+    private let lock = Mutex()
     private let rnd = Random()
     private let buffer = Array<Rune>(ID_SIZE * BUFFER_SIZE, repeat: r'0')
     private var currentOffset = buffer.size

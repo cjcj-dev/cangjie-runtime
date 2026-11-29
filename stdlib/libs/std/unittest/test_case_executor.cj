@@ -85,10 +85,16 @@ class TestCaseExecutor<T> <: Executor {
         return true
     }
 
+    private func sortCandidates(que: ArrayList<(CovRandomSource, Int64)>) {
+        // Equal scores select different generation histories. Keep the original
+        // ArrayList ordering for both the initial seeds and reinserted candidates.
+        que.sortBy { l, r => l[1].compare(r[1]) }
+    }
+
     private func putToQue(que: ArrayList<(CovRandomSource, Int64)>,
         varg: Array<(element: CovRandomSource, score: Int64)>) {
         que.add(all: varg)
-        que.sortBy { l, r => l[1].compare(r[1]) }
+        sortCandidates(que)
     }
 
     private func popFromQue(que: ArrayList<(CovRandomSource, Int64)>): (CovRandomSource, Int64) {
@@ -183,7 +189,7 @@ class TestCaseExecutor<T> <: Executor {
                 que.add((ss.freeze(), localConfiguration.coverageGuidedBaselineScore))
             }
         }
-        que.sortBy { l, r => l[1].compare(r[1]) }
+        sortCandidates(que)
 
         coverageGuidedLoop(result, progress, localConfiguration, random, que, actualBody)
     }

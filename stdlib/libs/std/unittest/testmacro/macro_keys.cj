@@ -90,16 +90,6 @@ enum MacroPlacement {
     | TopLevel // can be placed only on top level
     | InsideParent(Array<MacroKey>) // only inside one of the given parents
 
-    public prop canBeTopLevel: Bool {
-        get() {
-            if (let InsideParent(_) <- this) {
-                false
-            } else {
-                true
-            }
-        }
-    }
-
     public func formatError(k: MacroKey): String {
         match (this) {
             case TopLevel =>

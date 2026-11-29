@@ -42,16 +42,16 @@ private struct MacroExpander {
     ) {}
 }
 
-private func oneArgIsSuitable(args: Array<Expr>, input: Tokens) { args.size == 1 }
+private func oneArgIsSuitable(args: Array<Expr>, _: Tokens) { args.size == 1 }
 
-private func oneArgExpandMacro(args: Array<Expr>, input: Tokens, macroName: String) {
+private func oneArgExpandMacro(args: Array<Expr>, _: Tokens, _: String) {
     let parsedExpr = args[0]
     let result = PowerAssertWrapper.wrapNode(parsedExpr, isImplicitEquality: false)
 
     return commonPowerAssertDiagramBuilderInvocation(result)
 }
 
-private func twoArgsDeltaExpandMacro(args: Array<Expr>, input: Tokens, macroName: String) {
+private func twoArgsDeltaExpandMacro(args: Array<Expr>, _: Tokens, macroName: String) {
     let (deltaExpansion, opLiteral) = DeltaMacroExpander.expandCompareExpr(args, macroName)
     let result = PowerAssertWrapper.wrapNode(
         deltaExpansion |> parseExpr, isImplicitEquality: false, isDelta: true, deltaOpLiteral: opLiteral
@@ -60,9 +60,9 @@ private func twoArgsDeltaExpandMacro(args: Array<Expr>, input: Tokens, macroName
     return commonPowerAssertDiagramBuilderInvocation(result)
 }
 
-private func areTwoArgsSuitable(args: Array<Expr>, input: Tokens) { args.size == 2 }
+private func areTwoArgsSuitable(args: Array<Expr>, _: Tokens) { args.size == 2 }
 
-private func twoArgsExpandMacro(args: Array<Expr>, input: Tokens, macroName: String) {
+private func twoArgsExpandMacro(args: Array<Expr>, _: Tokens, _: String) {
     let left = args[0].toTokens()
     let right = args[1].toTokens()
     /* Wrap operands to respect op precedence. */
@@ -72,7 +72,7 @@ private func twoArgsExpandMacro(args: Array<Expr>, input: Tokens, macroName: Str
     return commonPowerAssertDiagramBuilderInvocation(result)
 }
 
-private func threeArgsDeltaExpandMacro(args: Array<Expr>, input: Tokens, macroName: String) {
+private func threeArgsDeltaExpandMacro(args: Array<Expr>, _: Tokens, _: String) {
     let (deltaExpansion, opLiteral) = DeltaMacroExpander.expandTwoArgsIntoEq(args)
     let result = PowerAssertWrapper.wrapNode(
         deltaExpansion |> parseExpr, isImplicitEquality: false, isDelta: true, deltaOpLiteral: opLiteral
@@ -362,7 +362,7 @@ private class SeqWrapper {
         pos += resultBuilder.append(token.toTokens(), view: view, padBefore: false, padAfter: false)
     }
 
-    private func wrapDeltaDelimiter(token: Token, isViewIgnored!: Bool, delimiterIndex!: Int, deltaOpLiteral!: String): Unit {
+    private func wrapDeltaDelimiter(token: Token, delimiterIndex!: Int, deltaOpLiteral!: String): Unit {
         let actualView = match(delimiterIndex) {
             case 0 => " ${deltaOpLiteral}"
             case 1 => " with"
@@ -384,7 +384,7 @@ private class SeqWrapper {
 
             if (i != nodes.size - 1) { 
                 isViewIgnored = i >= nodes.size - 2
-                wrapDeltaDelimiter(delimiter, isViewIgnored: isViewIgnored, delimiterIndex: i, deltaOpLiteral: opLiteral)
+                wrapDeltaDelimiter(delimiter, delimiterIndex: i, deltaOpLiteral: opLiteral)
             }
         }
     }

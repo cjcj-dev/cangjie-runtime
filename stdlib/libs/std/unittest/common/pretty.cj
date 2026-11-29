@@ -188,6 +188,7 @@ public abstract class PrettyPrinter {
      * @param body the code block to run with color
      */
     public open func fillLimitedSpace(spaceSize: Int64, body: () -> Unit): PrettyPrinter {
+        let _ = spaceSize
         body()
 
         return this

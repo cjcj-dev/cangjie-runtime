@@ -7,7 +7,7 @@
  */
 package std.unittest
 
-import std.collection.concurrent.NonBlockingQueue
+import std.collection.concurrent.ConcurrentLinkedQueue
 import std.env.atExit
 import std.sync.AtomicBool
 import std.time.MonoTime
@@ -38,7 +38,7 @@ class ProgressReporter {
 
     private let isActive = AtomicBool(false)
 
-    prop updateQueue: NonBlockingQueue<UTProgress> {
+    prop updateQueue: ConcurrentLinkedQueue<UTProgress> {
         get() {
             reporter.updateQueue
         }
@@ -174,7 +174,7 @@ extend Configuration {
 }
 
 interface UTProgressReporter {
-    prop updateQueue: NonBlockingQueue<UTProgress>
+    prop updateQueue: ConcurrentLinkedQueue<UTProgress>
 
     /**
      * Indicates start of the reported process.

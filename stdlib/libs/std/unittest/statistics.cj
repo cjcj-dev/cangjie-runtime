@@ -11,6 +11,7 @@
  */
 package std.unittest
 
+import std.sort.sort
 import std.collection.*
 import std.math.*
 
@@ -152,7 +153,7 @@ protected class Sample {
     protected Sample(let data: ArrayList<Float64>) {
         // sorted to easily get percentiles
         this.data.removeIf { x => x.isNaN() }
-        this.data.sort()
+        sort(this.data)
     }
 
     protected prop size: Int64 {

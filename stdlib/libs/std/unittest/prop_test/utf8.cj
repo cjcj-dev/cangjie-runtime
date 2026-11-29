@@ -7,11 +7,6 @@
  */
 package std.unittest.prop_test
 
-func coerceInRange(value: Byte, min: Byte, max: Byte) {
-    if (min <= value && value <= max) { return value }
-    return value % (max - min + 1) + min
-}
-
 func nextIn<T>(random: RandomSource, arr: Array<T>): T {
     let ix = random.nextInt64(arr.size)
     return arr[ix]
@@ -113,9 +108,9 @@ let ALNUM_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY
 func randomAlnumRune(random: RandomSource): Rune {
     let candidate = random.nextUInt8()
     match {
-        case b'0' <= candidate && candidate <= b'9'
-            || b'a' <= candidate && candidate <= b'z'
-            || b'A' <= candidate && candidate <= b'Z' => Rune(candidate)
+        case b'0' <= candidate && candidate <= b'9' ||
+            b'a' <= candidate && candidate <= b'z' ||
+            b'A' <= candidate && candidate <= b'Z' => Rune(candidate)
         case _ => Rune(ALNUM_CHARS[Int64(candidate) % ALNUM_CHARS.size])
     }
 }

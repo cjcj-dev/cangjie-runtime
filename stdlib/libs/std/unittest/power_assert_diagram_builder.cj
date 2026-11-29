@@ -338,7 +338,7 @@ class PowerAssertDiagram <: ToString & Serializable<PowerAssertDiagram> & Pretty
      */
     private func merge(positions: Iterable<Range<Int64>>): Array<Range<Int64>> {
         let posArray = positions |> collectArray
-        posArray.sortBy { l, r => l.start.compare(r.start) }
+        sort(posArray, by: { l, r => l.start.compare(r.start) })
         let flattenPos = ArrayList<Range<Int64>>()
         var prev = posArray.get(0) ?? return []
         for (cur in posArray) {

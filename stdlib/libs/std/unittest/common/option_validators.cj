@@ -8,7 +8,7 @@
 package std.unittest.common
 
 import std.collection.*
-import std.sync.ReentrantMutex
+import std.sync.Mutex
 
 public class UnittestOptionValidationException <: Exception {
     init() {
@@ -47,7 +47,7 @@ public struct OptionInfo {
 }
 
 public let optionsInfo: HashMap<String, OptionInfo> = HashMap()
-let MUTEX = ReentrantMutex()
+let MUTEX = Mutex()
 let VALIDATOR_NAME = "UnittestOption"
 
 func checkOptionValueAndGetConfigurationKey<T>(key: KeyFor<T>, value: T): ConfigurationKey {

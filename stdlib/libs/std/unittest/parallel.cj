@@ -10,13 +10,13 @@ package std.unittest
 import std.math.round
 import std.regex.Regex
 import std.convert.Parsable
-import std.runtime.ProcessorInfo
+import std.runtime.getProcessorCount
 
 let OP_PRALLEL_NAME = KeyParallel().name
 let OP_PARALLEL = "--${OP_PRALLEL_NAME}"
 let PARALLEL_KEY = kebabCaseToCamelCase(OP_PRALLEL_NAME)
 let N_CORES_MULTIPLICATION_PATTERN: Regex = Regex("(\\d+(\\.\\d+)?)nCores")
-let DEFAULT_CORES: Int64 = ProcessorInfo.processorCount
+let DEFAULT_CORES: Int64 = getProcessorCount()
 let MAX_N_PROCESSES = 1000
 
 enum ParallelInfo {
@@ -31,10 +31,10 @@ enum ParallelInfo {
             Parallel(crop(nCores))
         } else if (let Some(predefined) <- defaultConfiguration().get<String>(KeyParallel.parallel)) {
             match ((predefined, parseMultiplicationPattern(predefined))) {
-                case ("nCores", _) => Parallel(ProcessorInfo.processorCount)
+                case ("nCores", _) => Parallel(getProcessorCount())
                 case (_, Some(multiplier)) =>
                     if (multiplier > 0.0) {
-                        let nCores = Int64(round(multiplier * Float64(ProcessorInfo.processorCount)))
+                        let nCores = Int64(round(multiplier * Float64(getProcessorCount())))
                         Parallel(crop(nCores))
                     } else {
                         reportError(predefined)
@@ -73,7 +73,7 @@ enum ParallelInfo {
     }
 
     private static func parseMultiplicationPattern(raw: String): ?Float64 {
-        if (let Some(data) <- N_CORES_MULTIPLICATION_PATTERN.matcher(raw).fullMatch()) {
+        if (let Some(data) <- N_CORES_MULTIPLICATION_PATTERN.find(raw, group: true) && data.matchString().size == raw.size) {
             Float64.parse(data.matchString(1))
         } else {
             None

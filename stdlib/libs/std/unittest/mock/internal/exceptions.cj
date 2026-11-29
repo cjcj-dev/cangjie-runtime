@@ -23,8 +23,8 @@ public class IllegalMockCallException <: Exception {
  */
 public class NoDefaultValueForMockException <: Exception {
     public init(typeName: String, defaultValueForStubInterfaceName: String) {
-        super("No provided default value for a return type `${typeName}`. "
-            + "Make sure such type implements `${defaultValueForStubInterfaceName}<${typeName}>` interface")
+        super("No provided default value for a return type `${typeName}`. " +
+            "Make sure such type implements `${defaultValueForStubInterfaceName}<${typeName}>` interface")
     }
 }
 
@@ -33,8 +33,8 @@ public class NoDefaultValueForMockException <: Exception {
  */
 public class MockReturnValueTypeMismatchException <: Exception {
     public init(declarationReturnTypeName: String) {
-        super("Type of the stub's return value doesn't match the corresponding declaration's return type. "
-            + "Please make sure that type in stub is `${declarationReturnTypeName}`")
+        super("Type of the stub's return value doesn't match the corresponding declaration's return type. " +
+            "Please make sure that type in stub is `${declarationReturnTypeName}`")
     }
 }
 

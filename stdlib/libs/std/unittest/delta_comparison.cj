@@ -50,6 +50,7 @@ public func isNearExpansion<CT, D>(l: CT, r: CT, delta!: D, cmpType!: String): B
 
 // need only for @PowerAssert expansion
 public func isNearExpansion<CT, D>(l: CT, r: CT, delta!: D, cmpType!: String, overloadHack!: Bool = true): Bool where CT <: NearEquatable<CT, D> {
+    let _ = overloadHack
     match (cmpType) {
         case "NOT_EQ" => !l.isNear(r, delta: delta)
         case "EQ" => l.isNear(r, delta: delta)

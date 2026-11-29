@@ -32,10 +32,6 @@ struct SyntaxError {
         SyntaxError(tokens, WrongStubExpr)
     }
 
-    static func mockObject(tokens: Tokens) {
-        SyntaxError(tokens, WrongObjectReference)
-    }
-
     static func parser() {
         SyntaxError(Tokens(), ParserFailed)
     }

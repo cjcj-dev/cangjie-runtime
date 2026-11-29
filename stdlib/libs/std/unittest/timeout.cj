@@ -50,7 +50,7 @@ func fillTimeoutKey(configuration: Configuration): Unit {
 }
 
 private func parseTimeout(raw: String): ?Duration {
-    if (let Some(data) <- VALUE_TIMEOUT_PATTERN.matcher(raw).fullMatch()) {
+    if (let Some(data) <- VALUE_TIMEOUT_PATTERN.find(raw, group: true) && data.matchString().size == raw.size) {
         let value = Float64.parse(data.matchString(1))
         let duration = match (data.matchString(3)) {
             case "millis" => Duration.millisecond

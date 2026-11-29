@@ -7,9 +7,8 @@
  */
 package std.unittest
 
-import std.sync.ReentrantMutex
+import std.sync.Mutex
 import std.unittest.common.*
-import std.process.Process
 
 foreign func EnableANSITerminal(): Bool
 
@@ -22,11 +21,11 @@ open class TerminalPrettyPrinter <: PrettyPrinter {
      * Unfortunately, we need a global lock here to make sure EnableANSITerminal() is not called
      * more than once
      */
-    private static let globalAnsiLock = ReentrantMutex()
+    private static let globalAnsiLock = Mutex()
     private static var globalAnsiEnabled: ?Bool = None
 
     private static var _instance: ?TerminalPrettyPrinter = None
-    private static let lock = ReentrantMutex()
+    private static let lock = Mutex()
 
     private static func globalInitializeAnsi(): Bool {
         synchronized(globalAnsiLock) {
@@ -36,7 +35,7 @@ open class TerminalPrettyPrinter <: PrettyPrinter {
             }
             let tryEnable = unsafe { EnableANSITerminal() }
             if (tryEnable) {
-                Process.current.atExit {unsafe { DisableANSITerminal() }}
+                runnerProcessSnapshot().atExit {unsafe { DisableANSITerminal() }}
             }
             globalAnsiEnabled = tryEnable
             return tryEnable

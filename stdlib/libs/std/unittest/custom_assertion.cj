@@ -122,33 +122,6 @@ private class PrettyTree <: PrettyPrinter & PrettyPrintable {
     }
 
     /*
-     * Prints line, replacing last indent with the specified one
-     */
-    public func appendWithPrefix(prefix: String, text: String): PrettyTree {
-        if (needTreeIndent) {
-            needTreeIndent = false
-            put(this.prefixNoLast + prefix)
-        }
-        put(text)
-        return this
-    }
-
-    /**
-     * Prints line, replacing last indent with the specified one
-     * Replaces finished indent prefix with whitespaces
-     */
-    public func appendLastWithPrefix(prefix: String, text: String): PrettyTree {
-        if (needTreeIndent) {
-            needTreeIndent = false
-            put(this.prefixNoLast + prefix)
-        }
-        put(text)
-        indentaions[depth] = " " * indentaions[depth].size
-        treeIndent = this.prefix
-        return this
-    }
-
-    /*
      * Prints PrettyPrintable, replacing last indent with the specified one
      */
     public func appendWithPrefix<PP>(prefix: String, value: PP): PrettyTree where PP <: PrettyPrintable {

@@ -104,7 +104,7 @@ class LifecycleStages {
                     case Some(param) where param.isNamed =>
                         let paramName = param.identifier
                         tb.append(quote($funcToCall($paramName: $caseName))).append(NL)
-                    case Some(param) =>
+                    case Some(_) =>
                         tb.append(quote($funcToCall($caseName))).append(NL)
                 }
                 tb.append(NL)

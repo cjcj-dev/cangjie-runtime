@@ -98,7 +98,7 @@ struct WarmupInfo {
         }
     }
 
-    mut func warmupDuration(warmupTime: Duration, maxMeasureBatch: Int64, explicitGC: ExplicitGcType) {
+    mut func warmupDuration(warmupTime: Duration, maxMeasureBatch: Int64) {
         beforeWarmup()
         let targetTime = Float64(warmupTime.toNanoseconds())
 
@@ -223,7 +223,7 @@ class BenchRunner {
         let warmupTime = configuration.get<Duration>(KeyWarmup.warmup) ?? Duration.second
         progress.println { "    Warming up for ${printDuration(warmupTime)}."}
 
-        warmupInfo.warmupDuration(warmupTime, maxMeasureBatch, explicitGC)
+        warmupInfo.warmupDuration(warmupTime, maxMeasureBatch)
     }
 
     private func ensureFullGcIfNecessary() {
@@ -287,8 +287,8 @@ class BenchRunner {
         ensureFullGcIfNecessary()
 
         if (isRunning == true) {
-            throw IllegalStateException("A benchmark is started while other benchmark is running in the same thread."
-                + " It is not permitted to run one benchmark inside another benchmark.")
+            throw IllegalStateException("A benchmark is started while other benchmark is running in the same thread." +
+                " It is not permitted to run one benchmark inside another benchmark.")
         }
         isRunning = true
         try {
@@ -303,8 +303,8 @@ class BenchRunner {
 
         // due to some issues in runtime this causes a lot of false positives
         // so for now warn only from 2 bad measurements
-        let gcTwiceWarn = (!explicitGC.waitsForFinish() && badBatches >= 2)
-            || (explicitGC.waitsForFinish() && gcBatches >= 1)
+        let gcTwiceWarn = (!explicitGC.waitsForFinish() && badBatches >= 2) ||
+            (explicitGC.waitsForFinish() && gcBatches >= 1)
 
         if (gcTwiceWarn) {
             progress.println {
@@ -440,8 +440,8 @@ Warning: Too many objects survive GC which causes unexpectedly long GC times.
             targetDurationNs / avgOneIterationTime / batches
         } else if (this.batchSize.end >= MAX_BATCH_SIZE) {
             throw IllegalArgumentException(
-                "Invalid configuration values: if 'minDuration' parameter is zero"
-                + " then 'batchSize' parameter must be specified.")
+                "Invalid configuration values: if 'minDuration' parameter is zero" +
+                " then 'batchSize' parameter must be specified.")
         } else {
             Float64(this.batchSize.end) / 2.0
         }

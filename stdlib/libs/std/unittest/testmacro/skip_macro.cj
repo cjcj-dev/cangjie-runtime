@@ -38,7 +38,7 @@ public macro Skip(input: Tokens): Tokens {
  * @throws MacroException if input is not ClassDecl or FuncDecl.
  */
 public macro Skip(attr: Tokens, input: Tokens): Tokens {
-    let tokens = match {
+    match {
         case compareTokens(attr, true.toTokens()) => ()
         case compareTokens(attr, false.toTokens()) =>
             return input
