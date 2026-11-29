@@ -134,13 +134,13 @@ uintptr_t ZCollectedHeap::allocate_new_tlab(size_t minSize, size_t requestedSize
     return addr;
 }
 
-// Synchronous external requests wait for a driver acknowledgement. Finish
-// admitted requests before aborting the drivers; finalizers draining during
-// shutdown can still call gc(), when no new request can be serviced.
+// A reader pins the drivers through send_sync(). Stop can cancel the request
+// without this gate; it only needs exclusive access to reclaim the drivers.
 static std::shared_mutex gcRequestGate;
 
 void ZCollectedHeap::collect(GCReason reason)
 {
+    if (ZAbort::should_abort()) { return; }
     std::shared_lock<std::shared_mutex> request(gcRequestGate, std::defer_lock);
     {
         ScopedEnterSaferegion safe(false);
@@ -167,10 +167,7 @@ void ZCollectedHeap::collect(GCReason reason)
 
 void ZCollectedHeap::stop()
 {
-    {
-        std::unique_lock<std::shared_mutex> closeRequests(gcRequestGate);
-        ZAbort::abort();
-    }
+    ZAbort::abort();
     Heap::GetHeap().page_allocator().StopStalledAllocations();
     ZCollectedHeap* collected = heap();
     if (collected->_gc_thread_running.load(std::memory_order_acquire)) {
@@ -179,6 +176,11 @@ void ZCollectedHeap::stop()
                                  static_cast<ZThread*>(collected->_driver_minor) }) {
             thread->stop();
         }
+    }
+    // Both ports have woken their waiters. Drain readers that passed the
+    // abort check before reclaiming the drivers; later readers see abort.
+    {
+        std::unique_lock<std::shared_mutex> closeRequests(gcRequestGate);
     }
     // A driver already past its abortpoint can still enqueue references.
     // Its join precedes the handler's last empty check and queue close.

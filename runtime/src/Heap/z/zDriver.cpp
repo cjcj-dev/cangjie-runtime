@@ -144,12 +144,12 @@ void ZDriverMajor::handle_alloc_stalls() const
 
 void ZDriverMinor::terminate()
 {
-    _port.send_async(ZDriverRequest(GC_REASON_INVALID, 0, 0));
+    _port.close();
 }
 
 void ZDriverMajor::terminate()
 {
-    _port.send_async(ZDriverRequest(GC_REASON_INVALID, 0, 0));
+    _port.close();
 }
 
 bool ZDriverMinor::is_busy() const

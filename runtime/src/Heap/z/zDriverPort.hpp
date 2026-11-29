@@ -55,9 +55,11 @@ public:
 };
 
 class ZDriverPort {
+    friend class ZDriverPortTest;
 private:
     mutable ZConditionLock _lock;
     bool _has_message;
+    bool _closed;
     ZDriverRequest _message;
     uint64_t _seqnum;
     ZList<ZDriverPortEntry> _queue;
@@ -72,6 +74,7 @@ public:
 
     ZDriverRequest receive();
     void ack();
+    void close();
 };
 
 } // namespace MapleRuntime
