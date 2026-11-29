@@ -5,6 +5,8 @@
 #include "Mutator/Handshake.h"
 #include "Mutator/Mutator.h"
 #include "gc_unittest.hpp"
+#include <chrono>
+#include <thread>
 
 using namespace MapleRuntime;
 
@@ -48,6 +50,53 @@ GC_TEST(Wave1Refill, SustainedRateAdmitsAndIdleRevokesLargeSlice)
     rate.Observe(fastBytes, now += window);
     rate.Observe(window, now += window);
     GC_EXPECT_EQ(rate.SmallObjectCap(false), size_t{32 * 1024});
+}
+
+namespace {
+constexpr size_t MaxSlice = 256 * 1024;
+constexpr size_t NormalBusySlice = 64 * 1024;
+
+// Follow the allocator's retire/compute/fill sequence. An oversized object
+// then takes the outside path, leaving both the bounds empty and the rate hot.
+void LeaveHotBufferEmpty(AllocBuffer& buffer)
+{
+    alignas(uintptr_t) static const unsigned char backing[MaxSlice]{};
+    const auto start = reinterpret_cast<uintptr_t>(backing);
+    buffer.ResizeTLAB(1U << 30, 1.0, MaxSlice);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do {
+        buffer.RetireTLAB(false);
+        const size_t size = buffer.ComputeTLABSize(16, MaxSlice);
+        buffer.FillTLAB(start, size);
+        GC_EXPECT_EQ(buffer.Allocate(size, AllocType::MOVEABLE_OBJECT), start);
+        if (size == MaxSlice) {
+            buffer.RetireTLAB(false);
+            GC_EXPECT_EQ(buffer.ComputeTLABSize(MaxSlice + 8, MaxSlice), size_t{0});
+            GC_EXPECT_EQ(buffer.TLABSize(), size_t{0});
+            GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), MaxSlice);
+            return;
+        }
+    } while (std::chrono::steady_clock::now() < deadline);
+    GC_EXPECT_TRUE(false && "could not establish two hot refill windows");
+}
+} // namespace
+
+GC_TEST(Wave1Refill, EmptyGCRetirementRevokesHotSlice)
+{
+    AllocBuffer buffer;
+    LeaveHotBufferEmpty(buffer);
+    buffer.RetireTLAB(true);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), NormalBusySlice);
+}
+
+GC_TEST(Wave1Refill, FirstRefillAfterEmptyIdleRevokesHotSlice)
+{
+    AllocBuffer buffer;
+    LeaveHotBufferEmpty(buffer);
+    std::this_thread::sleep_for(std::chrono::milliseconds(24));
+    // The first small object's slow path, with no intervening fill or GC.
+    buffer.RetireTLAB(false);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), NormalBusySlice);
 }
 
 GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, RequestsKeepGlobalPollArmedUntilLastRemoval)

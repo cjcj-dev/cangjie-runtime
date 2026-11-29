@@ -129,12 +129,15 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 // threadLocalAllocBuffer.cpp:130-158: make the unused tail parsable before retirement.
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
-    if (tlab.start == 0) { return; }
     if (gcWaste) {
         refillRate = TLABRefillRate{};
     } else {
         refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
     }
+    // An oversized allocation can leave no slice. The next slow refill
+    // still samples the elapsed window (zero consumed bytes), and a GC
+    // retirement above still clears the history. Only tail work needs bounds.
+    if (tlab.start == 0) { return; }
     const size_t waste = tlab.end - tlab.top;
     CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, true);
     if (gcWaste) { tlabStatistics.gcWaste += waste; }
