@@ -36,7 +36,7 @@ def writer(exe, arm, cwd, destination=None, *, credentials=None, lib=None):
             with parent.makefile("rb") as events:
                 line = events.readline()
                 if credentials is not None:
-                    while line and not line.startswith(b"item_data.dat.cache"):
+                    while line and not line.rstrip().rsplit(b"/", 1)[-1].startswith(b"item_data.dat.cache."):
                         if b"Failed to open heap dump file, stop dumping heap info, Permission denied" in line:
                             print(line.decode().rstrip(), flush=True)
                             raise DumpOpenDenied
@@ -91,6 +91,14 @@ def permission_checks(exe, lib):
                     assert public.read_bytes() == b"previous"
                     release.sendall(b"x")
                     assert proc.wait(timeout=30) == 0
+                if mode == 0o300:
+                    # A failed second write must retire its own cache in the original
+                    # directory after chdir and leave the first published profile intact.
+                    with writer(stage / Path(exe).name, "B", origin, other,
+                                credentials=credentials, lib=stage) as (proc, release, cache):
+                        assert cache.parent == origin and cache.read_bytes() == b""
+                        release.sendall(b"x")
+                        assert proc.wait(timeout=30) == 0
                 denied = False
             except DumpOpenDenied:
                 denied = True

@@ -24,6 +24,12 @@ void Wait(sem_t& event)
     while (sem_wait(&event) != 0) { if (errno != EINTR) { std::abort(); } }
 }
 
+const char* Leaf(const char* path)
+{
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
 void Pause(const char* path)
 {
     char resume;
@@ -39,7 +45,7 @@ void Pause(const char* path)
 template<typename Publish>
 int ObservePublish(const char* from, const char* to, Publish publish)
 {
-    if (control < 0 || strcmp(to, "item_data.dat") != 0) { return publish(); }
+    if (control < 0 || strcmp(Leaf(to), "item_data.dat") != 0) { return publish(); }
     if (arm != 'A') { std::abort(); }
     Pause(from); // A has closed its complete profile.
     const int rc = publish();
@@ -85,7 +91,7 @@ extern "C" size_t fwrite(const void* data, size_t size, size_t count, FILE* stre
 
 void ObserveCleanup(const char* path)
 {
-    if (control >= 0 && strncmp(path, "item_data.dat.cache", strlen("item_data.dat.cache")) == 0) {
+    if (control >= 0 && strncmp(Leaf(path), "item_data.dat.cache", strlen("item_data.dat.cache")) == 0) {
         sem_post(&completed);
     }
 }
@@ -94,6 +100,14 @@ extern "C" int remove(const char* path)
 {
     static const auto realRemove = reinterpret_cast<decltype(&remove)>(dlsym(RTLD_NEXT, "remove"));
     const int rc = realRemove(path);
+    ObserveCleanup(path);
+    return rc;
+}
+
+extern "C" int unlink(const char* path)
+{
+    static const auto realUnlink = reinterpret_cast<decltype(&unlink)>(dlsym(RTLD_NEXT, "unlink"));
+    const int rc = realUnlink(path);
     ObserveCleanup(path);
     return rc;
 }

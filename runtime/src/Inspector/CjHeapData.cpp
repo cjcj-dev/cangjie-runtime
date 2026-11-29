@@ -15,9 +15,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fcntl.h>
+#include <string>
 #if defined(_WIN64)
 #include <direct.h>
-#include <string>
 #include <io.h>
 #include <sys/stat.h>
 #include <windows.h>
@@ -75,7 +75,7 @@ public:
         int fd = _wopen(path.c_str(), _O_BINARY | _O_WRONLY | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
 #else
         // The process may chdir while we are writing. Pin the directory
-        // before reserving the entry and keep it until publish or cleanup.
+        // when possible and keep it until publish or cleanup.
         // Relative operations need a directory handle, not permission to list it.
 #ifdef O_PATH
         constexpr int accessMode = O_PATH;
@@ -86,14 +86,32 @@ public:
 #endif
         dirFd = open(".", accessMode | O_DIRECTORY | O_CLOEXEC);
         if (dirFd == -1) {
+#if !defined(O_PATH) && !defined(O_SEARCH)
+            // A directory can permit creation and lookup without permitting a read handle.
+            if (errno != EACCES) {
+                return nullptr;
+            }
+            if (char* cwd = getcwd(nullptr, 0)) {
+                destination = cwd;
+                free(cwd);
+                if (destination.back() != '/') {
+                    destination += '/';
+                }
+                destination += "item_data.dat";
+            }
+#else
             return nullptr;
+#endif
         }
         static std::atomic<unsigned long> sequence{0};
         int fd;
         do {
-            snprintf(path, sizeof(path), "item_data.dat.cache.%ld.%lu", static_cast<long>(getpid()),
+            char suffix[64]; // Two decimal integers of at most 20 digits each.
+            snprintf(suffix, sizeof(suffix), ".cache.%ld.%lu", static_cast<long>(getpid()),
                      sequence.fetch_add(1, std::memory_order_relaxed));
-            fd = openat(dirFd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            path = destination + suffix;
+            constexpr int flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
+            fd = dirFd == -1 ? open(path.c_str(), flags, 0600) : openat(dirFd, path.c_str(), flags, 0600);
         } while (fd == -1 && errno == EEXIST);
 #endif
         if (fd == -1) {
@@ -117,7 +135,9 @@ public:
             return false;
         }
 #else
-        if (renameat(dirFd, path, dirFd, "item_data.dat") != 0) {
+        const int rc = dirFd == -1 ? rename(path.c_str(), destination.c_str()) :
+                                    renameat(dirFd, path.c_str(), dirFd, destination.c_str());
+        if (rc != 0) {
             LOG(RTLOG_ERROR, "Failed to publish heap dump: %s", strerror(errno));
             return false;
         }
@@ -131,7 +151,7 @@ public:
 #if defined(_WIN64)
         if (owned && _wremove(path.c_str()) != 0) {
 #else
-        if (owned && unlinkat(dirFd, path, 0) != 0) {
+        if (owned && (dirFd == -1 ? unlink(path.c_str()) : unlinkat(dirFd, path.c_str(), 0)) != 0) {
 #endif
             LOG(RTLOG_ERROR, "Failed to remove pending heap dump: %s", strerror(errno));
         }
@@ -148,7 +168,8 @@ private:
     std::wstring path;
 #else
     int dirFd = -1;
-    char path[80]; // Prefix and two decimal integers (at most 20 digits each).
+    std::string destination = "item_data.dat";
+    std::string path;
 #endif
     bool owned = false;
 };
