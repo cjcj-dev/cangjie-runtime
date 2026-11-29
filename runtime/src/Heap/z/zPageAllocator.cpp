@@ -131,8 +131,9 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         if (committed >= soft || stallClosed) {
             return false;
         }
+        const size_t min_reserve = soft <= 48 * MB ? ZGranuleSize : 8 * MB;
         const size_t target = AlignUp(static_cast<size_t>(
-            std::max(double(8 * MB), std::min(double(32 * MB), allocationRate * 0.002))), ZGranuleSize);
+            std::max(double(min_reserve), std::min(double(32 * MB), allocationRate * 0.004))), ZGranuleSize);
         size_t ready = 0;
         for (const auto& partition : partitions) {
             ready += partition->cached_bytes();

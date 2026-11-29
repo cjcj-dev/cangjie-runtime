@@ -162,6 +162,32 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, StableCyclesGateShrink)
     GC_EXPECT_EQ(sample(false, true), size_t{384} * MB);
 }
 
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, HighUsageWithoutStallAndRateCapStayBounded)
+{
+    ZSoftMaxPolicy policy;
+    // 95% full without allocation stall or high GC CPU must not ratchet soft_max.
+    GC_EXPECT_EQ(policy.update(64 * MB, 2 * GB, 61 * MB, 4 * MB, ZGranuleSize,
+                               200.0 * MB, 0.004, 0.05, 16, true, false, false),
+                 size_t{64} * MB);
+    // Extreme allocation rate with a small live set is bounded by the 480 MiB rate cap.
+    GC_EXPECT_EQ(policy.update(32 * MB, 2 * GB, 30 * MB, 8 * MB, ZGranuleSize,
+                               24.0 * GB, 0.006, 0.30, 16, true, false, true),
+                 size_t{480} * MB);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, SustainedHighGcCpuExpandsSoftLimit)
+{
+    ZSoftMaxPolicy policy;
+    // A single noisy high-CPU cycle stays at the 480 MiB rate cap.
+    GC_EXPECT_EQ(policy.update(480 * MB, 2 * GB, 440 * MB, 8 * MB, ZGranuleSize,
+                               24.0 * GB, 0.006, 2.5, 16, true, false, true),
+                 size_t{480} * MB);
+    // Two consecutive completed cycles above 12% of active CPUs break past the cap.
+    const size_t expanded = policy.update(480 * MB, 2 * GB, 440 * MB, 8 * MB, ZGranuleSize,
+                                          24.0 * GB, 0.006, 2.5, 16, true, false, true);
+    GC_EXPECT_TRUE(expanded >= size_t{600} * MB);
+}
+
 GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupFloorAndProactiveVariance)
 {
     GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 0), size_t{8} * MB);

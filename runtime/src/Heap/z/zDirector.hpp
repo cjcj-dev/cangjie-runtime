@@ -22,6 +22,7 @@ public:
 private:
     double live_envelope = 0;
     unsigned stable_cycles = 0;
+    unsigned high_cpu_cycles = 0;
 };
 
 class ZDirector : public ZThread {
