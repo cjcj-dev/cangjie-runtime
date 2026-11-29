@@ -8,6 +8,14 @@
 
 package std.sync
 
+func newMonitorCarrier(mutex: ReferenceMutex): ReferenceMonitor {
+    let carrier = ReferenceMonitor(mutex)
+    if (!carrier.initialize()) {
+        throw IllegalSynchronizationStateException("Failed to initialize monitor.")
+    }
+    return carrier
+}
+
 /**
  * Class that encapsulates single reentrant mutex and single condition instance (a.k.a. wait queue) associated with this mutex.
  */
@@ -15,20 +23,12 @@ package std.sync
 public class Monitor <: ReentrantMutex {
     let carrier: ReferenceMonitor
     public init() {
-        carrier = ReferenceMonitor(mutex)
-        let isNull = !carrier.initialize()
-        if (isNull) {
-            throw IllegalSynchronizationStateException("Failed to initialize monitor.")
-        }
+        carrier = newMonitorCarrier(mutex)
     }
 
     init(mutex: Mutex) {
         super(mutex)
-        carrier = ReferenceMonitor(mutex.carrier)
-        let isNull = !carrier.initialize()
-        if (isNull) {
-            throw IllegalSynchronizationStateException("Failed to initialize monitor.")
-        }
+        carrier = newMonitorCarrier(mutex.carrier)
     }
 
     /**

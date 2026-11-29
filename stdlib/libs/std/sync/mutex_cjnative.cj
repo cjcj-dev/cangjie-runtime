@@ -83,10 +83,12 @@ public class Mutex <: UniqueLock {
  * Class that encapsulates single reentrant mutex and single condition instance (a.k.a. wait queue) associated with this mutex.
  */
 class MutexCondition <: Condition {
-    private let condition: Monitor
+    private let mutex: Mutex
+    private let carrier: ReferenceMonitor
 
     init(mutex: Mutex) {
-        condition = Monitor(mutex)
+        this.mutex = mutex
+        carrier = newMonitorCarrier(mutex.carrier)
     }
 
     /**
@@ -94,8 +96,8 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func wait(): Unit {
-        condition.checkMutexStatus()
-        condition.carrier.wait(MAX_TIMEOUT_NS)
+        mutex.checkMutexStatus()
+        carrier.wait(MAX_TIMEOUT_NS)
     }
 
     /**
@@ -107,8 +109,8 @@ class MutexCondition <: Condition {
      */
     public func wait(timeout!: Duration): Bool {
         let timeoutNanos = getTimeoutNanos(timeout)
-        condition.checkMutexStatus()
-        return condition.carrier.wait(timeoutNanos)
+        mutex.checkMutexStatus()
+        return carrier.wait(timeoutNanos)
     }
 
     /**
@@ -116,9 +118,9 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func waitUntil(predicate: () -> Bool): Unit {
-        condition.checkMutexStatus()
+        mutex.checkMutexStatus()
         while (!predicate()) {
-            condition.carrier.wait(MAX_TIMEOUT_NS)
+            carrier.wait(MAX_TIMEOUT_NS)
         }
     }
 
@@ -128,7 +130,7 @@ class MutexCondition <: Condition {
      */
     public func waitUntil(predicate: () -> Bool, timeout!: Duration): Bool {
         let timeoutNanos = getTimeoutNanos(timeout)
-        condition.checkMutexStatus()
+        mutex.checkMutexStatus()
 
         let startTime = MonoTime.now()
         var spentTime = 0
@@ -137,7 +139,7 @@ class MutexCondition <: Condition {
                 return false
             }
 
-            let success = condition.carrier.wait(timeoutNanos - spentTime)
+            let success = carrier.wait(timeoutNanos - spentTime)
             if (!success) { // timeout
                 return false
             }
@@ -151,8 +153,8 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func notify(): Unit {
-        condition.checkMutexStatus()
-        condition.carrier.notify()
+        mutex.checkMutexStatus()
+        carrier.notify()
     }
 
     /**
@@ -160,8 +162,8 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func notifyAll(): Unit {
-        condition.checkMutexStatus()
-        condition.carrier.notifyAll()
+        mutex.checkMutexStatus()
+        carrier.notifyAll()
     }
 
     func getTimeoutNanos(timeout: Duration): Int64 {
