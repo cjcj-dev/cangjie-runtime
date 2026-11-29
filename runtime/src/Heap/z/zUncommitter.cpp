@@ -117,7 +117,7 @@ void Uncommitter::Start()
     {
         std::lock_guard<std::mutex> guard(lock);
         reserveRate = 0;
-        partition.regionManager.clear_mutator_alloc_signal();
+        partition.regionManager.mark_reserve_epoch_baseline();
         stopped.store(false, std::memory_order_release);
     }
     started = true;

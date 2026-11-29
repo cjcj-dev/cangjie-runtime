@@ -13,8 +13,9 @@ namespace MapleRuntime {
 // most one sample to the live envelope and shrink hysteresis.
 class ZSoftMaxPolicy {
 public:
-    static size_t warmup_threshold(size_t soft, uint32_t completed);
+    static size_t warmup_threshold(size_t soft, size_t max_capacity, uint32_t completed);
     static double proactive_time(double average, double deviation);
+    static bool should_yield_minor_to_major(bool major_busy, double young_time_since_last);
     size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
                   double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
                   bool warm, bool stalling, bool completed_cycle);
@@ -26,8 +27,10 @@ private:
 };
 
 class ZDirector : public ZThread {
+public:
+    static constexpr uint64_t DecisionHz = 100;
+
 private:
-    static const uint64_t DecisionHz = 100;
     static ZDirector* _director;
     std::mutex monitor;
     std::condition_variable condition;

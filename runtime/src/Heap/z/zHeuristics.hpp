@@ -11,8 +11,10 @@ namespace MapleRuntime {
 class ZHeuristics {
 public:
     static void set_medium_page_size();
+    static bool use_dynamic_soft_max();
     static size_t relocation_headroom();
     static size_t relocation_headroom(size_t effective_capacity, bool has_medium_pages);
+    static size_t relocation_headroom(size_t effective_capacity, size_t max_live_medium_page_size);
     static size_t effective_medium_page_size(size_t effective_capacity);
     static size_t initial_soft_max(size_t max_capacity);
     static size_t soft_max_capacity(size_t max_capacity);

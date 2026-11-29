@@ -343,9 +343,32 @@ public:
     size_t soft_max_capacity() const;
     size_t set_soft_max_capacity(size_t size);
     bool has_medium_pages() const { return mediumPages.load(std::memory_order_relaxed) != 0; }
+    size_t largest_medium_page_size() const
+    {
+        for (size_t i = kMediumSizeClasses; i-- > 0;) {
+            if (mediumPagesByShift[i].load(std::memory_order_relaxed) != 0) {
+                return ZGranuleSize << i;
+            }
+        }
+        return 0;
+    }
     void request_ready_reserve(double allocationRate);
-    void clear_mutator_alloc_signal() { mutatorAllocatedSinceTick.store(false, std::memory_order_release); }
-    bool consume_mutator_alloc_signal() { return mutatorAllocatedSinceTick.exchange(false, std::memory_order_acq_rel); }
+    uint64_t mutator_alloc_epoch() const { return mutatorAllocEpoch.load(std::memory_order_acquire); }
+    uint64_t reserve_epoch_baseline() const { return reserveEpochBaseline.load(std::memory_order_acquire); }
+    void mark_reserve_epoch_baseline()
+    {
+        reserveEpochBaseline.store(mutatorAllocEpoch.load(std::memory_order_acquire), std::memory_order_release);
+    }
+#if defined(MRT_TESTABLE_INTERNALS)
+    bool TestRefillReadyReserve(double allocationRate) { return refill_ready_reserve(allocationRate); }
+    uint64_t TestReserveCommitAttempts() const { return testReserveCommitAttempts.load(std::memory_order_acquire); }
+    void ResetTestReserveHooks()
+    {
+        testReserveCommitAttempts.store(0, std::memory_order_release);
+        testReserveBeforePublish = nullptr;
+    }
+    void SetTestReserveBeforePublish(std::function<void()> hook) { testReserveBeforePublish = std::move(hook); }
+#endif
 
 
     // zPageAllocator.cpp:1201-1260: page resource ownership belongs to
@@ -563,9 +586,22 @@ private:
     void SatisfyStalledAllocations();
     void NotifyOutOfMemory();
     void RestartGC() const;
+    static constexpr size_t kMediumSizeClasses = 6;
+    static size_t medium_size_class(size_t size)
+    {
+        const size_t granules = std::max<size_t>(1, size >> ZGranuleSizeShift);
+        const size_t shift = static_cast<size_t>(63 - __builtin_clzll(granules));
+        return std::min(shift, kMediumSizeClasses - 1);
+    }
     std::atomic<size_t> pageAllocatorUsed{ 0 };
     std::atomic<size_t> mediumPages{ 0 };
-    std::atomic<bool> mutatorAllocatedSinceTick{ false };
+    std::atomic<size_t> mediumPagesByShift[kMediumSizeClasses]{};
+    std::atomic<uint64_t> mutatorAllocEpoch{ 0 };
+    std::atomic<uint64_t> reserveEpochBaseline{ 0 };
+#if defined(MRT_TESTABLE_INTERNALS)
+    std::atomic<uint64_t> testReserveCommitAttempts{ 0 };
+    std::function<void()> testReserveBeforePublish;
+#endif
 
     uintptr_t regionHeapStart = 0; // the address of first region to allocate object
     uintptr_t regionHeapEnd = 0;

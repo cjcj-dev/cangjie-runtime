@@ -117,6 +117,16 @@ void RegionManager::request_ready_reserve(double allocationRate)
 #endif
 }
 
+// Background ready-reserve invariants:
+// 1. Hard budget (capacity() <= current_max_capacity()): strictly invariant
+//    under pageAllocatorMutex at admission, publish, and rollback.
+// 2. Soft budget: enforced at admission (committed < soft, budget <= soft -
+//    committed) and re-checked at publish (!stallClosed && capacity() <= soft).
+//    Backing I/O runs unlocked with the in-flight chunk reserved in claimed; if
+//    soft drops or foreground grows in the meantime, publish is rejected.
+// 3. Rollback integrity: only bytes actually released by uncommit_physical()
+//    return to the free physical/virtual registries and leave capacity; any
+//    still-backed granules stay accounted under capacity and return to cache.
 bool RegionManager::refill_ready_reserve(double allocationRate)
 {
     ZPartition* selected = nullptr;
@@ -164,6 +174,9 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         selected->claimed += size;
     }
 
+#if defined(MRT_TESTABLE_INTERNALS)
+    testReserveCommitAttempts.fetch_add(1, std::memory_order_release);
+#endif
     // As in zUncommitter.cpp:405-411, backing I/O runs outside both the
     // allocator's critical section and safepoint participation.
     const ZVirtualMemory vmem = selected->claim_virtual(size);
@@ -180,14 +193,19 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
             selected->map_virtual(vmem.first_part(committed));
         }
     }
+#if defined(MRT_TESTABLE_INTERNALS)
+    if (testReserveBeforePublish) {
+        testReserveBeforePublish();
+    }
+#endif
 
     {
         ScopedObjectAccess participation;
         std::lock_guard<std::mutex> lock(pageAllocatorMutex);
         selected->claimed -= size - committed;
         selected->decrease_capacity(size - committed, false);
-        // Foreground growth or a smaller soft limit may have removed headroom
-        // during the commit. Publish only while the completed batch fits.
+        // Foreground growth, a lower soft limit, or shutdown may have removed
+        // admissibility during I/O. Publish only while the completed batch fits.
         if (committed > 0 && !stallClosed && capacity() <= soft_max_capacity()) {
             selected->cache.insert(vmem.first_part(committed));
             selected->claimed -= committed;
@@ -203,14 +221,31 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
 
     const ZVirtualMemory discarded = vmem.first_part(committed);
     selected->unmap_virtual(discarded);
-    selected->uncommit_physical(discarded);
-    selected->free_physical(discarded);
-    selected->free_virtual(discarded);
+    const size_t uncommitted = selected->uncommit_physical(discarded);
+    CHECK(uncommitted <= committed);
+    CHECK(uncommitted % ZGranuleSize == 0);
+    if (uncommitted > 0) {
+        const ZVirtualMemory released = discarded.first_part(uncommitted);
+        selected->free_physical(released);
+        selected->free_virtual(released);
+    }
+    const size_t retained = committed - uncommitted;
+    if (retained > 0) {
+        // Backing could not be punched out: keep sole ownership and re-map the
+        // still-committed suffix so it remains accounted under capacity/cache.
+        selected->map_virtual(discarded.last_part(uncommitted));
+    }
     {
         ScopedObjectAccess participation;
         std::lock_guard<std::mutex> lock(pageAllocatorMutex);
-        selected->claimed -= committed;
-        selected->decrease_capacity(committed, false);
+        if (uncommitted > 0) {
+            selected->claimed -= uncommitted;
+            selected->decrease_capacity(uncommitted, false);
+        }
+        if (retained > 0) {
+            selected->cache.insert(discarded.last_part(uncommitted));
+            selected->claimed -= retained;
+        }
         SatisfyStalledAllocations();
     }
     return false;
@@ -711,6 +746,7 @@ void RegionManager::prepare_memory_for_free(ZPage* page, ZArray<ZVirtualMemory>*
 {
     const ZVirtualMemory vmem = page->virtual_memory();
     if (page->is_medium()) {
+        CHECK(mediumPagesByShift[medium_size_class(vmem.size())].fetch_sub(1, std::memory_order_relaxed) > 0);
         CHECK(mediumPages.fetch_sub(1, std::memory_order_relaxed) > 0);
     }
     safe_destroy_page(page);
@@ -897,12 +933,14 @@ ZPage* RegionManager::TakeRegion(size_t num, ZPageType type, PageAge age, ZAlloc
 {
     ZPageAllocation allocation(num, static_cast<uint8_t>(type), age, flags);
     ZPage* const page = alloc_page_inner(&allocation);
+    // ZGC zPageAllocator.cpp:1416: accounts every non-gc_relocation page
+    // allocation (including mutator load-barrier assist via alloc_for_relocation,
+    // which consumes mapped cache on mutator threads) and advances the lossless
+    // epoch observed by ZDirector for background reserve refills.
     if (page != nullptr && !flags.gc_relocation() && ConcurrentGCThread::IsRuntimeInitialized()) {
         ZStatInc(ZStatMutatorAllocRate::counter(), allocation.GetSize());
         ZStatMutatorAllocRate::sample_allocation(allocation.GetSize());
-        if (!mutatorAllocatedSinceTick.load(std::memory_order_relaxed)) {
-            mutatorAllocatedSinceTick.store(true, std::memory_order_relaxed);
-        }
+        mutatorAllocEpoch.fetch_add(1, std::memory_order_release);
     }
     return page;
 }
@@ -935,6 +973,7 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
     ZPage* const page = ZPage::InitRegion(IndexOf(vmem), vmem.size(),
                                         static_cast<ZPageType>(allocation->GetRole()), allocation->Age());
     if (page->is_medium()) {
+        mediumPagesByShift[medium_size_class(vmem.size())].fetch_add(1, std::memory_order_relaxed);
         mediumPages.fetch_add(1, std::memory_order_relaxed);
     }
     NoteUsedGenerationDelta(page->GetOwnerGeneration(), static_cast<ssize_t>(vmem.size()));

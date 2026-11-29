@@ -65,6 +65,12 @@ void ZHeuristics::set_medium_page_size()
     }
 }
 
+bool ZHeuristics::use_dynamic_soft_max()
+{
+    return ZAutomaticHeapSizing && !ZSoftMaxExplicitlySet &&
+        SoftMaxHeapSize.load(std::memory_order_acquire) != 0;
+}
+
 size_t ZHeuristics::relocation_headroom()
 {
     const size_t per_numa = (static_cast<size_t>(ConcGCThreads) * ZPageSizeSmall) + ZPageSizeMediumMax;
@@ -76,16 +82,32 @@ size_t ZHeuristics::effective_medium_page_size(size_t effective_capacity)
     if (!ZPageSizeMediumEnabled) {
         return 0;
     }
+    if (!use_dynamic_soft_max()) {
+        return ZPageSizeMediumMax;
+    }
     return std::max(ZPageSizeMediumMin, std::min(ZPageSizeMediumMax, round_down_pow2(effective_capacity / 32)));
+}
+
+size_t ZHeuristics::relocation_headroom(size_t effective_capacity, size_t max_live_medium_page_size)
+{
+    if (!use_dynamic_soft_max()) {
+        return relocation_headroom();
+    }
+    // ZGC zHeuristics.cpp:61-73: reserve relocation targets per NUMA partition,
+    // covering the largest live Medium page so shrinking soft_max never forces
+    // larger pre-existing Medium pages into in-place fallback.
+    const size_t small_workers = std::min<size_t>(ConcGCThreads,
+        std::max<size_t>(1, effective_capacity / 50 / ZPageSizeSmall));
+    const size_t medium = max_live_medium_page_size > 0
+        ? std::max(max_live_medium_page_size, effective_medium_page_size(effective_capacity))
+        : 0;
+    return (small_workers * ZPageSizeSmall + medium) * ZPerNUMAStorage::count();
 }
 
 size_t ZHeuristics::relocation_headroom(size_t effective_capacity, bool has_medium_pages)
 {
-    // ZGC zHeuristics.cpp:61-73: reserve relocation targets per NUMA partition.
-    const size_t small_workers = std::min<size_t>(ConcGCThreads,
-        std::max<size_t>(1, effective_capacity / 50 / ZPageSizeSmall));
-    const size_t medium = has_medium_pages ? effective_medium_page_size(effective_capacity) : 0;
-    return (small_workers * ZPageSizeSmall + medium) * ZPerNUMAStorage::count();
+    return relocation_headroom(effective_capacity,
+        has_medium_pages ? effective_medium_page_size(effective_capacity) : size_t{0});
 }
 
 size_t ZHeuristics::initial_soft_max(size_t max_capacity)
@@ -111,15 +133,14 @@ size_t ZHeuristics::soft_max_capacity(size_t max_capacity)
 bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 {
     // ZGC zHeuristics.cpp:69-75: under AHS, soft_capacity tracks the working
-    // set across InitialActiveProcessorCount(); static/standalone heaps follow
-    // ZCPU::count() and ZFragmentationLimit directly.
-    if (ZAutomaticHeapSizing && SoftMaxHeapSize.load(std::memory_order_acquire) != 0) {
+    // set across InitialActiveProcessorCount(); static/explicit heaps match
+    // baseline max_heap_size (significant_heap_overhead) and ZCPU::count().
+    if (use_dynamic_soft_max()) {
         const size_t overhead = static_cast<size_t>(soft_capacity * (2.0 * ZFragmentationLimit / 100.0));
         return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
     }
     const uint32_t ncpu = std::max(1u, ZCPU::count());
-    const size_t overhead = static_cast<size_t>(soft_capacity * (ZFragmentationLimit / 100.0));
-    return overhead / ncpu >= ZPageSizeSmall;
+    return significant_heap_overhead() / ncpu >= ZPageSizeSmall;
 }
 
 uint32_t ZHeuristics::nparallel_workers() { return std::max(nworkers(60.0), 1u); }

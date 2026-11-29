@@ -14,10 +14,13 @@
 #include <malloc.h>
 #endif
 
+#include "Base/TimeUtils.h"
 #include "Cangjie.h"
 #include "CangjieRuntime.h"
 #include "Common/ScopedObjectAccess.h"
+#include "Heap/z/zCPU.inline.hpp"
 #include "Heap/z/zDirector.hpp"
+#include "Heap/z/zDriver.hpp"
 #include "Heap/z/zForwardingAllocator.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zHeap.hpp"
@@ -25,6 +28,7 @@
 #include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zRelocationSet.inline.hpp"
 #include "Heap/z/zUncommitter.hpp"
+#include "Heap/z/z_globals.hpp"
 #include "Mutator/MutatorManager.h"
 #include "RuntimeConfig.h"
 #include "gc_unittest.hpp"
@@ -211,12 +215,294 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupExpandsOnlyWhenUsageExceedsSoftL
 
 GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupFloorAndProactiveVariance)
 {
-    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 0), size_t{8} * MB);
-    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 1), size_t{16} * MB);
-    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2), size_t{24} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2 * GB, 0), size_t{8} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2 * GB, 1), size_t{16} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2 * GB, 2), size_t{24} * MB);
+    // Soft-max expansion during warmup must not push back an already-due stage.
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(480 * MB, 2 * GB, 2), size_t{24} * MB);
+    // Small legal hard heap (16 MiB) caps warmup thresholds within reachable heap size.
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(16 * MB, 16 * MB, 0), size_t{4} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(16 * MB, 16 * MB, 1), size_t{8} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(16 * MB, 16 * MB, 2), size_t{12} * MB);
     GC_EXPECT_EQ(ZSoftMaxPolicy::proactive_time(2.0, 0.0), 2.0);
     GC_EXPECT_EQ(ZSoftMaxPolicy::proactive_time(2.0, 100.0), 4.0);
 }
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, SmallHardHeapReachesThirdWarmup)
+{
+    Start(nullptr, nullptr, false, "16MB");
+    auto& heap = Heap::GetHeap();
+    GC_EXPECT_EQ(heap.GetMaxCapacity(), size_t{16} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(16 * MB, 16 * MB, 2), size_t{12} * MB);
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::vector<U64> roots;
+    {
+        ScopedObjectAccess access;
+        roots = AllocateRootedCapacity(12 * MB, true);
+    }
+    GC_EXPECT_TRUE(Until([&] {
+        return heap.old().CycleStats().Stats(TimeUtil::NanoSeconds()).warmupCycles >= 3;
+    }));
+    const auto stats = heap.old().CycleStats().Stats(TimeUtil::NanoSeconds());
+    GC_EXPECT_TRUE(stats.isWarm);
+    GC_EXPECT_EQ(stats.warmupCycles, 3u);
+    for (const U64 root : roots) {
+        heap.cross_vm().export_roots().RemoveExportRoot(root);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorProgressesUnderTight32MBPressure)
+{
+    GC_EXPECT_TRUE(ZSoftMaxPolicy::should_yield_minor_to_major(true, 0.001));
+    GC_EXPECT_FALSE(ZSoftMaxPolicy::should_yield_minor_to_major(true, 0.020));
+    GC_EXPECT_FALSE(ZSoftMaxPolicy::should_yield_minor_to_major(false, 0.001));
+    Start(nullptr, nullptr, false, "32MB");
+    auto& heap = Heap::GetHeap();
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::vector<U64> roots;
+    {
+        ScopedObjectAccess access;
+        roots = AllocateRootedCapacity(24 * MB, true);
+    }
+    // Sustain used <= soft pressure on 32 MiB while warmup #3 and an explicit
+    // major cycle must both complete without DriverLocker starvation.
+    GC_EXPECT_TRUE(Until([&] {
+        return heap.old().CycleStats().Stats(TimeUtil::NanoSeconds()).isWarm;
+    }));
+    const uint32_t oldBefore = heap.old().seqnum();
+    ZDriver::major()->collect(ZDriverRequest(GC_REASON_USER, ZYoungGCThreads, ZOldGCThreads));
+    GC_EXPECT_TRUE(Until([&] {
+        return heap.old().seqnum() > oldBefore && !ZDriver::major()->is_busy();
+    }));
+    for (const U64 root : roots) {
+        heap.cross_vm().export_roots().RemoveExportRoot(root);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitZeroSoftLimitPreservesBaseline)
+{
+    GC_EXPECT_EQ(setenv("cjHeapSize", "2GB", 1), 0);
+    GC_EXPECT_EQ(setenv("cjUncommit", "0", 1), 0);
+    GC_EXPECT_EQ(unsetenv("cjSoftMaxHeapSize"), 0);
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "true", 1), 0);
+    RuntimeParam params{};
+    params.heapParam.softHeapSize = 0;
+    params.heapParam.softHeapSizeSet = true;
+    params.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+    auto& heap = Heap::GetHeap();
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{0});
+    GC_EXPECT_FALSE(ZHeuristics::use_dynamic_soft_max());
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(0, 2 * GB, 0), size_t{0});
+    GC_EXPECT_EQ(ZHeuristics::effective_medium_page_size(0), ZPageSizeMediumMax);
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    {
+        DriverLocker driverPause;
+        // Drain initial 8 MiB primed cache so the Medium allocation exercises the cold commit path.
+        ZPage* drain = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(drain != nullptr);
+        ScopedObjectAccess access;
+        const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
+        GC_EXPECT_TRUE(addr != 0);
+        const auto* page = Heap::page(addr);
+        GC_EXPECT_TRUE(page != nullptr && page->is_medium());
+        GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
+        Heap::free_page(drain);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitSmallSoftLimitPreservesBaseline)
+{
+    Start("32MB", "true", false, "2GB");
+    auto& heap = Heap::GetHeap();
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{32} * MB);
+    GC_EXPECT_FALSE(ZHeuristics::use_dynamic_soft_max());
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 2 * GB, 0), static_cast<size_t>(32 * MB * 0.1));
+    GC_EXPECT_EQ(ZHeuristics::effective_medium_page_size(32 * MB), ZPageSizeMediumMax);
+    GC_EXPECT_EQ(ZHeuristics::relocation_headroom(32 * MB, size_t{0}), ZHeuristics::relocation_headroom());
+    const bool expectedShared = ZHeuristics::significant_heap_overhead() / std::max(1u, ZCPU::count()) >= ZPageSizeSmall;
+    GC_EXPECT_EQ(ZHeuristics::use_per_cpu_shared_small_pages(32 * MB), expectedShared);
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    {
+        DriverLocker driverPause;
+        ZPage* drain = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(drain != nullptr);
+        ScopedObjectAccess access;
+        const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
+        GC_EXPECT_TRUE(addr != 0);
+        const auto* page = Heap::page(addr);
+        GC_EXPECT_TRUE(page != nullptr && page->is_medium());
+        GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
+        Heap::free_page(drain);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, DisabledAhsPreservesBaseline)
+{
+    Start(nullptr, "0", false, "2GB");
+    auto& heap = Heap::GetHeap();
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{2} * GB);
+    GC_EXPECT_FALSE(ZHeuristics::use_dynamic_soft_max());
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(2 * GB, 2 * GB, 0), static_cast<size_t>(2 * GB * 0.1));
+    GC_EXPECT_EQ(ZHeuristics::effective_medium_page_size(32 * MB), ZPageSizeMediumMax);
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    {
+        DriverLocker driverPause;
+        ZPage* drain = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(drain != nullptr);
+        ScopedObjectAccess access;
+        const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
+        GC_EXPECT_TRUE(addr != 0);
+        const auto* page = Heap::page(addr);
+        GC_EXPECT_TRUE(page != nullptr && page->is_medium());
+        GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
+        Heap::free_page(drain);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+#if defined(__linux__) || defined(hongmeng)
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, TakeRegionDrivesDirectorReserveRefill)
+{
+    Start(nullptr, nullptr, false, "2GB");
+    auto& regions = Heap::GetHeap().page_allocator();
+    {
+        DriverLocker driverPause;
+        // Drain the initial 8 MiB cache via real TakeRegion (no direct request_ready_reserve call).
+        const uint64_t epoch0 = regions.mutator_alloc_epoch();
+        ZPage* hold = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(hold != nullptr);
+        const uint64_t epoch1 = regions.mutator_alloc_epoch();
+        GC_EXPECT_TRUE(epoch1 > epoch0);
+        // Director must observe the monotonic epoch and drive Uncommitter to refill mapped reserve.
+        GC_EXPECT_TRUE(Until([&] { return regions.GetCachedBytes() >= ZGranuleSize; }));
+        // Verify monotonic lossless handoff: a new allocation strictly advances past any prior epoch/baseline.
+        regions.mark_reserve_epoch_baseline();
+        GC_EXPECT_EQ(regions.reserve_epoch_baseline(), regions.mutator_alloc_epoch());
+        ZPage* extra = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(extra != nullptr);
+        GC_EXPECT_TRUE(regions.mutator_alloc_epoch() > regions.reserve_epoch_baseline());
+        Heap::free_page(extra);
+        Heap::free_page(hold);
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReserveAdmissionBlocksAtSoftBudget)
+{
+    Start("12MB");
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{8} * MB);
+    GC_EXPECT_TRUE(regions.TestRefillReadyReserve(32.0 * GB));
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{12} * MB);
+    regions.ResetTestReserveHooks();
+    // At soft budget, admission must reject BEFORE attempting any backing commit.
+    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+    GC_EXPECT_EQ(regions.TestReserveCommitAttempts(), uint64_t{0});
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{12} * MB);
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReservePublishRejectsSoftDropForegroundAndShutdown)
+{
+    Start("16MB");
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
+    {
+        DriverLocker driverPause;
+        // 1. Soft limit lowered while reserve batch is in flight -> publish rejects and rolls back.
+        regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
+        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
+        GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{8} * MB);
+        // 2. Foreground allocation consumes budget while reserve is in flight -> publish rejects.
+        regions.ResetTestReserveHooks();
+        GC_EXPECT_EQ(regions.set_soft_max_capacity(16 * MB), size_t{16} * MB);
+        ZPage* hold = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(hold != nullptr);
+        ZPage* fg = nullptr;
+        regions.SetTestReserveBeforePublish([&] {
+            fg = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        });
+        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        GC_EXPECT_TRUE(fg != nullptr);
+        GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{16} * MB);
+        Heap::free_page(fg);
+        Heap::free_page(hold);
+        // 3. Short physical commit publishes only committed prefix and releases remainder.
+        regions.ResetTestReserveHooks();
+        GC_EXPECT_EQ(regions.set_soft_max_capacity(24 * MB), size_t{24} * MB);
+        ZFailLargerCommits = 2 * MB;
+        GC_EXPECT_TRUE(regions.TestRefillReadyReserve(32.0 * GB));
+        ZFailLargerCommits = 0;
+        GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{18} * MB);
+        GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{18} * MB);
+        // 4. Shutdown closes stall queue while reserve is in flight -> publish rejects and rolls back.
+        regions.SetTestReserveBeforePublish([&] { regions.StopStalledAllocations(); });
+        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{18} * MB);
+        GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{18} * MB);
+        regions.ResetTestReserveHooks();
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReserveRollbackPreservesUncommittedBacking)
+{
+    Start("16MB");
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    auto& regions = Heap::GetHeap().page_allocator();
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
+    // 1. Partial punch failure (2 MiB uncommitted of 4 MiB): retained 2 MiB stays in capacity/cache.
+    regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
+    ZFailUncommitLimit = 2 * MB;
+    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+    ZFailUncommitLimit = ~size_t{0};
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{10} * MB);
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{10} * MB);
+    // 2. Total punch failure (0 MiB uncommitted of 4 MiB): all 4 MiB stays accounted in capacity/cache.
+    GC_EXPECT_EQ(regions.set_soft_max_capacity(16 * MB), size_t{16} * MB);
+    regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(10 * MB); });
+    ZFailUncommitLimit = 0;
+    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+    ZFailUncommitLimit = ~size_t{0};
+    regions.ResetTestReserveHooks();
+    GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{14} * MB);
+    GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{14} * MB);
+    // Verify the retained granules remain validly mapped and usable under sole cache ownership.
+    {
+        DriverLocker driverPause;
+        ZPage* page = Heap::alloc_page(14 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(page != nullptr);
+        *reinterpret_cast<uint64_t*>(page->GetRegionStart() + 4096) = 0x51a7beefULL;
+        GC_EXPECT_EQ(*reinterpret_cast<uint64_t*>(page->GetRegionStart() + 4096), uint64_t{0x51a7beefULL});
+        Heap::free_page(page);
+    }
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+#endif
 
 #if defined(__linux__) || defined(hongmeng)
 GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReadyReserveStopsAtSoftBudget)
