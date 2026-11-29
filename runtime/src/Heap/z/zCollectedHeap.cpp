@@ -36,6 +36,8 @@
 #include "Heap/z/zMark.hpp"
 #include "Mutator/Mutator.h"
 #include "TypeInfoManager.h"
+#include "Common/ScopedObjectAccess.h"
+#include <shared_mutex>
 
 namespace MapleRuntime {
 ZCollectedHeap* ZCollectedHeap::_collected_heap = nullptr;
@@ -132,8 +134,19 @@ uintptr_t ZCollectedHeap::allocate_new_tlab(size_t minSize, size_t requestedSize
     return addr;
 }
 
+// A reader pins the drivers through send_sync(). Stop can cancel the request
+// without this gate; it only needs exclusive access to reclaim the drivers.
+static std::shared_mutex gcRequestGate;
+
 void ZCollectedHeap::collect(GCReason reason)
 {
+    if (ZAbort::should_abort()) { return; }
+    std::shared_lock<std::shared_mutex> request(gcRequestGate, std::defer_lock);
+    {
+        ScopedEnterSaferegion safe(false);
+        request.lock();
+    }
+    if (ZAbort::should_abort()) { return; }
     // ZGC zCollectedHeap.cpp:174-205: external causes select the generation
     // budgets here; only the driver decides how to enqueue the request.
     switch (reason) {
@@ -157,15 +170,24 @@ void ZCollectedHeap::stop()
     ZAbort::abort();
     Heap::GetHeap().page_allocator().StopStalledAllocations();
     ZCollectedHeap* collected = heap();
-    if (collected->_finalizer_processor.IsRunning()) {
-        collected->_finalizer_processor.Stop();
-    }
     if (collected->_gc_thread_running.load(std::memory_order_acquire)) {
         for (ZThread* thread : { static_cast<ZThread*>(collected->_director),
                                  static_cast<ZThread*>(collected->_driver_major),
                                  static_cast<ZThread*>(collected->_driver_minor) }) {
             thread->stop();
         }
+    }
+    // Both ports have woken their waiters. Drain readers that passed the
+    // abort check before reclaiming the drivers; later readers see abort.
+    {
+        std::unique_lock<std::shared_mutex> closeRequests(gcRequestGate);
+    }
+    // A driver already past its abortpoint can still enqueue references.
+    // Its join precedes the handler's last empty check and queue close.
+    if (collected->_finalizer_processor.IsRunning()) {
+        collected->_finalizer_processor.Stop();
+    }
+    if (collected->_gc_thread_running.load(std::memory_order_acquire)) {
         delete collected->_director;
         delete collected->_driver_minor;
         delete collected->_driver_major;

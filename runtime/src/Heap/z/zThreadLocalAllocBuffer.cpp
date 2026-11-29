@@ -4,6 +4,7 @@
 #include <cmath>
 #include "Heap/Allocator/RegionSpace.h"
 #include "Base/MemUtils.h"
+#include "Base/TimeUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/shared/collectedHeap.hpp"
 #include "Mutator/Mutator.h"
@@ -98,6 +99,12 @@ void AllocBuffer::Fini()
 // ThreadLocalAllocBuffer::fill (threadLocalAllocBuffer.cpp:201).
 void AllocBuffer::FillTLAB(uintptr_t start, size_t size)
 {
+    FillTLAB(start, size, false);
+}
+
+void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
+{
+    tlabPrecleared = precleared;
     tlab.start = start;
     tlab.top = start;
     tlab.end = start + size;
@@ -122,6 +129,14 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 // threadLocalAllocBuffer.cpp:130-158: make the unused tail parsable before retirement.
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
+    if (gcWaste) {
+        refillRate = TLABRefillRate{};
+    } else {
+        refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
+    }
+    // An oversized allocation can leave no slice. The next slow refill
+    // still samples the elapsed window (zero consumed bytes), and a GC
+    // retirement above still clears the history. Only tail work needs bounds.
     if (tlab.start == 0) { return; }
     const size_t waste = tlab.end - tlab.top;
     CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, true);
@@ -136,10 +151,17 @@ void AllocBuffer::FlushRegion() { RetireTLAB(true); }
 // threadLocalAllocBuffer.inline.hpp:57-91, byte units in this runtime.
 size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const
 {
+    maxSize = AlignDown(maxSize, size_t{8});
     if (objectSize > maxSize || maxSize < MinTLABSize) { return 0; }
-    const size_t desired = desiredTLABSize.load(std::memory_order_relaxed);
-    const size_t size = desired > maxSize - objectSize ? maxSize : desired + objectSize;
-    return AlignUp(size, size_t{8});
+    constexpr size_t largeThreshold = 64 * 1024;
+    constexpr size_t largeSlack = 8 * 1024;
+    const bool busy = tlabRefills.load(std::memory_order_relaxed) >= 50;
+    const size_t smallCap = refillRate.SmallObjectCap(busy);
+    const size_t cap = objectSize > largeThreshold ? maxSize :
+        std::min(maxSize, std::max(objectSize, smallCap));
+    const size_t spare = objectSize > largeThreshold ? largeSlack :
+        (busy ? smallCap : desiredTLABSize.load(std::memory_order_relaxed));
+    return AlignUp(objectSize + std::min(spare, cap - objectSize), size_t{8});
 }
 
 void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t maxSize)
@@ -148,7 +170,8 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
     double fraction = tlabAllocationFraction.Average();
     if (std::fpclassify(fraction) == FP_ZERO) { fraction = fallbackFraction; }
     const size_t allocation = static_cast<size_t>(fraction * capacity);
-    const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize), maxSize);
+    const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize),
+                                    std::min(maxSize, size_t{32 * 1024}));
     desiredTLABSize.store(AlignUp(desired, size_t{8}), std::memory_order_relaxed);
     refillWasteLimit = InitialRefillWasteLimit();
 }

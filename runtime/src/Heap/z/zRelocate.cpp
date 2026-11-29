@@ -153,6 +153,18 @@ static void RemapAndMaybeAddRemset(RefField<>& field)
     ZRelocate::add_remset(p);
 }
 
+// These iterators scan promoted pages with an STS membership. ForwardTask
+// uses the relocation queue instead and may own an in-place relocation.
+template<typename Visit>
+static void ScanPromotedPage(ZPage* page, Visit visit)
+{
+    unsigned count = 0;
+    page->object_iterate([&](BaseObject* object) {
+        visit(object);
+        if (++count % 256 == 0) { SuspendibleThreadSet::yield(); }
+    });
+}
+
 class ZRelocateAddRemsetForFlipPromoted final : public ZRestartableTask {
 public:
     explicit ZRelocateAddRemsetForFlipPromoted(ZArray<ZPage*>* pages)
@@ -161,7 +173,7 @@ public:
     {
         SuspendibleThreadSetJoiner stsJoiner;
         for (ZPage* page; iter.next(&page);) {
-            page->object_iterate([&](BaseObject* object) {
+            ScanPromotedPage(page, [](BaseObject* object) {
                 ZIterator::basic_oop_iterate_safe(object, object->GetTypeInfo(), RemapAndMaybeAddRemset);
             });
             SuspendibleThreadSet::yield();
@@ -858,7 +870,7 @@ void ZRelocate::barrier_promoted_pages(ZWorkers& workers, const ZArray<ZPage*>* 
             SuspendibleThreadSetJoiner stsJoiner;
             auto promoteBarriers = [](ZArrayParallelIterator<ZPage*>* iter) {
                 for (ZPage* page; iter->next(&page);) {
-                    page->object_iterate([](BaseObject* obj) {
+                    ScanPromotedPage(page, [](BaseObject* obj) {
                         ZIterator::basic_oop_iterate_safe(obj, [](RefField<>& field) {
                             ZBarrier::promote_barrier_on_young_oop_field(
                                 reinterpret_cast<volatile zpointer*>(&field));

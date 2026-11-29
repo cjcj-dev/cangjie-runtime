@@ -17,6 +17,7 @@ namespace {
 thread_local HandshakeState nativeHandshakeState{nullptr};
 std::mutex g_cpuProfilePendingLock;
 std::unordered_set<Mutator*> g_cpuProfilePending;
+std::atomic<bool> g_hasPendingCpuProfile{false};
 
 // HotSpot handshake.cpp:495-497.
 bool all_ops_filter(HandshakeOperation*) { return true; }
@@ -62,7 +63,7 @@ HandshakeState::~HandshakeState()
 void HandshakeState::add_operation(HandshakeOperation* op)
 {
     // HotSpot handshake.cpp:515-519: adds are done lock free and so is arming.
-    queue_.push(op);
+    enqueue_operation(op);
     // UpdatePollValues disarms its poll word, fences, and rereads the queue
     // head. HotSpot's conservative cmpxchg in push ends in a full barrier; the
     // seq_cst compare-exchange here does not order the release store that
@@ -210,11 +211,12 @@ public:
         ThreadsListHandle threads;
         size_t issued = 0;
         for (size_t i = 0; i < threads.length(); ++i) {
-            threads.thread_at(i)->GetHandshakeState().add_operation(op_);
+            threads.thread_at(i)->GetHandshakeState().enqueue_operation(op_);
             ++issued;
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (issued == 0) { return; }
+        ArmAllThreadPolls();
         // handshake.cpp:274-280: count after arming; pending starts at one.
         op_->add_target_count(issued - 1);
         do {
@@ -267,6 +269,8 @@ void PublishCpuProfileRequest(Mutator* mutator)
     std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
     mutator->SetSuspensionFlag(Mutator::SUSPENSION_FOR_CPU_PROFILE);
     g_cpuProfilePending.insert(mutator);
+    g_hasPendingCpuProfile.store(true, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     ArmAllThreadPolls();
 }
 
@@ -277,6 +281,7 @@ void ConsumeCpuProfileRequest(Mutator* mutator)
     }
     std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
     g_cpuProfilePending.erase(mutator);
+    g_hasPendingCpuProfile.store(!g_cpuProfilePending.empty(), std::memory_order_release);
     mutator->ClearSuspensionFlag(Mutator::SUSPENSION_FOR_CPU_PROFILE);
     mutator->SetCpuProfileState(Mutator::FINISH_CPUPROFILE);
 }
@@ -288,6 +293,7 @@ bool ClaimCpuProfileRequest(Mutator* mutator)
     }
     std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
     const bool queued = g_cpuProfilePending.erase(mutator) != 0;
+    g_hasPendingCpuProfile.store(!g_cpuProfilePending.empty(), std::memory_order_release);
     Mutator::CpuProfileState state = mutator->GetCpuProfileState();
     if (!queued && state != Mutator::NEED_CPUPROFILE) {
         return false;
@@ -319,8 +325,7 @@ bool CpuProfileRequestQueued(const Mutator* mutator)
 
 bool HasPendingCpuProfileRequest()
 {
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    return !g_cpuProfilePending.empty();
+    return g_hasPendingCpuProfile.load(std::memory_order_acquire);
 }
 
 bool GlobalPoll()

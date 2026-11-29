@@ -152,7 +152,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
     let zoneId: String
     let localTimes: Array<LocalTime>
     let transTimes: Array<TransTime>
-    let footer: String /* TZif footer. */
+    private let footerRule: Option<FooterRule>
 
     /* The cache of the last successful lookup, including the start, end, and corresponding zone. */
     var cache: Option<(Int64, Int64, LocalTime)> = None
@@ -175,7 +175,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         this.zoneId = id
         this.localTimes = Array<LocalTime>(1, repeat: LocalTime(id, offset, false))
         this.transTimes = Array<TransTime>(1, repeat: TransTime())
-        this.footer = ""
+        this.footerRule = None
     }
 
     /**
@@ -198,7 +198,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         this.zoneId = id
         this.localTimes = Array<LocalTime>(1, repeat: LocalTime(id, Int32(second), false))
         this.transTimes = Array<TransTime>(1, repeat: TransTime())
-        this.footer = ""
+        this.footerRule = None
     }
 
     /*
@@ -216,8 +216,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         this.zoneId = id
         this.localTimes = localTimes
         this.transTimes = transTimes
-        this.footer = footer
-        this.cache = (Int64.Min, Int64.Max, localTimes[0])
+        this.footerRule = FooterRule.parseOptional(footer)
     }
 
     /**
@@ -352,7 +351,16 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
                     end = temp[i + 1].trans
                 }
                 let zone = result.localTimes[Int64(temp[i].index)]
-                result.cache = (start, end, zone)
+                if (i + 1 == temp.size) {
+                    match (result.footerRule) {
+                        case Some(Fixed(name, offset)) =>
+                            result.cache = (start, end, LocalTime(name, Int32(offset), false))
+                        case None => result.cache = (start, end, zone)
+                        case _ => () // Seasonal intervals depend on the lookup year.
+                    }
+                } else {
+                    result.cache = (start, end, zone)
+                }
             }
         }
         return result
@@ -406,7 +414,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         match (cache) {
             case Some(v) =>
                 let (start, end, zone) = v
-                if (start <= epochSecond && epochSecond < end && (end != Int64.Max || footer == "")) {
+                if (start <= epochSecond && epochSecond < end) {
                     return (zone.des, Int64(zone.offset), start, end)
                 }
             case _ => ()
@@ -429,8 +437,8 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
 
         /* If no results are found from the known transition time, try TZif footer. */
         try {
-            if (low == transTimes.size - 1 && footer != "") {
-                return parseTZ(footer, end, epochSecond)
+            if (low == transTimes.size - 1) {
+                if (let Some(rule) <- footerRule) { return rule.lookup(start, epochSecond) }
             }
         } catch (_) {
             return (name, Int64(offset), start, end)
@@ -539,56 +547,71 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
     }
 }
 
-/**
- * Given a POSIX section time zone string, the end unix time of the last time zone transition, and a time,
- * return values are similar to that of lookup.
- *
- * @param footer a POSIX section time zone string.
- * @param end the end of the last time zone transition expressed as seconds since 1970.1.1 00:00:00 UTC.
- * @param epochSecond a time expressed the same way as @p end.
- * @return values are similar to that of lookup.
- *
- * @since 0.19.3
- */
-func parseTZ(footer: String, end: Int64, epochSecond: Int64): (String, Int64, Int64, Int64) {
-    var stdName: String = ""
-    var dstName: String = ""
-    var stdOffset = 0
-    var dstOffset = 0
-    var rest = footer
-    (stdName, rest) = parseTZName(rest)
-    (stdOffset, rest) = parseTZOffset(rest)
-    stdOffset = -stdOffset
-    if (rest.size == 0) {
-        return (stdName, stdOffset, end, Int64.Max)
+// Parse the TZif trailer once, before publishing the zone. Only the
+// transition instants depend on the lookup year.
+private enum FooterRule {
+    | Fixed(String, Int64)
+    | Seasonal(String, Int64, String, Int64, ZoneRule, ZoneRule)
+
+    static func parseOptional(footer: String): Option<FooterRule> {
+        if (footer.isEmpty()) { return None }
+        try { Some(parse(footer)) } catch (_: Exception) { None }
     }
 
-    (dstName, rest) = parseTZName(rest)
-    if (rest.size == 0 || rest[0] == b',') {
-        dstOffset = stdOffset + SECS_PER_HOUR
-    } else {
-        (dstOffset, rest) = parseTZOffset(rest)
-        dstOffset = -dstOffset
+    private static func parse(footer: String): FooterRule {
+        var stdName: String = ""
+        var dstName: String = ""
+        var stdOffset = 0
+        var dstOffset = 0
+        var rest = footer
+        (stdName, rest) = parseTZName(rest)
+        (stdOffset, rest) = parseTZOffset(rest)
+        stdOffset = -stdOffset
+        if (rest.size == 0) {
+            return Fixed(stdName, stdOffset)
+        }
+
+        (dstName, rest) = parseTZName(rest)
+        if (rest.size == 0 || rest[0] == b',') {
+            dstOffset = stdOffset + SECS_PER_HOUR
+        } else {
+            (dstOffset, rest) = parseTZOffset(rest)
+            dstOffset = -dstOffset
+        }
+
+        if (rest.size == 0) {
+            rest = ",M3.2.0,M11.1.0"
+        }
+        if (rest[0] != b',') {
+            throw InvalidDataException("Failed to parse the timezone data.")
+        }
+
+        var startRule: ZoneRule = ZoneRule()
+        var endRule: ZoneRule = ZoneRule()
+        (startRule, rest) = parseTZRule(rest[1..])
+        if (rest.size == 0 || rest[0] != b',') {
+            throw InvalidDataException("Failed to parse the timezone data.")
+        }
+        (endRule, rest) = parseTZRule(rest[1..])
+        if (rest.size > 0) {
+            throw InvalidDataException("Failed to parse the timezone data.")
+        }
+        Seasonal(stdName, stdOffset, dstName, dstOffset, startRule, endRule)
     }
 
-    if (rest.size == 0) {
-        rest = ",M3.2.0,M11.1.0"
+    func lookup(start: Int64, epochSecond: Int64): (String, Int64, Int64, Int64) {
+        match (this) {
+            case Fixed(name, offset) => (name, offset, start, Int64.Max)
+            case Seasonal(stdName, stdOffset, dstName, dstOffset, startRule, endRule) =>
+                lookupSeasonal(epochSecond, stdName, stdOffset, dstName, dstOffset, startRule, endRule)
+        }
     }
-    if (rest[0] != b',') {
-        throw InvalidDataException("Failed to parse the timezone data.")
-    }
+}
 
-    var startRule: ZoneRule = ZoneRule()
-    var endRule: ZoneRule = ZoneRule()
-    (startRule, rest) = parseTZRule(rest[1..])
-    if (rest.size == 0 || rest[0] != b',') {
-        throw InvalidDataException("Failed to parse the timezone data.")
-    }
-    (endRule, rest) = parseTZRule(rest[1..])
-    if (rest.size > 0) {
-        throw InvalidDataException("Failed to parse the timezone data.")
-    }
-
+private func lookupSeasonal(epochSecond: Int64, standard: String, standardOffset: Int64, daylight: String,
+    daylightOffset: Int64, startRule: ZoneRule, endRule: ZoneRule): (String, Int64, Int64, Int64) {
+    var (stdName, stdOffset) = (standard, standardOffset)
+    var (dstName, dstOffset) = (daylight, daylightOffset)
     var (year, ysec) = toYearAndSecond(epochSecond + SECS_OF_UNIX_TO_AD1)
 
     /* Calculate the start unix second of current year. */

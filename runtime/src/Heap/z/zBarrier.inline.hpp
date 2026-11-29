@@ -302,7 +302,9 @@ inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
 
 inline void ZBarrier::assert_transition_monotonicity(zpointer oldPtr, zpointer newPtr)
 {
+#if defined(MRT_DEBUG) && MRT_DEBUG == 1
     AssertBarrierTransitionMonotonicity(oldPtr, newPtr);
+#endif
 }
 
 inline void ZBarrier::self_heal(ZBarrierFastPath fast_path, volatile zpointer* p, zpointer ptr, zpointer heal_ptr,

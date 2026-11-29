@@ -72,7 +72,7 @@ public:
     void wait()
     {
         [[maybe_unused]] const ZDriverRequest message = _result.get();
-        MRT_ASSERT(message == _message, "Message mismatch");
+        MRT_ASSERT(message == _message || message.cause() == GC_REASON_INVALID, "Message mismatch");
     }
 
     void satisfy(const ZDriverRequest& message)
@@ -84,6 +84,7 @@ public:
 ZDriverPort::ZDriverPort()
     : _lock(),
       _has_message(false),
+      _closed(false),
       _seqnum(0),
       _queue()
 {}
@@ -100,6 +101,7 @@ void ZDriverPort::send_sync(const ZDriverRequest& message)
 
     {
         ZLocker<ZConditionLock> locker(&_lock);
+        if (_closed) { return; }
         entry.set_seqnum(_seqnum);
         _queue.insert_last(&entry);
         _lock.notify();
@@ -115,7 +117,7 @@ void ZDriverPort::send_sync(const ZDriverRequest& message)
 void ZDriverPort::send_async(const ZDriverRequest& message)
 {
     ZLocker<ZConditionLock> locker(&_lock);
-    if (!_has_message) {
+    if (!_closed && !_has_message) {
         _message = message;
         _has_message = true;
         _lock.notify();
@@ -126,10 +128,11 @@ ZDriverRequest ZDriverPort::receive()
 {
     ZLocker<ZConditionLock> locker(&_lock);
 
-    while (!_has_message && _queue.is_empty()) {
+    while (!_closed && !_has_message && _queue.is_empty()) {
         _lock.wait();
     }
 
+    if (_closed) { return ZDriverRequest(); }
     _seqnum++;
 
     if (!_has_message) {
@@ -161,6 +164,17 @@ void ZDriverPort::ack()
     } else {
         _message = _queue.first()->message();
     }
+}
+
+void ZDriverPort::close()
+{
+    ZLocker<ZConditionLock> locker(&_lock);
+    _closed = true;
+    // Entries live on senders' stacks; unlink each one before signalling.
+    while (ZDriverPortEntry* entry = _queue.remove_first()) {
+        entry->satisfy(ZDriverRequest());
+    }
+    _lock.notify(); // Also wake an idle driver in receive().
 }
 
 GCRequest g_gcRequests[] = {

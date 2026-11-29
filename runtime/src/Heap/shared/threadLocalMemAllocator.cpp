@@ -10,9 +10,11 @@
 #include "Sanitizer/SanitizerInterface.h"
 #endif
 namespace MapleRuntime {
-MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_fast() const
+MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_fast(bool& alreadyZeroed) const
 {
-    return ThreadLocal::GetMutator()->tlab()->Allocate(_size, _type);
+    AllocBuffer* tlab = ThreadLocal::GetMutator()->tlab();
+    alreadyZeroed = tlab->IsTLABPrecleared();
+    return tlab->Allocate(_size, _type);
 }
 // gc/shared/memAllocator.cpp:255-325: the refill schedule (retain, retire,
 // compute_size, allocate_new_tlab, clear, fill) belongs to this function.
@@ -39,31 +41,43 @@ MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow() const
     if (start == 0) { return 0; }
     // Clear the new TLAB before its bounds are published.
     MemorySet(start, actualSize, 0, actualSize);
-    tlab->FillTLAB(start, actualSize);
+    tlab->FillTLAB(start, actualSize, true);
     return tlab->Allocate(_size, _type);
 }
 MAddress ThreadLocalMemAllocator::mem_allocate_outside_tlab() const
 {
     return Heap::GetHeap().Allocate(_size, _type);
 }
-MAddress ThreadLocalMemAllocator::mem_allocate() const
+MAddress ThreadLocalMemAllocator::mem_allocate(bool& alreadyZeroed) const
 {
     // Native callers without a mutator have no TLAB; that is the only
     // adaptation, gc/shared/memAllocator.cpp:327-350 only splits on UseTLAB.
     const bool useTLAB = ThreadLocal::GetMutator() != nullptr;
     if (useTLAB) {
-        const MAddress addr = mem_allocate_inside_tlab_fast();
+        const MAddress addr = mem_allocate_inside_tlab_fast(alreadyZeroed);
         if (addr != 0) { return addr; }
     }
     if (useTLAB) {
         const MAddress addr = mem_allocate_inside_tlab_slow();
-        if (addr != 0) { return addr; }
+        if (addr != 0) { alreadyZeroed = true; return addr; }
     }
+    alreadyZeroed = false;
     return mem_allocate_outside_tlab();
 }
 MAddress ThreadLocalMemAllocator::allocate() const
 {
-    const MAddress addr = mem_allocate();
+    bool alreadyZeroed;
+    return allocate(alreadyZeroed);
+}
+
+MAddress ThreadLocalMemAllocator::AllocateForInitialization(size_t bytes, AllocType type, bool& alreadyZeroed)
+{
+    return ThreadLocalMemAllocator(RoundUp<size_t>(bytes, 8), type).allocate(alreadyZeroed);
+}
+
+MAddress ThreadLocalMemAllocator::allocate(bool& alreadyZeroed) const
+{
+    const MAddress addr = mem_allocate(alreadyZeroed);
 #if defined(CANGJIE_TSAN_SUPPORT)
     if (addr != 0) { Sanitizer::TsanAllocObject(reinterpret_cast<void*>(addr), _size); }
 #endif

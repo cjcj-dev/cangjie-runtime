@@ -14,6 +14,7 @@ public:
 protected:
     MemAllocator(TypeInfo& klass, size_t size) : arrayClass(klass), arraySize(size) {}
     virtual MArray* initialize(MAddress address) const = 0;
+    virtual MArray* initialize_precleared(MAddress address) const { return initialize(address); }
     void mem_clear(MAddress address) const;
     MArray* finish(MAddress address) const;
     TypeInfo& arrayClass;
@@ -25,6 +26,8 @@ public:
         : MemAllocator(klass, size), nElems(length), doZero(zero) {}
 protected:
     MArray* initialize(MAddress address) const override;
+    MArray* initialize_precleared(MAddress address) const override;
+    MArray* finish_array(MAddress address) const;
     const MIndex nElems;
     const bool doZero;
 };

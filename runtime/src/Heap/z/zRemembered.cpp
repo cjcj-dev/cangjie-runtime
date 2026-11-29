@@ -133,10 +133,15 @@ bool ZRemembered::scan_page_and_clear_remset(ZPage* page) const
     const bool can_trust_live_bits =
         page->is_relocatable() && !ZGeneration::old()->is_phase_mark();
     bool result = false;
+    unsigned scanned = 0;
+    const auto scan = [&](volatile zpointer* p) {
+        result |= scan_field(p);
+        if (++scanned % 256 == 0) { SuspendibleThreadSet::yield(); }
+    };
     if (!can_trust_live_bits) {
-        page->oops_do_remembered([&](volatile zpointer* p) { result |= scan_field(p); });
+        page->oops_do_remembered(scan);
     } else if (page->is_marked()) {
-        page->oops_do_remembered_in_live([&](volatile zpointer* p) { result |= scan_field(p); });
+        page->oops_do_remembered_in_live(scan);
     }
     if (ZVerifyRemembered) {
         // Order pointer self healing before clearing the previous remset bits.

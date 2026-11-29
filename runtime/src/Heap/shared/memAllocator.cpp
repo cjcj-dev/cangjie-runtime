@@ -3,14 +3,17 @@
 // with Runtime Library Exception.
 
 #include "Heap/shared/memAllocator.hpp"
-#include "HeapManager.h"
+#include "Heap/shared/threadLocalMemAllocator.hpp"
 #include "ObjectModel/MArray.inline.h"
 #include <cstring>
 namespace MapleRuntime {
 MArray* MemAllocator::allocate() const
 {
-    const MAddress address = HeapManager::Allocate(arraySize, AllocType::MOVEABLE_OBJECT);
-    return address == NULL_ADDRESS ? nullptr : initialize(address);
+    bool alreadyZeroed;
+    const MAddress address = ThreadLocalMemAllocator::AllocateForInitialization(
+        arraySize, AllocType::MOVEABLE_OBJECT, alreadyZeroed);
+    if (address == NULL_ADDRESS) { return nullptr; }
+    return alreadyZeroed ? initialize_precleared(address) : initialize(address);
 }
 void MemAllocator::mem_clear(MAddress address) const
 {
@@ -26,12 +29,23 @@ MArray* MemAllocator::finish(MAddress address) const
 {
     return reinterpret_cast<MArray*>(BaseObject::SetClassInfo(address, &arrayClass));
 }
+MArray* ObjArrayAllocator::initialize_precleared(MAddress address) const
+{
+    // Preserve the collector's segmented initializer (including colored
+    // nulls and invisible-root handling) for every large array.
+    if (arraySize > MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) { return initialize(address); }
+    return finish_array(address);
+}
 MArray* ObjArrayAllocator::initialize(MAddress address) const
 {
     // HotSpot memAllocator.cpp:399-410: payload and length precede klass.
     if (doZero) {
         mem_clear(address);
     }
+    return finish_array(address);
+}
+MArray* ObjArrayAllocator::finish_array(MAddress address) const
+{
     reinterpret_cast<MArray*>(address)->SetLength(nElems);
     return finish(address);
 }

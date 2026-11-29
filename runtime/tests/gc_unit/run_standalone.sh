@@ -319,6 +319,9 @@ MAIN_SOURCES=(
   "$SRC/gc_worker_fixture.cpp"
   "$SRC/gc_unit_main.cpp" "$SRC/gc_cycle_sequence_fixture.cpp"
   "$SRC/test_vmthread.cpp"
+  "$SRC/test_wave1_refill.cpp"
+  "$SRC/test_wave1_outside.cpp"
+  "$SRC/test_wave1_mtable.cpp"
   "$SRC/test_colour_address.cpp"
   "$SRC/test_zBitField.cpp"
   "$SRC/test_zBitMap.cpp"
@@ -705,7 +708,14 @@ python3 "$SRC/check_macro_registration.py" "$SO_GC_UNIT_TESTS" \
 # the calls are imports.  main is the positive control above.
 PTRCOLOUR_PRODUCT_CONSUMERS=()
 PTRCOLOUR_PRODUCT_CONSUMERS+=('MapleRuntime::ZGeneration::relocate_or_remap_object(')
-PTRCOLOUR_PRODUCT_CONSUMERS+=('MapleRuntime::AssertBarrierTransitionMonotonicity(')
+transition_check='MapleRuntime::AssertBarrierTransitionMonotonicity('
+if [[ "$SO_MRT_DEBUG" == 1 ]]; then
+  PTRCOLOUR_PRODUCT_CONSUMERS+=("$transition_check")
+elif /usr/bin/grep -F -q "$transition_check" "$REFERENCE_PROCESSOR_UNDEFINED" ||
+     /usr/bin/grep -F -q "$transition_check" "$REFERENCE_PROCESSOR_FULL"; then
+  echo "GC_UNIT_PTRCOLOUR_RELEASE_ASSERT_PRESENT symbol=$transition_check" >&2
+  exit 10
+fi
 for consumer in "${PTRCOLOUR_PRODUCT_CONSUMERS[@]}"; do
   if /usr/bin/grep -F -q "$consumer" "$REFERENCE_PROCESSOR_FULL"; then
     echo "GC_UNIT_PTRCOLOUR_LOCAL_DEFINITION symbol=$consumer" >&2
