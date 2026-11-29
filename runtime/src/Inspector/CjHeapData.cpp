@@ -136,10 +136,15 @@ void CjHeapData::InitSerializedIdWrapper()
 
 void CjHeapData::DumpHeap(bool needStopTheWorld)
 {
+    (void)DumpHeapToFile(needStopTheWorld);
+}
+
+bool CjHeapData::DumpHeapToFile(bool needStopTheWorld)
+{
     // step1 - open file
     CString specifiedPath;
     if (dumpAfterOOM && g_oomIsTrigged) {
-        return;
+        return false;
     }
     if (dumpAfterOOM) {
         LOG(RTLOG_INFO, "OOM DumpHeap dumpAfterOOM");
@@ -170,7 +175,7 @@ void CjHeapData::DumpHeap(bool needStopTheWorld)
 
     if (!fp) {
         LOG(RTLOG_ERROR, "Failed to open heap dump file, stop dumping heap info, %s", strerror(errno));
-        return;
+        return false;
     }
     if (dumpAfterOOM) {
         g_oomIsTrigged = true;
@@ -194,22 +199,26 @@ void CjHeapData::DumpHeap(bool needStopTheWorld)
         WriteHeap();
     }
 
-    // step3 - close file
-    int ret = fclose(fp);
+    if (!CloseHeapFile()) {
+        return false;
+    }
+    if (!dumpAfterOOM && rename("item_data.dat.cache", "item_data.dat") != 0) {
+        LOG(RTLOG_ERROR, "Failed to publish heap dump: %s", strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+bool CjHeapData::CloseHeapFile()
+{
+    // An earlier record can fail even when fclose has nothing left to flush.
+    const bool recordsComplete = ferror(fp) == 0;
+    const int ret = fclose(fp);
     fp = nullptr;
-    if (ret) {
-        LOG(RTLOG_ERROR, "Fail to close file when dump heap data finished, %s", strerror(errno));
+    if (ret != 0) {
+        LOG(RTLOG_ERROR, "Failed to close heap dump: %s", strerror(errno));
     }
-    if (!dumpAfterOOM) {
-        const int strLen = 20;
-        char* str = static_cast<char*>(NativeAllocator::NativeAlloc(strLen * sizeof(char)));
-        sprintf_s(str, strLen, "%s", "item_data.dat.cache");
-        ret = rename(str, "item_data.dat");
-        NativeAllocator::NativeFree(str, strLen * sizeof(char));
-        if (ret) {
-            LOG(RTLOG_ERROR, "Fail to rename file when dump heap data finished, %s", strerror(errno));
-        }
-    }
+    return recordsComplete && ret == 0;
 }
 
 bool CjHeapData::DumpHeap(int fd, bool needStopTheWorld)
@@ -217,6 +226,7 @@ bool CjHeapData::DumpHeap(int fd, bool needStopTheWorld)
     int copyfd = dup(fd);
     if (copyfd == -1) {
         LOG(RTLOG_ERROR, "Failed to open heap dump file, stop dumping heap info, %s", strerror(errno));
+        return false;
     }
     fp = fdopen(copyfd, "wb");
     if (fp == nullptr) {
@@ -243,17 +253,7 @@ bool CjHeapData::DumpHeap(int fd, bool needStopTheWorld)
         WriteHeap();
     }
 
-    // fclose will close fd
-    // if fclose success, no need to close fd.
-    // if fclose failed, close fd to prevent resource leakage.
-    int ret = fclose(fp);
-    fp = nullptr;
-    if (ret) {
-        close(copyfd);
-        LOG(RTLOG_ERROR, "Fail to close file when dump heap data finished, %s", strerror(errno));
-        return false;
-    }
-    return true;
+    return CloseHeapFile();
 }
 
 void CjHeapData::ProcessHeapObject(BaseObject* obj)
@@ -994,8 +994,10 @@ void CjHeapData::AddObjectIdList(const std::vector<BaseObject*>& objects)
 
 void CjHeapData::EndRecord()
 {
-    const char* ptr = reinterpret_cast<const char*>(buffer.data());
-    fwrite(ptr, length, 1, fp);
+    if (!ferror(fp) && length != 0 && fwrite(buffer.data(), 1, length, fp) != length) {
+        LOG(RTLOG_ERROR, "Failed to write heap dump record (%zu bytes): %s",
+            static_cast<size_t>(length), strerror(errno));
+    }
     length = 0;
     std::vector<uint8_t>().swap(buffer);
 }
@@ -1054,20 +1056,13 @@ pid_t CjHeapData::ForkAndDumpHeap(int fd, bool fromOOM)
         // Child process - execute heap dump
         LOG(RTLOG_ERROR, "Child process started for heap dump, pid: %d", getpid());
         CjHeapData* cjHeapData = new CjHeapData(fromOOM);
-        if (cjHeapData != nullptr) {
-            if (fd >= 0) {
-                cjHeapData->DumpHeap(fd, false);
-            } else {
-                cjHeapData->DumpHeap(false);
-            }
-            LOG(RTLOG_ERROR, "Child process completed heap dump successfully");
-            delete cjHeapData;
-        } else {
+        if (cjHeapData == nullptr) {
             LOG(RTLOG_ERROR, "Failed to allocate CjHeapData in child process");
+            _exit(1);
         }
-
-        // Exit child process
-        _exit(0);
+        const bool complete = fd >= 0 ? cjHeapData->DumpHeap(fd, false) : cjHeapData->DumpHeapToFile(false);
+        delete cjHeapData;
+        _exit(complete ? 0 : 1);
     }
     // Parent process - return child pid immediately without waiting
     LOG(RTLOG_INFO, "Forked child process %d for heap dump, parent process continues", childPid);

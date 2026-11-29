@@ -194,6 +194,8 @@ public:
 
     void GetFrameInfo(FrameInfo frame, const u1 tag);
     void EndRecord();
+    bool CloseHeapFile();
+    bool DumpHeapToFile(bool needStopTheWorld);
 
     std::vector<uint8_t> buffer; // buffer 8byte vector
     uint64_t length = 0;
