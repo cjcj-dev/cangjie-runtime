@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#if defined(__ELF__)
+#include <dlfcn.h>
+#endif
 
 #include "cangjie/Basic/DiagnosticEmitter.h"
 #include "cangjie/Basic/Print.h"
@@ -539,6 +542,30 @@ ParseRes* CJ_AST_ParseDecl(void* fptr, const uint8_t* tokensBytes, int64_t* toke
     if (const CJMacroHostCallbacks* host = GetMacroHostCallbacks()) {
         return host->astParseDecl(fptr, tokensBytes, tokenCounter);
     }
+    return CJ_ParseDeclCommon(fptr, tokensBytes, ScopeKind::UNKNOWN_SCOPE, tokenCounter);
+}
+
+// Only the standalone receiver constructor needs the receiver field. The frozen
+// macro host does not serialize it. Use the embedded parser with no foreign
+// MacroCall pointer in that case; ordinary declarations still use the host.
+__attribute__((visibility("hidden")))
+ParseRes* CJ_AST_ParseReceiverDecl(void* fptr, const uint8_t* tokensBytes, int64_t* tokenCounter)
+{
+    if (GetMacroHostCallbacks()) {
+        fptr = nullptr;
+    }
+#if defined(__ELF__)
+    // In the base link map the host can supply CJ_AST_ParseDecl directly
+    // without registering a table. Its context is just as opaque. Keep
+    // reference compiler options only for a parser owned by this library.
+    if (fptr) {
+        Dl_info here {}, parser {};
+        if (!dladdr(reinterpret_cast<void*>(&CJ_AST_ParseReceiverDecl), &here) ||
+            !dladdr(dlsym(RTLD_DEFAULT, "CJ_AST_ParseDecl"), &parser) || here.dli_fbase != parser.dli_fbase) {
+            fptr = nullptr;
+        }
+    }
+#endif
     return CJ_ParseDeclCommon(fptr, tokensBytes, ScopeKind::UNKNOWN_SCOPE, tokenCounter);
 }
 

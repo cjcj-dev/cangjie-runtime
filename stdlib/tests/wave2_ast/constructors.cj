@@ -16,6 +16,22 @@ main(): Int64 {
         false
     } catch (_: ASTException) { true }
     check("extra parameter rejected", rejected)
+    let nested = FuncParam(cangjieLex("x!: (Int64, Int64) = (1, 2)"))
+    check("nested type and default", nested.identifier.value == "x" && nested.expr.toTokens().size == 5)
+    check("constructor member syntax", FuncParam(cangjieLex("let x: Int64")).isMemberParam())
+    let trailing = try {
+        FuncParam(cangjieLex("x: Int64) {} func extra("))
+        false
+    } catch (_: ASTException) { true }
+    check("trailing declaration rejected", trailing)
+    let syntax = try {
+        ThisParam(cangjieLex("this @local! :"))
+        false
+    } catch (_: ASTException) { true }
+    check("receiver syntax diagnostic", syntax)
+    let first = cangjieLex("func first() {}")
+    let (_, next) = parseDeclFragment(first + cangjieLex("func second() {}"))
+    check("successful fragment boundary", next == first.size)
     let receiver = try {
         let tp = ThisParam(cangjieLex("this @local!"))
         tp.modal.mode == ASTMode.MODAL_FULL

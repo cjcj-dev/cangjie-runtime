@@ -9,7 +9,12 @@ export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 c++ -std=c++17 -I"$here/../../src" "$here/diagnostics.cpp" -L"$lib" -lcangjie-runtime -ldl -o "$out/diagnostics"
 ldd "$out/diagnostics" >"$out/linked.log"
 sha256sum "$out/diagnostics" "$lib/libcangjie-runtime.so" "$lib/libboundscheck.so" >"$out/sha256"
+c++ -std=c++17 -I"$here/../../src" "$here/named_writer.cpp" -L"$lib" -lcangjie-runtime -ldl -pthread -o "$out/named_writer"
+sha256sum "$out/named_writer" >>"$out/sha256"
 result=0
+python3 "$here/named_dump.py" "$out/named_writer" >"$out/named.log" 2>&1 || result=$?
+echo "$result" >"$out/named.rc"
+cat "$out/named.log"
 for arm in loader dump; do
     rc=0
     "$out/diagnostics" "$arm" >"$out/$arm.log" 2>&1 || rc=$?

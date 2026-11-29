@@ -20,6 +20,8 @@ foreign {
 
     func CJ_AST_ParseDecl(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>, tokenCounter: CPointer<Int64>): CPointer<ParseRes>
 
+    func CJ_AST_ParseReceiverDecl(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>, tokenCounter: CPointer<Int64>): CPointer<ParseRes>
+
     func CJ_AST_ParsePropMemberDecl(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>): CPointer<ParseRes>
 
     func CJ_AST_ParsePrimaryConstructor(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>): CPointer<ParseRes>
@@ -119,7 +121,6 @@ unsafe func parseFragment(
 ): (ASTFormat_Node, Int64) {
     let tokensBytes: Array<UInt8> = input.toBytes(startFrom)
     let pTokensBytes: CPointer<UInt8> = unsafePointerCastFromUint8Array(tokensBytes)
-    var tokenCounter: Int64 = -1
     let sizeRef = LibC.malloc<Int64>()
     if (sizeRef.isNull()) {
         LibC.free(pTokensBytes)
@@ -131,19 +132,13 @@ unsafe func parseFragment(
         LibC.free(sizeRef)
         throw ParseASTException("Failed to get parse result in 'parseFragment'.")
     }
-    tokenCounter = sizeRef.read()
-    var pNode = CPointer<UInt8>()
     try {
-        pNode = getParsedNodeAndReleaseParseResult(parseResultRaw, pTokensBytes)
+        let pNode = getParsedNodeAndReleaseParseResult(parseResultRaw, pTokensBytes)
+        let node = genASTFormatNode(pNode, pTokensBytes)
+        return (node, sizeRef.read() + startFrom)
     } finally {
         LibC.free(sizeRef)
     }
-    /*
-     * If not use isNull(), there will be segfault for some cases for cjnative backend.
-     * isNull() API only exists for cjnative.
-     */
-    let node = genASTFormatNode(pNode, pTokensBytes)
-    return (node, tokenCounter + startFrom)
 }
 
 func genASTFormatNode(pNode: CPointer<UInt8>, pTokensBytes: CPointer<UInt8>) {

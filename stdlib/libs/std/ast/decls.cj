@@ -1845,7 +1845,7 @@ public class ThisParam <: Decl {
             // from 'this) {} func evil() {} func dummy(this') would be silently
             // dropped, making the receiver not equivalent to the input.
             let tokens = quote(func dummy($(inputs)) {})
-            let (decl, consumed) = parseDeclFragment(tokens)
+            let (decl, consumed) = parseDeclFragmentImpl(tokens, 0, receiver: true)
             if (consumed != tokens.size) {
                 throw ASTException("Cannot construct the 'ThisParam' node.")
             }
@@ -1865,9 +1865,30 @@ public class ThisParam <: Decl {
         }
         this.begin_ = v.beginPos
         this.end_ = v.endPos
-        this.this_ = v.`this`
         this.modal_ = v.modal
-        this.comma_ = v.comma
+        // The schema stores one position for the two modal tokens. Macro
+        // expansion can give both tokens the same position, so an offset
+        // derived from the spelling is not necessarily their source position.
+        let expected = Tokens().append(v.`this`).append(v.modal.toTokens())
+        var i = 0
+        for (t in inputs) {
+            if (t.kind == NL || t.kind == COMMENT) { continue }
+            if (i == expected.size && t.kind == COMMA) {
+                this.comma_ = t
+            } else {
+                if (i >= expected.size || t.kind != expected[i].kind || t.value != expected[i].value) {
+                    throw ASTException("Cannot construct the 'ThisParam' node.")
+                }
+                match (t.kind) {
+                    case THIS => this.this_ = t
+                    case AT => this.modal_.at = t
+                    case IDENTIFIER => this.modal_.local = t
+                    case _ => this.modal_.marker = t
+                }
+            }
+            i++
+        }
+        if (i < expected.size) { throw ASTException("Cannot construct the 'ThisParam' node.") }
     }
     public init() {
         super()

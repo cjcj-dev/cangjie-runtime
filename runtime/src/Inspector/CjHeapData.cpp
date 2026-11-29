@@ -12,6 +12,13 @@
 #include "CjHeapData.h"
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
+#if defined(_WIN64)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#include <windows.h>
+#endif
 #include <Common/BaseObject.h>
 #include <Common/Runtime.h>
 #include <Common/ScopedObjectAccess.h>
@@ -35,6 +42,65 @@ namespace MapleRuntime {
 static bool g_oomIsTrigged = false;
 
 namespace {
+// Reserve a new entry in the destination directory. Only the request that
+// created it may remove it or rename it over the last complete profile.
+class PendingHeapDump {
+public:
+    PendingHeapDump() = default;
+    PendingHeapDump(const PendingHeapDump&) = delete;
+    PendingHeapDump& operator=(const PendingHeapDump&) = delete;
+
+    FILE* Open()
+    {
+#if defined(_WIN64)
+        if (_mktemp_s(path, sizeof(path)) != 0) {
+            return nullptr;
+        }
+        int fd = _open(path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
+#else
+        int fd = mkstemp(path);
+#endif
+        if (fd == -1) {
+            return nullptr;
+        }
+        owned = true;
+        FILE* file = fdopen(fd, "wb");
+        if (!file) {
+            const int error = errno;
+            close(fd);
+            errno = error;
+        }
+        return file;
+    }
+
+    bool Publish()
+    {
+#if defined(_WIN64)
+        if (!MoveFileExA(path, "item_data.dat", MOVEFILE_REPLACE_EXISTING)) {
+            LOG(RTLOG_ERROR, "Failed to publish heap dump: Win32 error %lu", GetLastError());
+            return false;
+        }
+#else
+        if (rename(path, "item_data.dat") != 0) {
+            LOG(RTLOG_ERROR, "Failed to publish heap dump: %s", strerror(errno));
+            return false;
+        }
+#endif
+        owned = false;
+        return true;
+    }
+
+    ~PendingHeapDump()
+    {
+        if (owned && remove(path) != 0) {
+            LOG(RTLOG_ERROR, "Failed to remove pending heap dump: %s", strerror(errno));
+        }
+    }
+private:
+    char path[sizeof("item_data.dat.cache.XXXXXX")] = "item_data.dat.cache.XXXXXX";
+    bool owned = false;
+};
+
 // References are serialized after HeapIterator(true).Iterate() has finished. Read every reference word
 // with the load the iterator itself used for that word (zHeapIterator.cpp OopClosure::load_oop; JDK
 // zHeapIterator.cpp:202-209), so an emitted edge is exactly the edge the iterator followed:
@@ -141,6 +207,7 @@ void CjHeapData::DumpHeap(bool needStopTheWorld)
 
 bool CjHeapData::DumpHeapToFile(bool needStopTheWorld)
 {
+    PendingHeapDump pending;
     // step1 - open file
     CString specifiedPath;
     if (dumpAfterOOM && g_oomIsTrigged) {
@@ -170,7 +237,7 @@ bool CjHeapData::DumpHeapToFile(bool needStopTheWorld)
         }
     } else {
         // dump for cjprof
-        fp = fopen("item_data.dat.cache", "wb");
+        fp = pending.Open();
     }
 
     if (!fp) {
@@ -202,11 +269,7 @@ bool CjHeapData::DumpHeapToFile(bool needStopTheWorld)
     if (!CloseHeapFile()) {
         return false;
     }
-    if (!dumpAfterOOM && rename("item_data.dat.cache", "item_data.dat") != 0) {
-        LOG(RTLOG_ERROR, "Failed to publish heap dump: %s", strerror(errno));
-        return false;
-    }
-    return true;
+    return dumpAfterOOM || pending.Publish();
 }
 
 bool CjHeapData::CloseHeapFile()

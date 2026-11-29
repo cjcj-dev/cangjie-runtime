@@ -9,6 +9,7 @@
 package std.ast
 
 import std.collection.ArrayList
+import std.collection.HashSet
 
 public func parseDecl(input: Tokens, astKind!: String = ""): Decl {
     /* Get node info from flatbuffer */
@@ -50,19 +51,21 @@ public func parseDecl(input: Tokens, astKind!: String = ""): Decl {
 }
 
 public func parseDeclFragment(input: Tokens, startFrom!: Int64 = 0): (Decl, Int64) {
+    parseDeclFragmentImpl(input, startFrom, receiver: false)
+}
+
+func parseDeclFragmentImpl(input: Tokens, startFrom: Int64, receiver!: Bool): (Decl, Int64) {
     let (node, count) = unsafe {
         try {
-            parseFragment(
-                input,
-                startFrom,
-                {
-                    p: CPointer<UInt8>, sizeRef: CPointer<Int64> => return CJ_AST_ParseDecl(
-                        match (MACRO_OBJECT.get()) {
-                            case Some(ptr) => ptr
-                            case None => CPointer<Unit>()
-                        }, p, sizeRef)
-                }
-            )
+            if (receiver) {
+                parseFragment(input, startFrom, { p: CPointer<UInt8>, sizeRef: CPointer<Int64> =>
+                    CJ_AST_ParseReceiverDecl(MACRO_OBJECT.get() ?? CPointer<Unit>(), p, sizeRef)
+                })
+            } else {
+                parseFragment(input, startFrom, { p: CPointer<UInt8>, sizeRef: CPointer<Int64> =>
+                    CJ_AST_ParseDecl(MACRO_OBJECT.get() ?? CPointer<Unit>(), p, sizeRef)
+                })
+            }
         } catch (e: Exception) {
             throw ParseASTException("Failed to parse decl fragment.")
         }
@@ -77,8 +80,25 @@ public func parseDeclFragment(input: Tokens, startFrom!: Int64 = 0): (Decl, Int6
 func parseFuncParam(input: Tokens): FuncParam {
     var params = ArrayList<FuncParam>()
     try {
-        let tokens = quote(foo($(input)){})
-        params = PrimaryCtorDecl(tokens).funcParams
+        // The frozen primary-ctor callback returns the position of the parsed
+        // closing paren, but no count. Give our delimiter a position distinct
+        // from every input closing paren, including programmatically made ones.
+        let occupied = HashSet<Int32>()
+        for (t in input) {
+            if (t.kind == RPAREN && t.pos.fileID == 0 && t.pos.line == 1) {
+                occupied.add(t.pos.column)
+            }
+        }
+        var column: Int32 = 1
+        while (occupied.contains(column)) { column++ }
+        let close = Token(RPAREN).addPosition(0, 1, column)
+        let tokens = Tokens().append(Token(IDENTIFIER, "foo")).append(Token(LPAREN))
+            .append(input).append(close).append(quote({}))
+        let ctor = PrimaryCtorDecl(tokens)
+        if (ctor.rParen.pos != close.pos) {
+            throw ASTException("Cannot construct the 'FuncParam' node.")
+        }
+        params = ctor.funcParams
     } catch (_: ASTException) {
         throw ASTException("Cannot construct the 'FuncParam' node.")
     }
