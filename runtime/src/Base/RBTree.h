@@ -159,15 +159,15 @@ public:
   // If no node is pointed to, node() returns null, regardless if the cursor is valid or not.
   class Cursor {
     friend AbstractRBTree<K, NodeType, COMPARATOR>;
-    NodeType** _insert_location;
+    IntrusiveRBNode* const* _insert_location;
     NodeType* _parent;
     Cursor() : _insert_location(nullptr), _parent(nullptr) {}
-    Cursor(NodeType** insert_location, NodeType* parent) : _insert_location(insert_location), _parent(parent) {}
+    Cursor(IntrusiveRBNode* const* insert_location, NodeType* parent) : _insert_location(insert_location), _parent(parent) {}
 
   public:
     bool valid() const { return _insert_location != nullptr; }
     bool found() const { return *_insert_location != nullptr; }
-    NodeType* node() const { return _insert_location == nullptr ? nullptr : *_insert_location; }
+    NodeType* node() const { return _insert_location == nullptr ? nullptr : static_cast<NodeType*>(*_insert_location); }
   };
 
 protected:
@@ -177,6 +177,14 @@ protected:
 private:
   AbstractRBTree(const AbstractRBTree&) = delete;
   AbstractRBTree& operator=(const AbstractRBTree&) = delete;
+
+  IntrusiveRBNode*& writable_slot(const Cursor& cursor) {
+    if (cursor._parent == nullptr) {
+      assert(cursor._insert_location == &_root);
+      return _root;
+    }
+    return cursor._insert_location == &cursor._parent->_left ? cursor._parent->_left : cursor._parent->_right;
+  }
 
   static RBTreeOrdering cmp(const K& a, const NodeType* b) { return COMPARATOR::cmp(a, b); }
   static bool less_than(const NodeType* a, const NodeType* b) { return COMPARATOR::less_than(a, b); }
@@ -415,7 +423,7 @@ public:
     IntrusiveRBNode* const* insert_location = &_root;
 
     while (*insert_location != nullptr) {
-      NodeType* curr = (NodeType*)*insert_location;
+      NodeType* curr = static_cast<NodeType*>(*insert_location);
       const RBTreeOrdering key_cmp_k = cmp(key, curr);
 
       if (key_cmp_k == RBTreeOrdering::EQ) {
@@ -430,7 +438,7 @@ public:
       }
     }
 
-    return Cursor((NodeType**)insert_location, (NodeType*)parent);
+    return Cursor(insert_location, static_cast<NodeType*>(parent));
   }
 
   Cursor cursor(const NodeType* node) const {
@@ -439,13 +447,13 @@ public:
     }
 
     if (node->parent() == nullptr) {
-      return Cursor((NodeType**)&_root, nullptr);
+      return Cursor(&_root, nullptr);
     }
 
     IntrusiveRBNode* parent = node->parent();
     IntrusiveRBNode** insert_location =
         node->is_left_child() ? &parent->_left : &parent->_right;
-    return Cursor((NodeType**)insert_location, (NodeType*)parent);
+    return Cursor(insert_location, static_cast<NodeType*>(parent));
   }
 
   // Moves to the next existing node.
@@ -460,7 +468,7 @@ public:
     }
 
     // Pointing to non-existant node
-    if ((NodeType**)&node_cursor._parent->_left == node_cursor._insert_location) { // Left child, parent is next
+    if (&node_cursor._parent->_left == node_cursor._insert_location) { // Left child, parent is next
       return cursor(node_cursor._parent);
     }
 
@@ -475,7 +483,7 @@ public:
     assert(!node_cursor.found());
     _num_nodes++;
 
-    *node_cursor._insert_location = node;
+    writable_slot(node_cursor) = node;
 
     node->set_parent(node_cursor._parent);
     node->set_red();
@@ -545,7 +553,7 @@ public:
       return;
     }
 
-    *node_cursor._insert_location = new_node;
+    writable_slot(node_cursor) = new_node;
     new_node->_parent = old_node->_parent;
 
     if (new_node->is_left_child()) {
