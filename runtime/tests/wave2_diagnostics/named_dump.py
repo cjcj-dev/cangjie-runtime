@@ -9,11 +9,14 @@ import tempfile
 
 
 @contextlib.contextmanager
-def writer(exe, arm, cwd):
+def writer(exe, arm, cwd, destination=None):
     parent, child = socket.socketpair()
     with parent, child:
         parent.settimeout(30)
-        proc = subprocess.Popen([exe, arm, str(child.fileno())], cwd=cwd, pass_fds=(child.fileno(),))
+        args = [exe, arm, str(child.fileno())]
+        if destination is not None:
+            args.append(str(destination))
+        proc = subprocess.Popen(args, cwd=cwd, pass_fds=(child.fileno(),))
         child.close()
         try:
             with parent.makefile("rb") as events:
@@ -46,6 +49,34 @@ def main(exe):
                 assert b.wait(timeout=30) == 0
                 checks["failed writer preserves published bytes"] = public.read_bytes() == published
                 checks["temporary entries retired"] = list(cwd.glob("item_data.dat.cache*")) == []
+    # Repeat the successful publish and the failed write in fresh directories.
+    # Inspect both by absolute path after the writer's main thread has chdir'd.
+    for arm in ("A", "B"):
+        with tempfile.TemporaryDirectory() as root:
+            origin = Path(root)
+            other = origin / "other"
+            other.mkdir()
+            public = origin / "item_data.dat"
+            public.write_bytes(b"previous")
+            (other / public.name).write_bytes(b"other profile")
+            with writer(exe, arm, origin, other) as (proc, release, path):
+                assert path.parent == origin
+                pending = path.read_bytes()
+                if arm == "A":
+                    assert pending.startswith(b"CANGJIE PROFILE 1.0.2\0")
+                else:
+                    assert pending == b""
+                assert public.read_bytes() == b"previous"
+                release.sendall(b"x")
+                assert proc.wait(timeout=30) == 0
+            expected = pending if arm == "A" else b"previous"
+            complete = public.read_bytes() == expected
+            retired = not list(origin.glob("item_data.dat.cache*"))
+            other_public = other / public.name
+            untouched = list(other.iterdir()) == [other_public] and other_public.read_bytes() == b"other profile"
+            print(f"chdir {arm}: expected_profile={complete} cache_retired={retired} other_unchanged={untouched}")
+            action = "publish" if arm == "A" else "write failure"
+            checks[f"chdir {action} in original directory"] = complete and retired and untouched
     for name, ok in checks.items():
         print(f"ASSERT {name} {'PASS' if ok else 'FAIL'}")
     return int(not all(checks.values()))

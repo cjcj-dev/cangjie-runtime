@@ -10,14 +10,19 @@
 #include "Heap/z/zHeapIterator.hpp"
 #include "Heap/z/zPage.hpp"
 #include "CjHeapData.h"
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
-#if defined(_WIN64)
 #include <fcntl.h>
+#if defined(_WIN64)
+#include <direct.h>
+#include <string>
 #include <io.h>
 #include <sys/stat.h>
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 #include <Common/BaseObject.h>
 #include <Common/Runtime.h>
@@ -53,12 +58,35 @@ public:
     FILE* Open()
     {
 #if defined(_WIN64)
-        if (_mktemp_s(path, sizeof(path)) != 0) {
+        wchar_t* cwd = _wgetcwd(nullptr, 0);
+        if (!cwd) {
             return nullptr;
         }
-        int fd = _open(path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
+        destination = cwd;
+        free(cwd);
+        if (destination.back() != L'\\') {
+            destination += L'\\';
+        }
+        destination += L"item_data.dat";
+        path = destination + L".cache.XXXXXX";
+        if (_wmktemp_s(path.data(), path.size() + 1) != 0) {
+            return nullptr;
+        }
+        int fd = _wopen(path.c_str(), _O_BINARY | _O_WRONLY | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
 #else
-        int fd = mkstemp(path);
+        // The process may chdir while we are writing. Pin the directory
+        // before reserving the entry and keep it until publish or cleanup.
+        dirFd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dirFd == -1) {
+            return nullptr;
+        }
+        static std::atomic<unsigned long> sequence{0};
+        int fd;
+        do {
+            snprintf(path, sizeof(path), "item_data.dat.cache.%ld.%lu", static_cast<long>(getpid()),
+                     sequence.fetch_add(1, std::memory_order_relaxed));
+            fd = openat(dirFd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        } while (fd == -1 && errno == EEXIST);
 #endif
         if (fd == -1) {
             return nullptr;
@@ -76,12 +104,12 @@ public:
     bool Publish()
     {
 #if defined(_WIN64)
-        if (!MoveFileExA(path, "item_data.dat", MOVEFILE_REPLACE_EXISTING)) {
+        if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             LOG(RTLOG_ERROR, "Failed to publish heap dump: Win32 error %lu", GetLastError());
             return false;
         }
 #else
-        if (rename(path, "item_data.dat") != 0) {
+        if (renameat(dirFd, path, dirFd, "item_data.dat") != 0) {
             LOG(RTLOG_ERROR, "Failed to publish heap dump: %s", strerror(errno));
             return false;
         }
@@ -92,12 +120,28 @@ public:
 
     ~PendingHeapDump()
     {
-        if (owned && remove(path) != 0) {
+#if defined(_WIN64)
+        if (owned && _wremove(path.c_str()) != 0) {
+#else
+        if (owned && unlinkat(dirFd, path, 0) != 0) {
+#endif
             LOG(RTLOG_ERROR, "Failed to remove pending heap dump: %s", strerror(errno));
         }
+#if !defined(_WIN64)
+        if (dirFd != -1) {
+            close(dirFd);
+        }
+#endif
     }
+
 private:
-    char path[sizeof("item_data.dat.cache.XXXXXX")] = "item_data.dat.cache.XXXXXX";
+#if defined(_WIN64)
+    std::wstring destination;
+    std::wstring path;
+#else
+    int dirFd = -1;
+    char path[80]; // Prefix and two decimal integers (at most 20 digits each).
+#endif
     bool owned = false;
 };
 
