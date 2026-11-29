@@ -48,12 +48,15 @@ public:
     ZDirector();
 
     static void evaluate_rules();
+};
+
 #if defined(MRT_TESTABLE_INTERNALS)
+struct ZWave1DirectorTestAccess {
     static void SetTestAfterEpochSample(std::function<void()> callback);
     static void SetTestBeforeMinorDispatch(std::function<void()> callback);
     static uint64_t TestTickCount();
-#endif
 };
+#endif
 } // namespace MapleRuntime
 
 #endif

@@ -782,19 +782,19 @@ static void InvokeTestBeforeMinorDispatch()
     }
 }
 
-void ZDirector::SetTestAfterEpochSample(std::function<void()> callback)
+void ZWave1DirectorTestAccess::SetTestAfterEpochSample(std::function<void()> callback)
 {
     std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
     g_testAfterEpochSample = std::move(callback);
 }
 
-void ZDirector::SetTestBeforeMinorDispatch(std::function<void()> callback)
+void ZWave1DirectorTestAccess::SetTestBeforeMinorDispatch(std::function<void()> callback)
 {
     std::lock_guard<std::mutex> lock(g_testDirectorHookMutex);
     g_testBeforeMinorDispatch = std::move(callback);
 }
 
-uint64_t ZDirector::TestTickCount()
+uint64_t ZWave1DirectorTestAccess::TestTickCount()
 {
     return g_testDirectorTicks.load(std::memory_order_acquire);
 }

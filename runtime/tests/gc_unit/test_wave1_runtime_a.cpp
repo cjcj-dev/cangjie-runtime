@@ -303,9 +303,9 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorProgressesUnderTight32MBPressure)
         GC_EXPECT_TRUE(regions.GetAllocatedSize() >= 30 * MB);
         // Exercise real ZDirector ticks under high-usage pressure: Director must
         // yield minor dispatch while Major is waiting at zGeneration.cpp:882.
-        const uint64_t ticksBefore = ZDirector::TestTickCount();
+        const uint64_t ticksBefore = ZWave1DirectorTestAccess::TestTickCount();
         ZDirector::evaluate_rules();
-        GC_EXPECT_TRUE(Until([&] { return ZDirector::TestTickCount() >= ticksBefore + 4; }));
+        GC_EXPECT_TRUE(Until([&] { return ZWave1DirectorTestAccess::TestTickCount() >= ticksBefore + 4; }));
         minorBusyAfterDirector = ZDriver::minor()->is_busy();
         // Fill the remaining 2 MiB and verify direct StallAllocation / RestartGC
         // paths (zPageAllocator.cpp:796,870) also yield minor dispatch.
@@ -393,7 +393,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockHandoffClosesToctouAndEpilogue)
     bool minorRejectedAtEpilogue = false;
     bool minorBusyAtEpilogue = true;
 
-    ZGenerationOld::SetTestBeforeEpilogueLock([&] {
+    ZWave1GenerationTestAccess::SetTestBeforeEpilogueLock([&] {
         atEpilogue.store(true, std::memory_order_release);
         (void)Until([&] { return epilogueHoldAcquired.load(std::memory_order_acquire); });
     });
@@ -407,8 +407,8 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockHandoffClosesToctouAndEpilogue)
             if (page == nullptr) { break; }
             pressurePages.push_back(page);
         }
-        ZDirector::SetTestBeforeMinorDispatch([&] {
-            toctouTick.store(ZDirector::TestTickCount(), std::memory_order_release);
+        ZWave1DirectorTestAccess::SetTestBeforeMinorDispatch([&] {
+            toctouTick.store(ZWave1DirectorTestAccess::TestTickCount(), std::memory_order_release);
             toctouReached.store(true, std::memory_order_release);
             (void)Until([&] { return toctouResume.load(std::memory_order_acquire); });
         });
@@ -421,10 +421,10 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockHandoffClosesToctouAndEpilogue)
         toctouResume.store(true, std::memory_order_release);
         if (enteredToctou) {
             (void)Until([&] {
-                return ZDirector::TestTickCount() > toctouTick.load(std::memory_order_acquire);
+                return ZWave1DirectorTestAccess::TestTickCount() > toctouTick.load(std::memory_order_acquire);
             });
         }
-        ZDirector::SetTestBeforeMinorDispatch(nullptr);
+        ZWave1DirectorTestAccess::SetTestBeforeMinorDispatch(nullptr);
         minorBusyAfterToctou = ZDriver::minor()->is_busy();
         for (ZPage* page : pressurePages) {
             Heap::free_page(page);
@@ -449,7 +449,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockHandoffClosesToctouAndEpilogue)
     } else {
         epilogueHoldAcquired.store(true, std::memory_order_release);
     }
-    ZGenerationOld::SetTestBeforeEpilogueLock(nullptr);
+    ZWave1GenerationTestAccess::SetTestBeforeEpilogueLock(nullptr);
 
     GC_EXPECT_TRUE(Until([&] {
         return !ZGenerationOld::is_any_waiting_for_driver_lock() &&
@@ -488,7 +488,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockReleaseWakesDeferredYoungStall)
 
     std::atomic<bool> atEpilogue{ false };
     std::atomic<bool> releaseEpilogue{ false };
-    ZGenerationOld::SetTestBeforeEpilogueLock([&] {
+    ZWave1GenerationTestAccess::SetTestBeforeEpilogueLock([&] {
         atEpilogue.store(true, std::memory_order_release);
         (void)Until([&] { return releaseEpilogue.load(std::memory_order_acquire); });
     });
@@ -552,7 +552,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, MajorLockReleaseWakesDeferredYoungStall)
         Heap::free_page(page);
     }
     releaseEpilogue.store(true, std::memory_order_release);
-    ZGenerationOld::SetTestBeforeEpilogueLock(nullptr);
+    ZWave1GenerationTestAccess::SetTestBeforeEpilogueLock(nullptr);
     GC_EXPECT_TRUE(Until([&] { return !ZDriver::major()->is_busy(); }));
 
     GC_EXPECT_TRUE(enteredStall);
@@ -747,8 +747,8 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, TakeRegionDrivesDirectorReserveRefill)
         // capacity == soft (cannot refill on tick N) and advances last_seen_alloc_epoch.
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         regions.set_soft_max_capacity(regions.capacity());
-        const uint64_t settleTick = ZDirector::TestTickCount();
-        GC_EXPECT_TRUE(Until([&] { return ZDirector::TestTickCount() >= settleTick + 2; }));
+        const uint64_t settleTick = ZWave1DirectorTestAccess::TestTickCount();
+        GC_EXPECT_TRUE(Until([&] { return ZWave1DirectorTestAccess::TestTickCount() >= settleTick + 2; }));
         const uint64_t settledEpoch = regions.mutator_alloc_epoch();
         GC_EXPECT_TRUE(regions.GetCachedBytes() >= 2 * ZGranuleSize);
         // Phase 2: Pin a late TakeRegion strictly between observed_epoch sample
@@ -758,10 +758,10 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, TakeRegionDrivesDirectorReserveRefill)
         std::atomic<bool> callbackFired{ false };
         std::atomic<uint64_t> boundaryTick{ 0 };
         std::vector<ZPage*> latePages;
-        ZDirector::SetTestAfterEpochSample([&] {
+        ZWave1DirectorTestAccess::SetTestAfterEpochSample([&] {
             if (callbackFired.load(std::memory_order_acquire)) { return; }
             if (regions.mutator_alloc_epoch() <= settledEpoch) { return; }
-            boundaryTick.store(ZDirector::TestTickCount(), std::memory_order_release);
+            boundaryTick.store(ZWave1DirectorTestAccess::TestTickCount(), std::memory_order_release);
             while (regions.GetCachedBytes() >= ZGranuleSize) {
                 ZPage* p = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::old,
                                             NonBlockingAllocationFlags());
@@ -776,9 +776,9 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, TakeRegionDrivesDirectorReserveRefill)
         ZDirector::evaluate_rules();
         GC_EXPECT_TRUE(Until([&] {
             return callbackFired.load(std::memory_order_acquire) &&
-                   ZDirector::TestTickCount() > boundaryTick.load(std::memory_order_acquire);
+                   ZWave1DirectorTestAccess::TestTickCount() > boundaryTick.load(std::memory_order_acquire);
         }, std::chrono::milliseconds(1500)));
-        ZDirector::SetTestAfterEpochSample(nullptr);
+        ZWave1DirectorTestAccess::SetTestAfterEpochSample(nullptr);
         GC_EXPECT_TRUE(!latePages.empty());
         GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{0});
         // Re-open soft_max and verify tick N+1 observes the preserved late epoch
@@ -801,12 +801,12 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReserveAdmissionBlocksAtSoftBudget)
     mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     auto& regions = Heap::GetHeap().page_allocator();
     GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{8} * MB);
-    GC_EXPECT_TRUE(regions.TestRefillReadyReserve(32.0 * GB));
+    GC_EXPECT_TRUE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
     GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{12} * MB);
-    regions.ResetTestReserveHooks();
+    ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
     // At soft budget, admission must reject BEFORE attempting any backing commit.
-    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
-    GC_EXPECT_EQ(regions.TestReserveCommitAttempts(), uint64_t{0});
+    GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
+    GC_EXPECT_EQ(ZWave1PageAllocatorTestAccess::TestReserveCommitAttempts(), uint64_t{0});
     GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{12} * MB);
     mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
@@ -822,38 +822,38 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReservePublishRejectsSoftDropForegroundA
     {
         DriverLocker driverPause;
         // 1. Soft limit lowered while reserve batch is in flight -> publish rejects and rolls back.
-        regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
-        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
+        GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
         GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
         GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{8} * MB);
         // 2. Foreground allocation consumes budget while reserve is in flight -> publish rejects.
-        regions.ResetTestReserveHooks();
+        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
         GC_EXPECT_EQ(regions.set_soft_max_capacity(16 * MB), size_t{16} * MB);
         ZPage* hold = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
         GC_EXPECT_TRUE(hold != nullptr);
         ZPage* fg = nullptr;
-        regions.SetTestReserveBeforePublish([&] {
+        ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish([&] {
             fg = Heap::alloc_page(8 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
         });
-        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
         GC_EXPECT_TRUE(fg != nullptr);
         GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{16} * MB);
         Heap::free_page(fg);
         Heap::free_page(hold);
         // 3. Short physical commit publishes only committed prefix and releases remainder.
-        regions.ResetTestReserveHooks();
+        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
         GC_EXPECT_EQ(regions.set_soft_max_capacity(24 * MB), size_t{24} * MB);
         ZFailLargerCommits = 2 * MB;
-        GC_EXPECT_TRUE(regions.TestRefillReadyReserve(32.0 * GB));
+        GC_EXPECT_TRUE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
         ZFailLargerCommits = 0;
         GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{18} * MB);
         GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{18} * MB);
         // 4. Shutdown closes stall queue while reserve is in flight -> publish rejects and rolls back.
-        regions.SetTestReserveBeforePublish([&] { regions.StopStalledAllocations(); });
-        GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+        ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish([&] { regions.StopStalledAllocations(); });
+        GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
         GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{18} * MB);
         GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{18} * MB);
-        regions.ResetTestReserveHooks();
+        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
     }
     mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
@@ -867,19 +867,19 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ReserveRollbackPreservesUncommittedBacki
     auto& regions = Heap::GetHeap().page_allocator();
     GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{8} * MB);
     // 1. Partial punch failure (2 MiB uncommitted of 4 MiB): retained 2 MiB stays in capacity/cache.
-    regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
+    ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(8 * MB); });
     ZFailUncommitLimit = 2 * MB;
-    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+    GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
     ZFailUncommitLimit = ~size_t{0};
     GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{10} * MB);
     GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{10} * MB);
     // 2. Total punch failure (0 MiB uncommitted of 4 MiB): all 4 MiB stays accounted in capacity/cache.
     GC_EXPECT_EQ(regions.set_soft_max_capacity(16 * MB), size_t{16} * MB);
-    regions.SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(10 * MB); });
+    ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish([&] { regions.set_soft_max_capacity(10 * MB); });
     ZFailUncommitLimit = 0;
-    GC_EXPECT_FALSE(regions.TestRefillReadyReserve(32.0 * GB));
+    GC_EXPECT_FALSE(ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(regions, 32.0 * GB));
     ZFailUncommitLimit = ~size_t{0};
-    regions.ResetTestReserveHooks();
+    ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
     GC_EXPECT_EQ(regions.GetCommittedCapacity(), size_t{14} * MB);
     GC_EXPECT_EQ(regions.GetCachedBytes(), size_t{14} * MB);
     // Verify the retained granules remain validly mapped and usable under sole cache ownership.

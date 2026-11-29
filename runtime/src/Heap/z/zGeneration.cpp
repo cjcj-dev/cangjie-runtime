@@ -857,7 +857,7 @@ void InvokeTestBeforeEpilogueLock()
 }
 } // namespace
 
-void ZGenerationOld::SetTestBeforeEpilogueLock(std::function<void()> callback)
+void ZWave1GenerationTestAccess::SetTestBeforeEpilogueLock(std::function<void()> callback)
 {
     std::lock_guard<std::mutex> lock(g_testBeforeEpilogueMutex);
     g_testBeforeEpilogueLock = std::move(callback);

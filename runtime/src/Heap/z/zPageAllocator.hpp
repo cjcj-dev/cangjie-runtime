@@ -359,13 +359,6 @@ public:
     {
         reserveEpochBaseline.store(mutatorAllocEpoch.load(std::memory_order_acquire), std::memory_order_release);
     }
-#if defined(MRT_TESTABLE_INTERNALS)
-    bool TestRefillReadyReserve(double allocationRate) { return refill_ready_reserve(allocationRate); }
-    uint64_t TestReserveCommitAttempts() const;
-    void ResetTestReserveHooks();
-    void SetTestReserveBeforePublish(std::function<void()> hook);
-#endif
-
 
     // zPageAllocator.cpp:1201-1260: page resource ownership belongs to
     // this allocator, not to its object-allocation consumers.
@@ -575,6 +568,7 @@ private:
     }
     // zPageAllocator.cpp:1518: ordinary allocation and stall share one owner.
     friend class Uncommitter;
+    friend struct ZWave1PageAllocatorTestAccess;
     mutable std::mutex pageAllocatorMutex;
     ZList<ZPageAllocation> stalled;
     bool stallClosed{false};
@@ -608,6 +602,15 @@ private:
     double cacheRatio;
 #endif
 };
+
+#if defined(MRT_TESTABLE_INTERNALS)
+struct ZWave1PageAllocatorTestAccess {
+    static bool TestRefillReadyReserve(RegionManager& manager, double allocationRate);
+    static uint64_t TestReserveCommitAttempts();
+    static void ResetTestReserveHooks();
+    static void SetTestReserveBeforePublish(std::function<void()> hook);
+};
+#endif
 
 } // namespace MapleRuntime
 

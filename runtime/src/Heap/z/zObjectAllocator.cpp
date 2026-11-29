@@ -288,6 +288,9 @@ namespace MapleRuntime {
 namespace MapleRuntime {
 RegionManager::RegionManager()
     {
+#if defined(MRT_TESTABLE_INTERNALS)
+        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
+#endif
         tlabAllocatingThreads.Sample(1);
         tlabRequestedFraction.Sample(0.1);
     }

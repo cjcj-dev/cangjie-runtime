@@ -125,19 +125,24 @@ void InvokeTestReserveBeforePublish()
 }
 } // namespace
 
-uint64_t RegionManager::TestReserveCommitAttempts() const
+bool ZWave1PageAllocatorTestAccess::TestRefillReadyReserve(RegionManager& manager, double allocationRate)
+{
+    return manager.refill_ready_reserve(allocationRate);
+}
+
+uint64_t ZWave1PageAllocatorTestAccess::TestReserveCommitAttempts()
 {
     return g_testReserveCommitAttempts.load(std::memory_order_acquire);
 }
 
-void RegionManager::ResetTestReserveHooks()
+void ZWave1PageAllocatorTestAccess::ResetTestReserveHooks()
 {
     g_testReserveCommitAttempts.store(0, std::memory_order_release);
     std::lock_guard<std::mutex> lock(g_testReserveHookMutex);
     g_testReserveBeforePublish = nullptr;
 }
 
-void RegionManager::SetTestReserveBeforePublish(std::function<void()> hook)
+void ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish(std::function<void()> hook)
 {
     std::lock_guard<std::mutex> lock(g_testReserveHookMutex);
     g_testReserveBeforePublish = std::move(hook);
@@ -1089,7 +1094,7 @@ RegionManager::MetadataMapping::~MetadataMapping()
 RegionManager::~RegionManager()
 {
 #if defined(MRT_TESTABLE_INTERNALS)
-    ResetTestReserveHooks();
+    ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
 #endif
 #if defined(CANGJIE_SANITIZER_SUPPORT) || defined(CANGJIE_GWPASAN_SUPPORT)
     if (reservedEnd > reservedStart) {
@@ -1101,7 +1106,7 @@ RegionManager::~RegionManager()
 RegionManager::RegionManager(const HeapParam& vmHeapParam, double garbageThreshold) : RegionManager()
 {
 #if defined(MRT_TESTABLE_INTERNALS)
-    ResetTestReserveHooks();
+    ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
 #endif
     const size_t alignedHeapSize = RegionManager::GetAlignedHeapSize(ZHeuristics::max_heap_size());
     const size_t maxCapacity = alignedHeapSize;

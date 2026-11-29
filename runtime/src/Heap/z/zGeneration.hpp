@@ -272,9 +272,6 @@ public:
     // collection under _driver_handoff_mutex so no minor request can be
     // submitted after major publishes a driver-lock wait.
     static bool dispatch_minor_unless_major_waiting(const ZDriverRequest& request);
-#if defined(MRT_TESTABLE_INTERNALS)
-    static void SetTestBeforeEpilogueLock(std::function<void()> callback);
-#endif
 private:
     uint32_t _young_seqnum_at_reloc_start = 0;
     uint32_t _total_collections_at_start = 0;
@@ -284,5 +281,11 @@ private:
     // Foreign ownership discovery is performed only by the old cycle.
     ValueRootMap discoveredExternObjects;
 };
+
+#if defined(MRT_TESTABLE_INTERNALS)
+struct ZWave1GenerationTestAccess {
+    static void SetTestBeforeEpilogueLock(std::function<void()> callback);
+};
+#endif
 
 }
