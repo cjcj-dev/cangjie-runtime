@@ -266,6 +266,7 @@ public interface Comparable<T> <: Equatable<T> & Less<T> & Greater<T> & LessOrEq
 
     @When[local_mode_api == "on"]
     func compare(this @local?, other: T @local?): Ordering {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement 'compare' method for its @local? instance")
     }
 

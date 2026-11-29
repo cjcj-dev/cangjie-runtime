@@ -43,7 +43,10 @@ protected let referenceNullQueue: ReferenceQueue = NullReferenceQueue()
 let referenceEnqueuedQueue: ReferenceQueue = NullReferenceQueue()
 
 class NullReferenceQueue <: ReferenceQueue {
-    protected override func enqueue(reference: Reference): Bool { false }
+    protected override func enqueue(reference: Reference): Bool {
+        let _ = reference
+        false
+    }
 }
 
 protected open class ReferenceQueue {

@@ -389,7 +389,6 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         var i: Int64 = Int64(start)
         var end: Int64 = Int64(start) + Int64(length)
         var j: Int64 = 0
-        var utf8Size: Int64 = 0
         while (i < end) {
             let (r, sz): (Rune, Int64) = Rune.fromUtf8(myData, i, end)
             arraySet<Rune>(runes.rawptr, j, r)

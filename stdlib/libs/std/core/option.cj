@@ -141,7 +141,7 @@ public func ifSome<T>(o: Option<T>, action: (T) -> Unit): Unit {
 
 public func ifNone<T>(o: Option<T>, action: () -> Unit): Unit {
     match (o) {
-        case Some(v) => ()
+        case Some(_) => ()
         case None => action()
     }
 }

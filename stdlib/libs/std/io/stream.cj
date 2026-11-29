@@ -37,6 +37,7 @@ public interface InputStream {
     func read(buffer: Array<Byte>): Int64
     @When[local_mode_api == "on"]
     func read(this @local!, buffer: Array<Byte> @local!): Int64 {
+        let _: Array<Byte> @local? = buffer
         throw Exception()
     }
 }
@@ -60,6 +61,7 @@ public interface OutputStream {
     // Keep new receiver-mode members after existing members to preserve dispatch slots.
     @When[local_mode_api == "on"]
     func write(this @local!, buffer: Array<Byte> @local!): Unit {
+        let _: Array<Byte> @local? = buffer
         throw Exception()
     }
 }
@@ -124,6 +126,7 @@ public interface Seekable {
     // Keep new receiver-mode members after existing members to preserve dispatch slots.
     @When[local_mode_api == "on"]
     func seek(this @local!, sp: SeekPosition): Int64 {
+        let _ = sp
         throw Exception()
     }
     @When[local_mode_api == "on"]

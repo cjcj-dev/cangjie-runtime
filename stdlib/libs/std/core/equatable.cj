@@ -12,10 +12,12 @@ public interface Equal<T> {
     operator func ==(other: T): Bool
     @When[local_mode_api == "on"]
     operator func ==(this @local!, other: T @local!): Bool {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement '==' method for its @local! instance")
     }
     @When[local_mode_api == "on"]
     operator func ==(this @local?, other: T @local?): Bool {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement '==' method for its @local? instance")
     }
 }
@@ -24,10 +26,12 @@ public interface NotEqual<T> {
     operator func !=(other: T): Bool
     @When[local_mode_api == "on"]
     operator func !=(this @local!, other: T @local!): Bool {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement '!=' method for its @local! instance")
     }
     @When[local_mode_api == "on"]
     operator func !=(this @local?, other: T @local?): Bool {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement '!=' method for its @local? instance")
     }
 }
@@ -38,6 +42,7 @@ public interface Equatable<T> <: Equal<T> & NotEqual<T> {
     }
     @When[local_mode_api == "on"]
     operator func !=(this @local!, other: T @local!): Bool {
+        let _: T @local? = other
         throw UnimplementedException("Current Type does not implement '!=' method for its @local! instance")
     }
     @When[local_mode_api == "on"]

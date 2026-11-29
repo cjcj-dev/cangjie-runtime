@@ -561,6 +561,10 @@ public struct CPointerHandle<T> where T <: CType {
 
     @Deprecated[message: "Use global function `public unsafe func acquireArrayRawData<T>(arr: Array<T>): CPointerHandle<T> where T <: CType` instead."]
     public init(ptr: CPointer<T>, arr: Array<T>) {
+        this(arr, ptr)
+    }
+
+    internal init(arr: Array<T>, ptr: CPointer<T>) {
         this.pointer = ptr
         this.array = arr
     }
@@ -580,7 +584,7 @@ public struct CPointerHandle<T> where T <: CType {
  */
 @Frozen
 public unsafe func acquireArrayRawData<T>(arr: Array<T>): CPointerHandle<T> where T <: CType {
-    CPointerHandle<T>(acquireRawData<T>(arr.rawptr) + arr.start, arr)
+    CPointerHandle<T>(arr, acquireRawData<T>(arr.rawptr) + arr.start)
 }
 
 @Frozen

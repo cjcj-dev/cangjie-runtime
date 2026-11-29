@@ -234,22 +234,22 @@ extend Rune {
         checkIndexValid(c, arr, index)
         if (ch <= UTF8_1_MAX) {
             arr[index] = UInt8(ch)
-            return 1
+            1
         } else if (ch <= UTF8_2_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_6) & LOW_5_MASK) | HIGH_2_MASK)
             arr[index + 1] = UInt8(((ch) & LOW_6_MASK) | HIGH_1_MASK)
-            return 2
+            2
         } else if (ch <= UTF8_3_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_12) & LOW_4_MASK) | HIGH_3_MASK)
             arr[index + 1] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 2] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
-            return 3
+            3
         } else if (ch <= UTF8_4_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_18) & LOW_3_MASK) | HIGH_4_MASK)
             arr[index + 1] = UInt8(((ch >> SHIFT_12) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 2] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 3] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
-            return 4
+            4
         } else {
             throw IllegalArgumentException("Invalid Unicode scalar value: code point exceeds U+10FFFF.")
         }
@@ -262,22 +262,22 @@ extend Rune {
         checkIndexValid(c, arr, index)
         if (ch <= UTF8_1_MAX) {
             arr[index] = UInt8(ch)
-            return 1
+            1
         } else if (ch <= UTF8_2_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_6) & LOW_5_MASK) | HIGH_2_MASK)
             arr[index + 1] = UInt8(((ch) & LOW_6_MASK) | HIGH_1_MASK)
-            return 2
+            2
         } else if (ch <= UTF8_3_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_12) & LOW_4_MASK) | HIGH_3_MASK)
             arr[index + 1] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 2] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
-            return 3
+            3
         } else if (ch <= UTF8_4_MAX) {
             arr[index] = UInt8(((ch >> SHIFT_18) & LOW_3_MASK) | HIGH_4_MASK)
             arr[index + 1] = UInt8(((ch >> SHIFT_12) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 2] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
             arr[index + 3] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
-            return 4
+            4
         } else {
             throw IllegalArgumentException("Invalid Unicode scalar value: code point exceeds U+10FFFF.")
         }

@@ -8,11 +8,12 @@
 
 package std.core
 
-// Size arithmetic for `clone(range)`: one definition serves the plain and `@local!` bodies.
+// Size arithmetic for the `@local!` overload of `clone(range)`.
 // Size is ceil(|end_ - start_| / |step|). Computing it from magnitudes
 // keeps the intermediate arithmetic inside Int64 even when step is
 // Int64.Max or Int64.Min, where `(end_ - start_ + step - 1) / step`
 // wraps around and yields a negative size.
+@When[local_mode_api == "on"]
 @Frozen
 @OverflowWrapping
 private func rangeCloneSize(start_: Int64, end_: Int64, step: Int64): Int64 {
