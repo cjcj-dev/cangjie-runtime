@@ -239,25 +239,6 @@ public struct FileInfo <: Equatable<FileInfo> {
         }
     }
 
-    @When[local_mode_api == "on"]
-    private func callNativeFunc(this @local?, nativeFunction: CFunc<(CString) -> Int8>, shouldFixLongPath!: Bool = true): Bool {
-        unsafe {
-            let raw = _path.toString()
-            let pathStr = if (shouldFixLongPath) {
-                fixLongPath(raw)
-            } else {
-                raw
-            }
-            let cPath = LibC.mallocCString(pathStr)
-            var ret: Int8 = nativeFunction(cPath)
-            LibC.free(cPath)
-            if (ret < 0) {
-                throw FSException("Native function error return ${ret}.")
-            }
-            return ret > 0
-        }
-    }
-
     @When[local_mode_api != "on"]
     private func callNativeFunc(nativeFunction: CFunc<(CString) -> Int8>, shouldFixLongPath!: Bool = true): Bool {
         unsafe {
@@ -300,30 +281,6 @@ public struct FileInfo <: Equatable<FileInfo> {
                 throw FSException("Cannot set permission on '${pathStr}': operation not permitted.")
             } else if (ret == -2) {
                 throw FSException("Failed to set permission for '${pathStr}': invalid argument.")
-            }
-            return ret > 0
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    private func callNativeFunc(this @local?, nativeFunction: CFunc<(CString, Bool) -> Int8>, flag: Bool,
-        shouldFixLongPath!: Bool = true): Bool {
-        unsafe {
-            let raw = _path.toString()
-            let pathStr = if (shouldFixLongPath) {
-                fixLongPath(raw)
-            } else {
-                raw
-            }
-            let cPath = LibC.mallocCString(pathStr)
-            let ret: Int8 = nativeFunction(cPath, flag)
-            LibC.free(cPath)
-            if (ret == -1) {
-                throw FSException("Native function error return ${ret}.")
-            } else if (ret == -4) {
-                throw FSException("Operation not permitted!")
-            } else if (ret == -2) {
-                throw FSException("Invalid argument!")
             }
             return ret > 0
         }

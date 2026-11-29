@@ -292,10 +292,8 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         _rawPath.isEmpty()
     }
 
+    @When[os == "Windows"]
     private func checkWindowsMiddleVolumeName(path: String): Bool {
-        if (!isWindows) {
-            return false
-        }
         if (let Some(indexOfColon) <- path.indexOf(":")) {
             if (indexOfColon <= 1) {
                 return false
@@ -310,10 +308,8 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         return false
     }
 
+    @When[os == "Windows"]
     private func checkWindowsLeadingVolumeName(path: String): Bool {
-        if (!isWindows) {
-            return false
-        }
         if (let Some(indexOfColon) <- path.indexOf(":")) {
             if (indexOfColon == 1) {
                 return true
@@ -366,6 +362,16 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         }
         let newPathString = unsafe { String.fromUtf8Unchecked(newPath[..newIdx]) }
         checkWindowsSpecialPrefix(newPathString)
+        return normalizedPath(newPathString)
+    }
+
+    @When[os != "Windows"]
+    private func normalizedPath(newPathString: String): Path {
+        Path(newPathString)
+    }
+
+    @When[os == "Windows"]
+    private func normalizedPath(newPathString: String): Path {
         if (checkWindowsMiddleVolumeName(_rawPath) && checkWindowsLeadingVolumeName(newPathString)) {
             return Path(".\\${newPathString}")
         }
@@ -563,7 +569,7 @@ class PathValidator {
         throwIfEmptyOrContainsNullByte(name, path.toString(), isInput)
     }
 
-    private static func generateExceptionMessage(name: String, postfix: String, isInput: Bool): String {
+    private static func generateExceptionMessage(name: String, postfix: String, _: Bool): String {
         let sb = StringBuilder("Invalid argument '")
         sb.append(name)
         sb.append("': ")

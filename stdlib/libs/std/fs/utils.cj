@@ -657,7 +657,7 @@ extend Array<Byte> {
         return true
     }
 
-    @When[local_mode_api == "on"]
+    @When[os == "Windows" && local_mode_api == "on"]
     func byteEqualsIgnoreAsciiCase(this @local?, b1: Byte, b2: Byte): Bool {
         if (b1 == b2) {
             return true
@@ -672,7 +672,7 @@ extend Array<Byte> {
         return false
     }
 
-    @When[local_mode_api != "on"]
+    @When[os == "Windows" && local_mode_api != "on"]
     func byteEqualsIgnoreAsciiCase(b1: Byte, b2: Byte): Bool {
         if (b1 == b2) {
             return true

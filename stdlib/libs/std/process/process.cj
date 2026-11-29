@@ -73,7 +73,22 @@ public open class Process {
     @Deprecated[message: "CurrentProcess has been marked as deprecated, use related global functions in the std.env instead."]
     public static prop current: CurrentProcess {
         get() {
-            return buildCurrentProcess()
+            let current_pid: Int32 = unsafe { CJ_OS_GetCurrentPid() }
+            let processInfo_cp: CPointer<ProcessInfo> = unsafe { CJ_OS_GetProcessInfoByPid(current_pid) }
+            if (processInfo_cp.isNull()) {
+                throw ProcessException("Failed to initialize current process.")
+            }
+
+            let processInfo: ProcessInfo = unsafe { processInfo_cp.read() }
+            try {
+                let (command, name, workDirPath, arguments, commandLine, environments) = getProcessInfo(processInfo)
+                let process = CurrentProcess(Int64(current_pid), name, command, arguments, commandLine, workDirPath,
+                    environments)
+                process._handle = unsafe { CJ_OS_GetProcessHandle(current_pid) }
+                return process
+            } finally {
+                unsafe { CJ_OS_FreeProcessInfo(processInfo_cp) }
+            }
         }
     }
 
@@ -235,30 +250,6 @@ public open class Process {
         let subProcess: SubProcess = start(command, arguments, workingDirectory: workingDirectory,
             environment: environment, stdIn: stdIn, stdOut: stdOut, stdErr: stdErr)
         return subProcess.waitOutput()
-    }
-
-    /**
-     * buildCurrentProcess
-     *
-     * @return CurrentProcess
-     */
-    static func buildCurrentProcess(): CurrentProcess {
-        let current_pid: Int32 = unsafe { CJ_OS_GetCurrentPid() }
-        let processInfo_cp: CPointer<ProcessInfo> = unsafe { CJ_OS_GetProcessInfoByPid(current_pid) }
-        if (processInfo_cp.isNull()) {
-            throw ProcessException("Failed to initialize current process.")
-        }
-
-        let processInfo: ProcessInfo = unsafe { processInfo_cp.read() }
-        try {
-            let (command, name, workDirPath, arguments, commandLine, environments) = getProcessInfo(processInfo)
-            let process = CurrentProcess(Int64(current_pid), name, command, arguments, commandLine, workDirPath,
-                environments)
-            process._handle = unsafe { CJ_OS_GetProcessHandle(current_pid) }
-            return process
-        } finally {
-            unsafe { CJ_OS_FreeProcessInfo(processInfo_cp) }
-        }
     }
 
     /**

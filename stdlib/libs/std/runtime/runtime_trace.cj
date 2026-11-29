@@ -9,7 +9,7 @@
 package std.runtime
 
 @When[backend == "cjnative"]
-import {std.io.*, std.process.*, std.fs.*, std.env.*, std.sync.Mutex}
+import {std.io.*, std.fs.*, std.env.*, std.sync.Mutex}
 
 const TRACE_TYPE_SCHEDULE_VALUE: UInt16 = 0x0100
 const TRACE_TYPE_RUNTIME_VALUE: UInt16 = 0x0200
@@ -46,7 +46,6 @@ foreign {
 @When[backend == "cjnative" && (os == "Windows" || os == "Linux")]
 struct Trace {
     private static let traceLock: Mutex = Mutex()
-    private init() {}
 
     /**
      * function for dump trace.

@@ -147,38 +147,38 @@ public class SubProcess <: Process {
 
     public prop stdInPipe: OutputStream {
         get() {
-            subProcessStdInPipe(this)
+            this._stdIn
         }
     }
     public prop stdOutPipe: InputStream {
         get() {
-            subProcessStdOutPipe(this)
+            this._stdOut
         }
     }
     public prop stdErrPipe: InputStream {
         get() {
-            subProcessStdErrPipe(this)
+            this._stdErr
         }
     }
 
     @Deprecated[message: "Use `public prop stdErrPipe: InputStream` instead."]
     public prop stdErr: InputStream {
         get() {
-            subProcessStdErrPipe(this)
+            this._stdErr
         }
     }
 
     @Deprecated[message: "Use `public prop stdOutPipe: InputStream` instead."]
     public prop stdOut: InputStream {
         get() {
-            subProcessStdOutPipe(this)
+            this._stdOut
         }
     }
 
     @Deprecated[message: "Use `public prop stdInPipe: OutputStream` instead."]
     public prop stdIn: OutputStream {
         get() {
-            subProcessStdInPipe(this)
+            this._stdIn
         }
     }
 
@@ -193,29 +193,6 @@ public class SubProcess <: Process {
     func closeStdStream(): Unit {
         subProcessCloseStdStream(this)
     }
-}
-
-private func setSubProcessStreams(
-    process: SubProcess,
-    stdIn: OutputStream,
-    stdOut: InputStream,
-    stdErr: InputStream
-): Unit {
-    process._stdIn = stdIn
-    process._stdOut = stdOut
-    process._stdErr = stdErr
-}
-
-private func subProcessStdInPipe(process: SubProcess): OutputStream {
-    process._stdIn
-}
-
-private func subProcessStdOutPipe(process: SubProcess): InputStream {
-    process._stdOut
-}
-
-private func subProcessStdErrPipe(process: SubProcess): InputStream {
-    process._stdErr
 }
 
 private func subProcessWait(process: SubProcess, timeout: ?Duration): Int64 {
@@ -464,6 +441,7 @@ func getWaitExitCode(process: SubProcess, timeout: Duration): Int64 {
     return -1
 }
 
+@When[os == "Windows"]
 private func cachedWaitExitCode(process: SubProcess): ?Int64 {
     synchronized(process._waitMutex) {
         if (process._waitReaped) {
@@ -474,6 +452,7 @@ private func cachedWaitExitCode(process: SubProcess): ?Int64 {
     }
 }
 
+@When[os == "Windows"]
 private func rememberWaitExitCode(process: SubProcess, exitCode: Int64): Int64 {
     synchronized(process._waitMutex) {
         if (!process._waitReaped) {
