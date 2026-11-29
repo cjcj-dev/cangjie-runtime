@@ -167,7 +167,11 @@ bool Uncommitter::Wait(uint64_t timeout)
             const double rate = reserveRate;
             reserveRate = 0;
             guard.unlock();
-            partition.regionManager.refill_ready_reserve(rate);
+            for (unsigned batch = 0; batch < 8 && !stopped.load(std::memory_order_acquire); ++batch) {
+                if (!partition.regionManager.refill_ready_reserve(rate)) {
+                    break;
+                }
+            }
             guard.lock();
         } else if (Enabled()) {
             condition.wait_until(guard, deadline);

@@ -138,7 +138,12 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         for (const auto& partition : partitions) {
             ready += partition->cached_bytes();
         }
-        const size_t budget = AlignDown(std::min(target - std::min(target, ready), soft - committed), ZGranuleSize);
+        // Cap each background commit batch to 2 granules (4 MiB) so Linux
+        // memfd i_rwsem is never held across a large fallocate while mutators
+        // wait to enter a safepoint, and mapped pages publish incrementally.
+        constexpr size_t kMaxReserveChunk = 2 * ZGranuleSize;
+        const size_t budget = AlignDown(
+            std::min({target - std::min(target, ready), soft - committed, kMaxReserveChunk}), ZGranuleSize);
         if (budget == 0) {
             return false;
         }
