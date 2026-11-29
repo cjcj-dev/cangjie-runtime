@@ -7,7 +7,6 @@
  */
 protected package std.deriving.impl
 
-import std.deriving.api.*
 import std.ast.*
 
 class PushbackTokensIterator {

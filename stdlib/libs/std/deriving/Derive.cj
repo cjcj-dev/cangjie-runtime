@@ -14,7 +14,6 @@ import std.collection.*
 
 const DeriveName = "Derive"
 const DeriveIncludeName = "DeriveInclude"
-const DeriveExcludeName = "DeriveExclude"
 const DeriveOrderName = "DeriveOrder"
 
 public macro Derive(rawOptions: Tokens, input: Tokens): Tokens {

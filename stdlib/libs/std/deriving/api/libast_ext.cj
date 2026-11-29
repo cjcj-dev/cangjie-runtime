@@ -56,7 +56,7 @@ extend Decl <: DeclExt {
         match (this) {
             case makro: MacroExpandDecl => try { makro.macroInputDecl.unwrap() } catch (_) { this }
             case makro: MacroExpandParam => try { makro.macroInputDecl.unwrap() } catch (_) { this }
-            case makro: MacroExpandExpr => this // there is no accessor for the underlying decl
+            case _: MacroExpandExpr => this // there is no accessor for the underlying decl
             case _ => this
         }
     }

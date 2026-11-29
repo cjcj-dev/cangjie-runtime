@@ -5,8 +5,9 @@
  *
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
- macro package std.deriving
+macro package std.deriving
 
-// this is required to trigger static init
-// do not remove unless ensued that it can be done without breaking it
-import std.deriving.builtins
+// Keep the builtins package (and its static registrations) in the macro's dependency graph.
+import std.deriving.builtins.deriveExcludeMacroName
+
+const DeriveExcludeName = deriveExcludeMacroName

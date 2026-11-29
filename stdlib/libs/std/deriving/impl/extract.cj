@@ -44,7 +44,7 @@ interface ClassLikeDecl {
         allNamedDeclsImpl().filter { member =>
             match (member) {
                 case v: VarDecl where !v.isStatic() => true
-                case fp: FuncParam => true
+                case _: FuncParam => true
                 case p: PropDecl where !p.isStatic() => true
                 case _ => false
             }

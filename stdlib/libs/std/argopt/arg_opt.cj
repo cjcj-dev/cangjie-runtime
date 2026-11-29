@@ -588,7 +588,7 @@ class ArgParser {
             case Short(r, _, _) =>
                 checkDuplicateShortOption(r)
                 _shortOptionSpecs.add(r, spec)
-            case Long(s, m) =>
+            case Long(s, _) =>
                 checkDuplicateLongOption(s)
                 _longOptionSpecs.add(s, spec)
             case Long(s, _, _) =>
@@ -604,7 +604,7 @@ class ArgParser {
                 checkDuplicateLongOption(s)
                 _longOptionSpecs.add(s, spec)
                 _shortOptionSpecs.add(r, spec)
-            case NonOptions(action) => _nonOptionSpecs = spec
+            case NonOptions(_) => _nonOptionSpecs = spec
         }
     }
 
@@ -649,7 +649,7 @@ class ArgParser {
     func generateNoValueSpecForShortOption(runeArray: Array<Rune>): ArrayList<ArgumentSpec> {
         let arr: ArrayList<ArgumentSpec> = ArrayList<ArgumentSpec>()
         let set = HashSet<Rune>() // cjlint-ignore !G.VAR.02
-        for ((idx, c) in enumerate(runeArray.iterator())) {
+        for (c in runeArray) {
             if (let Some(spec) <- _shortOptionSpecs.get(c) && !set.contains(c) && !_options.contains(spec.optionKey) &&
                 spec.mode == NoValue) { // cjlint-ignore !G.EXP.03 
                 arr.add(spec)

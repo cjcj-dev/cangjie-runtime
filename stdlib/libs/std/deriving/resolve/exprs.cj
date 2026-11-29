@@ -50,7 +50,7 @@ public func constExprType(expr: Expr, scope: Scope): ?TypeNode {
         case call: CallExpr => callType(call, scope)
         case member: MemberAccess => memberAccess(member, scope)
         case ref: RefExpr => memberAccess(ref, scope)
-        case th: ThrowExpr => Types.NothingType
+        case _: ThrowExpr => Types.NothingType
         case r: ReturnExpr =>
             visitReturn(scope, r)
             Types.NothingType
@@ -60,7 +60,7 @@ public func constExprType(expr: Expr, scope: Scope): ?TypeNode {
         case s: SpawnExpr => spawnType(s, scope)
         case b: BinaryExpr => binaryType(b, scope)
         case u: UnaryExpr => unaryType(u, scope)
-        case j: JumpExpr => Types.NothingType
+        case _: JumpExpr => Types.NothingType
         case _: IncOrDecExpr => Types.UnitType
         case a: AssignExpr =>
             assign(a, scope)

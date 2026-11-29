@@ -11,6 +11,8 @@ import std.deriving.api.*
 import std.ast.*
 import std.collection.*
 
+protected const deriveExcludeMacroName = "DeriveExclude"
+
 class ArbitraryDeriving <: Deriving {
     private static let ARBITRARY_NAME = QualifiedName("std.unittest.prop_test.Arbitrary")
     private static let ARBITRARY_INFO = DerivingInterfaceInfo(
@@ -50,7 +52,7 @@ class ArbitraryDeriving <: Deriving {
                     if (ecase.hasExcludedField(position: i)) {
                         logger.error(
                             ecase.constructor.identifier,
-                            "@DeriveExclude on constructor parameters ('${typeArg.toTokens()}' at position ${i})" +
+                            "@${deriveExcludeMacroName} on constructor parameters ('${typeArg.toTokens()}' at position ${i})" +
                                 " is not allowed for Arbitrary deriving"
                         )
                     }
@@ -67,7 +69,7 @@ class ArbitraryDeriving <: Deriving {
                         if (target.hasExcludedField(name: param.identifier)) {
                             logger.error(
                                 param.identifier,
-                                "@DeriveExclude on primary constructor parameters ('${param.identifier.toTokens()}')" +
+                                "@${deriveExcludeMacroName} on primary constructor parameters ('${param.identifier.toTokens()}')" +
                                     " is not allowed for Arbitrary deriving"
                             )
                         }
