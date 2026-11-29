@@ -8,8 +8,6 @@
 
 package std.reflect
 
-import std.collection.*
-
 /**
  * Contains reflective information about classes.
  */
@@ -41,7 +39,7 @@ public class ClassTypeInfo <: TypeInfo {
     }
 
     public static func of(a: Object): ClassTypeInfo {
-        return TypeInfo.of(a)
+        (TypeInfo.getOrCreate(getObjClass(a)) as ClassTypeInfo) ?? throw InfoNotFoundException("TypeInfo not found.")
     }
 
     public redef static func of<T>(): ClassTypeInfo {

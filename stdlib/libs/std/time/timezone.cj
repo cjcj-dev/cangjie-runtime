@@ -94,7 +94,7 @@ class ZoneRule {
             }
             this.rType = DayOfYear
             this.rDay = day
-            return rest
+            rest
         }
     }
 }
@@ -616,7 +616,7 @@ func parseTZ(footer: String, end: Int64, epochSecond: Int64): (String, Int64, In
         }
         return (stdName, stdOffset, endSec + unixSec, unixSec + SECS_OF_NORMAL_YEAR)
     } else {
-        return (dstName, dstOffset, startSec + unixSec, endSec + unixSec)
+        (dstName, dstOffset, startSec + unixSec, endSec + unixSec)
     }
 }
 

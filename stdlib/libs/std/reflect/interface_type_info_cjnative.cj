@@ -66,20 +66,6 @@ public class InterfaceTypeInfo <: TypeInfo {
 }
 
 func findSubtypeFromPackage<T>(curType: TypeInfo): Array<T> where T <: TypeInfo {
-    func getSubtypes<T>(typeInfos: Collection<TypeInfo>): ArrayList<T> {
-        let subtypes = ArrayList<T>()
-        for (ti in typeInfos) {
-            if (ti.name == "Nothing") {
-                continue
-            }
-
-            if (ti.isSubtypeOf(curType)) {
-                subtypes.add((ti as T).getOrThrow())
-            }
-        }
-        subtypes
-    }
-
     let qualifiedName = curType.qualifiedName
     // since primitive type is not sealed, if qualifiedName doesn`t contain r'.',
     // it must be type in std.core
@@ -90,10 +76,24 @@ func findSubtypeFromPackage<T>(curType: TypeInfo): Array<T> where T <: TypeInfo 
 
     try {
         let info = PackageInfo.get(curPackage)
-        let subtypes = getSubtypes<T>(info.typeInfos)
-        subtypes.add(all: getSubtypes<T>(info.noPublicInfos))
+        let subtypes = getSubtypes<T>(curType, info.typeInfos)
+        subtypes.add(all: getSubtypes<T>(curType, info.noPublicInfos))
         subtypes.toArray()
     } catch (_: InfoNotFoundException | ReflectException) {
         Array<T>()
     }
+}
+
+private func getSubtypes<T>(curType: TypeInfo, typeInfos: Collection<TypeInfo>): ArrayList<T> where T <: TypeInfo {
+    let subtypes = ArrayList<T>()
+    for (ti in typeInfos) {
+        if (ti.name == "Nothing") {
+            continue
+        }
+
+        if (ti.isSubtypeOf(curType)) {
+            subtypes.add((ti as T).getOrThrow())
+        }
+    }
+    subtypes
 }

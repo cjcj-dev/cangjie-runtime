@@ -169,7 +169,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     @Deprecated[message: "Use 'ClassTypeInfo.of(Object)' instead."]
     public static func of(a: Object): ClassTypeInfo {
-        (getOrCreate(getObjClass(a)) as ClassTypeInfo) ?? throw InfoNotFoundException("TypeInfo not found.")
+        ClassTypeInfo.of(a)
     }
 
     /**
@@ -423,7 +423,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         }
     }
 
-    static func createConcreteTypeInfo(typeInfoPointer: CPointer<Unit>, qualifiedName: String, uuid!: ?String = None): TypeInfo {
+    static func createConcreteTypeInfo(typeInfoPointer: CPointer<Unit>, qualifiedName: String): TypeInfo {
         if (qualifiedName.isEmpty()) {
             throw ReflectException("Unexpected empty 'qualifiedName'.")
         }

@@ -102,7 +102,7 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
                     throw ReflectException("File '${path}' is already loaded.")
                 } else {
                     filenameSet.add(realPath.fileName)
-                    return PackageInfo(info)
+                    PackageInfo(info)
                 }
             } finally {
                 unsafe { LibC.free(cpath) }

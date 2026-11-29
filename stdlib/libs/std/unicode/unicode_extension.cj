@@ -2530,9 +2530,6 @@ let CASE_IGNORABLE_RANGES: Array<UnicodeRange> = [
  */
 const UPPERLOWER: Int32 = 0xFFFFFF
 const SPECIAL_UNICODE: Int32 = 0xFFFFFE
-const GREECE_RUNE_LEFT_INTERVAL: UInt32 = 0x0370
-const GREECE_RUNE_RIGHT_INTERVAL: UInt32 = 0x03FF
-let GREECE_PUNCTUATION: Array<UInt32> = [0x0374, 0x0375, 0x037A, 0x037E, 0x0384, 0x0385, 0x0387]
 let CAPITAL_I: UInt32 = 0x0049
 let SMALL_I: UInt32 = 0x0069
 let CAPITAL_J: UInt32 = 0x004A
@@ -3446,19 +3443,6 @@ extend String <: UnicodeStringExtension {
         }
     }
 
-    private func isGreekChar(rune: Rune): Bool {
-        let runeVal = UInt32(rune)
-        if ((runeVal >= GREECE_RUNE_LEFT_INTERVAL) && (runeVal <= GREECE_RUNE_RIGHT_INTERVAL)) {
-            if (!GREECE_PUNCTUATION.contains(runeVal)) {
-                return true
-            }
-        }
-        if ((runeVal >= 0x1F00) && (runeVal <= 0x1FFF)) {
-            return true
-        }
-        return false
-    }
-
     private func isCombiningMark(rune: Rune): Bool {
         return isRuneInRange(COMBINING_MARK_RANGES, rune)
     }
@@ -3469,22 +3453,6 @@ extend String <: UnicodeStringExtension {
 
     private func isAboveCombiningMark(rune: Rune): Bool {
         return isRuneInRange(ABOVE_COMBINING_MARK_RANGES, rune)
-    }
-
-    private func isCasedGreek(rune: Rune): Bool {
-        let runeVal = UInt32(rune)
-        if (runeVal >= 0x0370 && runeVal <= 0x03FF) {
-            if (GREECE_PUNCTUATION.contains(runeVal)) {
-                return false
-            }
-            return isRuneInRange(UPPER_CASE_LETTER, rune) || isRuneInRange(LOWER_CASE_LETTER, rune) || isRuneInRange(
-                TITLE_CASE_LETTER, rune)
-        }
-        if (runeVal >= 0x1F00 && runeVal <= 0x1FFF) {
-            return isRuneInRange(UPPER_CASE_LETTER, rune) || isRuneInRange(LOWER_CASE_LETTER, rune) || isRuneInRange(
-                TITLE_CASE_LETTER, rune)
-        }
-        return false
     }
 
     private func isCased(rune: Rune): Bool {

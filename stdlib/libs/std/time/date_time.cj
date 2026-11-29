@@ -1174,7 +1174,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
                 if (zoneOffset != MAX_OFFSET + 1 && zoneOffset != offset) { // success but offset does not match
                     throw TimeParseException("Zone offset does not match.")
                 }
-                return DateTime(d.sec - offset, d.ns, TimeZone(zoneId, Int32(offset)))
+                DateTime(d.sec - offset, d.ns, TimeZone(zoneId, Int32(offset)))
             }
         }
     }
