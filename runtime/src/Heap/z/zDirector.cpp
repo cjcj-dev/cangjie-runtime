@@ -67,8 +67,10 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
         high_cpu_cycles = 0;
         return aligned(std::max({double(target), used + 2.0 * headroom, soft * 1.5}));
     }
-    // Give the initial warmup collections a chance to sample the small heap.
-    if (!warm) {
+    // Give the initial warmup collections a chance to sample a small heap,
+    // while still expanding once active usage exceeds the initial soft limit
+    // so back-to-back minor GCs cannot starve the warmup major cycle.
+    if (!warm && used <= soft) {
         return soft;
     }
     if (high_cpu_cycles >= 2) {
@@ -84,7 +86,7 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
         }
         return soft;
     }
-    if (!completed_cycle) {
+    if (!warm || !completed_cycle) {
         return soft;
     }
     if (target >= soft * 0.85 || used > target) {
@@ -785,6 +787,10 @@ void ZDirector::run_thread()
             if (next != soft) {
                 stats.heap.soft_max_heap_size = regions.set_soft_max_capacity(next);
                 VLOG(REPORT, "SoftMaxHeapSize: %zuM -> %zuM", soft / MB, stats.heap.soft_max_heap_size / MB);
+            }
+            if (regions.consume_mutator_alloc_signal() && rate > 0 &&
+                regions.capacity() < stats.heap.soft_max_heap_size) {
+                regions.request_ready_reserve(rate);
             }
         }
         if (!started) {

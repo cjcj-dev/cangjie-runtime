@@ -900,11 +900,8 @@ ZPage* RegionManager::TakeRegion(size_t num, ZPageType type, PageAge age, ZAlloc
     if (page != nullptr && !flags.gc_relocation() && ConcurrentGCThread::IsRuntimeInitialized()) {
         ZStatInc(ZStatMutatorAllocRate::counter(), allocation.GetSize());
         ZStatMutatorAllocRate::sample_allocation(allocation.GetSize());
-        if (ZAutomaticHeapSizing && capacity() < soft_max_capacity()) {
-            const double rate = ZStatMutatorAllocRate::stats().avg;
-            if (rate > 0) {
-                request_ready_reserve(rate);
-            }
+        if (!mutatorAllocatedSinceTick.load(std::memory_order_relaxed)) {
+            mutatorAllocatedSinceTick.store(true, std::memory_order_relaxed);
         }
     }
     return page;

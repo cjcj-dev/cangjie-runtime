@@ -192,6 +192,23 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, SustainedHighGcCpuExpandsSoftLimit)
     GC_EXPECT_TRUE(expanded >= size_t{600} * MB);
 }
 
+GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupExpandsOnlyWhenUsageExceedsSoftLimit)
+{
+    ZSoftMaxPolicy policy;
+    // Before warmup completes, a small heap staying within soft_max is not expanded.
+    GC_EXPECT_EQ(policy.update(32 * MB, 2 * GB, 24 * MB, 8 * MB, ZGranuleSize,
+                               4.0 * GB, 0.004, 0.0, 16, false, false, false),
+                 size_t{32} * MB);
+    // Once active usage exceeds soft_max during warmup, expand so minor GCs do not starve warmup major GC.
+    const size_t grown = policy.update(32 * MB, 2 * GB, 64 * MB, 32 * MB, ZGranuleSize,
+                                       4.0 * GB, 0.004, 0.0, 16, false, false, true);
+    GC_EXPECT_TRUE(grown >= size_t{128} * MB);
+    // Warmup never shrinks an already-expanded soft limit.
+    GC_EXPECT_EQ(policy.update(256 * MB, 2 * GB, 260 * MB, 8 * MB, ZGranuleSize,
+                               0.0, 0.0, 0.0, 16, false, false, true),
+                 size_t{256} * MB);
+}
+
 GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, WarmupFloorAndProactiveVariance)
 {
     GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(32 * MB, 0), size_t{8} * MB);

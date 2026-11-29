@@ -344,6 +344,8 @@ public:
     size_t set_soft_max_capacity(size_t size);
     bool has_medium_pages() const { return mediumPages.load(std::memory_order_relaxed) != 0; }
     void request_ready_reserve(double allocationRate);
+    void clear_mutator_alloc_signal() { mutatorAllocatedSinceTick.store(false, std::memory_order_release); }
+    bool consume_mutator_alloc_signal() { return mutatorAllocatedSinceTick.exchange(false, std::memory_order_acq_rel); }
 
 
     // zPageAllocator.cpp:1201-1260: page resource ownership belongs to
@@ -563,6 +565,7 @@ private:
     void RestartGC() const;
     std::atomic<size_t> pageAllocatorUsed{ 0 };
     std::atomic<size_t> mediumPages{ 0 };
+    std::atomic<bool> mutatorAllocatedSinceTick{ false };
 
     uintptr_t regionHeapStart = 0; // the address of first region to allocate object
     uintptr_t regionHeapEnd = 0;
