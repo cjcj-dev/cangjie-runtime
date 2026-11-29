@@ -191,7 +191,7 @@ CString PrettyOrderInfo(uint64_t number, const char* unit);
 CString PrettyOrderMathNano(uint64_t number, const char* unit);
 RTLogLevel InitLogLevel();
 
-void WriteLog(bool addPrefix, LogType type, const char* format, ...) noexcept;
+__attribute__((format(printf, 3, 4))) void WriteLog(bool addPrefix, LogType type, const char* format, ...) noexcept;
 
 #define ENABLE_LOG(type) LogFile::LogIsEnabled(type)
 

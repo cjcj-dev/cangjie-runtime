@@ -12,7 +12,7 @@ public:
     static constexpr size_t ErrorMessageLength = 256;
     static void initialize(ZBarrierSet* barrier_set);
     static void register_error(bool debug, const char* error_msg);
-    static void error(const char* msg_format, ...);
+    __attribute__((format(printf, 1, 2))) static void error(const char* msg_format, ...);
     static void finish();
     static bool had_error();
     static const char* error_message();

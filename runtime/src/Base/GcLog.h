@@ -206,7 +206,7 @@ private:
         out[i] = '\0';
     }
 
-    static void EmitLine(const char* format, ...)
+    __attribute__((format(printf, 1, 2))) static void EmitLine(const char* format, ...)
     {
         char buf[1024];
         va_list args;

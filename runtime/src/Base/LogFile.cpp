@@ -137,6 +137,7 @@ void LogFile::CloseLogFiles()
     }
 }
 
+__attribute__((format(printf, 3, 0)))
 static void WriteLogImpl(bool addPrefix, LogType type, const char* format, va_list& args)
 {
     char buf[LOG_BUFFER_SIZE];
