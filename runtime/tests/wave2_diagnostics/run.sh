@@ -12,7 +12,7 @@ sha256sum "$out/diagnostics" "$lib/libcangjie-runtime.so" "$lib/libboundscheck.s
 c++ -std=c++17 -I"$here/../../src" "$here/named_writer.cpp" -L"$lib" -lcangjie-runtime -ldl -pthread -o "$out/named_writer"
 sha256sum "$out/named_writer" >>"$out/sha256"
 result=0
-python3 "$here/named_dump.py" "$out/named_writer" >"$out/named.log" 2>&1 || result=$?
+python3 "$here/named_dump.py" "$out/named_writer" "$lib" >"$out/named.log" 2>&1 || result=$?
 echo "$result" >"$out/named.rc"
 cat "$out/named.log"
 for arm in loader dump; do

@@ -76,7 +76,15 @@ public:
 #else
         // The process may chdir while we are writing. Pin the directory
         // before reserving the entry and keep it until publish or cleanup.
-        dirFd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // Relative operations need a directory handle, not permission to list it.
+#ifdef O_PATH
+        constexpr int accessMode = O_PATH;
+#elif defined(O_SEARCH)
+        constexpr int accessMode = O_SEARCH;
+#else
+        constexpr int accessMode = O_RDONLY;
+#endif
+        dirFd = open(".", accessMode | O_DIRECTORY | O_CLOEXEC);
         if (dirFd == -1) {
             return nullptr;
         }
