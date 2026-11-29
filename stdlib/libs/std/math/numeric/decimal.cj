@@ -176,6 +176,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      */
     @Deprecated[message: "Use member function `public static func parse(value: String): Decimal` instead."]
     public init(val: String) {
+        this(text: val)
+    }
+
+    init(text!: String) {
+        let val = text
         if (val.isEmpty()) {
             throw IllegalArgumentException("String value is empty.")
         }
@@ -1336,7 +1341,7 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
             if (unscaledValue.testBit(0)) {
                 break
             }
-            (quotient, remainder) = unscaledValue.quoAndRem(BIGINT_TEN)
+            (quotient, remainder) = unscaledValue.euclideanDivAndMod(BIGINT_TEN)
             if (remainder.sign != 0) {
                 break
             }
@@ -1376,7 +1381,7 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
                 return false
             }
 
-            let (quotient, remainder): (BigInt, BigInt) = unscaledValue.quoAndRem(BIGINT_TEN)
+            let (quotient, remainder): (BigInt, BigInt) = unscaledValue.euclideanDivAndMod(BIGINT_TEN)
 
             if (remainder.sign != 0) {
                 return false
@@ -1831,7 +1836,7 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
             if (bd.testBit(0)) {
                 break
             }
-            (qu, re) = bd.quoAndRem(BIGINT_TEN)
+            (qu, re) = bd.euclideanDivAndMod(BIGINT_TEN)
             if (re.sign != 0) {
                 break
             }
@@ -2118,15 +2123,8 @@ func needCarry(roundingMode: RoundingMode, sign: Int64, halfFlag: Int64, isOdd: 
         case Down => false
         case Ceiling => sign > 0
         case Floor => sign < 0
-        case HalfUp => return halfFlag >= 0
-        case HalfEven =>
-            if (halfFlag > 0) {
-                return true
-            } else if (halfFlag < 0) {
-                return false
-            } else {
-                return isOdd
-            }
+        case HalfUp => halfFlag >= 0
+        case HalfEven => halfFlag > 0 || (halfFlag == 0 && isOdd)
     }
 }
 

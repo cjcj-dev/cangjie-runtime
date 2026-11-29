@@ -23,15 +23,15 @@ public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = f
     if (descending) {
         let comparator = {l: T, r: T => r.compare(l)}
         if (stable) {
-            stableSort(data, comparator)
+            stableSortArray(data, comparator)
         } else {
-            unstableSort(data, comparator)
+            unstableSortArray(data, comparator)
         }
     } else {
         if (stable) {
-            stableSort(data)
+            stableSortArray(data)
         } else {
-            unstableSort(data)
+            unstableSortArray(data)
         }
     }
 }
@@ -61,9 +61,9 @@ public func sort<T>(data: Array<T>, by!: (T, T) -> Ordering, stable!: Bool = fal
         }
     }
     if (stable) {
-        stableSort(data, comparator)
+        stableSortArray(data, comparator)
     } else {
-        unstableSort(data, comparator)
+        unstableSortArray(data, comparator)
     }
 }
 
@@ -109,9 +109,9 @@ public func sort<T, K>(data: Array<T>, key!: (T) -> K, stable!: Bool = false, de
         {l: T, r: T => key(l).compare(key(r))}
     }
     if (stable) {
-        stableSort(data, comparator)
+        stableSortArray(data, comparator)
     } else {
-        unstableSort(data, comparator)
+        unstableSortArray(data, comparator)
     }
 }
 
@@ -334,15 +334,15 @@ public interface SortExtension {
 extend<T> Array<T> <: SortByExtension<T> {
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, by!: (T, T) -> Ordering, stable!: Bool = false, descending!: Bool = false): Unit` instead."]
     public func sortBy(comparator!: (T, T) -> Ordering): Unit {
-        unstableSort(this, comparator)
+        unstableSortArray(this, comparator)
     }
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, by!: (T, T) -> Ordering, stable!: Bool = false, descending!: Bool = false): Unit` instead."]
     public func sortBy(stable!: Bool, comparator!: (T, T) -> Ordering): Unit {
         if (stable) {
-            stableSort(this, comparator)
+            stableSortArray(this, comparator)
         } else {
-            unstableSort(this, comparator)
+            unstableSortArray(this, comparator)
         }
     }
 }
@@ -350,31 +350,31 @@ extend<T> Array<T> <: SortByExtension<T> {
 extend<T> Array<T> <: SortExtension where T <: Comparable<T> {
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sort(): Unit {
-        unstableSort(this)
+        unstableSortArray(this)
     }
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sort(stable!: Bool): Unit {
         if (stable) {
-            stableSort(this)
+            stableSortArray(this)
         } else {
-            unstableSort(this)
+            unstableSortArray(this)
         }
     }
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sortDescending(): Unit {
         let comparator = {l: T, r: T => r.compare(l)}
-        unstableSort(this, comparator)
+        unstableSortArray(this, comparator)
     }
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sortDescending(stable!: Bool): Unit {
         let comparator = {l: T, r: T => r.compare(l)}
         if (stable) {
-            stableSort(this, comparator)
+            stableSortArray(this, comparator)
         } else {
-            unstableSort(this, comparator)
+            unstableSortArray(this, comparator)
         }
     }
 }

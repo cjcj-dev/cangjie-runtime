@@ -17,6 +17,10 @@ package std.sort
  */
 @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
 public func unstableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
+    unstableSortArray(data)
+}
+
+func unstableSortArray<T>(data: Array<T>): Unit where T <: Comparable<T> {
     if (data.size < 2) {
         return
     }
@@ -47,6 +51,10 @@ public func unstableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
  */
 @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, by!: (T, T) -> Ordering, stable!: Bool = false, descending!: Bool = false): Unit` instead."]
 public func unstableSort<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit {
+    unstableSortArray(data, comparator)
+}
+
+func unstableSortArray<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit {
     if (data.size < 2) {
         return
     }

@@ -19,6 +19,10 @@ import std.math.*
  */
 @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
 public func stableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
+    stableSortArray(data)
+}
+
+func stableSortArray<T>(data: Array<T>): Unit where T <: Comparable<T> {
     if (data.size < 2) {
         return
     }
@@ -42,6 +46,10 @@ public func stableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
  */
 @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, by!: (T, T) -> Ordering, stable!: Bool = false, descending!: Bool = false): Unit` instead."]
 public func stableSort<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit {
+    stableSortArray(data, comparator)
+}
+
+func stableSortArray<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit {
     if (data.size < 2) {
         return
     }

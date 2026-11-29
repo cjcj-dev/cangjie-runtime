@@ -77,7 +77,7 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
                 if (intArr.size == 0) {
                     return Int64(64 - leadingZeros(int))
                 } else {
-                    return 32 * intArr.size - Int64(leadingZeros(intArr[intArr.size - 1])) + 64
+                    32 * intArr.size - Int64(leadingZeros(intArr[intArr.size - 1])) + 64
                 }
             }
         }
@@ -804,6 +804,10 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
      */
     @Deprecated[message: "Use member function `public func divAndMod(other: BigInt): (BigInt, BigInt)` instead."]
     public func quoAndRem(other: BigInt): (BigInt, BigInt) {
+        euclideanDivAndMod(other)
+    }
+
+    func euclideanDivAndMod(other: BigInt): (BigInt, BigInt) {
         let (dInt, dArr, dNegSign, mInt, mArr, _) = privateDivAndMod(other.int, other.intArr, other.negSign)
         if (sign == -1 && !(mInt == 0 && mArr.size == 0)) {
             let (qInt, qArr) = addOneAndOverSize(dInt, dArr)
@@ -3349,7 +3353,7 @@ func exgcdToInverse(thisBig: BigInt, thatBig: BigInt): (BigInt, BigInt) {
         }
         return (BigInt(1), BigInt(0))
     }
-    let (quo, rem) = thisBig.quoAndRem(thatBig)
+    let (quo, rem) = thisBig.euclideanDivAndMod(thatBig)
     let (x, y) = exgcdToInverse(thatBig, rem)
     return (y, x - quo * y)
 }
