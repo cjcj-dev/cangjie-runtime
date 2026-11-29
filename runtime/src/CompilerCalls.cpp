@@ -598,7 +598,9 @@ extern "C" void CJ_MCC_RemoveSignalHandler(int signal, bool (*fn)(int, siginfo_t
 
 extern "C" ArrayRef MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const ArrayRef excepMsg)
 {
-    ExceptionWrapper& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
+    Mutator* mutator = Mutator::GetMutator();
+    CHECK_DETAIL(mutator != nullptr, "cannot fill stack trace without mutator");
+    ExceptionWrapper& eWrapper = mutator->GetExceptionWrapper();
     MIndex msgLength = excepMsg->GetLength();
     if (msgLength != 0) {
         eWrapper.SetExceptionMessage(reinterpret_cast<const char*>(excepMsg->ConvertToCArray()), msgLength);
@@ -2641,22 +2643,36 @@ extern "C" void CJ_MRT_RegisterExceptionCallback(void(*callback)())
 extern "C" void MCC_StartLocalRegion(FrameAddress* ownerFA)
 {
     CHECK_DETAIL(ownerFA != nullptr, "local region requires a managed caller frame");
-    LocalObjectAllocator::Instance().StartRegion(*Mutator::GetMutator(), ownerFA);
+    Mutator* mutator = Mutator::GetMutator();
+    CHECK_DETAIL(mutator != nullptr, "start local region without mutator");
+    LocalObjectAllocator::Instance().StartRegion(*mutator, ownerFA);
 }
 
 extern "C" void MCC_EndLocalRegion(FrameAddress* ownerFA)
 {
-    LocalObjectAllocator::Instance().EndRegion(*Mutator::GetMutator(), ownerFA);
+    Mutator* mutator = Mutator::GetMutator();
+    CHECK_DETAIL(mutator != nullptr, "end local region without mutator");
+    LocalObjectAllocator::Instance().EndRegion(*mutator, ownerFA);
 }
 
 extern "C" void MCC_AddLocalFinalizer(ObjectPtr obj)
 {
-    LocalObjectAllocator::Instance().AddFinalizer(*Mutator::GetMutator(), obj);
+    if (obj == nullptr) {
+        return;
+    }
+    Mutator* mutator = Mutator::GetMutator();
+    CHECK_DETAIL(mutator != nullptr, "add local finalizer without mutator");
+    LocalObjectAllocator::Instance().AddFinalizer(*mutator, obj);
 }
 
 extern "C" void MCC_RemoveLocalFinalizer(ObjectPtr obj)
 {
-    LocalObjectAllocator::Instance().RemoveFinalizer(*Mutator::GetMutator(), obj);
+    if (obj == nullptr) {
+        return;
+    }
+    Mutator* mutator = Mutator::GetMutator();
+    CHECK_DETAIL(mutator != nullptr, "remove local finalizer without mutator");
+    LocalObjectAllocator::Instance().RemoveFinalizer(*mutator, obj);
 }
 
 extern "C" size_t CJ_MCC_GetAllocatedLocalObjectSize()
@@ -2724,10 +2740,15 @@ extern "C" ArrayRef MCC_NewLocalObjArray(const TypeInfo* klass, MIndex count)
 
 extern "C" ArrayRef MCC_NewLocalArray(const TypeInfo* klass, MIndex count)
 {
-    if (klass->GetComponentTypeInfo()->IsObjectType() || klass->GetSuperTypeInfo()->IsRef()) {
+    if (klass->GetComponentTypeInfo()->IsObjectType()) {
         return MCC_NewLocalObjArray(klass, count);
     }
-    return NewLocalArray(klass, count, klass->GetSuperTypeInfo()->GetComponentSize());
+    auto* element = klass->GetSuperTypeInfo();
+    CHECK_DETAIL(element != nullptr, "local array has no super type");
+    if (element->IsRef()) {
+        return MCC_NewLocalObjArray(klass, count);
+    }
+    return NewLocalArray(klass, count, element->GetComponentSize());
 }
 
 extern "C" ArrayRef MCC_NewLocalGenericArray(const TypeInfo* klass, MIndex count)
