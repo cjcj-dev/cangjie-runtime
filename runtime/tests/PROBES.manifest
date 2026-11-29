@@ -184,3 +184,4 @@ c2n_nofp manual paired GNU Linux x86-64 backend/runtime private install; public 
 tuple_runtime_read_product.cj manual installed compiler/runtime generic tuple class/interface/nested predicates with exact result assertions and GC survival
 upstream_1120 manual private installed SDK; concurrent collections callback exception recovery, deadline and iterator assertions
 wasm                                      manual     wasm32-wasi heap/GC unit tests (CjWasmHeapTest.c, CjWasmRuntimeRootTest.c) against runtime/src/wasm; run_heap_tests.sh <clang> <wasm-ld> <wasi-sysroot> <run_wasi.mjs> <outdir> needs a WASI sysroot and node:wasi, so no native configure can run it
+wave2_diagnostics manual Linux: run.sh <runtime/bounds SO directory> <private output directory>; builds C++ loader/dump controls against the supplied product.
