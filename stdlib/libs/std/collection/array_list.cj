@@ -32,16 +32,14 @@ func checkIndexInInsertRange(index: Int64, size: Int64): Unit {
     }
 }
 
-// Range validation for slicing is one contract, so the plain, `@local!` and `@local?` rangeSlice
-// bodies share this definition and keep only their own array slicing and list construction.
-// The three steps are separate so each reads as one rule: the start bound, the end bound, and the
-// ordering between them.
+// Both local rangeSlice overloads share these checks; plain frozen callers keep the inline checks.
 /**
  * Validates a slice range.
  *
  * @throws IllegalArgumentException if the range step is not 1.
  * @throws IndexOutOfBoundsException if a bound is outside the list or start exceeds end.
  */
+@When[local_mode_api == "on"]
 @Frozen
 private func validatedListSliceBounds(range: Range<Int64>, size: Int64): (Int64, Int64) {
     if (range.step != 1) {
@@ -60,6 +58,7 @@ private func validatedListSliceBounds(range: Range<Int64>, size: Int64): (Int64,
  *
  * @throws IndexOutOfBoundsException if the start is outside [0, size].
  */
+@When[local_mode_api == "on"]
 @Frozen
 private func validatedSliceStart(range: Range<Int64>, size: Int64): Int64 {
     let start = if (range.hasStart) {
@@ -81,6 +80,7 @@ private func validatedSliceStart(range: Range<Int64>, size: Int64): Int64 {
  *
  * @throws IndexOutOfBoundsException if an end exceeds the list size.
  */
+@When[local_mode_api == "on"]
 @Frozen
 private func validatedSliceEnd(range: Range<Int64>, size: Int64): Int64 {
     if (!range.hasEnd) {
