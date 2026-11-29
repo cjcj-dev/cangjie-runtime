@@ -1,6 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
+#include <cmath>
 #include "Heap/Allocator/RegionSpace.h"
 #include "Base/MemUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
@@ -145,7 +146,7 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
 {
     constexpr size_t targetRefills = 50;
     double fraction = tlabAllocationFraction.Average();
-    if (fraction == 0) { fraction = fallbackFraction; }
+    if (std::fpclassify(fraction) == FP_ZERO) { fraction = fallbackFraction; }
     const size_t allocation = static_cast<size_t>(fraction * capacity);
     const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize), maxSize);
     desiredTLABSize.store(AlignUp(desired, size_t{8}), std::memory_order_relaxed);

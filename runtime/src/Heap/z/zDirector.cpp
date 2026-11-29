@@ -360,7 +360,7 @@ static double calculate_extra_young_gc_time(const ZDirectorStats& stats)
     const double reclaimed_per_young_gc = stats.young_stats.stat_heap.reclaimedAverage;
     const double current_young_gc_time_per_bytes_freed = young_gc_time / reclaimed_per_young_gc;
     const double potential_young_gc_time_per_bytes_freed = young_gc_time / (reclaimed_per_young_gc + old_garbage);
-    if (current_young_gc_time_per_bytes_freed == std::numeric_limits<double>::infinity()) {
+    if (std::isinf(current_young_gc_time_per_bytes_freed) && current_young_gc_time_per_bytes_freed > 0) {
         return std::numeric_limits<double>::infinity();
     }
     const double extra_young_gc_time_per_bytes_freed =
