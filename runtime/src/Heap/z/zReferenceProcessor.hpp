@@ -23,7 +23,7 @@ namespace MapleRuntime {
 
 class ZWorkers;
 
-class ReferenceProcessor : public ReferenceDiscoverer {
+class ReferenceProcessor final : public ReferenceDiscoverer {
     friend class ZReferenceProcessorTask;
 
 public:

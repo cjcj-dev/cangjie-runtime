@@ -38,12 +38,12 @@ class ZGenerationOld;
 
 class ZGeneration {
 protected:
+    ~ZGeneration();
     static ZGenerationYoung* _young;
     static ZGenerationOld* _old;
 
 public:
     explicit ZGeneration(ZGenerationId generation);
-    ~ZGeneration();
     ZGeneration(const ZGeneration&) = delete;
     ZGeneration& operator=(const ZGeneration&) = delete;
     ZGenerationId id() const;
@@ -220,7 +220,7 @@ private:
     ZRemembered _remembered;
 };
 
-class ZGenerationOld : public ZGeneration {
+class ZGenerationOld final : public ZGeneration {
     friend class RelocationReceiptTest;
 public:
     ZGenerationOld();

@@ -18,6 +18,9 @@ enum class ReferenceType : uint8_t {
 // HotSpot gc/shared/referenceDiscoverer.hpp: the closure carries this
 // interface, while the collector owns the implementation and its lifetime.
 class ReferenceDiscoverer {
+protected:
+    ~ReferenceDiscoverer() = default;
+
 public:
     virtual bool discover_reference(BaseObject* object, ReferenceType type) = 0;
 };

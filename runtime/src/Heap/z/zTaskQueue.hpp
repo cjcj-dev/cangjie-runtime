@@ -205,6 +205,9 @@ public:
     }
 };
 class TerminatorTerminator {
+protected:
+    ~TerminatorTerminator() = default;
+
 public:
     virtual bool should_exit_termination() = 0;
 };
