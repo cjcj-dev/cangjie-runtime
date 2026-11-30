@@ -26,12 +26,18 @@
 #define MRT_EXPORT __attribute__((visibility("default")))
 #endif
 
-// libcangjie-runtime.so is a DT_NEEDED dependency on Linux and is never
-// dlopen'ed, so hot thread_locals can use the static TLS block: the
-// initial-exec model reads %fs/tpidr_el0 + GOT offset instead of calling
-// __tls_get_addr. Other targets keep the compiler default model.
-#if defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__) && \
-    (defined(__x86_64__) || defined(__aarch64__))
+// Initial-exec reads %fs/tpidr_el0 + GOT offset instead of calling
+// __tls_get_addr, but any initial-exec reference marks the whole module
+// DF_STATIC_TLS: glibc then reserves its entire PT_TLS block (1248 B here, not
+// just the annotated objects) from the static TLS surplus at dlopen/dlmopen time.
+// libcangjie-runtime.so is loaded late (tests/run_readscope_no_unload.mjs,
+// readscope_pinned_image_harness.cpp: base dlopen, then dlmopen(LM_ID_NEWLM)),
+// and the second copy fails with "cannot allocate memory in static TLS block".
+// The shipped product therefore keeps the compiler default model. A product that
+// is only ever a DT_NEEDED dependency of the executable may opt in with
+// MRT_STARTUP_LOADED_TLS on glibc, whose loader sizes static TLS at startup.
+#if defined(MRT_STARTUP_LOADED_TLS) && defined(__linux__) && defined(__GLIBC__) && !defined(__OHOS__) && \
+    !defined(__ANDROID__) && (defined(__x86_64__) || defined(__aarch64__))
 #define MRT_TLS_INITIAL_EXEC __attribute__((tls_model("initial-exec")))
 #else
 #define MRT_TLS_INITIAL_EXEC

@@ -301,7 +301,9 @@ struct TableLookupEntry {
     U32 interfaceId;
     FuncPtr* result;
 };
-thread_local TableLookupEntry tableCache[32] MRT_TLS_INITIAL_EXEC{};
+// Never initial-exec: 768 B of per-thread cache is not a hot single word, and
+// on a MRT_STARTUP_LOADED_TLS product it would still sit in static TLS (Macros.h).
+thread_local TableLookupEntry tableCache[32]{};
 
 inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId)
 {
