@@ -311,13 +311,16 @@ GC_OTHER_VM_TEST(ExitDetachMarkEnd, LateRequestAtActiveTransitionReleasesLock)
     }, 10000);
     if (!blocked) { std::abort(); }
     // Hold the existing state-transition mutex before allowing acquisition.
-    // leave_safe() publishes false before DoLeaveSaferegion takes this mutex.
-    // In the old shape the request decision precedes leave_safe(); in the
-    // ZGC shape (interfaceSupport.inline.hpp:213-220) it follows state restore.
+    // PublishLeaveSaferegion takes it only for an announced observer, so
+    // announce first (Mutator.h:229-248). leave_safe() and the unsafe state
+    // are both published before that mutex is taken. In the old shape the
+    // request decision precedes leave_safe(); in the ZGC shape
+    // (interfaceSupport.inline.hpp:213-220) it follows state restore.
+    target->IncObserver();
     target->MutatorLock();
     manager.MutatorManagementWUnlock();
     const bool restoring = WaitFor([&] {
-        return !target->GetHandshakeState().observed_safe();
+        return !target->GetHandshakeState().observed_safe() && !target->InSaferegion();
     }, 10000);
     if (!restoring) { std::abort(); }
     const bool stillSafe = target->InSaferegion();
@@ -326,11 +329,12 @@ GC_OTHER_VM_TEST(ExitDetachMarkEnd, LateRequestAtActiveTransitionReleasesLock)
     target->GetHandshakeState().add_operation(&request);
     std::fprintf(stderr, "EXIT_LATE_REQUEST_WINDOW restoring=%d safe=%d lock_held=%d pending=%d\n",
                  restoring, stillSafe, !acquired, target->GetHandshakeState().operation_pending(&request));
+    target->DecObserver();
     target->MutatorUnlock();
     exiting.join();
     std::fprintf(stderr, "EXIT_LATE_REQUEST_TARGET executed=1 blocked=%d completed=%d lock_available=%d\n",
                  blocked, request.is_completed(), closure.lockAvailable);
-    GC_EXPECT_TRUE(blocked && restoring && stillSafe && !acquired);
+    GC_EXPECT_TRUE(blocked && restoring && !stillSafe && !acquired);
     GC_EXPECT_TRUE(request.is_completed());
     GC_EXPECT_TRUE(closure.executed && closure.active && closure.onOwner);
     GC_EXPECT_TRUE(closure.lockAvailable);
@@ -441,11 +445,15 @@ GC_OTHER_VM_TEST(ExitDetachMarkEnd, PublishedPauseAtActiveTransitionReleasesLock
         return target->InSaferegion() && target->GetHandshakeState().observed_safe();
     }, 10000);
     if (!blocked) { std::abort(); }
-    // Pin the owner right after it wins the lock: DoLeaveSaferegion publishes
-    // leave_safe() and then takes this mutex before deciding on requests.
+    // Pin the owner right after it wins the lock: PublishLeaveSaferegion
+    // publishes leave_safe() and then takes this mutex, before deciding on
+    // requests, only for an announced observer (Mutator.h:229-248).
+    target->IncObserver();
     target->MutatorLock();
     manager.MutatorManagementWUnlock();
-    const bool restoring = WaitFor([&] { return !target->GetHandshakeState().observed_safe(); }, 10000);
+    const bool restoring = WaitFor([&] {
+        return !target->GetHandshakeState().observed_safe() && !target->InSaferegion();
+    }, 10000);
     if (!restoring) { std::abort(); }
     const bool acquired = manager.TryAcquireMutatorManagementWLock();
     if (acquired) { manager.MutatorManagementWUnlock(); }
@@ -464,6 +472,7 @@ GC_OTHER_VM_TEST(ExitDetachMarkEnd, PublishedPauseAtActiveTransitionReleasesLock
     const bool flagged = target->HasAnySuspensionRequest() || target->GetHandshakeState().has_operation();
     std::fprintf(stderr, "EXIT_PUBLISHED_PAUSE_WINDOW restoring=%d lock_held=%d triggered=%d flagged=%d\n",
                  restoring, !acquired, triggered, flagged);
+    target->DecObserver();
     target->MutatorUnlock();
     const bool completed = WaitFor([&] { return paused.load(std::memory_order_acquire); }, 20000);
     std::fprintf(stderr, "EXIT_PUBLISHED_PAUSE_RESULT pause_completed=%d\n", completed);
