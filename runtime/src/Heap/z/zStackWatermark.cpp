@@ -114,10 +114,10 @@ private:
             const uintptr_t target = raw(slot.LoadPlain());
             if (owner.owner.IsStackAddr(target) && target > stackTarget) { stackTarget = target; }
         };
-        if (!pointers.VisitStackPointerRegs(visit, nullptr, cursor.RegMap())) {
+        if (!pointers.VisitAllStackPointerRegs(visit, cursor.RegMap())) {
             LOG(RTLOG_FATAL, "wrong stack pointer register info at %p", frame.mFrame.GetIP());
         }
-        pointers.VisitSlot(visit, visit, nullptr);
+        pointers.VisitAllStackPointerSlots(visit);
     }
     bool covers_stack_target(uintptr_t stackTarget) const
     {

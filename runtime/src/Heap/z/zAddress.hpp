@@ -25,6 +25,7 @@
 #include <cassert>
 #include <vector>
 #include <type_traits>
+#include "Base/Macros.h"
 #include "Base/Types.h"
 #include "Heap/z/zGenerationId.hpp"
 extern "C" {
@@ -35,6 +36,7 @@ extern uintptr_t g_cjMarkBadMask;
 extern uintptr_t g_cjStoreGoodMask;
 extern uintptr_t g_cjStoreBadMask;
 extern size_t g_cjLoadShift;
+extern MRT_EXPORT uint32_t g_cjFixedLoadShift16;
 extern uintptr_t g_cjHeapStart;
 extern uintptr_t g_cjHeapEnd;
 // P01/P04 compiler ABI: synchronized with ZMaxVirtualReservations and LLVM.
@@ -216,17 +218,20 @@ const uintptr_t   ZPointerRemapped01      = z_pointer_bit(ZPointerRemappedShift,
 const uintptr_t   ZPointerRemapped10      = z_pointer_bit(ZPointerRemappedShift, 2);
 const uintptr_t   ZPointerRemapped11      = z_pointer_bit(ZPointerRemappedShift, 3);
 
-// The shift table is tightly coupled with the zpointer layout given above
+// All 64-bit platforms use a fixed 16-bit address shift (ZGC zAddress_aarch64.inline.hpp:33-35).
+constexpr int     ZPointerFixedAddressShift = 16;
+
+// Kept in sync with the fixed 16-bit layout for debugger/tooling inspection.
 constexpr int     ZPointerLoadShiftTable[] = {
-  ZPointerRemappedShift + ZPointerRemappedShift, // [0] Null
-  ZPointerRemappedShift + 1,                     // [1] Remapped00
-  ZPointerRemappedShift + 2,                     // [2] Remapped01
+  ZPointerFixedAddressShift, // [0] Null
+  ZPointerFixedAddressShift, // [1] Remapped00
+  ZPointerFixedAddressShift, // [2] Remapped01
   0,
-  ZPointerRemappedShift + 3,                     // [4] Remapped10
+  ZPointerFixedAddressShift, // [4] Remapped10
   0,
   0,
   0,
-  ZPointerRemappedShift + 4                      // [8] Remapped11
+  ZPointerFixedAddressShift  // [8] Remapped11
 };
 
 // Barrier metadata masks
@@ -234,6 +239,8 @@ const uintptr_t   ZPointerLoadMetadataMask  = ZPointerRemappedMask;
 const uintptr_t   ZPointerMarkMetadataMask  = ZPointerLoadMetadataMask | ZPointerMarkedMask;
 const uintptr_t   ZPointerStoreMetadataMask = ZPointerMarkMetadataMask | ZPointerRememberedMask;
 const uintptr_t   ZPointerAllMetadataMask   = ZPointerStoreMetadataMask;
+static_assert((ZPointerAllMetadataMask >> ZPointerFixedAddressShift) == 0,
+              "ZPointerFixedAddressShift must clear all colored pointer metadata bits");
 
 // The current expected bit
 extern uintptr_t  ZPointerRemapped;

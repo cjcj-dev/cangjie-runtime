@@ -25,7 +25,8 @@ MRT_EXPORT uintptr_t g_cjMarkGoodMask;
 MRT_EXPORT uintptr_t g_cjMarkBadMask;
 MRT_EXPORT uintptr_t g_cjStoreGoodMask;
 MRT_EXPORT uintptr_t g_cjStoreBadMask;
-MRT_EXPORT size_t g_cjLoadShift;
+MRT_EXPORT size_t g_cjLoadShift = MapleRuntime::ZPointerFixedAddressShift;
+MRT_EXPORT uint32_t g_cjFixedLoadShift16 = MapleRuntime::ZPointerFixedAddressShift;
 MRT_EXPORT uintptr_t g_cjHeapStart;
 MRT_EXPORT uintptr_t g_cjHeapEnd;
 MRT_EXPORT uintptr_t g_cjHeapRangeCount;
@@ -75,7 +76,7 @@ void ZGlobalsPointers::set_good_masks()
 }
 void ZGlobalsPointers::pd_set_good_masks()
 {
-    g_cjLoadShift = ZPointer::load_shift_lookup(ZPointerLoadGoodMask);
+    g_cjLoadShift = ZPointerFixedAddressShift;
 }
 #ifdef __aarch64__
 // ZGC zAddress_aarch64.cpp:41-91.

@@ -39,13 +39,8 @@ inline uintptr_t ZPointer::remap_bits(uintptr_t value) {
 #endif
 }
 inline constexpr int ZPointer::load_shift_lookup(uintptr_t value) {
-#ifdef __aarch64__
-  return 16;
-#else
-  const size_t index = (value >> ZPointerRemappedShift) & 0xf;
-  assert(index == 0 || index == 1 || index == 2 || index == 4 || index == 8);
-  return ZPointerLoadShiftTable[index];
-#endif
+  (void)value;
+  return ZPointerFixedAddressShift;
 }
 // Offset Operator Macro
 // Creates operators for the offset, offset_end style types

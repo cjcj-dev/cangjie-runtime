@@ -224,6 +224,15 @@ public:
         return stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, registers, nullptr);
     }
 
+    // Zero-allocation traversal for ZStackWatermark (no rootsList push_back):
+    // covers both gcRegRoot and stackPtrRegRoot (closes bug0x1 gcRegRoot symmetry gap).
+    bool VisitAllStackPointerRegs(const StackPtrVisitor& visitor, const RegSlotsMap& regSlotsMap,
+                                  const RegDebugVisitor& debugFunc = nullptr) const
+    {
+        return gcRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap, nullptr) &&
+            stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap, nullptr);
+    }
+
     bool HasGCRegisterRoots() const
     {
         return gcRegRoot.CountRootSlots() != 0 || derivedPtr.CountRootSlots().derivedRegs != 0;
@@ -235,6 +244,15 @@ public:
         // Reuse GC interface
         gcSlotRoot.VisitGCRoots(traceAndFixPtrVisitor, debugFunc, stackBase, &rootsList);
         stackPtrSlotRoot.VisitGCRoots(fixPtrVisitor, debugFunc, stackBase, nullptr);
+    }
+
+    // Zero-allocation traversal for ZStackWatermark (no rootsList push_back):
+    // covers both gcSlotRoot and stackPtrSlotRoot.
+    void VisitAllStackPointerSlots(const StackPtrVisitor& visitor,
+                                   const SlotDebugVisitor& debugFunc = nullptr) const
+    {
+        gcSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase, nullptr);
+        stackPtrSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase, nullptr);
     }
 
     void VisitDerivedPtr(const DerivedPtrVisitor& derivedVisitor, const RegSlotsMap& regSlotsMap)

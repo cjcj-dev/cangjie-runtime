@@ -1,0 +1,600 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Licensed under Apache-2.0 with Runtime Library Exception.
+//
+// Verifies Wave 2 Track L2 Runtime ABI invariants:
+// 1. Fixed 16-bit colored-pointer shift across all 4 Remapped phases and
+//    ZAddressOffsetBits=44 boundary, plus g_cjFixedLoadShift16 / g_cjLoadShift
+//    exports (ZGC zAddress_aarch64.inline.hpp:33-35).
+// 2. Zero-allocation StackPtrMap::VisitAllStackPointerRegs / VisitAllStackPointerSlots
+//    covering both gc*Root and stackPtr*Root without pushing to rootsList, and
+//    ZStackWatermark closing distant frames referenced solely via gcRegRoot.
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#if defined(__linux__)
+#include <malloc.h>
+#endif
+
+#include "Cangjie.h"
+#include "CangjieRuntime.h"
+#include "Common/BaseObject.h"
+#include "Heap/z/zAddress.hpp"
+#include "Heap/z/zStackWatermark.hpp"
+#include "Loader/ElfUnloadQuiescence.h"
+#include "Mutator/Mutator.h"
+#include "Mutator/ThreadLocal.h"
+#include "ObjectModel/MClass.h"
+#include "ObjectModel/RefField.h"
+#include "StackMap/StackMap.h"
+#include "gc_heap_fixture.hpp"
+#include "gc_unittest.hpp"
+
+extern "C" void MCC_WriteRefField(MapleRuntime::ObjectPtr, MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
+extern "C" MapleRuntime::ObjectPtr CJ_MCC_ReadRefField(MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
+extern "C" void CJ_MCC_HandleSafepoint();
+
+using namespace MapleRuntime;
+using namespace MapleRuntime::GcUnit;
+
+namespace {
+thread_local bool g_countWatermarkNew = false;
+thread_local size_t g_watermarkTargetSize = 0;
+thread_local size_t g_watermarkLastSize = 0;
+thread_local size_t g_watermarkNewCalls = 0;
+} // namespace
+
+#if defined(__linux__) && defined(__x86_64__)
+__attribute__((visibility("default"))) void* operator new(std::size_t size)
+{
+    if (g_countWatermarkNew) {
+        g_watermarkLastSize = size;
+        if (g_watermarkTargetSize == 0 || size == g_watermarkTargetSize) {
+            ++g_watermarkNewCalls;
+        }
+    }
+    void* ptr = std::malloc(size == 0 ? 1 : size);
+    if (ptr == nullptr) {
+        throw std::bad_alloc();
+    }
+    return ptr;
+}
+
+__attribute__((visibility("default"))) void operator delete(void* ptr) noexcept
+{
+    std::free(ptr);
+}
+
+__attribute__((visibility("default"))) void operator delete(void* ptr, std::size_t) noexcept
+{
+    std::free(ptr);
+}
+#endif
+
+namespace {
+
+#if defined(__x86_64__)
+struct MapBits {
+    U8 data[256] {};
+    U32 bit = 0;
+    void Put(U64 value, U32 width)
+    {
+        for (U32 i = 0; i < width; ++i, ++bit) {
+            data[bit / 8] |= static_cast<U8>(((value >> i) & 1u) << (bit % 8));
+        }
+    }
+    void Var(U32 value)
+    {
+        if (value <= 11) {
+            Put(value, 4);
+        } else {
+            Put(12, 4);
+            Put(value, 8);
+        }
+    }
+};
+
+struct WatermarkDescriptor {
+    int32_t descriptorOffset;
+    uint32_t pc[4];
+    int32_t stackMapOffset;
+    uint32_t rest[6];
+    uint32_t returnPollFlag;
+    uint8_t bits[256];
+};
+
+constexpr unsigned kStubSavedGprs[] = {0, 3, 2, 1, 5, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+uintptr_t* StubSavedSlot(uintptr_t* fp, unsigned reg)
+{
+    for (unsigned i = 0; i < 15; ++i) {
+        if (kStubSavedGprs[i] == reg) {
+            return fp - 1 - i;
+        }
+    }
+    return nullptr;
+}
+
+// Build a compressed stack map where R13 is encoded ONLY in gcRegRoot (regIdx=1)
+// and NOT in stackPtrRegRoot (stackRegIdx=0) on a return-safepoint sender frame
+// (allRegistersSaved=true), exercising ZStackWatermark's VisitAllStackPointerRegs
+// closure over gcRegRoot.
+struct GcRegOnlyWatermarkChain {
+    static WatermarkDescriptor descStorage;
+    alignas(16) uintptr_t frames[14][64] {};
+    alignas(16) unsigned char scalarTypeStorage[sizeof(TypeInfo)] {};
+    StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
+    uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
+    Mutator owner;
+    Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
+    uintptr_t target = 0;
+
+    GcRegOnlyWatermarkChain()
+    {
+        std::memset(&descStorage, 0, sizeof(descStorage));
+        descStorage.returnPollFlag = 1;
+        ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
+        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+        descStorage.descriptorOffset = static_cast<int32_t>(
+            reinterpret_cast<char*>(&descStorage.stackMapOffset) -
+            reinterpret_cast<char*>(&descStorage.descriptorOffset));
+        descStorage.stackMapOffset = static_cast<int32_t>(
+            reinterpret_cast<char*>(descStorage.bits) -
+            reinterpret_cast<char*>(&descStorage.stackMapOffset));
+
+        // FramePrologue: frameSize=0, format=0, savedRegsBit=0 (no callee-saved spill).
+        // StackMapTable (STACK_GROW_ON): RECORD_NUM=2, REG_BITS=1, SLOT_BITS=1,
+        // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
+        // Row 0 (PC=0,  ordinary caller frames): regIdx=0, slotIdx=1
+        // Row 1 (PC=16, return-safepoint sender): regIdx=1 (R13 in gcRegRoot ONLY), slotIdx=1
+        MapBits bits;
+        bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Var(2); bits.Var(1); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Put(0, 32);  bits.Put(0, 1); bits.Put(1, 1);
+        bits.Put(16, 32); bits.Put(1, 1); bits.Put(1, 1);
+        // RegTable: 1 entry, 16-bit mask = (1 << R13)
+        bits.Var(1); bits.Var(16); bits.Put(1u << Register::R13, 16);
+        // SlotTable: 1 entry at fp-16 (zero-valued slot)
+        bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
+        // LineNumTable=0, DerivedPtrTable=0
+        bits.Var(0); bits.Var(0); bits.Var(0);
+        std::memcpy(descStorage.bits, bits.data, sizeof(descStorage.bits));
+        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(descStorage.pc));
+
+        for (unsigned i = 1; i < 14; ++i) {
+            frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;
+            frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
+            // Caller frames sit at PC offset 0 (ordinary call, regIdx=0).
+            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc);
+        }
+
+        // Place a valid headered stack object with ZERO reference fields at frames[8][54],
+        // so VisitHeapRootSlots expands 0 fields and leaves pendingFields empty.
+        // Only VisitAllStackPointerRegs visiting gcRegRoot can extend the watermark past frame 8.
+        std::memset(scalarTypeStorage, 0, sizeof(scalarTypeStorage));
+        auto* scalarType = reinterpret_cast<TypeInfo*>(scalarTypeStorage);
+        scalarType->SetType(TypeKind::TYPE_KIND_CLASS);
+        scalarType->SetFlag(0);
+        scalarType->SetInstanceSize(sizeof(uintptr_t));
+        scalarType->SetGCTib(GCTib { 0 });
+        frames[8][54] = reinterpret_cast<uintptr_t>(scalarType);
+        target = reinterpret_cast<uintptr_t>(&frames[8][54]);
+
+        // Frame 0 is a SAFEPOINT stub (allRegistersSaved=true); its sender Frame 1
+        // sits at PC offset 16 (regIdx=1 -> R13 in gcRegRoot) with R13 = target.
+        const auto* stubBytes = reinterpret_cast<const uint8_t*>(&CJ_MCC_HandleSafepoint);
+        const uint32_t* safepointUnwindPC = nullptr;
+        for (size_t off = 0; off < 512; ++off) {
+            MachineFrame probe;
+            probe.SetIP(reinterpret_cast<const uint32_t*>(stubBytes + off));
+            if (probe.IsSafepointHandlerStubFrame()) {
+                safepointUnwindPC = reinterpret_cast<const uint32_t*>(stubBytes + off);
+                break;
+            }
+        }
+        GC_EXPECT_TRUE(safepointUnwindPC != nullptr);
+
+        auto* stub = &frames[0][56];
+        stub[0] = reinterpret_cast<uintptr_t>(&frames[1][56]);
+        stub[1] = reinterpret_cast<uintptr_t>(descStorage.pc + 4);
+        *StubSavedSlot(stub, Register::R10) = reinterpret_cast<uintptr_t>(descStorage.pc);
+        *StubSavedSlot(stub, Register::R11) = reinterpret_cast<uintptr_t>(descStorage.pc);
+        *StubSavedSlot(stub, Register::R13) = target;
+        auto& context = owner.GetUnwindContext();
+        context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(stub));
+        context.frameInfo.mFrame.SetIP(safepointUnwindPC);
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(frames));
+        context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
+        owner.SetManagedContext(true);
+        owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
+        owner.SetStackSize(sizeof(frames));
+        *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
+    }
+
+    ~GcRegOnlyWatermarkChain()
+    {
+        ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
+        CangjieRuntime::stackGrowConfig = savedGrow;
+        *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
+    }
+};
+WatermarkDescriptor GcRegOnlyWatermarkChain::descStorage;
+#endif // __x86_64__
+
+struct ZAddressGlobalsGuard {
+    size_t offsetBits = ZAddressOffsetBits;
+    size_t offsetMax = ZAddressOffsetMax;
+    uintptr_t offsetMask = ZAddressOffsetMask;
+    uintptr_t heapBaseShift = ZAddressHeapBaseShift;
+    uintptr_t heapBase = ZAddressHeapBase;
+    uintptr_t loadGood = g_cjLoadGoodMask;
+    uintptr_t loadBad = g_cjLoadBadMask;
+    uintptr_t markGood = g_cjMarkGoodMask;
+    uintptr_t markBad = g_cjMarkBadMask;
+    uintptr_t storeGood = g_cjStoreGoodMask;
+    uintptr_t storeBad = g_cjStoreBadMask;
+    size_t loadShift = g_cjLoadShift;
+
+    ~ZAddressGlobalsGuard()
+    {
+        ZAddressOffsetBits = offsetBits;
+        ZAddressOffsetMax = offsetMax;
+        ZAddressOffsetMask = offsetMask;
+        ZAddressHeapBaseShift = heapBaseShift;
+        ZAddressHeapBase = heapBase;
+        g_cjLoadGoodMask = loadGood;
+        g_cjLoadBadMask = loadBad;
+        g_cjMarkGoodMask = markGood;
+        g_cjMarkBadMask = markBad;
+        g_cjStoreGoodMask = storeGood;
+        g_cjStoreBadMask = storeBad;
+        g_cjLoadShift = loadShift;
+    }
+};
+
+} // namespace
+
+GC_TEST(FixedLoadShift16ABI, ProductSymbolsAndAllFourRemapPhases)
+{
+    GC_EXPECT_EQ(g_cjFixedLoadShift16, 16u);
+    GC_EXPECT_EQ(g_cjLoadShift, 16u);
+
+    GcHeapFixture fixture;
+    NativeSlot slot(color_null());
+    auto* globalBase = reinterpret_cast<ObjectPtr>(uintptr_t(1));
+    const uintptr_t expectedAddr = reinterpret_cast<uintptr_t>(fixture.obj0);
+
+    for (int oldPhase = 0; oldPhase < 2; ++oldPhase) {
+        for (int youngPhase = 0; youngPhase < 2; ++youngPhase) {
+            GC_EXPECT_EQ(g_cjLoadShift, 16u);
+            GC_EXPECT_EQ(g_cjFixedLoadShift16, 16u);
+            GC_EXPECT_EQ(ZPointer::load_shift_lookup(ZPointerLoadGoodMask), 16);
+
+            MCC_WriteRefField(fixture.obj0, globalBase, &slot);
+            const zpointer written = slot.GetFieldValue();
+            const uintptr_t rawWord = raw(written);
+            GC_EXPECT_TRUE(is_valid(written));
+            GC_EXPECT_TRUE(ZPointer::is_store_good(written));
+            GC_EXPECT_EQ(rawWord >> 16, expectedAddr);
+            GC_EXPECT_EQ(rawWord & ~ZPointerAllMetadataMask, expectedAddr << 16);
+            GC_EXPECT_TRUE(CJ_MCC_ReadRefField(globalBase, &slot) == fixture.obj0);
+
+            ZGlobalsPointers::flip_young_relocate_start();
+            GC_EXPECT_EQ(g_cjLoadShift, 16u);
+            GC_EXPECT_TRUE(ZPointer::is_load_bad(written));
+            GC_EXPECT_EQ(raw(ZPointer::uncolor_unsafe(written)), expectedAddr);
+        }
+        ZGlobalsPointers::flip_old_relocate_start();
+    }
+}
+
+GC_TEST(FixedLoadShift16ABI, OffsetBits44BoundaryAllFourPhases)
+{
+    ZGlobalsPointers::initialize();
+    ZAddressGlobalsGuard guard;
+
+    ZAddressOffsetBits = 44;
+    ZAddressOffsetMax = uintptr_t(1) << 44;
+    ZAddressOffsetMask = ZAddressOffsetMax - 1;
+    ZAddressHeapBaseShift = 44;
+    ZAddressHeapBase = uintptr_t(1) << 44;
+
+    const uintptr_t remapPhases[4] = {
+        ZPointerRemapped00,
+        ZPointerRemapped01,
+        ZPointerRemapped10,
+        ZPointerRemapped11,
+    };
+    const uintptr_t offsets[4] = { 0, 8, 0x1000, ZAddressOffsetMax - 8 };
+
+    for (size_t p = 0; p < 4; ++p) {
+        const uintptr_t loadGood = ZPointer::remap_bits(remapPhases[p]);
+        const uintptr_t storeGood = loadGood | ZPointerMarkedYoung0 | ZPointerMarkedOld0 | ZPointerRemembered0;
+        g_cjLoadGoodMask = loadGood;
+        g_cjLoadBadMask = loadGood ^ ZPointerLoadMetadataMask;
+        g_cjStoreGoodMask = storeGood;
+        g_cjStoreBadMask = storeGood ^ ZPointerStoreMetadataMask;
+
+        for (size_t i = 0; i < 4; ++i) {
+            const zaddress addr = to_zaddress(ZAddressHeapBase | offsets[i]);
+            const zpointer colored = ZAddress::color(addr, storeGood);
+            GC_EXPECT_TRUE(is_valid(colored));
+            GC_EXPECT_EQ(raw(colored), (raw(addr) << 16) | storeGood);
+            GC_EXPECT_EQ(raw(ZPointer::uncolor(colored)), raw(addr));
+        }
+    }
+}
+
+#if defined(__x86_64__)
+GC_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerRegsCoversBothAndZeroAlloc)
+{
+    MapBits regs;
+    regs.Var(2); regs.Var(16);
+    regs.Put(1u << Register::RBX, 16);
+    regs.Put(1u << Register::R12, 16);
+    RegTable regTable(regs.data, 0);
+
+    MapBits slots;
+    slots.Var(0); slots.Var(0); slots.Var(0);
+    SlotTable slotTable(slots.data, 0, 0);
+
+    IdxSet idx;
+    idx.regIdx = 1;       // RBX in gcRegRoot
+    idx.stackRegIdx = 2;  // R12 in stackPtrRegRoot
+    StackMapEntry entry(idx, regTable, slotTable, LineNumTable(), DerivedPtrTable(), 0, true);
+
+    uintptr_t gcRegVal = 0x7fff00001000ULL;
+    uintptr_t spRegVal = 0x7fff00002000ULL;
+    RegSlotsMap locations;
+    locations.Insert(Register::RBX, &RootSlotAt(reinterpret_cast<Uptr>(&gcRegVal)));
+    locations.Insert(Register::R12, &RootSlotAt(reinterpret_cast<Uptr>(&spRegVal)));
+
+    StackPtrMap fastMap(true, 0, entry, PrologueRegisterClosure());
+    bool sawGcReg = false;
+    bool sawStackReg = false;
+    size_t visitCount = 0;
+    StackPtrVisitor visitor = [&](ObjectRef& slot) {
+        ++visitCount;
+        const uintptr_t v = raw(slot.LoadPlain());
+        if (v == gcRegVal) { sawGcReg = true; }
+        if (v == spRegVal) { sawStackReg = true; }
+    };
+
+#if defined(__linux__) && defined(__GLIBC__)
+    const size_t beforeFast = mallinfo2().uordblks;
+#endif
+    for (int i = 0; i < 64; ++i) {
+        GC_EXPECT_TRUE(fastMap.VisitAllStackPointerRegs(visitor, locations));
+    }
+#if defined(__linux__) && defined(__GLIBC__)
+    const size_t afterFast = mallinfo2().uordblks;
+#endif
+    GC_EXPECT_TRUE(sawGcReg);
+    GC_EXPECT_TRUE(sawStackReg);
+    GC_EXPECT_EQ(visitCount, size_t(128));
+#if defined(__linux__) && defined(__GLIBC__)
+    // Zero heap allocation on VisitAllStackPointerRegs.
+    GC_EXPECT_EQ(afterFast, beforeFast);
+
+    // Positive control: legacy VisitReg pushes gcRegRoot into std::list rootsList and allocates.
+    StackPtrMap legacyMap(true, 0, entry, PrologueRegisterClosure());
+    const size_t beforeLegacy = mallinfo2().uordblks;
+    for (int i = 0; i < 64; ++i) {
+        GC_EXPECT_TRUE(legacyMap.VisitReg(visitor, visitor, nullptr, locations));
+    }
+    const size_t afterLegacy = mallinfo2().uordblks;
+    GC_EXPECT_TRUE(afterLegacy > beforeLegacy);
+#endif
+
+    // Missing gcRegRoot or stackPtrRegRoot must return false.
+    RegSlotsMap missingGc;
+    missingGc.Insert(Register::R12, &RootSlotAt(reinterpret_cast<Uptr>(&spRegVal)));
+    GC_EXPECT_FALSE(fastMap.VisitAllStackPointerRegs(visitor, missingGc));
+
+    RegSlotsMap missingSp;
+    missingSp.Insert(Register::RBX, &RootSlotAt(reinterpret_cast<Uptr>(&gcRegVal)));
+    GC_EXPECT_FALSE(fastMap.VisitAllStackPointerRegs(visitor, missingSp));
+}
+
+GC_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerSlotsCoversBothAndZeroAlloc)
+{
+    MapBits regs;
+    regs.Var(0); regs.Var(0);
+    RegTable regTable(regs.data, 0);
+
+    MapBits slots;
+    slots.Var(2); slots.Var(8); slots.Var(2);
+    slots.Put(248, 8); slots.Put(1, 2); // entry 1: fp-8  (gcSlotRoot)
+    slots.Put(240, 8); slots.Put(1, 2); // entry 2: fp-16 (stackPtrSlotRoot)
+    SlotTable slotTable(slots.data, 0, 0);
+
+    IdxSet idx;
+    idx.slotIdx = 1;
+    idx.stackSlotIdx = 2;
+    StackMapEntry entry(idx, regTable, slotTable, LineNumTable(), DerivedPtrTable(), 0, true);
+
+    uintptr_t frame[4] = { 0x7fff00004000ULL, 0x7fff00003000ULL, 0, 0 };
+    // fp = &frame[2], so fp-8 = &frame[1] (0x7fff00003000), fp-16 = &frame[0] (0x7fff00004000).
+    StackPtrMap fastMap(true, reinterpret_cast<Uptr>(&frame[2]), entry, PrologueRegisterClosure());
+
+    bool sawGcSlot = false;
+    bool sawStackSlot = false;
+    size_t visitCount = 0;
+    StackPtrVisitor visitor = [&](ObjectRef& slot) {
+        ++visitCount;
+        const uintptr_t v = raw(slot.LoadPlain());
+        if (v == frame[1]) { sawGcSlot = true; }
+        if (v == frame[0]) { sawStackSlot = true; }
+    };
+
+#if defined(__linux__) && defined(__GLIBC__)
+    const size_t beforeFast = mallinfo2().uordblks;
+#endif
+    for (int i = 0; i < 64; ++i) {
+        fastMap.VisitAllStackPointerSlots(visitor);
+    }
+#if defined(__linux__) && defined(__GLIBC__)
+    const size_t afterFast = mallinfo2().uordblks;
+#endif
+    GC_EXPECT_TRUE(sawGcSlot);
+    GC_EXPECT_TRUE(sawStackSlot);
+    GC_EXPECT_EQ(visitCount, size_t(128));
+#if defined(__linux__) && defined(__GLIBC__)
+    // Zero heap allocation on VisitAllStackPointerSlots.
+    GC_EXPECT_EQ(afterFast, beforeFast);
+
+    // Positive control: legacy VisitSlot pushes gcSlotRoot into std::list rootsList and allocates.
+    StackPtrMap legacyMap(true, reinterpret_cast<Uptr>(&frame[2]), entry, PrologueRegisterClosure());
+    const size_t beforeLegacy = mallinfo2().uordblks;
+    for (int i = 0; i < 64; ++i) {
+        legacyMap.VisitSlot(visitor, visitor, nullptr);
+    }
+    const size_t afterLegacy = mallinfo2().uordblks;
+    GC_EXPECT_TRUE(afterLegacy > beforeLegacy);
+#endif
+}
+
+GC_TEST(StackPtrMapZeroAlloc, WatermarkClosesDistantFrameFromGcRegRoot)
+{
+    GcRegOnlyWatermarkChain chain;
+    StackWatermarkSet::on_safepoint(chain.owner);
+    const uintptr_t frontier = chain.owner.GetStackWatermark().last_processed_raw();
+    const bool bounded = !chain.owner.GetStackWatermark().IsDone();
+    std::fprintf(stderr, "GC_REG_WATERMARK_TARGET frontier=%p target=%p bounded=%d\n",
+                 reinterpret_cast<void*>(frontier), reinterpret_cast<void*>(chain.target), bounded);
+    GC_EXPECT_TRUE(frontier > chain.target);
+    GC_EXPECT_TRUE(bounded);
+}
+
+#if defined(__linux__)
+namespace {
+struct SlotWatermarkChain {
+    static WatermarkDescriptor descStorage;
+    alignas(16) uintptr_t frames[14][64] {};
+    StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
+    uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
+    Mutator owner;
+    Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
+
+    explicit SlotWatermarkChain(uint16_t slotMask)
+    {
+        std::memset(&descStorage, 0, sizeof(descStorage));
+        descStorage.returnPollFlag = 1;
+        ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
+        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+        descStorage.descriptorOffset = static_cast<int32_t>(
+            reinterpret_cast<char*>(&descStorage.stackMapOffset) -
+            reinterpret_cast<char*>(&descStorage.descriptorOffset));
+        descStorage.stackMapOffset = static_cast<int32_t>(
+            reinterpret_cast<char*>(descStorage.bits) -
+            reinterpret_cast<char*>(&descStorage.stackMapOffset));
+
+        // FramePrologue: frameSize=0, format=0, savedRegsBit=0.
+        // StackMapTable (STACK_GROW_ON): RECORD_NUM=1, REG_BITS=0, SLOT_BITS=1,
+        // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
+        // Row 0 (PC=0): slotIdx=1.
+        // SlotTable: 1 entry, baseOffset=-16 (0xf0, fp-16 down to fp-136), 16-bit mask=slotMask.
+        MapBits bits;
+        bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Var(1); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Put(0, 32); bits.Put(1, 1);
+        bits.Var(0); bits.Var(0); // empty RegTable
+        bits.Var(1); bits.Var(8); bits.Var(16); bits.Put(0xf0, 8); bits.Put(slotMask, 16);
+        bits.Var(0); bits.Var(0); bits.Var(0); // empty LineNumTable & DerivedPtrTable
+        std::memcpy(descStorage.bits, bits.data, sizeof(descStorage.bits));
+        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(descStorage.pc));
+
+        for (unsigned i = 1; i < 14; ++i) {
+            frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;
+            frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
+            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc);
+        }
+
+        auto& context = owner.GetUnwindContext();
+        context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[1][56]));
+        context.frameInfo.mFrame.SetIP(descStorage.pc);
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(frames));
+        context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
+        owner.SetManagedContext(true);
+        owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
+        owner.SetStackSize(sizeof(frames));
+        *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
+    }
+
+    ~SlotWatermarkChain()
+    {
+        ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
+        CangjieRuntime::stackGrowConfig = savedGrow;
+        *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
+    }
+
+    size_t MeasureSafepointListNodeAllocs(size_t listNodeSize, size_t& framesProcessed)
+    {
+        g_watermarkTargetSize = listNodeSize;
+        g_watermarkNewCalls = 0;
+        g_countWatermarkNew = true;
+        StackWatermarkSet::on_safepoint(owner);
+        g_countWatermarkNew = false;
+        g_watermarkTargetSize = 0;
+        const size_t calls = g_watermarkNewCalls;
+        const uintptr_t frontier = owner.GetStackWatermark().last_processed_raw();
+        const uintptr_t firstFp = reinterpret_cast<uintptr_t>(&frames[1][56]);
+        // StackWatermark exposes 3 frames (callee + caller + frame3) and publishes calleeSP (frame2).
+        framesProcessed = frontier >= firstFp ? ((frontier - firstFp) / sizeof(frames[0])) + 2 : 0;
+        return calls;
+    }
+};
+WatermarkDescriptor SlotWatermarkChain::descStorage;
+} // namespace
+
+// Product-SO wiring proof for zStackWatermark.cpp:120 (VisitAllStackPointerSlots):
+// Adding 15 gcSlotRoot bits in the same 16-bit SlotBits word increases per-frame
+// HeapReferenceMap::VisitDerivedPtr std::list<BasePtrType> node allocations by
+// exactly 15*framesProcessed; StackPtrMap::VisitAllStackPointerSlots inside
+// libcangjie-runtime.so must add 0 rootsList allocations (reverting
+// zStackWatermark.cpp:120 to VisitSlot doubles the delta to 30*framesProcessed
+// and fails this assertion).
+GC_TEST(StackPtrMapZeroAlloc, WatermarkSlotScanZeroRootsListAlloc)
+{
+    // Discover exact std::list<BasePtrType> node allocation size dynamically.
+    size_t listNodeSize = 0;
+    {
+        std::list<BasePtrType> probe;
+        g_watermarkTargetSize = 0;
+        g_watermarkLastSize = 0;
+        g_watermarkNewCalls = 0;
+        g_countWatermarkNew = true;
+        probe.push_back(zaddress_unsafe::null);
+        g_countWatermarkNew = false;
+        listNodeSize = g_watermarkLastSize;
+    }
+    GC_EXPECT_TRUE(listNodeSize >= sizeof(void*) * 3);
+
+    size_t frames1 = 0;
+    size_t calls1 = 0;
+    {
+        SlotWatermarkChain oneSlot(0x0001u);
+        calls1 = oneSlot.MeasureSafepointListNodeAllocs(listNodeSize, frames1);
+    }
+    size_t frames16 = 0;
+    size_t calls16 = 0;
+    {
+        SlotWatermarkChain sixteenSlots(0xffffu);
+        calls16 = sixteenSlots.MeasureSafepointListNodeAllocs(listNodeSize, frames16);
+    }
+    const size_t delta = calls16 >= calls1 ? (calls16 - calls1) : 0;
+    const size_t expectedDelta = 15 * frames16;
+    std::fprintf(stderr,
+                 "WATERMARK_SLOT_ALLOC_TARGET node_size=%zu frames1=%zu frames16=%zu calls1=%zu calls16=%zu delta=%zu expected=%zu\n",
+                 listNodeSize, frames1, frames16, calls1, calls16, delta, expectedDelta);
+    GC_EXPECT_EQ(frames1, size_t(3));
+    GC_EXPECT_EQ(frames16, frames1);
+    // Positive control: operator new counter actually observes std::list allocations inside libcangjie-runtime.so.
+    GC_EXPECT_TRUE(calls16 > calls1);
+    // Exact zero rootsList allocation in ZStackWatermark's VisitAllStackPointerSlots.
+    GC_EXPECT_EQ(delta, expectedDelta);
+}
+#endif // __linux__
+#endif // __x86_64__
