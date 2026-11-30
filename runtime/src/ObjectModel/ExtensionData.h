@@ -62,16 +62,13 @@ public:
     bool HasOuterTiFastPath() const { return (__atomic_load_n(&flag, __ATOMIC_RELAXED) & 0b1) != 0; }
     TypeInfo* GetOuterTi(TypeInfo* childTi, U64 index) const
     {
-        CHECK(index < funcTableSize);
+        MTableDesc* desc = childTi->GetMTableDesc();
+        CHECK(desc != nullptr);
         if (!HasOuterTiFastPath()) {
             return nullptr;
         }
         if (!IsTargetHasSameSourceWith(childTi)) {
-            MTableDesc* childDesc = childTi->GetMTableDesc();
-            CHECK(childDesc != nullptr);
-            std::lock_guard<std::recursive_mutex> tableLock(childDesc->mTableMutex);
-            for (const auto& pair : childDesc->mTable) {
-                auto superTi = pair.second.GetSuperTi();
+            for (auto [superTi, extension] : desc->SnapshotSupers()) {
                 if (IsTargetHasSameSourceWith(superTi)) {
                     void* fn = reinterpret_cast<void*>(whereCondFn);
                     bool matched = fn == nullptr ||
@@ -85,10 +82,14 @@ public:
             }
         }
         bool isConcrete = (childTi->GetTypeArgNum() == 0);
-        OuterTiUnion* outerTiUnionStart = reinterpret_cast<OuterTiUnion*>(
-            reinterpret_cast<uint8_t*>(funcTable) + sizeof(FuncPtr) * funcTableSize);
-        return isConcrete ? outerTiUnionStart[index].outerTypeInfo : outerTiUnionStart[index].outerTiFunc == nullptr ?
-            nullptr : outerTiUnionStart[index].outerTiFunc(childTi);
+        OuterTiUnion outer;
+        {
+            std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+            CHECK(index < funcTableSize);
+            auto* entries = reinterpret_cast<OuterTiUnion*>(funcTable + funcTableSize);
+            outer = entries[index];
+        }
+        return isConcrete ? outer.outerTypeInfo : outer.outerTiFunc == nullptr ? nullptr : outer.outerTiFunc(childTi);
     }
 
     bool IsTargetHasSameSourceWith(TypeInfo *ti) const

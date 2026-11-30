@@ -11,6 +11,10 @@
 #include "gc_unittest.hpp"
 #include "Cangjie.h"
 #include "Interpreter/RuntimeTypes.h"
+#include "Loader/BinaryFile/CjFile/CjFile.h"
+#include "Loader/CjFileLoader/CjFileLoader.h"
+#include "LoaderManager.h"
+#include "ObjectModel/Flags.h"
 #include "ObjectModel/MClass.inline.h"
 #include "TypeInfoManager.h"
 
@@ -912,6 +916,171 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OwnerStaticAliasDuringInitingDoesN
     GC_EXPECT_EQ(alias->GetAlign(), canonical->GetAlign());
     GC_EXPECT_EQ(alias->GetGCTib().tag, canonical->GetGCTib().tag);
     GC_EXPECT_EQ(alias->GetFlags(), canonical->GetFlags());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
+void InitStaticClass(TypeInfo* ti, TemplateLayout& layout, TypeInfo** args)
+{
+    ti->SetName(layout.name);
+    ti->SetType(TypeKind::TYPE_KIND_CLASS);
+    ti->SetTypeArgNum(1);
+    ti->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&layout));
+    ti->SetGenericArgs(args);
+}
+
+TypeInfo* refreshAlias;
+bool aliasWasPending;
+TypeInfo* RegisterStaticAlias(U32, TypeInfo** args)
+{
+    TypeInfoManager::GetTypeInfoManager().AddTypeInfo(refreshAlias);
+    aliasWasPending = refreshAlias->IsInitialUUID() && refreshAlias->ReflectInfoIsNull();
+    return args[0];
+}
+} // namespace
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, StaticNeedRefreshPublishesReflectInfoBeforeInited)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+
+    DYN_TypeInfo argument {}, base {}, canonicalImage {}, aliasImage {};
+    InitScalar(argument, "lookup:R7Argument", 971);
+    InitScalar(base, "lookup:R7Base", 972);
+    base.type = TypeKind::TYPE_KIND_CLASS;
+    TypeInfo* args[] = {reinterpret_cast<TypeInfo*>(&argument)};
+    auto* canonical = reinterpret_cast<TypeInfo*>(&canonicalImage);
+    auto* alias = reinterpret_cast<TypeInfo*>(&aliasImage);
+    TemplateLayout layout {};
+    ReflectInfo reflection {};
+    GenericFunc fields[] = {reinterpret_cast<GenericFunc>(&RegisterStaticAlias)};
+    layout.name = "lookup:R7Static";
+    layout.type = TypeKind::TYPE_KIND_CLASS;
+    layout.typeArgsNum = 1;
+    layout.fieldNum = 1;
+    layout.fieldFns = fields;
+    layout.flag = FLAG_REFLECTION;
+    layout.reflectInfo = &reflection;
+    InitStaticClass(canonical, layout, args);
+    InitStaticClass(alias, layout, args);
+    canonical->SetSuperTypeInfo(reinterpret_cast<TypeInfo*>(&base));
+    refreshAlias = alias;
+    aliasWasPending = false;
+    auto inited = GenericPublicationTestAccess::ObserveState(canonical->GetSourceGeneric(), args);
+    GC_EXPECT_TRUE(canonical->NeedRefresh() && canonical->ReflectInfoIsNull() && !inited());
+    TypeInfoManager::GetTypeInfoManager().AddTypeInfo(canonical);
+    GC_EXPECT_TRUE(aliasWasPending && inited());
+    GC_EXPECT_TRUE(!alias->IsInitialUUID() && alias->GetUUID() == canonical->GetUUID());
+    GC_EXPECT_TRUE(canonical->GetSuperTypeInfo() == reinterpret_cast<TypeInfo*>(&base));
+    GC_EXPECT_TRUE(alias->GetSuperTypeInfo() == canonical->GetSuperTypeInfo());
+    GC_EXPECT_TRUE(canonical->GetReflectInfo() != nullptr && canonical->GetReflectInfo() != &reflection);
+    GC_EXPECT_TRUE(alias->GetReflectInfo() == canonical->GetReflectInfo());
+    refreshAlias = nullptr;
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
+struct OuterWindow {
+    MTableDesc* target;
+    std::promise<TypeInfo*> creating;
+    std::promise<void> selected;
+    std::promise<void> attemptLock;
+    TypeInfo* interfaceTi;
+    TypeTemplate* interfaceTemplate;
+    bool acquired = false;
+};
+OuterWindow* outerWindow;
+
+TypeInfo* OuterInterfaceSuper(U32 count, TypeInfo** args)
+{
+    auto& window = *outerWindow;
+    auto* itf = TypeInfoManager::GetTypeInfoManager().GetOrCreateTypeInfo(window.interfaceTemplate, count, args);
+    window.creating.set_value(itf);
+    if (window.attemptLock.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready) {
+        // Always let the creator finish, even if the lookup retained the lock.
+        std::unique_lock<std::recursive_mutex> lock(window.target->mTableMutex, std::try_to_lock);
+        window.acquired = lock.owns_lock();
+    }
+    return nullptr;
+}
+
+TypeInfo* SelectOuterInterface(U32, TypeInfo**)
+{
+    outerWindow->selected.set_value();
+    return outerWindow->interfaceTi;
+}
+} // namespace
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OuterExtensionResolutionDoesNotHoldMTableMutexWhileWaiting)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    DYN_TypeInfo argument {}, targetImage {};
+    InitScalar(argument, "lookup:R7OuterArgument", 973);
+    TypeInfo* args[] = {reinterpret_cast<TypeInfo*>(&argument)};
+    TemplateLayout targetTemplate {}, interfaceTemplate {};
+    targetTemplate.name = "lookup:R7Outer";
+    targetTemplate.type = TypeKind::TYPE_KIND_CLASS;
+    targetTemplate.typeArgsNum = 1;
+    auto* target = reinterpret_cast<TypeInfo*>(&targetImage);
+    InitStaticClass(target, targetTemplate, args);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    manager.AddTypeInfo(target);
+
+    // Register the compiler's relative outer-extension record through the real loader.
+    struct Image {
+        CJFileHeader header {};
+        CJGCFlagsTable flags {1, 1, 0};
+        I32 ref = offsetof(Image, extension) - offsetof(Image, ref);
+        DYN_ExtensionData extension {};
+    };
+    static Image image;
+    image.header.cJFileSize = sizeof(image);
+    image.header.tables[GC_FLAGS_TABLE] = {offsetof(Image, flags), sizeof(image.flags)};
+    image.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {offsetof(Image, ref), sizeof(image.ref)};
+    image.extension.argNum = 1;
+    image.extension.tt = &targetTemplate;
+    image.extension.interfaceFn = reinterpret_cast<void*>(&SelectOuterInterface);
+    auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
+    auto address = reinterpret_cast<Uptr>(&image);
+    loader->AddLoadedFiles(new CJFile(CString("lookup-r7-outer"), address));
+    loader->RegisterLoadFile(address);
+
+    interfaceTemplate.name = "lookup:R7OuterInterface";
+    interfaceTemplate.type = TypeKind::TYPE_KIND_INTERFACE;
+    interfaceTemplate.typeArgsNum = 1;
+    interfaceTemplate.superFn = reinterpret_cast<GenericFunc>(&OuterInterfaceSuper);
+    OuterWindow window {};
+    window.target = target->GetMTableDesc();
+    window.interfaceTemplate = reinterpret_cast<TypeTemplate*>(&interfaceTemplate);
+    outerWindow = &window;
+    const auto timeout = std::chrono::seconds(5);
+    auto creating = window.creating.get_future();
+    auto owner = std::async(std::launch::async, [&] {
+        return manager.GetOrCreateTypeInfo(window.interfaceTemplate, 1, args);
+    });
+    GC_EXPECT_TRUE(creating.wait_for(timeout) == std::future_status::ready);
+    window.interfaceTi = creating.get();
+    const bool initiallyUnpublished = window.interfaceTi->IsInitialUUID();
+    auto lookup = std::async(std::launch::async, [&] {
+        std::vector<TypeInfo*> interfaces;
+        target->GetInterfaces(interfaces);
+        return interfaces == std::vector<TypeInfo*>{window.interfaceTi};
+    });
+    auto selected = window.selected.get_future().wait_for(timeout);
+    auto waiting = lookup.wait_for(std::chrono::milliseconds(100));
+    window.attemptLock.set_value();
+    GC_EXPECT_TRUE(owner.wait_for(timeout) == std::future_status::ready);
+    GC_EXPECT_TRUE(lookup.wait_for(timeout) == std::future_status::ready);
+    GC_EXPECT_TRUE(owner.get() == window.interfaceTi && lookup.get());
+    GC_EXPECT_TRUE(initiallyUnpublished && selected == std::future_status::ready);
+    GC_EXPECT_TRUE(waiting == std::future_status::timeout);
+    GC_EXPECT_TRUE(window.acquired);
+    outerWindow = nullptr;
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 #endif // MRT_HAS_TYPEINFO_LOOKUP_CACHE

@@ -570,6 +570,8 @@ struct MTableDesc {
     MTableBitmap mTableBitmap;
     std::recursive_mutex mTableMutex;
     std::atomic<bool> pending { false };
+    // Snapshot metadata identities before invoking callbacks that can initialize other types.
+    std::vector<std::pair<TypeInfo*, ExtensionData*>> SnapshotSupers();
     std::atomic<bool> needsResolveInner { true };
     std::atomic<bool> needsResolveOuter { true };
     // Published after both resolution passes. Ordinary table updates first
@@ -1214,6 +1216,7 @@ private:
 
     // Called only by GetUUIDInReadScope while its caller holds read admission.
     U32 InitializeUUIDInReadScope();
+    void AddResolvedMTable(TypeInfo* itf, U32 itfUUID, ExtensionData* extensionData);
     void TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     void TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     // find ExtensionData of this TypeInfo and itf

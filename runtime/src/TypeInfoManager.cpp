@@ -357,6 +357,11 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
             TypeInfoLookupCache::ConstructionScope construction;
             FillOffsets(ti, tt, ti->GetTypeArgNum(), ti->GetTypeArgs());
             CalculateGCTib(ti);
+            // Static class images already name their instantiated superclass.
+            if (!ti->IsEnum() && !ti->IsTempEnum() && ti->ReflectInfoIsNull() &&
+                tt != nullptr && !tt->ReflectInfoIsNull()) {
+                FillReflectInfo(tt, ti);
+            }
         }
         lock.lock();
     }
