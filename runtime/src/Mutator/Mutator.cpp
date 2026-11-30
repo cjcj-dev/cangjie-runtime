@@ -381,6 +381,7 @@ void Mutator::VisitExceptionRoots(const RootVisitor& func)
 
 void Mutator::VisitNativeFrameRoots(const RootVisitor& func)
 {
+    std::lock_guard<std::mutex> guard(nativeFrameRootsLock);
     for (ObjectRef& root : nativeFrameRoots) {
         func(root);
     }
@@ -388,6 +389,7 @@ void Mutator::VisitNativeFrameRoots(const RootVisitor& func)
 
 ObjectRef* Mutator::AddNativeFrameRoot(BaseObject* obj)
 {
+    std::lock_guard<std::mutex> guard(nativeFrameRootsLock);
     nativeFrameRoots.emplace_back();
     StorePlain(nativeFrameRoots.back(), from_object(obj));
     return &nativeFrameRoots.back();
@@ -395,6 +397,7 @@ ObjectRef* Mutator::AddNativeFrameRoot(BaseObject* obj)
 
 void Mutator::PopNativeFrameRootsTo(size_t mark)
 {
+    std::lock_guard<std::mutex> guard(nativeFrameRootsLock);
     if (mark < nativeFrameRoots.size()) {
         nativeFrameRoots.resize(mark);
     }
@@ -782,10 +785,13 @@ intptr_t Mutator::FixExtendedStack(intptr_t frameBase, uint32_t adjustedSize, vo
         // (ScopedAllocBuffer::HoldValueRecord). The copy moved those fields, so each
         // such root follows them like the stack-map slots above; IsStackAddr still
         // describes the old stack until MRT_FreeOldStack.
-        for (ObjectRef& root : nativeFrameRoots) {
-            const uintptr_t value = raw(root.LoadPlain());
-            if (IsStackAddr(value)) {
-                StorePlain(root, to_zaddress(value + stackOffset));
+        {
+            std::lock_guard<std::mutex> nativeGuard(nativeFrameRootsLock);
+            for (ObjectRef& root : nativeFrameRoots) {
+                const uintptr_t value = raw(root.LoadPlain());
+                if (IsStackAddr(value)) {
+                    StorePlain(root, to_zaddress(value + stackOffset));
+                }
             }
         }
 

@@ -96,6 +96,7 @@ private:
         // The stream map already names saves from younger frames. Prologue slots
         // are published by Next() after this frame is read. stackWatermark.cpp:140.
         owner.process(frame, cursor.RegMap(), context);
+        scan_raw_stack_targets(frame, stackTarget);
         if (frame.GetFrameType() != FrameType::MANAGED) {
             return;
         }
@@ -118,6 +119,49 @@ private:
             LOG(RTLOG_FATAL, "wrong stack pointer register info at %p", frame.mFrame.GetIP());
         }
         pointers.VisitAllStackPointerSlots(visit);
+    }
+    // Cangjie passes value-type and closure out-pointers (&(-0x10(%rbp)) in the
+    // caller) as plain addrspace(0) words, so StackPtrMap never names them. A callee
+    // such as LookupExprHandler$g keeps that pointer in a callee-saved register and
+    // stores a current-epoch object through it (mov %rax,(%rbx)); if the caller frame
+    // is still above the frontier, its later lazy turn heals the new value with the
+    // previous frame colour and make_load_good() yields null. HotSpot
+    // stackWatermark.cpp:96-110 only exposes a frame and its caller because compiled
+    // Java frames are written only by their own code. Here every saved register
+    // value and every word in [SP, FA) is a candidate out-pointer: one that names an
+    // ancestor frame on this stack extends stackTarget, and covers_stack_target()
+    // keeps processing until that frame is done. The saved FP chain ([FA], RBP/X29)
+    // is skipped, so frames without such a pointer keep the lazy frontier.
+    void scan_raw_stack_targets(const FrameInfo& frame, uintptr_t& stackTarget)
+    {
+#if defined(MRT_TESTABLE_INTERNALS)
+        if (StackWatermark::rawStackScanDisabledForTest) { return; }
+#endif
+        const uintptr_t fa = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
+        if (fa == 0) { return; }
+        auto consider = [&](uintptr_t target) {
+            if (target > fa && target > stackTarget && (target & (sizeof(uintptr_t) - 1)) == 0 &&
+                owner.owner.IsStackAddr(target)) {
+                stackTarget = target;
+            }
+        };
+        const RegSlotsMap& registers = cursor.RegMap();
+        for (RegisterNum reg = 0; reg < REGISTERS_COUNT; ++reg) {
+#if defined(__x86_64__)
+            if (reg == Register::RBP || reg == Register::RSP) { continue; }
+#elif defined(__aarch64__)
+            if (reg == Register::X29) { continue; }
+#endif
+            if (!registers.HasReg(reg) || registers.addrMap[reg] == nullptr) { continue; }
+            consider(*reinterpret_cast<const uintptr_t*>(registers.addrMap[reg]));
+        }
+        const uintptr_t sp = frame.mFrame.GetSP();
+        constexpr uintptr_t kMaxScannedFrame = 1u << 20;
+        if (sp == 0 || sp >= fa || fa - sp > kMaxScannedFrame || !owner.owner.IsStackAddr(sp)) { return; }
+        for (uintptr_t word = (sp + sizeof(uintptr_t) - 1) & ~(sizeof(uintptr_t) - 1); word < fa;
+             word += sizeof(uintptr_t)) {
+            consider(*reinterpret_cast<const uintptr_t*>(word));
+        }
     }
     bool covers_stack_target(uintptr_t stackTarget) const
     {
@@ -151,6 +195,10 @@ private:
     uintptr_t callerSP = 0;
     uintptr_t calleeSP = 0;
 };
+
+#if defined(MRT_TESTABLE_INTERNALS)
+bool StackWatermark::rawStackScanDisabledForTest = false;
+#endif
 
 uint32_t StackWatermark::epoch_id()
 {

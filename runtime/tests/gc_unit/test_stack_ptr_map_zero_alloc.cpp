@@ -468,6 +468,56 @@ GC_TEST(StackPtrMapZeroAlloc, WatermarkClosesDistantFrameFromGcRegRoot)
     GC_EXPECT_TRUE(bounded);
 }
 
+#if defined(__x86_64__)
+namespace {
+// Red arm for the whole binary: GC_UNIT_RED_NO_RAW_SCAN=1 turns the raw
+// out-pointer scan in StackWatermarkFramesIterator off.
+const bool g_rawScanRedArm = [] {
+    if (std::getenv("GC_UNIT_RED_NO_RAW_SCAN") != nullptr) { StackWatermark::rawStackScanDisabledForTest = true; }
+    return true;
+}();
+
+// Crash C shape (LookupExprHandler$g: mov %rax,(%rbx)): the sender of the safepoint
+// holds a raw addrspace(0) out-pointer into frame 8 in RBX. RBX is not in the stack
+// map, R13 (the only gcRegRoot) is null, so only the raw scan can name frame 8.
+void MakeRawOutPointerChain(GcRegOnlyWatermarkChain& chain, uintptr_t rbx)
+{
+    auto* stub = &chain.frames[0][56];
+    *StubSavedSlot(stub, Register::R13) = 0;
+    *StubSavedSlot(stub, Register::RBX) = rbx;
+}
+} // namespace
+
+GC_TEST(StackWatermarkRawOutPointer, SafepointClosesFrameNamedOnlyByRawRegister)
+{
+    GcRegOnlyWatermarkChain chain;
+    MakeRawOutPointerChain(chain, chain.target);
+    StackWatermarkSet::on_safepoint(chain.owner);
+    const uintptr_t frontier = chain.owner.GetStackWatermark().last_processed_raw();
+    const bool bounded = !chain.owner.GetStackWatermark().IsDone();
+    std::fprintf(stderr, "RAW_OUT_POINTER_TARGET frontier=%p target=%p bounded=%d disabled=%d\n",
+                 reinterpret_cast<void*>(frontier), reinterpret_cast<void*>(chain.target), bounded,
+                 StackWatermark::rawStackScanDisabledForTest ? 1 : 0);
+    // The frame owning the out-slot is processed before the callee can store into it.
+    GC_EXPECT_TRUE(frontier > chain.target);
+    // Closing stops above frame 8: the remaining caller frames stay lazy.
+    GC_EXPECT_TRUE(bounded);
+}
+
+GC_TEST(StackWatermarkRawOutPointer, ControlWithoutOutPointerStaysLazy)
+{
+    GcRegOnlyWatermarkChain chain;
+    MakeRawOutPointerChain(chain, 0);
+    StackWatermarkSet::on_safepoint(chain.owner);
+    const uintptr_t frontier = chain.owner.GetStackWatermark().last_processed_raw();
+    const bool bounded = !chain.owner.GetStackWatermark().IsDone();
+    std::fprintf(stderr, "RAW_OUT_POINTER_CONTROL frontier=%p target=%p bounded=%d\n",
+                 reinterpret_cast<void*>(frontier), reinterpret_cast<void*>(chain.target), bounded);
+    GC_EXPECT_TRUE(frontier < chain.target);
+    GC_EXPECT_TRUE(bounded);
+}
+#endif
+
 #if defined(__linux__)
 namespace {
 struct SlotWatermarkChain {

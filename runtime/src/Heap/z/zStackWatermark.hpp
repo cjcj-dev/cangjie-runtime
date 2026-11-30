@@ -33,6 +33,10 @@ private:
 class StackWatermark {
 public:
     explicit StackWatermark(Mutator& owner);
+#if defined(MRT_TESTABLE_INTERNALS)
+    // Red arm for the raw out-pointer scan in StackWatermarkFramesIterator.
+    static bool rawStackScanDisabledForTest;
+#endif
     virtual ~StackWatermark();
     static uint32_t PackState(uint32_t epoch, bool done) { return (epoch << 1) | (done ? 1u : 0u); }
     static uint32_t UnpackEpoch(uint32_t packed) { return packed >> 1; }

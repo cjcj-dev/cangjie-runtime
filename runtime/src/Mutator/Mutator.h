@@ -413,7 +413,11 @@ public:
     }
 
     ObjectRef* AddNativeFrameRoot(BaseObject* obj);
-    size_t NativeFrameRootCount() const { return nativeFrameRoots.size(); }
+    size_t NativeFrameRootCount()
+    {
+        std::lock_guard<std::mutex> guard(nativeFrameRootsLock);
+        return nativeFrameRoots.size();
+    }
     void PopNativeFrameRootsTo(size_t mark);
 
     void VisitHeapReferences(const RootVisitor& rootVisitor, const DerivedPtrVisitor& derivedPtrVisitor,
@@ -597,6 +601,12 @@ public:
     std::atomic<uintptr_t> rawDataSlots[kRawDataSlots]{};
     std::atomic<uint32_t> rawDataOverflow{ 0 };
 private:
+    // HotSpot JNIHandleBlock is only touched by its owner or at a safepoint. Here
+    // ZStackWatermark::process_head (zStackWatermark.cpp) may visit this deque from a
+    // GC worker under the watermark lock while the owner pushes or pops handles in
+    // HandleReturnSafepoint, so the container itself is guarded. Push/pop never
+    // block on GC while holding it, and visitors do not create handles.
+    std::mutex nativeFrameRootsLock;
     std::deque<ObjectRef> nativeFrameRoots;
 
 
