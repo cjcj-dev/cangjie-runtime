@@ -609,6 +609,21 @@ struct MTableDesc {
     {
         tablePublication.store(0, std::memory_order_release);
         auto* old = stableTable.exchange(nullptr, std::memory_order_seq_cst);
+#if defined(MRT_HAS_FUSED_LOOKUP_CACHE)
+        // Retire every generation-tagged result derived from a snapshot (of
+        // any table) loaded before this point. Ordered after the exchange, so a
+        // reader whose acquire load of the generation observes this advance
+        // also observes the detached table and cannot read `old`.
+        //
+        // This must precede the per-thread epoch advance below. A reader
+        // samples the per-thread epoch before probing the fused cache and tags
+        // any per-thread fill with that sample; if it observes the new epoch it
+        // also observes this generation and cannot hit a fused entry for `old`,
+        // and a fill tagged with the old epoch is stale once the advance lands.
+        if (old != nullptr) {
+            AdvanceStableGeneration();
+        }
+#endif
         // Callers mutate the table under mTableMutex right after this call.
         // Retire every per-thread lookup result filled from `old` and every
         // subtype answer read from a fully handled table before the mutation.
@@ -620,13 +635,6 @@ struct MTableDesc {
         if (old == nullptr) {
             return;
         }
-#if defined(MRT_HAS_FUSED_LOOKUP_CACHE)
-        // Retire every generation-tagged result derived from a snapshot (of
-        // any table) loaded before this point. Ordered after the exchange, so a
-        // reader whose acquire load of the generation observes this advance
-        // also observes the detached table and cannot read `old`.
-        AdvanceStableGeneration();
-#endif
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
         // The test rendezvous is after snapshot detachment and immediately
         // before the reader-quiescence wait.  It therefore proves that this

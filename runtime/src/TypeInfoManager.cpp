@@ -307,7 +307,15 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
                 CalculateGCTib(ti);
             }
         }
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+        // A registration reached recursively from the owner's own generic
+        // construction must not publish INITED: CreatedTypeInfo still writes
+        // super, MTable and reflection metadata afterwards and publishes INITED
+        // itself once they are complete.
+        const bool ownerConstructing =
+            tiDesc->IsIniting() && tiDesc->tid.load() == static_cast<U32>(GetTid());
+        if (!ownerConstructing) {
+            tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+        }
         // Publish only the fully initialized canonical entry. Keep tiMutex
         // through the cache insert so duplicate registration cannot substitute
         // an incompletely initialized or noncanonical TI.
@@ -948,6 +956,16 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
     newTypeInfo->SetFieldAddr(reinterpret_cast<TypeInfo**>(Allocate(fieldNum * TYPEINFO_PTR_SIZE)));
 }
 
+void TypeInfoManager::PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super)
+{
+    ti->SetSuperTypeInfo(super);
+    // A thread that reached `ti` before this store may have remembered a
+    // subtype answer computed from the empty super chain. Advancing the epoch
+    // after the store retires that answer: its next query recomputes, and a
+    // reader that observes the new epoch also observes the super written here.
+    TypeInfoLookupCache::Advance();
+}
+
 void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
     if (tt->IsArrayType() || tt->IsCFunc()) {
@@ -957,7 +975,7 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     FillOffsets(newTypeInfo, tt, argSize, args);
     CalculateGCTib(newTypeInfo);
     TypeInfo* super = tt->GetSuperTypeInfo(argSize, args);
-    newTypeInfo->SetSuperTypeInfo(super);
+    PublishSuperTypeInfo(newTypeInfo, super);
     AddTypeInfo(newTypeInfo);
     AddMTable(tt, newTypeInfo, argSize, args);
     if (tt->ReflectInfoIsNull()) {

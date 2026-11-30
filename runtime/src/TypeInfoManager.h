@@ -249,6 +249,11 @@ private:
     // Uncached body of GetOrCreateTypeInfo; the public entry tries the
     // per-thread TypeInfoLookupCache first.
     TypeInfo* GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+public:
+    // Writes the super TypeInfo of an instantiation under construction and
+    // retires per-thread subtype answers that may predate it.
+    static void PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super);
+private:
     void CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);

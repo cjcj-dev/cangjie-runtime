@@ -18,7 +18,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 using namespace MapleRuntime;
 
@@ -288,6 +290,184 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, SubTypeAnswerEpochFollowsMetadataC
         GC_EXPECT_FALSE(sub->IsSubType(other));
     }
     GC_EXPECT_EQ(Cache::LookupSubType(sub, other), -1);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+// A thread that reached an instantiation before its super was
+// written may have remembered a subtype answer computed from the empty super
+// chain. The reader caches that answer inside a controlled window, the creator
+// then runs the production super publication, and the reader's very next
+// official IsSubType query must recompute rather than return the old answer.
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, SuperPublicationRetiresConcurrentSubTypeAnswer)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+
+    DYN_TypeInfo derivedType {};
+    DYN_TypeInfo baseType {};
+    InitScalar(derivedType, "lookup:Derived", 501);
+    InitScalar(baseType, "lookup:Base", 502);
+    TypeInfo* derived = reinterpret_cast<TypeInfo*>(&derivedType);
+    TypeInfo* base = reinterpret_cast<TypeInfo*>(&baseType);
+
+    std::atomic<int> phase { 0 };
+    bool windowAnswer = true;
+    U64 windowRepeatSlow = ~0ULL;
+    U64 nextQuerySlow = ~0ULL;
+    std::thread reader([&] {
+        // Window: super not yet published. The answer is computed and remembered.
+        windowAnswer = derived->IsSubType(base);
+        const U64 beforeRepeat = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE);
+        (void)derived->IsSubType(base);
+        windowRepeatSlow = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE) - beforeRepeat;
+        phase.store(1, std::memory_order_release);
+        while (phase.load(std::memory_order_acquire) != 2) {
+            std::this_thread::yield();
+        }
+        // Creator finished: the very next query must miss the per-thread cache.
+        const U64 beforeNext = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE);
+        (void)derived->IsSubType(base);
+        nextQuerySlow = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE) - beforeNext;
+    });
+    while (phase.load(std::memory_order_acquire) != 1) {
+        std::this_thread::yield();
+    }
+    TypeInfoManager::PublishSuperTypeInfo(derived, base);
+    phase.store(2, std::memory_order_release);
+    reader.join();
+
+    GC_EXPECT_FALSE(windowAnswer);
+    // The window answer was remembered (second window query was a cache hit) ...
+    GC_EXPECT_EQ(windowRepeatSlow, 0U);
+    // ... and super publication retired it for the reader's next query.
+    GC_EXPECT_EQ(nextQuerySlow, 1U);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
+// Creator-side window of a generic class instantiation: the template's super
+// callback runs inside FillRemainingField after the instance is INITING and
+// before its super is written.
+struct SuperWindow {
+    TypeTemplate* tt = nullptr;
+    TypeInfo** args = nullptr;
+    TypeInfo* base = nullptr;
+    std::atomic<TypeInfo*> unpublished { nullptr };
+    std::atomic<int> phase { 0 };
+};
+SuperWindow* g_superWindow = nullptr;
+
+void* WindowedSuper(U32, TypeInfo**)
+{
+    SuperWindow& window = *g_superWindow;
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    // Recursive request for the instance under construction, then its
+    // recursive registration (first UUID assignment).
+    TypeInfo* self = manager.GetOrCreateTypeInfo(window.tt, 1, window.args);
+    manager.AddTypeInfo(self);
+    window.unpublished.store(self, std::memory_order_release);
+    window.phase.store(1, std::memory_order_release);
+    while (window.phase.load(std::memory_order_acquire) != 2) {
+        std::this_thread::yield();
+    }
+    return window.base;
+}
+} // namespace
+
+// Recursive registration inside generic construction must not publish INITED
+// before super is written, and a subtype answer read on the instance in that
+// window must not survive the creator's completion.
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnlyAfterSuper)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+
+    DYN_TypeInfo argument {};
+    InitScalar(argument, "std.core:Int64", 1);
+    TypeInfo* args[] = { reinterpret_cast<TypeInfo*>(&argument) };
+    DYN_TypeInfo baseType {};
+    InitScalar(baseType, "lookup:WindowBase", 601);
+    baseType.type = TypeKind::TYPE_KIND_CLASS;
+    TypeInfo* base = reinterpret_cast<TypeInfo*>(&baseType);
+
+    alignas(TypeTemplate) std::byte storage[sizeof(TypeTemplate)];
+    std::memset(storage, 0, sizeof(TemplateLayout));
+    auto* layout = reinterpret_cast<TemplateLayout*>(storage);
+    layout->name = "lookup:WindowDerived";
+    layout->type = TypeKind::TYPE_KIND_CLASS;
+    layout->typeArgsNum = 1;
+    layout->uuid.store(602, std::memory_order_relaxed);
+    layout->superFn = reinterpret_cast<GenericFunc>(&WindowedSuper);
+    TypeTemplate* tt = reinterpret_cast<TypeTemplate*>(storage);
+
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    // Class-to-class subtype queries consult the Object TypeInfo.
+    DYN_TypeInfo objectType {};
+    InitScalar(objectType, "std.core:Object", 0);
+    objectType.type = TypeKind::TYPE_KIND_CLASS;
+    manager.AddTypeInfo(reinterpret_cast<TypeInfo*>(&objectType));
+    manager.InitAnyAndObjectType();
+    GC_EXPECT_TRUE(manager.GetObjectTypeInfo() != nullptr);
+
+    SuperWindow window;
+    window.tt = tt;
+    window.args = args;
+    window.base = base;
+    g_superWindow = &window;
+
+    TypeInfo* created = nullptr;
+    std::thread creator([&] { created = manager.GetOrCreateTypeInfo(tt, 1, args); });
+    while (window.phase.load(std::memory_order_acquire) != 1) {
+        std::this_thread::yield();
+    }
+    TypeInfo* early = window.unpublished.load(std::memory_order_acquire);
+
+    std::atomic<int> readerPhase { 0 };
+    bool windowAnswer = true;
+    bool nextAnswer = false;
+    std::thread reader([&] {
+        windowAnswer = early->IsSubType(base);
+        readerPhase.store(1, std::memory_order_release);
+        while (readerPhase.load(std::memory_order_acquire) != 2) {
+            std::this_thread::yield();
+        }
+        nextAnswer = early->IsSubType(base);
+    });
+    while (readerPhase.load(std::memory_order_acquire) != 1) {
+        std::this_thread::yield();
+    }
+
+    // Official entry from another thread while the creator is paused: it must
+    // keep waiting for INITED instead of returning the instance without super.
+    std::atomic<bool> probeReturned { false };
+    TypeInfo* probeResult = nullptr;
+    std::thread probe([&] {
+        probeResult = manager.GetOrCreateTypeInfo(tt, 1, args);
+        probeReturned.store(true, std::memory_order_release);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!probeReturned.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool probeReturnedInWindow = probeReturned.load(std::memory_order_acquire);
+
+    window.phase.store(2, std::memory_order_release);
+    creator.join();
+    probe.join();
+    readerPhase.store(2, std::memory_order_release);
+    reader.join();
+    g_superWindow = nullptr;
+
+    GC_EXPECT_FALSE(windowAnswer);
+    GC_EXPECT_FALSE(probeReturnedInWindow);
+    GC_EXPECT_TRUE(created == early);
+    GC_EXPECT_TRUE(probeResult == early);
+    // The reader's very next official query after creator completion.
+    GC_EXPECT_TRUE(nextAnswer);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 #endif
