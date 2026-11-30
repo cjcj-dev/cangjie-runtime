@@ -278,12 +278,19 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
         ti->MarkMTableUninitialized();
     }
     if (isGeneric) {
+        // Keep the dynamic instance canonical even when its first UUID request
+        // comes from a static duplicate before the creator registers itself.
+        if (tiDesc->IsIniting() && tiDesc->typeInfo != ti && tiDesc->typeInfo->IsInitialUUID()) {
+            AddTypeInfo(tiDesc->typeInfo);
+        }
         bool hasExisted = false;
         if (tiDesc->typeInfo != nullptr && !tiDesc->typeInfo->IsInitialUUID()) {
             ti->SetUUID(tiDesc->typeInfo->uuid);
             tiDesc->typeInfo->TryInitMTableNoLock();
             ti->SetMTableDesc(tiDesc->typeInfo->GetMTableDesc());
-            ti->SetReflectInfo(tiDesc->typeInfo->GetReflectInfo());
+            if (!tiDesc->IsIniting()) {
+                ti->SetReflectInfo(tiDesc->typeInfo->GetReflectInfo());
+            }
             hasExisted = true;
         } else {
             ti->SetUUID(tiMaxUUID.fetch_add(1));
@@ -307,20 +314,14 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
                 CalculateGCTib(ti);
             }
         }
-        // A registration reached recursively from the owner's own generic
-        // construction must not publish INITED: CreatedTypeInfo still writes
-        // super, MTable and reflection metadata afterwards and publishes INITED
-        // itself once they are complete.
-        const bool ownerConstructing =
-            tiDesc->IsIniting() && tiDesc->tid.load() == static_cast<U32>(GetTid());
-        if (!ownerConstructing) {
+        // A same-key registration may assign a UUID during construction.
+        // Only the creator publishes that descriptor and its loader entry.
+        const bool constructing = tiDesc->IsIniting();
+        if (!constructing) {
             tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
-        }
-        // Publish only the fully initialized canonical entry. Keep tiMutex
-        // through the cache insert so duplicate registration cannot substitute
-        // an incompletely initialized or noncanonical TI.
-        if (!hasExisted) {
-            LoaderManager::GetInstance()->RecordTypeInfo(ti);
+            if (!hasExisted) {
+                LoaderManager::GetInstance()->RecordTypeInfo(ti);
+            }
         }
     } else {
         auto it = nonGenericTypeInfos.find(typeInfoName);
@@ -942,13 +943,11 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
         AddTypeInfo(newTypeInfo);
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     } else if (tt->IsCFunc()) {
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
         AddTypeInfo(newTypeInfo);
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     }
     U32* offsets = reinterpret_cast<U32*>(Allocate(fieldNum * sizeof(U32)));
@@ -968,9 +967,6 @@ void TypeInfoManager::PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super)
 
 void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
-    if (tt->IsArrayType() || tt->IsCFunc()) {
-        return;
-    }
     TypeInfo* newTypeInfo = tiDesc->typeInfo;
     FillOffsets(newTypeInfo, tt, argSize, args);
     CalculateGCTib(newTypeInfo);
@@ -979,7 +975,6 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     AddTypeInfo(newTypeInfo);
     AddMTable(tt, newTypeInfo, argSize, args);
     if (tt->ReflectInfoIsNull()) {
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     }
     if (tt->IsEnum() || tt->IsTempEnum()) {
@@ -987,7 +982,6 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     } else {
         FillReflectInfo(tt, newTypeInfo);
     }
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
 }
 
 // Helper method to copy parameter information
@@ -1085,9 +1079,20 @@ void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, 
 {
     // Subtype answers involving the unpublished TypeInfo are not remembered.
     TypeInfoLookupCache::ConstructionScope construction;
-    CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
-    if (tiDesc->IsIniting()) {
+    {
+        // A static registration can win before the creator installs its header.
+        std::lock_guard<std::recursive_mutex> lock(tiMutex);
+        if (tiDesc->IsInited()) {
+            return;
+        }
+        CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
+    }
+    if (!tt->IsArrayType() && !tt->IsCPointer() && !tt->IsCFunc()) {
         FillRemainingField(tiDesc, tt, argSize, args);
+    }
+    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+    if (tiDesc->typeInfo->IsGenericTypeInfo()) {
+        LoaderManager::GetInstance()->RecordTypeInfo(tiDesc->typeInfo);
     }
 }
 

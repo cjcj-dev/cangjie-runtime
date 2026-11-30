@@ -158,7 +158,7 @@ private:
         U32 GetHash() const { return hash; }
 
         TypeInfo* typeInfo { nullptr };
-        bool IsNotCreated() { return typeInfo == nullptr; }
+        bool IsNotCreated() { return GetTypeInfoStatus() == TypeInfoStatus::TYPEINFO_NOT_CREATED; }
         bool IsIniting() { return status.load(std::memory_order_acquire) == TypeInfoStatus::TYPEINFO_INITING; }
         bool IsInited() { return status.load(std::memory_order_acquire) == TypeInfoStatus::TYPEINFO_INITED; }
         void SetTypeInfoStatus(TypeInfoStatus tiStatus) { status.store(tiStatus, std::memory_order_release); }

@@ -11,7 +11,7 @@
 #include "gc_unittest.hpp"
 #include "Cangjie.h"
 #include "Interpreter/RuntimeTypes.h"
-#include "ObjectModel/MClass.h"
+#include "ObjectModel/MClass.inline.h"
 #include "TypeInfoManager.h"
 
 #include <atomic>
@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <future>
 
 using namespace MapleRuntime;
 
@@ -359,6 +360,8 @@ struct SuperWindow {
 };
 SuperWindow* g_superWindow = nullptr;
 
+extern "C" TypeInfo* CJ_MCC_GetTypeByMangledName(const char*);
+
 void* WindowedSuper(U32, TypeInfo**)
 {
     SuperWindow& window = *g_superWindow;
@@ -374,6 +377,46 @@ void* WindowedSuper(U32, TypeInfo**)
     }
     return window.base;
 }
+// Each fixture runs in its own runtime process. Keep all metadata alive through
+// FiniCJRuntime, and release the creator before checking any assertions.
+struct PausedCreation {
+    DYN_TypeInfo argument {};
+    DYN_TypeInfo base {};
+    TypeInfo* args[1] { reinterpret_cast<TypeInfo*>(&argument) };
+    TemplateLayout layout {};
+    SuperWindow window;
+    TypeInfo* created = nullptr;
+    std::thread creator;
+
+    void Start()
+    {
+        InitScalar(argument, "lookup:Argument", 701);
+        InitScalar(base, "lookup:Base", 702);
+        base.type = TypeKind::TYPE_KIND_CLASS;
+        layout.name = "lookup:Paused";
+        layout.type = TypeKind::TYPE_KIND_CLASS;
+        layout.typeArgsNum = 1;
+        layout.uuid.store(703);
+        layout.superFn = reinterpret_cast<GenericFunc>(&WindowedSuper);
+        window.tt = reinterpret_cast<TypeTemplate*>(&layout);
+        window.args = args;
+        window.base = reinterpret_cast<TypeInfo*>(&base);
+        g_superWindow = &window;
+        creator = std::thread([this] {
+            created = TypeInfoManager::GetTypeInfoManager().GetOrCreateTypeInfo(window.tt, 1, args);
+        });
+        while (window.phase.load(std::memory_order_acquire) != 1) {
+            std::this_thread::yield();
+        }
+    }
+
+    void Finish()
+    {
+        window.phase.store(2, std::memory_order_release);
+        creator.join();
+        g_superWindow = nullptr;
+    }
+};
 } // namespace
 
 // Recursive registration inside generic construction must not publish INITED
@@ -468,6 +511,59 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnly
     GC_EXPECT_TRUE(probeResult == early);
     // The reader's very next official query after creator completion.
     GC_EXPECT_TRUE(nextAnswer);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, NonOwnerAddTypeInfoDoesNotPublishInitingGeneric)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    PausedCreation fixture;
+    fixture.Start();
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    auto* canonical = fixture.window.unpublished.load();
+    DYN_TypeInfo image {};
+    auto* duplicate = reinterpret_cast<TypeInfo*>(&image);
+    duplicate->SetName(canonical->GetName());
+    duplicate->SetType(TypeKind::TYPE_KIND_CLASS);
+    duplicate->SetTypeArgNum(1);
+    duplicate->SetSourceGeneric(fixture.window.tt);
+    duplicate->SetGenericArgs(fixture.args);
+    manager.AddTypeInfo(duplicate);
+
+    std::promise<void> starting;
+    auto probe = std::async(std::launch::async, [&] {
+        starting.set_value();
+        return manager.GetOrCreateTypeInfo(fixture.window.tt, 1, fixture.args);
+    });
+    starting.get_future().wait();
+    auto beforeCompletion = probe.wait_for(std::chrono::seconds(1));
+    fixture.Finish();
+    auto* result = probe.get();
+    GC_EXPECT_TRUE(beforeCompletion == std::future_status::timeout);
+    GC_EXPECT_TRUE(result == canonical && result == fixture.created);
+    GC_EXPECT_TRUE(result->GetSuperTypeInfo() == fixture.window.base);
+    GC_EXPECT_EQ(image.uuid, canonical->GetUUID());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, MangledNameLookupDoesNotExposeInitingGeneric)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    PausedCreation fixture;
+    fixture.Start();
+    const char* name = fixture.window.unpublished.load()->GetName();
+    TypeInfo* before = CJ_MCC_GetTypeByMangledName(name);
+    fixture.Finish();
+    TypeInfo* after = CJ_MCC_GetTypeByMangledName(name);
+    GC_EXPECT_TRUE(before == nullptr);
+    GC_EXPECT_TRUE(after != nullptr && after == fixture.created);
+    GC_EXPECT_TRUE(after->GetSuperTypeInfo() == fixture.window.base);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 #endif
