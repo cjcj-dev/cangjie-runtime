@@ -375,6 +375,8 @@ struct FrameRootMapImage {
     uint8_t bits[256];
 };
 FrameRootMapImage frameRootMapImage;
+using FrameRootChain = uintptr_t[12][8];
+constexpr size_t registerSaveWords = sizeof(FrameRootChain) / sizeof(uintptr_t);
 
 void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, bool everyCallRoot = false)
 {
@@ -397,13 +399,12 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
         else { put(12, 4); put(value, 8); }
     };
     if (sret && registerPointer) {
-        // R13 saved at fp-24; the entry PC has no incoming register pointer.
-        // At PC 16 the saved R13 belongs to the preceding frame, so consuming
-        // the caller register map instead of its incoming snapshot is visible.
+        // The entry PC has no incoming pointer. PC 16 reads the preceding
+        // frame's register save, one FrameRootChain away from its FP.
 #if defined(__aarch64__)
-        var(0); var(0); var(1); var(2);
+        var(0); var(0); var(1); var(registerSaveWords); // X19, above FP
 #else
-        var(0); var(0); var(4); var(3);
+        var(0); var(0); var(4); var(registerSaveWords); // R13, below FP
 #endif
         var(2); var(0); var(1); var(0); var(0); var(1); var(0); var(0);
         put(0, 32); put(1, 1); put(0, 1);
@@ -536,7 +537,19 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     younger[4] = reinterpret_cast<uintptr_t>(&caller[4]);
     younger[5] = startIP + 16;
     caller[3] = frameStartIP;
-    uintptr_t frames[12][8] = {};
+    // Only the frame bank belongs to the owner's stack. Each register save is backed
+    // by a real word, but neither conservative scan can discover it.
+    FrameRootChain storageBanks[2] = {};
+#if defined(__aarch64__)
+    constexpr size_t frameBank = 0;
+#else
+    constexpr size_t frameBank = 1;
+#endif
+    auto& frames = storageBanks[frameBank];
+    auto& registerSaves = storageBanks[1 - frameBank];
+    auto outPointer = [&](size_t i) -> uintptr_t& {
+        return registerPointer ? registerSaves[i][4] : frames[i][1];
+    };
     if (sret || ((requestEntry >= 5 && requestEntry <= 7) || requestEntry == 9)) {
         for (size_t i = 0; i < 12; ++i) {
             frames[i][3] = frameStartIP;
@@ -544,14 +557,8 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
             frames[i][5] = startIP + 16;
         }
         if (hasPointer && sret) {
-            frames[0][1] = reinterpret_cast<uintptr_t>(&frames[6][2]);
-            frames[6][1] = reinterpret_cast<uintptr_t>(&frames[8][2]);
-#if defined(__aarch64__)
-            if (registerPointer) {
-                frames[0][6] = frames[0][1];
-                frames[6][6] = frames[6][1];
-            }
-#endif
+            outPointer(0) = reinterpret_cast<uintptr_t>(&frames[6][2]);
+            outPointer(6) = reinterpret_cast<uintptr_t>(&frames[8][2]);
         }
         if (inplaceSret) { frames[0][2] = reinterpret_cast<uintptr_t>(objects[0][1]); }
         if (sret) {
@@ -727,7 +734,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
             // overlaps an old forwarding key after in-place compaction.
             // Write that return value through sret before draining callers.
             const uintptr_t returned = frames[0][2];
-            *reinterpret_cast<uintptr_t*>(frames[0][1]) = returned;
+            *reinterpret_cast<uintptr_t*>(outPointer(0)) = returned;
             parked->GetStackWatermark().finish_processing(nullptr);
             std::fprintf(stderr, "SRET_INPLACE_VALUE_ASSERT_EXECUTED returned=%#zx value=%#zx old_key=%#zx covered=%d\n",
                          returned, frames[6][2], reinterpret_cast<uintptr_t>(objects[0][0]), covered);
@@ -739,7 +746,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         // A callee writes its return value through sret after phase entry;
         // draining the remaining callers must preserve that current address.
         if (hasPointer && !inplaceSret) {
-            *reinterpret_cast<uintptr_t*>(frames[0][1]) = transitive;
+            *reinterpret_cast<uintptr_t*>(outPointer(0)) = transitive;
             parked->GetStackWatermark().finish_processing(nullptr);
             std::fprintf(stderr, "SRET_VALUE_ASSERT_EXECUTED value=%#zx expected=%#zx\n", frames[6][2], transitive);
             GC_EXPECT_EQ(frames[6][2], transitive);

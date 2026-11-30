@@ -184,11 +184,14 @@ struct PointerChain {
             context.frameInfo.mFrame.SetIP(desc.pc);
         }
         *expectedSlot = target;
-        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
+        // The save is readable through the incoming map, but is below SP and
+        // outside the owner's open stack interval for conservative scanning.
+        const uintptr_t stackTop = reinterpret_cast<uintptr_t>(expectedSlot);
+        context.frameInfo.mFrame.SetSP(stackTop + sizeof(uintptr_t));
         context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
         owner.SetManagedContext(true);
-        owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
-        owner.SetStackSize(sizeof(frames));
+        owner.SetStackTopAddr(stackTop);
+        owner.SetStackSize(reinterpret_cast<uintptr_t>(frames) + sizeof(frames) - stackTop);
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
     }
     ~PointerChain()
