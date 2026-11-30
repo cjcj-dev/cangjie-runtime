@@ -50,6 +50,10 @@ public:
     TypeInfo* GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void InvalidateGenericTypeInfoFastMap();
     void AddTypeInfo(TypeInfo* ti);
+    // Registers `ti` and returns its UUID. For a same-key static alias met by
+    // the creator of an INITING key, returns the canonical UUID without
+    // publishing it on the alias; the alias is bound at INITED.
+    U32 ResolveTypeInfoUUID(TypeInfo* ti);
     void RemoveTypeInfosInRange(uintptr_t begin, size_t size);
     void RemoveTypeInfosForImage(uintptr_t begin, size_t size, uintptr_t imageAddress);
     bool ContainsTypeInfo(TypeInfo* ti);
@@ -151,6 +155,7 @@ private:
             args = argsVector.data();
             tid.store(GetTid());
         }
+        ~GenericTiDesc() { delete pendingAliases; }
 
         GenericTiDesc& operator=(const GenericTiDesc& other) = delete;
         bool operator==(const GenericTiDesc &other) const;
@@ -169,6 +174,9 @@ private:
         U32 argSize;
         TypeInfo** args;
         U32 hash;
+        // Same-key static aliases registered by the creator while INITING.
+        // Guarded by tiMutex; allocated only on that re-entrant path.
+        std::vector<TypeInfo*>* pendingAliases { nullptr };
     private:
         std::vector<TypeInfo*> argsVector = { };
         std::atomic<TypeInfoStatus> status { TypeInfoStatus::TYPEINFO_NOT_CREATED };
@@ -255,6 +263,12 @@ public:
     static void PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super);
 private:
     void CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    // Copy the refreshed layout of `src` into `dst`, leaving dst->uuid untouched.
+    void CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src);
+    // Bind `alias` to the completed canonical; the UUID is release-stored last.
+    void BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical);
+    // Called by the creator under tiMutex right before publishing INITED.
+    void BindPendingAliasesNoLock(GenericTiDesc* tiDesc);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
 

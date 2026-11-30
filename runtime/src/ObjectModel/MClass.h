@@ -1150,7 +1150,9 @@ public:
     void SetFlag(I8 f) { this->flag = f; }
     void SetFieldNum(U16 num) { this->fieldNum = num; }
     void SetTypeArgNum(I8 num) { this->typeArgsNum = num; }
-    void SetUUID(U32 id) { this->uuid = id; }
+    // Release: a reader that acquires a non-zero UUID also sees the table,
+    // reflection and layout fields stored before it.
+    void SetUUID(U32 id) { __atomic_store_n(&uuid, id, __ATOMIC_RELEASE); }
     void SetMTableDesc(MTableDesc* desc);
     void SetGenericArgs(TypeInfo** args) { this->typeArgs = args; }
     void SetFieldAddr(TypeInfo** types) { this->fields = types; }
@@ -1211,7 +1213,7 @@ private:
     ~TypeInfo() = delete;
 
     // Called only by GetUUIDInReadScope while its caller holds read admission.
-    void InitializeUUIDInReadScope();
+    U32 InitializeUUIDInReadScope();
     void TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     void TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     // find ExtensionData of this TypeInfo and itf

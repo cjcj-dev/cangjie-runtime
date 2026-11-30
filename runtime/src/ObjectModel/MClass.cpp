@@ -190,16 +190,16 @@ void TypeInfo::SetEnumDebugInfo(EnumDebugInfo* enumDebugInfo)
     this->enumDebugInfo = enumDebugInfo;
 }
 
-ATTR_NO_INLINE void TypeInfo::InitializeUUIDInReadScope()
+ATTR_NO_INLINE U32 TypeInfo::InitializeUUIDInReadScope()
 {
     // Keep first-use registration, its recursive lock and diagnostics out of
     // already-registered metadata lookups. The enclosing ReadScope and the
     // under-lock recheck are the same as in GetUUIDInReadScope's inline body.
-    TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
-    if (IsInitialUUID()) {
-        manager.AddTypeInfo(this);
-    }
-    CHECK(!IsInitialUUID());
+    // A same-key static alias seen by the creator of its own key stays
+    // unpublished until INITED; the creator resolves the canonical UUID.
+    U32 id = TypeInfoManager::GetTypeInfoManager().ResolveTypeInfoUUID(this);
+    CHECK(id != 0);
+    return id;
 }
 
 void TypeInfo::TryInitMTable()
@@ -213,6 +213,11 @@ void TypeInfo::TryInitMTable()
             InitializeUUIDInReadScope();
         }
         std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
+        // A deferred creator-side alias receives the canonical table when the
+        // creator publishes INITED; do not build a private table for it.
+        if (IsInitialUUID()) {
+            return;
+        }
         TryInitMTableNoLock();
     }
 }

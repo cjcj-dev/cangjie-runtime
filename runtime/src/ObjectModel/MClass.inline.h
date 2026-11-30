@@ -252,7 +252,7 @@ inline bool TypeInfo::HasRefField() const
 }
 
 inline bool TypeInfo::HasFinalizer() const { return static_cast<bool>(flag & FLAG_HAS_FINALIZER); }
-inline bool TypeInfo::IsInitialUUID() const { return uuid == 0; }
+inline bool TypeInfo::IsInitialUUID() const { return __atomic_load_n(&uuid, __ATOMIC_ACQUIRE) == 0; }
 inline bool TypeInfo::IsFutureClass() const { return static_cast<bool>(flag & FLAG_FUTURE_CLASS); }
 inline bool TypeInfo::IsMonitorClass() const { return static_cast<bool>(flag & FLAG_MONITOR_CLASS); }
 inline bool TypeInfo::IsMutexClass() const { return static_cast<bool>(flag & FLAG_MUTEX_CLASS); }
@@ -289,10 +289,11 @@ inline U32 TypeInfo::GetUUIDInReadScope()
     if constexpr (::MapleRuntime::ENABLE_DEBUG_CHECKS && !ElfUnloadQuiescence::RetainsNativeImages()) {
         ElfUnloadQuiescence::AssertReaderActive();
     }
-    if (UNLIKELY(IsInitialUUID())) {
-        InitializeUUIDInReadScope();
+    U32 id = __atomic_load_n(&uuid, __ATOMIC_ACQUIRE);
+    if (UNLIKELY(id == 0)) {
+        id = InitializeUUIDInReadScope();
     }
-    return uuid;
+    return id;
 }
 
 inline U32 TypeInfo::GetUUID()
