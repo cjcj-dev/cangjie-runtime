@@ -1204,7 +1204,7 @@ public:
         AtomicSpinLock& lock;
     };
     void TryInitMTable();
-    void TryInitMTableNoLock();
+    void TryInitMTableNoLock(U32 resolvedUUID);
     void GetInterfaces(std::vector<TypeInfo*> &itfs);
     bool NeedRefresh();
     void TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionData);

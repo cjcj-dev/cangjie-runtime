@@ -25,8 +25,20 @@
 
 using namespace MapleRuntime;
 
-#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE) && defined(MRT_TESTABLE_INTERNALS)
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+namespace MapleRuntime {
+class GenericPublicationTestAccess {
+public:
+    static auto ObserveState(TypeTemplate* tt, TypeInfo** args)
+    {
+        ElfUnloadQuiescence::ReadScope reader;
+        auto* desc = TypeInfoManager::GetTypeInfoManager().GetTypeInfo(tt, 1, args);
+        return [desc] { return desc->IsInited(); };
+    }
+};
+} // namespace MapleRuntime
 namespace {
+#if defined(MRT_TESTABLE_INTERNALS)
 using Cache = TypeInfoLookupCache;
 
 struct ScratchBlock {
@@ -41,6 +53,8 @@ T* FakeMeta(uintptr_t n)
 {
     return reinterpret_cast<T*>(uintptr_t { 0x7f0000100000 } + n * 0x40);
 }
+
+#endif
 
 // TypeTemplate is compiler-emitted metadata with a deleted constructor; this
 // mirrors its layout for a native product-path call, as test_typeinfo_arena does.
@@ -60,6 +74,7 @@ struct TemplateLayout {
 };
 static_assert(sizeof(TemplateLayout) == sizeof(TypeTemplate));
 
+#if defined(MRT_TESTABLE_INTERNALS)
 TypeInfo* FirstArgument(TypeInfo** args) { return args[0]; }
 
 TypeTemplate* MakeRawArrayTemplate(void* storage, const char* name, U16 uuid, const GenericFunc* fieldFns)
@@ -74,6 +89,8 @@ TypeTemplate* MakeRawArrayTemplate(void* storage, const char* name, U16 uuid, co
     return reinterpret_cast<TypeTemplate*>(storage);
 }
 
+#endif
+
 void InitScalar(DYN_TypeInfo& type, const char* name, U32 uuid)
 {
     type.typeInfoName = name;
@@ -84,6 +101,7 @@ void InitScalar(DYN_TypeInfo& type, const char* name, U32 uuid)
 }
 } // namespace
 
+#if defined(MRT_TESTABLE_INTERNALS)
 GC_TEST(TypeInfoLookupCache, GenericHitAndMissPerArity)
 {
     ScratchBlock scratch;
@@ -347,6 +365,8 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, SuperPublicationRetiresConcurrentS
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
+#endif // MRT_TESTABLE_INTERNALS
+
 namespace {
 // Creator-side window of a generic class instantiation: the template's super
 // callback runs inside FillRemainingField after the instance is INITING and
@@ -360,6 +380,8 @@ struct SuperWindow {
     std::atomic<int> phase { 0 };
     // Optional same-key static alias the creator registers inside its window.
     TypeInfo* ownerAlias = nullptr;
+    TypeTemplate* nestedTemplate = nullptr;
+    TypeInfo* nested = nullptr;
     U32 ownerResolvedUUID = 0;
     bool ownerAliasInitialInWindow = false;
     MTableDesc* ownerAliasDescInWindow = nullptr;
@@ -383,6 +405,7 @@ void* WindowedSuper(U32, TypeInfo**)
         window.ownerResolvedUUID = manager.ResolveTypeInfoUUID(window.ownerAlias);
         window.ownerAliasInitialInWindow = window.ownerAlias->IsInitialUUID();
         window.ownerAliasDescInWindow = window.ownerAlias->GetMTableDesc();
+        window.nested = manager.GetOrCreateTypeInfo(window.nestedTemplate, 1, &window.ownerAlias);
     }
     window.unpublished.store(self, std::memory_order_release);
     window.phase.store(1, std::memory_order_release);
@@ -471,8 +494,7 @@ TypeInfo* StaticRefreshS1Field(U32, TypeInfo**)
 } // namespace
 
 // Recursive registration inside generic construction must not publish INITED
-// before super is written, and a subtype answer read on the instance in that
-// window must not survive the creator's completion.
+// before super is written. A non-owner subtype lookup waits for that super.
 GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnlyAfterSuper)
 {
     RuntimeParam param {};
@@ -520,20 +542,14 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnly
     }
     TypeInfo* early = window.unpublished.load(std::memory_order_acquire);
 
-    std::atomic<int> readerPhase { 0 };
-    bool windowAnswer = true;
-    bool nextAnswer = false;
-    std::thread reader([&] {
-        windowAnswer = early->IsSubType(base);
-        readerPhase.store(1, std::memory_order_release);
-        while (readerPhase.load(std::memory_order_acquire) != 2) {
-            std::this_thread::yield();
-        }
-        nextAnswer = early->IsSubType(base);
+    std::promise<void> subtypeStarted;
+    auto reader = std::async(std::launch::async, [&] {
+        subtypeStarted.set_value();
+        bool first = early->IsSubType(base);
+        return std::make_pair(first, early->IsSubType(base));
     });
-    while (readerPhase.load(std::memory_order_acquire) != 1) {
-        std::this_thread::yield();
-    }
+    subtypeStarted.get_future().wait();
+    const auto subtypeInWindow = reader.wait_for(std::chrono::milliseconds(200));
 
     // Official entry from another thread while the creator is paused: it must
     // keep waiting for INITED instead of returning the instance without super.
@@ -552,11 +568,11 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnly
     window.phase.store(2, std::memory_order_release);
     creator.join();
     probe.join();
-    readerPhase.store(2, std::memory_order_release);
-    reader.join();
+    auto [firstAnswer, nextAnswer] = reader.get();
     g_superWindow = nullptr;
 
-    GC_EXPECT_FALSE(windowAnswer);
+    GC_EXPECT_TRUE(subtypeInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(firstAnswer);
     GC_EXPECT_FALSE(probeReturnedInWindow);
     GC_EXPECT_TRUE(created == early);
     GC_EXPECT_TRUE(probeResult == early);
@@ -779,7 +795,6 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, MangledNameLookupDoesNotExposeInit
     GC_EXPECT_TRUE(after->GetSuperTypeInfo() == fixture.window.base);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
-#endif
 
 // The creator meets a same-key static alias while its key is INITING. It may
 // resolve the canonical UUID, but must not publish the alias UUID or table:
@@ -792,42 +807,111 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OwnerStaticAliasDuringInitingDoesN
     GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
     auto& manager = TypeInfoManager::GetTypeInfoManager();
     PausedCreation fixture;
+    GenericFunc fieldFns[] = { reinterpret_cast<GenericFunc>(+[](U32, TypeInfo** args) { return args[0]; }) };
+    fixture.layout.fieldFns = fieldFns;
+    fixture.layout.fieldNum = 1;
+    TemplateLayout aliasTemplate {};
+    aliasTemplate.name = "lookup:Paused";
+    aliasTemplate.typeArgsNum = 1;
+    aliasTemplate.type = TypeKind::TYPE_KIND_CLASS;
+    aliasTemplate.uuid.store(703); // Same template identity as PausedCreation, different image.
+    aliasTemplate.fieldNum = 1;
+    TypeInfo* aliasArgs[] = { fixture.args[0] };
+    ReflectInfo originalReflection {};
     MTableDesc originalDesc(0);
     DYN_TypeInfo image {};
     auto* alias = reinterpret_cast<TypeInfo*>(&image);
     alias->SetName("lookup:PausedAlias");
     alias->SetType(TypeKind::TYPE_KIND_CLASS);
     alias->SetTypeArgNum(1);
-    alias->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&fixture.layout));
-    alias->SetGenericArgs(fixture.args);
+    alias->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&aliasTemplate));
+    alias->SetGenericArgs(aliasArgs);
+    alias->SetValidInheritNum(3);
+    alias->SetReflectInfo(&originalReflection);
     alias->SetMTableDesc(&originalDesc);
+    TemplateLayout nested {};
+    nested.name = "lookup:Pointer";
+    nested.type = TypeKind::TYPE_KIND_CPOINTER;
+    nested.typeArgsNum = 1;
+    fixture.window.nestedTemplate = reinterpret_cast<TypeTemplate*>(&nested);
     fixture.window.ownerAlias = alias;
     fixture.Start(false);
     auto* canonical = fixture.window.unpublished.load();
 
-    std::promise<void> starting;
-    auto nonOwner = std::async(std::launch::async, [&] {
-        starting.set_value();
-        manager.AddTypeInfo(alias);
-        return std::make_pair(image.uuid, alias->GetMTableDesc());
+    auto isInited = GenericPublicationTestAccess::ObserveState(fixture.window.tt, fixture.args);
+    const bool initiallyInited = isInited();
+    // A different argument address misses both pointer caches. Its UUID matches
+    // the still-unpublished argument of the descriptor inserted by the owner.
+    DYN_TypeInfo equivalent {};
+    InitScalar(equivalent, "lookup:Equivalent", fixture.window.ownerResolvedUUID);
+    TypeInfo* argument = reinterpret_cast<TypeInfo*>(&equivalent);
+    auto nestedLookup = std::async(std::launch::async, [&] {
+        return manager.GetOrCreateTypeInfo(fixture.window.nestedTemplate, 1, &argument);
     });
-    starting.get_future().wait();
-    auto nonOwnerInWindow = nonOwner.wait_for(std::chrono::seconds(1));
+    std::promise<void> registrationStarted, uuidStarted, tableStarted;
+    auto registration = std::async(std::launch::async, [&] {
+        registrationStarted.set_value();
+        manager.AddTypeInfo(alias);
+        return isInited() && alias->GetMTableDesc() == canonical->GetMTableDesc();
+    });
+    auto uuidProbe = std::async(std::launch::async, [&] {
+        ElfUnloadQuiescence::ReadScope reader;
+        uuidStarted.set_value();
+        const U32 uuid = alias->GetUUIDInReadScope();
+        return std::make_pair(uuid, isInited() && alias->GetReflectInfo() == &fixture.reflection &&
+                                    alias->GetMTableDesc() == canonical->GetMTableDesc());
+    });
+    auto tableProbe = std::async(std::launch::async, [&] {
+        tableStarted.set_value();
+        alias->TryInitMTable();
+        return isInited() && !alias->IsInitialUUID() && alias->GetReflectInfo() == &fixture.reflection &&
+               alias->GetMTableDesc() == canonical->GetMTableDesc();
+    });
+    registrationStarted.get_future().wait();
+    uuidStarted.get_future().wait();
+    tableStarted.get_future().wait();
+    auto nestedInWindow = nestedLookup.wait_for(std::chrono::seconds(1));
+    auto uuidInWindow = uuidProbe.wait_for(std::chrono::milliseconds(200));
+    auto tableInWindow = tableProbe.wait_for(std::chrono::milliseconds(200));
+    auto registrationInWindow = registration.wait_for(std::chrono::milliseconds(0));
     const bool aliasUnpublished = alias->IsInitialUUID();
     const bool descUnchanged = alias->GetMTableDesc() == &originalDesc;
+    const bool reflectionUnchanged = alias->GetReflectInfo() == &originalReflection;
     fixture.Finish();
-    auto [uuidAfter, descAfter] = nonOwner.get();
+    auto [uuidAfter, uuidSawPublication] = uuidProbe.get();
+    GC_EXPECT_FALSE(initiallyInited);
+    GC_EXPECT_TRUE(nestedInWindow == std::future_status::ready);
+    GC_EXPECT_TRUE(nestedLookup.get() == fixture.window.nested);
+    GC_EXPECT_TRUE(uuidInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(tableInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(registrationInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(registration.get());
+    GC_EXPECT_TRUE(uuidSawPublication);
+    GC_EXPECT_TRUE(tableProbe.get());
     GC_EXPECT_TRUE(fixture.window.ownerAliasInitialInWindow);
     GC_EXPECT_TRUE(fixture.window.ownerAliasDescInWindow == &originalDesc);
-    GC_EXPECT_TRUE(nonOwnerInWindow == std::future_status::timeout);
     GC_EXPECT_TRUE(aliasUnpublished);
     GC_EXPECT_TRUE(descUnchanged);
+    GC_EXPECT_TRUE(reflectionUnchanged);
     GC_EXPECT_TRUE(canonical == fixture.created);
     GC_EXPECT_FALSE(canonical->IsInitialUUID());
     GC_EXPECT_EQ(fixture.window.ownerResolvedUUID, canonical->GetUUID());
     GC_EXPECT_EQ(uuidAfter, canonical->GetUUID());
-    GC_EXPECT_TRUE(descAfter == canonical->GetMTableDesc() && descAfter != &originalDesc);
+    GC_EXPECT_TRUE(alias->GetMTableDesc() == canonical->GetMTableDesc() && alias->GetMTableDesc() != &originalDesc);
     GC_EXPECT_TRUE(canonical->GetReflectInfo() == &fixture.reflection);
     GC_EXPECT_TRUE(alias->GetReflectInfo() == canonical->GetReflectInfo());
+    GC_EXPECT_TRUE(alias->GetSourceGeneric() == reinterpret_cast<TypeTemplate*>(&aliasTemplate));
+    GC_EXPECT_TRUE(alias->GetTypeArgs() == aliasArgs);
+    GC_EXPECT_EQ(alias->GetValidInheritNum(), 3U);
+    GC_EXPECT_TRUE(std::strcmp(alias->GetName(), "lookup:PausedAlias") == 0);
+    GC_EXPECT_EQ(alias->GetFieldNum(), 1U);
+    GC_EXPECT_TRUE(alias->GetFieldTypes() == canonical->GetFieldTypes());
+    GC_EXPECT_TRUE(alias->GetFieldOffsets() == canonical->GetFieldOffsets());
+    GC_EXPECT_TRUE(alias->GetSuperTypeInfo() == fixture.window.base);
+    GC_EXPECT_EQ(alias->GetInstanceSize(), canonical->GetInstanceSize());
+    GC_EXPECT_EQ(alias->GetAlign(), canonical->GetAlign());
+    GC_EXPECT_EQ(alias->GetGCTib().tag, canonical->GetGCTib().tag);
+    GC_EXPECT_EQ(alias->GetFlags(), canonical->GetFlags());
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
+#endif // MRT_HAS_TYPEINFO_LOOKUP_CACHE

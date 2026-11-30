@@ -78,72 +78,25 @@ CString TypeGCInfo::GetGCTibStr(TypeInfo* ti)
     return gcTibStr;
 }
 
-U32 TypeInfoManager::GenericTiDesc::computeHash()
+void TypeInfoManager::GenericTiDesc::ResolveKey()
 {
-    TypeInfoManager& mgr = TypeInfoManager::GetTypeInfoManager();
-    U32 H = 1;
-    auto update = [&H](U32 val) {
-        H = 31 * H + val;
-    };
-    U32 uuidOfTT = tt->GetUUID();
-    if (uuidOfTT == 0) {
-        uuidOfTT = mgr.GetTypeTemplateUUID(tt);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    templateUUID = manager.GetTypeTemplateUUID(tt);
+    hash = 31U + templateUUID;
+    if (argSize > inlineUUIDs.size()) {
+        extraUUIDs.resize(argSize);
     }
-    update(uuidOfTT);
-
-    for (U32 idx = 0; idx < argSize; idx++) {
-        TypeInfo* ti = args[idx];
-        U32 argUUID = __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
-        if (argUUID == 0) {
-            argUUID = mgr.ResolveTypeInfoUUID(ti);
-        }
-        CHECK(argUUID != 0);
-        update(argUUID);
+    U32* ids = extraUUIDs.empty() ? inlineUUIDs.data() : extraUUIDs.data();
+    for (U32 i = 0; i < argSize; ++i) {
+        ids[i] = args[i]->GetUUIDInReadScope();
+        hash = 31U * hash + ids[i];
     }
-    return H;
 }
 
-bool TypeInfoManager::GenericTiDesc::operator==(const GenericTiDesc &other) const
+bool TypeInfoManager::GenericTiDesc::operator==(const GenericTiDesc& other) const
 {
-    if (hash != other.hash) {
-        return false;
-    }
-
-    if (argSize != other.argSize) {
-        return false;
-    }
-
-    TypeInfoManager& mgr = TypeInfoManager::GetTypeInfoManager();
-    if (tt != other.tt) {
-        U16 ttUUID = tt->GetUUID();
-        U16 otherTtUUID = other.tt->GetUUID();
-        if (ttUUID == 0) {
-            ttUUID = mgr.GetTypeTemplateUUID(tt);
-        }
-        if (otherTtUUID == 0) {
-            otherTtUUID = mgr.GetTypeTemplateUUID(other.tt);
-        }
-        if (ttUUID != otherTtUUID) {
-            return false;
-        }
-    }
-
-    for (U32 idx = 0; idx < argSize; idx++) {
-        TypeInfo* ti = argsVector[idx];
-        TypeInfo* otherTi = other.args[idx];
-        U32 tiUUID = __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
-        if (tiUUID == 0) {
-            tiUUID = mgr.ResolveTypeInfoUUID(ti);
-        }
-        U32 otherTiUUID = __atomic_load_n(&otherTi->uuid, __ATOMIC_ACQUIRE);
-        if (otherTiUUID == 0) {
-            otherTiUUID = mgr.ResolveTypeInfoUUID(otherTi);
-        }
-        if (tiUUID != otherTiUUID) {
-            return false;
-        }
-    }
-    return true;
+    return hash == other.hash && templateUUID == other.templateUUID && argSize == other.argSize &&
+           std::equal(ArgUUIDs(), ArgUUIDs() + argSize, other.ArgUUIDs());
 }
 
 static ImmortalWrapper<TypeInfoManager> typeInfoManager;
@@ -253,16 +206,15 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
 
 void TypeInfoManager::CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src)
 {
-    // The refreshed prefix includes `uuid`; copy around it so the UUID is only
-    // ever published by the release store in BindAliasNoLock.
-    const size_t total = sizeof(TypeInfo) - 16U;
-    const size_t uuidOff = static_cast<size_t>(reinterpret_cast<uintptr_t>(&dst->uuid) -
-                                               reinterpret_cast<uintptr_t>(dst));
-    const size_t tailOff = uuidOff + sizeof(dst->uuid);
-    CHECK(tailOff <= total);
-    CHECK(memcpy_s(reinterpret_cast<void*>(dst), uuidOff, reinterpret_cast<void*>(src), uuidOff) == EOK);
-    CHECK(memcpy_s(reinterpret_cast<char*>(dst) + tailOff, total - tailOff,
-                   reinterpret_cast<char*>(src) + tailOff, total - tailOff) == EOK);
+    // NeedRefresh is class-only: the super slot here is never an array component.
+    dst->instanceSize = src->instanceSize;
+    dst->align = src->align;
+    dst->fieldNum = src->fieldNum;
+    dst->fieldOffsets = src->fieldOffsets;
+    dst->fields = src->fields;
+    dst->gctib = src->gctib;
+    dst->superTypeInfo = src->superTypeInfo;
+    dst->flag = src->flag;
 }
 
 void TypeInfoManager::BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical)
@@ -271,9 +223,8 @@ void TypeInfoManager::BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical)
         CHECK(alias->IsObjectType());
         CopyLayoutExceptUUID(alias, canonical);
     }
-    canonical->TryInitMTableNoLock();
-    alias->SetMTableDesc(canonical->GetMTableDesc());
     alias->SetReflectInfo(canonical->GetReflectInfo());
+    alias->SetMTableDesc(canonical->GetMTableDesc());
     // Last: a thread that acquires the non-zero UUID sees everything above.
     alias->SetUUID(__atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE));
 }
@@ -335,7 +286,7 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
             if (createdTi != ti) {
                 const U32 createdUUID = __atomic_load_n(&createdTi->uuid, __ATOMIC_ACQUIRE);
                 CHECK(createdUUID != 0);
-                createdTi->TryInitMTableNoLock();
+                createdTi->TryInitMTableNoLock(createdUUID);
                 ti->SetMTableDesc(createdTi->GetMTableDesc());
                 ti->SetUUID(createdUUID);
             }
@@ -364,22 +315,10 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         TypeInfo* canonical = tiDesc->typeInfo;
         CHECK(canonical != nullptr);
         if (canonical == ti) {
-            if (tiDesc->pendingUuid != 0) {
-                return tiDesc->pendingUuid;
-            }
-            if (!canonical->IsInitialUUID()) {
-                return __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
-            }
-            canonical->SetUUID(tiMaxUUID.fetch_add(1));
-            canonical->TryInitMTableNoLock();
-            return __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
+            canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
+            return tiDesc->pendingUuid;
         }
-        if (canonical->IsInitialUUID()) {
-            AddTypeInfo(canonical);
-        }
-        // Do not publish the alias UUID or table before INITED: another thread
-        // holding the alias address would take the UUID fast path. The creator
-        // binds the alias right before it publishes INITED.
+        // Keep the alias unchanged until the creator publishes INITED.
         if (tiDesc->pendingAliases == nullptr) {
             tiDesc->pendingAliases = new (std::nothrow) std::vector<TypeInfo*>();
             CHECK_DETAIL(tiDesc->pendingAliases != nullptr, "fail to allocate pending alias list");
@@ -388,10 +327,9 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         if (std::find(pending.begin(), pending.end(), ti) == pending.end()) {
             pending.push_back(ti);
         }
-        return tiDesc->pendingUuid != 0 ? tiDesc->pendingUuid
-                                        : __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
+        return tiDesc->pendingUuid;
     }
-    if (tiDesc->typeInfo != nullptr && !tiDesc->typeInfo->IsInitialUUID()) {
+    if (tiDesc->IsInited()) {
         // Completed canonical: copy every field before release-storing the UUID.
         if (tiDesc->typeInfo != ti) {
             BindAliasNoLock(ti, tiDesc->typeInfo);
@@ -399,7 +337,7 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
     // First registration of this key: `ti` becomes the canonical.
-    const U32 pendingUuid = tiMaxUUID.fetch_add(1);
+    tiDesc->pendingUuid = tiMaxUUID.fetch_add(1);
     tiDesc->typeInfo = ti;
     if (UNLIKELY(ti->NeedRefresh())) {
         CHECK(ti->IsObjectType());
@@ -412,7 +350,6 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         // Claim the key, then run the compiler field callbacks without tiMutex:
         // they may wait for another creator that needs tiMutex to publish
         // (zForwarding.cpp:285: never hold what the completing party needs).
-        tiDesc->pendingUuid = pendingUuid;
         tiDesc->tid.store(currentTid, std::memory_order_release);
         tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
         lock.unlock();
@@ -422,18 +359,19 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
             CalculateGCTib(ti);
         }
         lock.lock();
-        // Publish the canonical UUID only after the unlocked layout refresh;
-        // readers that observe INITING must continue waiting on the descriptor.
-        ti->SetUUID(pendingUuid);
-        ti->TryInitMTableNoLock();
-    } else {
-        ti->SetUUID(pendingUuid);
-        ti->TryInitMTableNoLock();
     }
-    BindPendingAliasesNoLock(tiDesc);
-    LoaderManager::GetInstance()->RecordTypeInfo(ti);
+    CompleteTypeInfoNoLock(tiDesc);
+    return tiDesc->pendingUuid;
+}
+
+void TypeInfoManager::CompleteTypeInfoNoLock(GenericTiDesc* tiDesc)
+{
+    TypeInfo* canonical = tiDesc->typeInfo;
+    canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
+    canonical->SetUUID(tiDesc->pendingUuid);
+    LoaderManager::GetInstance()->RecordTypeInfo(canonical);
     tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
-    return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
+    BindPendingAliasesNoLock(tiDesc);
 }
 
 bool TypeInfoManager::ContainsTypeInfo(TypeInfo* ti)
@@ -526,7 +464,7 @@ void TypeInfoManager::RemoveTypeInfosForImage(uintptr_t begin, size_t size, uint
     for (auto it = registeredTypeInfos.begin(); it != registeredTypeInfos.end();) {
         TypeInfo* ti = *it;
         if (removed.count(ti) != 0) {
-            removedUUIDs.insert(ti->GetUUID());
+            removedUUIDs.insert(__atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE));
             it = registeredTypeInfos.erase(it);
         } else {
             ++it;
@@ -568,7 +506,7 @@ void TypeInfoManager::RemoveTypeInfosForImage(uintptr_t begin, size_t size, uint
         objectTi = nullptr;
     }
     for (TypeInfo* ti : registeredTypeInfos) {
-        removedUUIDs.erase(ti->GetUUID());
+        removedUUIDs.erase(__atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE));
     }
     for (U32 uuid : removedUUIDs) {
         auto mTableIt = mTableList.find(uuid);
@@ -1013,6 +951,8 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
     uintptr_t genericArgsAddr = Allocate(genericArgsSize);
     MapleRuntime::MemoryCopy(genericArgsAddr, genericArgsSize, reinterpret_cast<uintptr_t>(args), genericArgsSize);
     newTypeInfo->SetGenericArgs(reinterpret_cast<TypeInfo**>(genericArgsAddr));
+    registeredTypeInfos.insert(newTypeInfo);
+    tiDesc->pendingUuid = tiMaxUUID.fetch_add(1);
     tiDesc->typeInfo = newTypeInfo;
     tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
 
@@ -1036,12 +976,10 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
         newTypeInfo->SetComponentTypeInfo(componentTypeTi);
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
-        AddTypeInfo(newTypeInfo);
         return;
     } else if (tt->IsCFunc()) {
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
-        AddTypeInfo(newTypeInfo);
         return;
     }
     U32* offsets = reinterpret_cast<U32*>(Allocate(fieldNum * sizeof(U32)));
@@ -1066,7 +1004,6 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     CalculateGCTib(newTypeInfo);
     TypeInfo* super = tt->GetSuperTypeInfo(argSize, args);
     PublishSuperTypeInfo(newTypeInfo, super);
-    AddTypeInfo(newTypeInfo);
     AddMTable(tt, newTypeInfo, argSize, args);
     if (tt->ReflectInfoIsNull()) {
         return;
@@ -1186,11 +1123,7 @@ void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, 
         FillRemainingField(tiDesc, tt, argSize, args);
     }
     std::lock_guard<std::recursive_mutex> lock(tiMutex);
-    BindPendingAliasesNoLock(tiDesc);
-    if (tiDesc->typeInfo->IsGenericTypeInfo()) {
-        LoaderManager::GetInstance()->RecordTypeInfo(tiDesc->typeInfo);
-    }
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+    CompleteTypeInfoNoLock(tiDesc);
 }
 
 bool TypeInfoManager::IsEnumInfoReady(TypeTemplate* tt, TypeInfo* ti)

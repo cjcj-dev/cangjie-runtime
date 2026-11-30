@@ -205,20 +205,14 @@ ATTR_NO_INLINE U32 TypeInfo::InitializeUUIDInReadScope()
 void TypeInfo::TryInitMTable()
 {
     ElfUnloadQuiescence::ReadScope reader;
-    if (IsMTableDescUnInitialized()) {
-        TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
-        // AddTypeInfo may wait for another generic creator. Do not retain a
-        // recursive tiMutex acquisition across that wait.
-        if (IsInitialUUID()) {
-            InitializeUUIDInReadScope();
-        }
-        std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
-        // A deferred creator-side alias receives the canonical table when the
-        // creator publishes INITED; do not build a private table for it.
-        if (IsInitialUUID()) {
-            return;
-        }
-        TryInitMTableNoLock();
+    if (!IsInitialUUID() && !IsMTableDescUnInitialized()) {
+        return;
+    }
+    // Resolve before locking: this can wait for another key's creator.
+    const U32 id = GetUUIDInReadScope();
+    std::lock_guard<std::recursive_mutex> lock(TypeInfoManager::GetTypeInfoManager().tiMutex);
+    if (!IsInitialUUID()) {
+        TryInitMTableNoLock(id);
     }
 }
 
@@ -520,10 +514,9 @@ void MTableDesc::PublishStableTable()
     }
 }
 
-void TypeInfo::TryInitMTableNoLock()
+void TypeInfo::TryInitMTableNoLock(U32 tiUUID)
 {
     if (IsMTableDescUnInitialized()) {
-        auto tiUUID = GetUUID();
         auto& tim = TypeInfoManager::GetTypeInfoManager();
         auto desc = tim.GetMTableDesc(tiUUID);
         if (desc == nullptr) {
@@ -677,7 +670,7 @@ void TypeInfo::AddMTable(TypeInfo* itf, ExtensionData* extensionData)
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
     StableMutationTestObserve();
 #endif
-    TryInitMTableNoLock();
+    TryInitMTable();
     U32 itfUUID = itf->GetUUID();
     CHECK(itfUUID != 0);
     MTableDesc* desc = GetMTableDesc();

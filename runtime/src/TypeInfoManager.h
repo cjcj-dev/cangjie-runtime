@@ -35,6 +35,7 @@ private:
 class TypeInfoManager {
     friend class TypeInfo;
     friend class CJFileLoader;
+    friend class GenericPublicationTestAccess;
     friend class TypeInfoManagerTestAccess;
 public:
     // 1024: number of buckets for the hash map.
@@ -143,7 +144,8 @@ private:
     class GenericTiDesc {
     public:
         GenericTiDesc(TypeTemplate* pTypeTemplate, U32 pArgSize, TypeInfo* pArgs[])
-            : tt(pTypeTemplate), argSize(pArgSize), args(pArgs), hash(computeHash()) {
+            : tt(pTypeTemplate), argSize(pArgSize), args(pArgs) {
+            ResolveKey();
         }
 
         GenericTiDesc(GenericTiDesc &desc)
@@ -151,6 +153,9 @@ private:
             tt = desc.tt;
             argSize = desc.argSize;
             hash = desc.hash;
+            templateUUID = desc.templateUUID;
+            inlineUUIDs = desc.inlineUUIDs;
+            extraUUIDs = desc.extraUUIDs;
             argsVector.assign(desc.args, desc.args + desc.argSize);
             args = argsVector.data();
             tid.store(GetTid());
@@ -169,18 +174,22 @@ private:
         void SetTypeInfoStatus(TypeInfoStatus tiStatus) { status.store(tiStatus, std::memory_order_release); }
         TypeInfoStatus GetTypeInfoStatus() { return status.load(std::memory_order_acquire); }
         std::atomic<U32> tid = { 0 };
-        U32 computeHash();
         TypeTemplate* tt;
         U32 argSize;
         TypeInfo** args;
         U32 hash;
-        // Reserved by the creator while a static NeedRefresh registration is
-        // INITING; published to the TypeInfo only after layout refresh.
+        // Reserved at claim; visible to recursive owner lookups until publication.
         U32 pendingUuid { 0 };
         // Same-key static aliases registered by the creator while INITING.
         // Guarded by tiMutex; allocated only on that re-entrant path.
         std::vector<TypeInfo*>* pendingAliases { nullptr };
     private:
+        // Resolve only while constructing a lookup key, before visiting a bucket.
+        void ResolveKey();
+        const U32* ArgUUIDs() const { return extraUUIDs.empty() ? inlineUUIDs.data() : extraUUIDs.data(); }
+        U16 templateUUID;
+        std::array<U32, 2> inlineUUIDs {};
+        std::vector<U32> extraUUIDs;
         std::vector<TypeInfo*> argsVector = { };
         std::atomic<TypeInfoStatus> status { TypeInfoStatus::TYPEINFO_NOT_CREATED };
     };
@@ -270,7 +279,8 @@ private:
     void CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src);
     // Bind `alias` to the completed canonical; the UUID is release-stored last.
     void BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical);
-    // Called by the creator under tiMutex right before publishing INITED.
+    void CompleteTypeInfoNoLock(GenericTiDesc* tiDesc);
+    // Called under tiMutex after publishing INITED.
     void BindPendingAliasesNoLock(GenericTiDesc* tiDesc);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
