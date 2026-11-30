@@ -184,7 +184,7 @@ struct PointerChain {
             context.frameInfo.mFrame.SetIP(desc.pc);
         }
         *expectedSlot = target;
-        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(frames));
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
         context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
         owner.SetManagedContext(true);
         owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
@@ -420,7 +420,7 @@ GC_TEST(StackWatermark, SafetyAssertionWaitsForProcessing)
     PointerChain chain(false);
     StackWatermarkSet::on_safepoint(chain.owner);
     MachineFrame machine;
-    machine.SetSP(reinterpret_cast<uintptr_t>(chain.frames));
+    machine.SetSP(chain.owner.GetUnwindContext().frameInfo.mFrame.GetSP());
     const FrameInfo safeFrame(machine, FrameType::MANAGED);
     SafetyAssertionRendezvous rendezvous;
     safetyRendezvous = &rendezvous;

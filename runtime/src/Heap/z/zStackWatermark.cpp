@@ -176,12 +176,12 @@ private:
             }
             consider(*reinterpret_cast<const uintptr_t*>(slot));
         }
-        if (sp == 0 || sp > fa || fa - sp > kMaxRawFrameScanBytes) {
+        if (sp == 0 || sp > fa || fa - sp > kMaxRawFrameScanBytes || !owner.owner.IsStackAddr(sp)) {
             if (mustCover) { stackTarget = kCloseWholeStack; }
             return;
         }
         // A frame outside this stack cannot own a slot that consider() accepts.
-        if (!owner.owner.IsStackAddr(sp) || !owner.owner.IsStackAddr(fa)) { return; }
+        if (!owner.owner.IsStackAddr(fa)) { return; }
         for (uintptr_t word = (sp + kWord - 1) & ~(kWord - 1); word + kWord <= fa; word += kWord) {
             consider(*reinterpret_cast<const uintptr_t*>(word));
         }

@@ -631,7 +631,8 @@ struct SlotWatermarkChain {
         auto& context = owner.GetUnwindContext();
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[1][56]));
         context.frameInfo.mFrame.SetIP(descStorage.pc);
-        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(frames));
+        // The stack's lower bound is exclusive; leave one word below the managed SP.
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
         context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
         owner.SetManagedContext(true);
         owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
@@ -664,6 +665,21 @@ struct SlotWatermarkChain {
 };
 WatermarkDescriptor SlotWatermarkChain::descStorage;
 } // namespace
+
+GC_TEST(StackWatermarkRawOutPointer, UnverifiedSpWithOwnerFaFallsBackToWholeStack)
+{
+    SlotWatermarkChain chain(0x0001u);
+    auto& frame = chain.owner.GetUnwindContext().frameInfo.mFrame;
+    const uintptr_t sp = chain.owner.GetStackTopAddr();
+    const uintptr_t fa = reinterpret_cast<uintptr_t>(frame.GetFA());
+    frame.SetSP(sp);
+    GC_EXPECT_TRUE(sp != 0 && sp < fa && fa - sp <= (uintptr_t(1) << 20));
+    GC_EXPECT_TRUE(chain.owner.IsStackAddr(fa));
+    GC_EXPECT_FALSE(chain.owner.IsStackAddr(sp));
+
+    StackWatermarkSet::on_safepoint(chain.owner);
+    GC_EXPECT_TRUE(chain.owner.GetStackWatermark().IsDone());
+}
 
 // Product-SO wiring proof for zStackWatermark.cpp:120 (VisitAllStackPointerSlots):
 // Adding 15 gcSlotRoot bits in the same 16-bit SlotBits word increases per-frame

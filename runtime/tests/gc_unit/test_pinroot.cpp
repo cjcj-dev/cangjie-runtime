@@ -578,7 +578,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         parked->SetStackSize(sizeof(frames));
         context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP + (registerPointer ? 0 : 16)));
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[0][4]));
-        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][0]));
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
     }
     const uintptr_t before = sret ? frames[6][2] : younger[2];
     GC_EXPECT_EQ(before, reinterpret_cast<uintptr_t>(objects[0][0]));
