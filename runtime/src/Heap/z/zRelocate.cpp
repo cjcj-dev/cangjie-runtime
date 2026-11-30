@@ -155,14 +155,12 @@ static void RemapAndMaybeAddRemset(RefField<>& field)
 
 // These iterators scan promoted pages with an STS membership. ForwardTask
 // uses the relocation queue instead and may own an in-place relocation.
+// ZGC zRelocate.cpp:1272-1281: a promoted page is iterated without yielding;
+// callers yield only between pages.
 template<typename Visit>
 static void ScanPromotedPage(ZPage* page, Visit visit)
 {
-    unsigned count = 0;
-    page->object_iterate([&](BaseObject* object) {
-        visit(object);
-        if (++count % 256 == 0) { SuspendibleThreadSet::yield(); }
-    });
+    page->object_iterate([&](BaseObject* object) { visit(object); });
 }
 
 class ZRelocateAddRemsetForFlipPromoted final : public ZRestartableTask {
