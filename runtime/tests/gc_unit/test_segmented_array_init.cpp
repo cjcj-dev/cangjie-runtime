@@ -860,34 +860,42 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, OddPrimitiveTailUsesSegmentedCleari
 #if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, PlainStructArrayYieldsToYoungGc)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 64 | 4), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, EpochFlipRestartsAndRewritesPublishedBlock)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 8), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, EpochFlipRestartsAndRewritesPublishedBlockParallel)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 8, 2), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, YoungGcRepairsIncompleteArrayRoot)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 4), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, YoungGcRepairsIncompleteArrayRootParallel)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 4, 2), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, TwoGcReferenceInitializationRestartsOnlyOnce)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 24), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, TwoGcPrimitiveInitializationDoesNotRestart)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 25), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, PrimitivePayloadSurvivesFullGcWindow)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 9), 0);
 }
 #endif

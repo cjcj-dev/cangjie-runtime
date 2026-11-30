@@ -425,6 +425,7 @@ MAIN_SOURCES=(
   "$SRC/test_segmented_array_init.cpp"
   "$SRC/test_package_init.cpp"
   "$SRC/test_global_gc_requests.cpp"
+  "$SRC/test_backup_gc_interval_1345.cpp"
   "$SRC/test_verify_roots.cpp"
   "$SRC/test_p10_roots_iterator.cpp"
   "$SRC/test_weak_roots.cpp"
@@ -537,6 +538,19 @@ echo "GC_UNIT_COMPILE_PARALLEL jobs=$BUILD_JOBS tus=$((${#MAIN_SOURCES[@]} + ${#
 # Capture the just-linked test identity before any case is executed.
 sha256sum "$OUT/cj_gc_unit" "$OUT/cj_gc_forwarding_publication_unit" \
   "$RUNTIME_LIB_DIR/libcangjie-runtime.so" "$RUNTIME_LIB_DIR/libboundscheck.so" >"$OUT/test-artifacts.sha256"
+# Record the actual native recipe for both ordinary and build-only consumers.
+# These are build facts, not a separate SDK admission or installation policy.
+python3 - "$OUT" "$CXX" "$RUNTIME_LIB_DIR" "$COPY_OBJECT" <<'PYRECIPE'
+import json, os, pathlib, shlex, sys
+out, compiler, library, copy = sys.argv[1:]
+path = pathlib.Path(out)
+fields = (path / 'compile-manifest.bin').read_bytes().split(b'\0')[:-1]
+rows = [[v.decode() for v in fields[i:i+3]] for i in range(0, len(fields), 3)]
+recipe = dict(compiler=shlex.split(compiler),
+              flags=os.environ['MAIN_COMPILE_FLAGS_SERIALIZED'].splitlines(),
+              rows=rows, copy_object=copy, library=library)
+(path / 'main-build-recipe.json').write_text(json.dumps(recipe, indent=2))
+PYRECIPE
 
 # The standalone script is the frozen gate's real build entry point.  Keep the
 # same structural invariant as the CMake target at that point, before any test
@@ -786,17 +800,6 @@ fi
 # A bounded CI caller may build the real ELF without implicitly executing
 # teardown or the complete suite. Default standalone behavior remains below.
 if [[ "${GC_UNIT_BUILD_ONLY:-0}" == 1 ]]; then
-  python3 - "$OUT" "$CXX" "$RUNTIME_LIB_DIR" "$COPY_OBJECT" <<'PYRECIPE'
-import json, os, pathlib, shlex, sys
-out, compiler, library, copy = sys.argv[1:]
-path = pathlib.Path(out)
-fields = (path / 'compile-manifest.bin').read_bytes().split(b'\0')[:-1]
-rows = [[v.decode() for v in fields[i:i+3]] for i in range(0, len(fields), 3)]
-recipe = dict(compiler=shlex.split(compiler),
-              flags=os.environ['MAIN_COMPILE_FLAGS_SERIALIZED'].splitlines(),
-              rows=rows, copy_object=copy, library=library)
-(path / 'main-build-recipe.json').write_text(json.dumps(recipe, indent=2))
-PYRECIPE
   echo "GC_UNIT_BUILD_ONLY_DONE tests_executed=0"
   exit 0
 fi

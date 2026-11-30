@@ -99,11 +99,12 @@ cj_runtime_require_single_config_generator("${_runtime_multi_config}")
 # translation units that did not change, which is exactly what the cache removes. Set
 # CANGJIE_DISABLE_COMPILER_CACHE=ON to build without it.
 if(NOT CANGJIE_DISABLE_COMPILER_CACHE)
-    find_program(CANGJIE_COMPILER_CACHE NAMES ccache sccache)
-    if(CANGJIE_COMPILER_CACHE)
-        message(STATUS "Using compiler cache: ${CANGJIE_COMPILER_CACHE}")
-        set(CMAKE_C_COMPILER_LAUNCHER "${CANGJIE_COMPILER_CACHE}")
-        set(CMAKE_CXX_COMPILER_LAUNCHER "${CANGJIE_COMPILER_CACHE}")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/RuntimeCompilerCache.cmake)
+    cj_runtime_resolve_compiler_cache(_runtime_compiler_cache)
+    if(NOT _runtime_compiler_cache STREQUAL "")
+        message(STATUS "Using compiler cache: ${_runtime_compiler_cache}")
+        set(CMAKE_C_COMPILER_LAUNCHER "${_runtime_compiler_cache}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${_runtime_compiler_cache}")
     endif()
 endif()
 

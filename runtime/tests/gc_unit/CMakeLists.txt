@@ -116,6 +116,7 @@ set(GC_UNIT_SOURCES
     test_segmented_array_init.cpp
     test_package_init.cpp
     test_global_gc_requests.cpp
+    test_backup_gc_interval_1345.cpp
     test_verify_roots.cpp
     test_p10_roots_iterator.cpp
     test_weak_roots.cpp

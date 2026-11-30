@@ -83,7 +83,19 @@ recipe = dict(products={name: hashlib.sha256((library / name).read_bytes()).hexd
 PYRECIPE
 }
 
-printf '#!/usr/bin/env bash\n# test_x.cpp\necho CPP_SUITE >>"${GC_UNIT_GATE_TRACE:?}"\nmkdir -p "$(dirname "${GC_UNIT_TALLY_FILE:?}")"\necho "[========] 1 tests: 1 passed, 0 failed" >"$GC_UNIT_TALLY_FILE"\nexit 0\n' >"$fixture/runtime/tests/gc_unit/run_standalone.sh"
+cat >"$fixture/runtime/tests/gc_unit/run_standalone.sh" <<'NATIVE_DEPENDENCY'
+#!/usr/bin/env bash
+# test_x.cpp
+mkdir -p "$GC_UNIT_OUT"
+printf 'NATIVE_FIXTURE_OUT=%s\n' "$GC_UNIT_OUT" >"$GC_UNIT_OUT/cj_gc_unit"
+if [[ "${GC_UNIT_BUILD_ONLY:-0}" == 1 ]]; then
+  echo NATIVE_FIXTURE_BUILD >>"${GC_UNIT_GATE_TRACE:?}"
+else
+  echo CPP_SUITE >>"${GC_UNIT_GATE_TRACE:?}"
+  mkdir -p "$(dirname "${GC_UNIT_TALLY_FILE:?}")"
+  echo "[========] 1 tests: 1 passed, 0 failed" >"$GC_UNIT_TALLY_FILE"
+fi
+NATIVE_DEPENDENCY
 printf '#!/usr/bin/env bash\necho FINALIZER_TRIGGER >>"${GC_UNIT_GATE_TRACE:?}"\nexit 0\n' >"$fixture/runtime/tests/gc_unit/run_finalizer_trigger.sh"
 printf '#!/usr/bin/env bash\necho PHASE_ENTRY_TRIGGER >>"${GC_UNIT_GATE_TRACE:?}"\nexit 0\n' >"$fixture/runtime/tests/gc_unit/run_phase_entry_trigger.sh"
 printf '#!/usr/bin/env bash\necho SO_REENTRY_BOUNDED\nexit 0\n' \
@@ -342,8 +354,8 @@ grep -q 'target set shrank: expected at least 5, found 4' "$fixture/shrunk-targe
 printf 'SHRUNK_TARGETS_RC=%s\n' "$shrunk_targets_rc"
 cp "$fixture/zGlobals.cpp.saved" "$fixture/runtime/src/Heap/z/zGlobals.cpp"
 
-# Mode matrix: defer must execute only C++, only must execute only the language
-# entries, and the unset/default mode must retain the combined behavior.
+# Mode matrix: defer executes only C++; only prepares a native fixture without
+# executing the CPP suite, then runs language entries. Default remains combined.
 printf '#!/usr/bin/env bash\n' >"$fixture/bin/nm"
 python3 "$ROOT/runtime/tests/gc_unit/testable_product_hooks.py" --source "$ROOT/runtime/src" |
   sed -n 's/^TESTABLE_PRODUCT_HOOK_TARGET=\([^ ]*\) .*/\1/p' |
@@ -360,7 +372,7 @@ mkdir -p "$fixture/sdk/third_party/llvm/bin" "$fixture/sdk/lib/linux_x86_64_cjna
 printf 'fixture llc\n' >"$fixture/sdk/third_party/llvm/bin/llc"
 printf 'fixture opt\n' >"$fixture/sdk/third_party/llvm/bin/opt"
 printf 'fixture std\n' >"$fixture/sdk/lib/linux_x86_64_cjnative/libcangjie-std-core.a"
-printf '#!/usr/bin/env bash\necho SEGMENTED_ARRAY_MANAGED >>"${GC_UNIT_GATE_TRACE:?}"\nexit 0\n' \
+printf '#!/usr/bin/env bash\ngrep -Fqx "NATIVE_FIXTURE_OUT=$GC_UNIT_OUT" "$GC_UNIT_OUT/cj_gc_unit" || exit 2\necho SEGMENTED_ARRAY_MANAGED >>"${GC_UNIT_GATE_TRACE:?}"\nexit 0\n' \
   >"$fixture/runtime/tests/gc_unit/run_segmented_array_managed.sh"
 chmod +x "$fixture/runtime/tests/gc_unit/run_segmented_array_managed.sh"
 touch "$fixture/lib/libcangjie-runtime.so"
@@ -389,7 +401,7 @@ PATH="$fixture/bin:$PATH" MRT_GC_UNIT_OHOS_HOST=ON GC_UNIT_GATE_TRACE="$fixture/
   GCV2_RUNTIME_LIB_DIR="$fixture/lib" GC_UNIT_GATE_STATUS="$fixture/only.status" \
   bash "$fixture/runtime/tests/gc_unit/gate_gc_unit.sh" >"$fixture/only.log" 2>&1
 echo "LANGUAGE_ENTRY_ASSERT mode=only trace=$(paste -sd, "$fixture/only.trace")"
-[[ "$(cat "$fixture/only.trace")" == $'FINALIZER_TRIGGER\nPHASE_ENTRY_TRIGGER\nSEGMENTED_ARRAY_MANAGED' ]]
+[[ "$(cat "$fixture/only.trace")" == $'NATIVE_FIXTURE_BUILD\nFINALIZER_TRIGGER\nPHASE_ENTRY_TRIGGER\nSEGMENTED_ARRAY_MANAGED' ]]
 /usr/bin/grep -qx 'LANGUAGE_TESTS=LANGUAGE_DONE' "$fixture/only.status"
 
 PATH="$fixture/bin:$PATH" GC_UNIT_GATE_TRACE="$fixture/all.trace" GC_UNIT_OUT="$fixture/all-out" \
@@ -448,7 +460,7 @@ for component in cjc llc opt std; do
     [[ "$actual" == "$(sha256sum "$fixture/sdk/$file" | awk '{print $1}')" ]]
   fi
   echo "LANGUAGE_REEXEC_ASSERT component=$component trace=$(test ! -f "$fixture/all.trace" || paste -sd, "$fixture/all.trace")"
-  [[ "$(cat "$fixture/all.trace" 2>/dev/null || true)" == $'FINALIZER_TRIGGER\nPHASE_ENTRY_TRIGGER\nSEGMENTED_ARRAY_MANAGED' ]]
+  [[ "$(cat "$fixture/all.trace" 2>/dev/null || true)" == $'NATIVE_FIXTURE_BUILD\nFINALIZER_TRIGGER\nPHASE_ENTRY_TRIGGER\nSEGMENTED_ARRAY_MANAGED' ]]
   /usr/bin/grep -qx 'CPP_SUITE_SOURCE=CACHE' "$fixture/all.status"
   /usr/bin/grep -qx 'LANGUAGE_TESTS=LANGUAGE_DONE' "$fixture/all.status"
 done

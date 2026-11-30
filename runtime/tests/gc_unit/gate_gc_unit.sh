@@ -19,6 +19,8 @@ elif [[ -z "$STATUS_FILE" && -n "${GCV2_RUNTIME_CONFIG:-}" ]]; then
 fi
 STATUS_FILE="${STATUS_FILE:-$ROOT/runtime/output/gc_unit_gate.status}"
 LANGUAGE_TEST_MODE="${GC_UNIT_GATE_LANGUAGE_TESTS:-all}"
+# One wall bound for every native build/run this gate starts (see the C++ suite below).
+GC_UNIT_TIMEOUT="${GC_UNIT_TIMEOUT:-600}"
 EVIDENCE_ROOT="${GC_UNIT_OUT:-$SRC/build_standalone}"
 mkdir -p "$EVIDENCE_ROOT/gate-runs"
 EVIDENCE_ROOT="$(cd "$EVIDENCE_ROOT" && pwd)"
@@ -48,6 +50,7 @@ FINALIZER_RUNNER_RC=NOT_RUN
 PHASE_ENTRY_RUNNER_RC=NOT_RUN
 SO_REENTRY_RUNNER_RC=NOT_RUN
 SEGMENTED_RUNNER_RC=NOT_RUN
+SEGMENTED_FIXTURE_RUNNER_RC=NOT_RUN
 CPP_SUITE_STATE=NOT_RUN
 CPP_SUITE_SOURCE=NOT_RUN
 LANGUAGE_TESTS_STATE=NOT_RUN
@@ -95,6 +98,7 @@ write_status() {
     echo "PHASE_ENTRY_RUNNER_RC=$PHASE_ENTRY_RUNNER_RC"
     echo "SO_REENTRY_RUNNER_RC=$SO_REENTRY_RUNNER_RC"
     echo "SEGMENTED_RUNNER_RC=$SEGMENTED_RUNNER_RC"
+    echo "SEGMENTED_FIXTURE_RUNNER_RC=$SEGMENTED_FIXTURE_RUNNER_RC"
     echo "RUN_ID=$(basename "$GC_UNIT_OUT")"
     echo "EVIDENCE_DIR=$GC_UNIT_OUT"
     echo "GATE=$GATE_STATE"
@@ -431,9 +435,59 @@ language_identity() {
   printf '%s\n' "$GC_UNIT_LANGUAGE_IDENTITY"
 }
 
+# A fixture compiled from current headers against an older product SO is a third
+# program, not a control arm.  Every native producer path calls this first.
+reject_stale_product_so() {
+  local newer_src
+  # Headers count: zIterator.inline.hpp and friends are compiled into the SO too.
+  newer_src=$(find "$ROOT/runtime/src" \( -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name '*.hpp' -o -name '*.inl' \) \
+    -newer "$SO" -print -quit 2>/dev/null)
+  if [[ -n "$newer_src" ]]; then
+    STATUS_REASON=PRODUCT_SO_OLDER_THAN_SOURCES
+    echo "GC_UNIT_GATE_FAIL: $SO is older than runtime sources -- rebuild before trusting this suite:" >&2
+    echo "$newer_src" | sed 's/^/  /' >&2
+    exit 4
+  fi
+}
+
 run_language_tests() {
   GATE_PHASE=language
   LANGUAGE_TESTS_STATE=LANGUAGE_RUNNING
+
+  # Only fresh language execution needs a native fixture. The CPP cache copies
+  # completion stamps, not executables, into this invocation's private OUT.
+  # A fresh CPP run has already produced the same target here; do not run it
+  # again or turn build-only preparation into a CPP-suite PASS.
+  if [[ $SEGMENTED_MANAGED_CAN_RUN -eq 1 && "$CPP_SUITE_SOURCE" != FRESH ]]; then
+    STATUS_REASON=SEGMENTED_FIXTURE_BUILD_FAILURE
+    # only and CPP-cache reruns skip the main-path freshness check; reject a stale
+    # SO here, before any fixture is compiled against it.
+    reject_stale_product_so
+    if [[ ! -f "$SCRIPT" ]]; then
+      STATUS_REASON=SEGMENTED_FIXTURE_PRODUCER_MISSING
+      echo "GC_UNIT_GATE_FAIL: missing native fixture producer $SCRIPT" >&2
+      return 2
+    fi
+    if [[ -e "$GC_UNIT_OUT/cj_gc_unit" || -e "$GC_UNIT_OUT/test-artifacts.sha256" ||
+          -e "$GC_UNIT_OUT/main-build-recipe.json" ]]; then
+      STATUS_REASON=SEGMENTED_FIXTURE_UNEXPECTED_INPUT
+      echo "GC_UNIT_GATE_FAIL: refusing to overwrite a native fixture in this invocation" >&2
+      return 2
+    fi
+    # Same wall bound as the C++ suite: a hung fixture build must fail the gate, not hang it.
+    if GC_UNIT_BUILD_ONLY=1 timeout "$GC_UNIT_TIMEOUT" bash "$SCRIPT" >"$GC_UNIT_OUT/segmented_fixture_build.log" 2>&1; then
+      SEGMENTED_FIXTURE_RUNNER_RC=0
+    else
+      SEGMENTED_FIXTURE_RUNNER_RC=$?
+      if [[ $SEGMENTED_FIXTURE_RUNNER_RC -eq 124 ]]; then
+        STATUS_REASON=SEGMENTED_FIXTURE_BUILD_TIMEOUT
+        echo "GC_UNIT_GATE_FAIL: native fixture build did not finish within ${GC_UNIT_TIMEOUT}s" >&2
+        exit 6
+      fi
+      echo "GC_UNIT_GATE_FAIL: native fixture build failed (rc=$SEGMENTED_FIXTURE_RUNNER_RC)" >&2
+      return "$SEGMENTED_FIXTURE_RUNNER_RC"
+    fi
+  fi
 
   # Root classification has a language-visible consequence that a C++ fixture
   # alone cannot prove: unreachable objects must actually execute ~init.
@@ -476,8 +530,10 @@ run_language_tests() {
     SEGMENTED_MANAGED_STATE=FAIL
     SEGMENTED_MANAGED_SOURCE=FRESH
     STATUS_REASON=SEGMENTED_ARRAY_MANAGED_FAILURE
-    if ! (gc_unit_language_environment; bash "$SEGMENTED_MANAGED_SCRIPT" both); then
-      SEGMENTED_RUNNER_RC=${PIPESTATUS[0]}
+    if (gc_unit_language_environment; bash "$SEGMENTED_MANAGED_SCRIPT" both); then
+      SEGMENTED_RUNNER_RC=0
+    else
+      SEGMENTED_RUNNER_RC=$?
       echo "GC_UNIT_GATE_FAIL: managed segmented-array product entry test failed" >&2
       return 1
     fi
@@ -519,12 +575,7 @@ fi
 # the product *headers* into its own binary.  A .so older than the sources therefore gives every test
 # a new inline half and an old compiled half, which is not a control arm, it is a third program.
 # (Observed 2026-08-18: exactly this skew flipped the Remset results and read as a fresh regression.)
-newer_src=$(find "$ROOT/runtime/src" \( -name '*.cpp' -o -name '*.h' \) -newer "$SO" -print -quit 2>/dev/null)
-if [[ -n "$newer_src" ]]; then
-  echo "GC_UNIT_GATE_FAIL: $SO is older than runtime sources -- rebuild before trusting this suite:" >&2
-  echo "$newer_src" | sed 's/^/  /' >&2
-  exit 4
-fi
+reject_stale_product_so
 
 # Skip when nothing under test has changed since the last green run.  Without this the gate rebuilds
 # ~20 translation units on every incremental runtime build and gets switched off within a day, which
@@ -595,7 +646,7 @@ export GC_UNIT_TALLY_FILE="$TALLY"
 GC_UNIT_TIMEOUT="${GC_UNIT_TIMEOUT:-600}"
 GATE_PHASE=cpp
 set +e
-timeout "$GC_UNIT_TIMEOUT" bash "$SCRIPT" >"$OUT" 2>&1
+GC_UNIT_BUILD_ONLY=0 timeout "$GC_UNIT_TIMEOUT" bash "$SCRIPT" >"$OUT" 2>&1
 suite_rc=$?
 CPP_RUNNER_RC=$suite_rc
 set -e

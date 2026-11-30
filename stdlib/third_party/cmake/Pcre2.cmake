@@ -20,7 +20,7 @@ if(BUILD_TYPE STREQUAL "Debug")
     unset(BUILD_TYPE)
 endif()
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu14")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
 
 set(pcre2_android_args)
 if(ANDROID)

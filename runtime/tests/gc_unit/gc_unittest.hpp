@@ -390,7 +390,7 @@ inline int CompleteTestRun(int result)
     if (otherVmChild != nullptr && result == 0 && std::getenv("GC_UNIT_LIST_TESTS") == nullptr) {
         std::fflush(stderr);
         std::fflush(stdout);
-        std::fprintf(stderr, "GC_UNIT_OTHER_VM_OKIDOKI %s\n", otherVmChild);
+        std::fprintf(stderr, "\nGC_UNIT_OTHER_VM_OKIDOKI %s\n", otherVmChild);
         std::fflush(stderr);
     }
     return result;

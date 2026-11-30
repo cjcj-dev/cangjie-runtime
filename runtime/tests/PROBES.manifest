@@ -27,6 +27,7 @@ run_readscope_no_unload.mjs manual glibc Linux installed compiler/runtime defaul
 # to the accounting that exists to make exactly that visible.
 #
 # <file>                                  <status>   <what it needs / why it is here>
+compiler_cache                           manual     native.mjs: Linux x64 full native CMake graph, fixed bounds dependency, clang/CMake/Ninja/node+zx; private launcher executes real compilers; allocated build slot and private work directory
 typeinfo_publication.cpp                  manual     Linux installed runtime SO; native CJ_MCC_GetOrCreateTypeInfo concurrency, descriptor loser ownership and quiescent unload invalidation; compile with clang++ -pthread -fno-rtti and link cangjie-runtime/boundscheck/dl
 syscall_exit_progress                    manual     run.sh: Linux x86-64 product SO, GDB Python/pexpect, CPU window; ordered syscall publication, two product cuts and restoration
 safepoint_windows                        manual     native Windows product SIMD sentinel, read-only GDB home-area observations and home/restore cuts; .github/workflows/runtime-ci.yml (suite safepoint-windows); behavior.json records behavioral evidence
