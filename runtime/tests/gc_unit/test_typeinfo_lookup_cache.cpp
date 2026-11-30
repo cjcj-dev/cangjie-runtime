@@ -358,6 +358,11 @@ struct SuperWindow {
     bool registerEarly = true;
     std::atomic<TypeInfo*> unpublished { nullptr };
     std::atomic<int> phase { 0 };
+    // Optional same-key static alias the creator registers inside its window.
+    TypeInfo* ownerAlias = nullptr;
+    U32 ownerResolvedUUID = 0;
+    bool ownerAliasInitialInWindow = false;
+    MTableDesc* ownerAliasDescInWindow = nullptr;
 };
 SuperWindow* g_superWindow = nullptr;
 
@@ -372,6 +377,12 @@ void* WindowedSuper(U32, TypeInfo**)
     TypeInfo* self = manager.GetOrCreateTypeInfo(window.tt, 1, window.args);
     if (window.registerEarly) {
         manager.AddTypeInfo(self);
+    }
+    if (window.ownerAlias != nullptr) {
+        manager.AddTypeInfo(window.ownerAlias);
+        window.ownerResolvedUUID = manager.ResolveTypeInfoUUID(window.ownerAlias);
+        window.ownerAliasInitialInWindow = window.ownerAlias->IsInitialUUID();
+        window.ownerAliasDescInWindow = window.ownerAlias->GetMTableDesc();
     }
     window.unpublished.store(self, std::memory_order_release);
     window.phase.store(1, std::memory_order_release);
@@ -603,3 +614,54 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, MangledNameLookupDoesNotExposeInit
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 #endif
+
+// The creator meets a same-key static alias while its key is INITING. It may
+// resolve the canonical UUID, but must not publish the alias UUID or table:
+// a non-owner holding the alias address must still wait for INITED.
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OwnerStaticAliasDuringInitingDoesNotBypassNonOwnerWait)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    PausedCreation fixture;
+    MTableDesc originalDesc(0);
+    DYN_TypeInfo image {};
+    auto* alias = reinterpret_cast<TypeInfo*>(&image);
+    alias->SetName("lookup:PausedAlias");
+    alias->SetType(TypeKind::TYPE_KIND_CLASS);
+    alias->SetTypeArgNum(1);
+    alias->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&fixture.layout));
+    alias->SetGenericArgs(fixture.args);
+    alias->SetMTableDesc(&originalDesc);
+    fixture.window.ownerAlias = alias;
+    fixture.Start(false);
+    auto* canonical = fixture.window.unpublished.load();
+
+    std::promise<void> starting;
+    auto nonOwner = std::async(std::launch::async, [&] {
+        starting.set_value();
+        manager.AddTypeInfo(alias);
+        return std::make_pair(image.uuid, alias->GetMTableDesc());
+    });
+    starting.get_future().wait();
+    auto nonOwnerInWindow = nonOwner.wait_for(std::chrono::seconds(1));
+    const bool aliasUnpublished = alias->IsInitialUUID();
+    const bool descUnchanged = alias->GetMTableDesc() == &originalDesc;
+    fixture.Finish();
+    auto [uuidAfter, descAfter] = nonOwner.get();
+    GC_EXPECT_TRUE(fixture.window.ownerAliasInitialInWindow);
+    GC_EXPECT_TRUE(fixture.window.ownerAliasDescInWindow == &originalDesc);
+    GC_EXPECT_TRUE(nonOwnerInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(aliasUnpublished);
+    GC_EXPECT_TRUE(descUnchanged);
+    GC_EXPECT_TRUE(canonical == fixture.created);
+    GC_EXPECT_FALSE(canonical->IsInitialUUID());
+    GC_EXPECT_EQ(fixture.window.ownerResolvedUUID, canonical->GetUUID());
+    GC_EXPECT_EQ(uuidAfter, canonical->GetUUID());
+    GC_EXPECT_TRUE(descAfter == canonical->GetMTableDesc() && descAfter != &originalDesc);
+    GC_EXPECT_TRUE(canonical->GetReflectInfo() == &fixture.reflection);
+    GC_EXPECT_TRUE(alias->GetReflectInfo() == canonical->GetReflectInfo());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
