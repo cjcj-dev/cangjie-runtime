@@ -5,6 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
+#include <algorithm>
 #include <new>
 
 #include "TypeInfoManager.h"
@@ -77,71 +78,25 @@ CString TypeGCInfo::GetGCTibStr(TypeInfo* ti)
     return gcTibStr;
 }
 
-U32 TypeInfoManager::GenericTiDesc::computeHash()
+void TypeInfoManager::GenericTiDesc::ResolveKey()
 {
-    TypeInfoManager& mgr = TypeInfoManager::GetTypeInfoManager();
-    U32 H = 1;
-    auto update = [&H](U32 val) {
-        H = 31 * H + val;
-    };
-    U32 uuidOfTT = tt->GetUUID();
-    if (uuidOfTT == 0) {
-        uuidOfTT = mgr.GetTypeTemplateUUID(tt);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    templateUUID = manager.GetTypeTemplateUUID(tt);
+    hash = 31U + templateUUID;
+    if (argSize > inlineUUIDs.size()) {
+        extraUUIDs.resize(argSize);
     }
-    update(uuidOfTT);
-
-    for (U32 idx = 0; idx < argSize; idx++) {
-        TypeInfo* ti = args[idx];
-        if (ti->IsInitialUUID()) {
-            mgr.AddTypeInfo(ti);
-        }
-        CHECK(!ti->IsInitialUUID());
-        update(ti->uuid);
+    U32* ids = extraUUIDs.empty() ? inlineUUIDs.data() : extraUUIDs.data();
+    for (U32 i = 0; i < argSize; ++i) {
+        ids[i] = args[i]->GetUUIDInReadScope();
+        hash = 31U * hash + ids[i];
     }
-    return H;
 }
 
-bool TypeInfoManager::GenericTiDesc::operator==(const GenericTiDesc &other) const
+bool TypeInfoManager::GenericTiDesc::operator==(const GenericTiDesc& other) const
 {
-    if (hash != other.hash) {
-        return false;
-    }
-
-    if (argSize != other.argSize) {
-        return false;
-    }
-
-    TypeInfoManager& mgr = TypeInfoManager::GetTypeInfoManager();
-    if (tt != other.tt) {
-        U16 ttUUID = tt->GetUUID();
-        U16 otherTtUUID = other.tt->GetUUID();
-        if (ttUUID == 0) {
-            ttUUID = mgr.GetTypeTemplateUUID(tt);
-        }
-        if (otherTtUUID == 0) {
-            otherTtUUID = mgr.GetTypeTemplateUUID(other.tt);
-        }
-        if (ttUUID != otherTtUUID) {
-            return false;
-        }
-    }
-
-    for (U32 idx = 0; idx < argSize; idx++) {
-        TypeInfo* ti = argsVector[idx];
-        TypeInfo* otherTi = other.args[idx];
-        if (ti->IsInitialUUID()) {
-            mgr.AddTypeInfo(ti);
-        }
-        U32 tiUUID = ti->GetUUID();
-        if (otherTi->IsInitialUUID()) {
-            mgr.AddTypeInfo(otherTi);
-        }
-        U32 otherTiUUID = otherTi->GetUUID();
-        if (tiUUID != otherTiUUID) {
-            return false;
-        }
-    }
-    return true;
+    return hash == other.hash && templateUUID == other.templateUUID && argSize == other.argSize &&
+           std::equal(ArgUUIDs(), ArgUUIDs() + argSize, other.ArgUUIDs());
 }
 
 static ImmortalWrapper<TypeInfoManager> typeInfoManager;
@@ -149,6 +104,8 @@ TypeInfoManager& TypeInfoManager::GetTypeInfoManager() { return *typeInfoManager
 
 void TypeInfoManager::Init()
 {
+    // Per-thread lookup results never outlive one TypeInfoManager lifetime.
+    TypeInfoLookupCache::Advance();
     std::lock_guard<std::mutex> lock(allocationMutex);
     NewMMap(mapMemory);
     static_assert(sizeof(HeapSlot<>) == sizeof(uintptr_t),
@@ -175,6 +132,7 @@ void TypeInfoManager::Init()
 
 void TypeInfoManager::Fini()
 {
+    TypeInfoLookupCache::Advance();
     // Published method tables and generated TypeInfos contain image metadata
     // pointers, and image TypeInfos in turn retain pointers into this arena.
     // Native image retention alone cannot preserve that dependency closure.
@@ -243,11 +201,57 @@ void TypeInfoManager::FreeMMap(uintptr_t address, size_t size)
 
 void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
 {
+    (void)ResolveTypeInfoUUID(ti);
+}
+
+void TypeInfoManager::CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src)
+{
+    // NeedRefresh is class-only: the super slot here is never an array component.
+    dst->instanceSize = src->instanceSize;
+    dst->align = src->align;
+    dst->fieldNum = src->fieldNum;
+    dst->fieldOffsets = src->fieldOffsets;
+    dst->fields = src->fields;
+    dst->gctib = src->gctib;
+    dst->superTypeInfo = src->superTypeInfo;
+    dst->flag = src->flag;
+}
+
+void TypeInfoManager::BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical)
+{
+    if (UNLIKELY(alias->NeedRefresh())) {
+        CHECK(alias->IsObjectType());
+        CopyLayoutExceptUUID(alias, canonical);
+    }
+    alias->SetReflectInfo(canonical->GetReflectInfo());
+    alias->SetMTableDesc(canonical->GetMTableDesc());
+    // Last: a thread that acquires the non-zero UUID sees everything above.
+    alias->SetUUID(__atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE));
+}
+
+void TypeInfoManager::BindPendingAliasesNoLock(GenericTiDesc* tiDesc)
+{
+    std::vector<TypeInfo*>* pending = tiDesc->pendingAliases;
+    if (LIKELY(pending == nullptr)) {
+        return;
+    }
+    TypeInfo* canonical = tiDesc->typeInfo;
+    for (TypeInfo* alias : *pending) {
+        if (alias->IsInitialUUID()) {
+            BindAliasNoLock(alias, canonical);
+        }
+    }
+    tiDesc->pendingAliases = nullptr;
+    delete pending;
+}
+
+U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
+{
     ElfUnloadQuiescence::ReadScope reader;
     if (!ti->IsInitialUUID()) {
         std::lock_guard<std::recursive_mutex> lock(tiMutex);
         registeredTypeInfos.insert(ti);
-        return;
+        return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
     // Let tiDesc/typeInfoName before lock to reduce tiMutex hold time.
     const bool isGeneric = ti->IsGenericTypeInfo() && !ti->IsVArray();
@@ -263,10 +267,10 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
     } else {
         typeInfoName = ti->GetName();
     }
-    std::lock_guard<std::recursive_mutex> lock(tiMutex);
+    std::unique_lock<std::recursive_mutex> lock(tiMutex);
     registeredTypeInfos.insert(ti);
     if (!ti->IsInitialUUID()) {
-        return;
+        return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
     // Some typeinfo generated by compiler have a validInheritNum field of 0,
     // and their mTableDesc is also 0.
@@ -274,60 +278,105 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
         // 15: The most significant bit indicates whether the mTable is initialized.
         ti->MarkMTableUninitialized();
     }
-    if (isGeneric) {
-        bool hasExisted = false;
-        if (tiDesc->typeInfo != nullptr && !tiDesc->typeInfo->IsInitialUUID()) {
-            ti->SetUUID(tiDesc->typeInfo->uuid);
-            tiDesc->typeInfo->TryInitMTableNoLock();
-            ti->SetMTableDesc(tiDesc->typeInfo->GetMTableDesc());
-            ti->SetReflectInfo(tiDesc->typeInfo->GetReflectInfo());
-            hasExisted = true;
-        } else {
-            ti->SetUUID(tiMaxUUID.fetch_add(1));
-            tiDesc->typeInfo = ti;
-            ti->TryInitMTableNoLock();
-        }
-        bool needRefresh = ti->NeedRefresh() && !tiDesc->IsIniting();
-        if (UNLIKELY(needRefresh)) {
-            CHECK(ti->IsObjectType());
-            if (LIKELY(hasExisted)) {
-                CHECK(memcpy_s(reinterpret_cast<void*>(ti), sizeof(TypeInfo) - 16U,
-                               reinterpret_cast<void*>(tiDesc->typeInfo), sizeof(TypeInfo) - 16U) == EOK);
-            } else {
-                TypeTemplate* tt = ti->sourceGeneric;
-                U16 fieldNum = tt->GetFieldNum();
-                ti->SetFieldNum(fieldNum);
-                U32* offsets = reinterpret_cast<U32*>(Allocate(fieldNum * sizeof(U32)));
-                ti->SetOffsets(offsets);
-                ti->SetFieldAddr(reinterpret_cast<TypeInfo**>(Allocate(fieldNum * TYPEINFO_PTR_SIZE)));
-                FillOffsets(ti, tt, ti->GetTypeArgNum(), ti->GetTypeArgs());
-                CalculateGCTib(ti);
-            }
-        }
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
-        // Publish only the fully initialized canonical entry. Keep tiMutex
-        // through the cache insert so duplicate registration cannot substitute
-        // an incompletely initialized or noncanonical TI.
-        if (!hasExisted) {
-            LoaderManager::GetInstance()->RecordTypeInfo(ti);
-        }
-    } else {
+    if (!isGeneric) {
         auto it = nonGenericTypeInfos.find(typeInfoName);
         if (it != nonGenericTypeInfos.end()) {
             TypeInfo* createdTi = it->second;
             // To avoid repeated hashmap overhead, set mTable in advance.
             if (createdTi != ti) {
-                CHECK(createdTi->uuid != 0);
-                ti->SetUUID(createdTi->uuid);
-                createdTi->TryInitMTableNoLock();
-                MTableDesc* mTableDesc = createdTi->GetMTableDesc();
-                ti->SetMTableDesc(mTableDesc);
+                const U32 createdUUID = __atomic_load_n(&createdTi->uuid, __ATOMIC_ACQUIRE);
+                CHECK(createdUUID != 0);
+                createdTi->TryInitMTableNoLock(createdUUID);
+                ti->SetMTableDesc(createdTi->GetMTableDesc());
+                ti->SetUUID(createdUUID);
             }
-            return;
+            return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
         }
         nonGenericTypeInfos[typeInfoName] = ti;
         ti->SetUUID(tiMaxUUID.fetch_add(1));
+        return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
+    const U32 currentTid = static_cast<U32>(GetTid());
+    // A non-creator must not bind fields of an in-progress instance. Release
+    // tiMutex while waiting so the creator can finish and publish INITED.
+    if (tiDesc->IsIniting() && tiDesc->tid.load(std::memory_order_acquire) != currentTid) {
+        lock.unlock();
+        while (!tiDesc->IsInited()) {
+            sched_yield();
+        }
+        lock.lock();
+        if (!ti->IsInitialUUID()) {
+            return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
+        }
+    }
+    if (tiDesc->IsIniting()) {
+        // Only the creator of this key gets here (see zForwarding.inline.hpp:338:
+        // the owner of an in-progress copy is the only reader of its contents).
+        TypeInfo* canonical = tiDesc->typeInfo;
+        CHECK(canonical != nullptr);
+        if (canonical == ti) {
+            canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
+            return tiDesc->pendingUuid;
+        }
+        // Keep the alias unchanged until the creator publishes INITED.
+        if (tiDesc->pendingAliases == nullptr) {
+            tiDesc->pendingAliases = new (std::nothrow) std::vector<TypeInfo*>();
+            CHECK_DETAIL(tiDesc->pendingAliases != nullptr, "fail to allocate pending alias list");
+        }
+        std::vector<TypeInfo*>& pending = *tiDesc->pendingAliases;
+        if (std::find(pending.begin(), pending.end(), ti) == pending.end()) {
+            pending.push_back(ti);
+        }
+        return tiDesc->pendingUuid;
+    }
+    if (tiDesc->IsInited()) {
+        // Completed canonical: copy every field before release-storing the UUID.
+        if (tiDesc->typeInfo != ti) {
+            BindAliasNoLock(ti, tiDesc->typeInfo);
+        }
+        return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
+    }
+    // First registration of this key: `ti` becomes the canonical.
+    tiDesc->pendingUuid = tiMaxUUID.fetch_add(1);
+    tiDesc->typeInfo = ti;
+    if (UNLIKELY(ti->NeedRefresh())) {
+        CHECK(ti->IsObjectType());
+        TypeTemplate* tt = ti->sourceGeneric;
+        U16 fieldNum = tt->GetFieldNum();
+        ti->SetFieldNum(fieldNum);
+        U32* offsets = reinterpret_cast<U32*>(Allocate(fieldNum * sizeof(U32)));
+        ti->SetOffsets(offsets);
+        ti->SetFieldAddr(reinterpret_cast<TypeInfo**>(Allocate(fieldNum * TYPEINFO_PTR_SIZE)));
+        // Claim the key, then run the compiler field callbacks without tiMutex:
+        // they may wait for another creator that needs tiMutex to publish
+        // (zForwarding.cpp:285: never hold what the completing party needs).
+        tiDesc->tid.store(currentTid, std::memory_order_release);
+        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
+        lock.unlock();
+        {
+            TypeInfoLookupCache::ConstructionScope construction;
+            FillOffsets(ti, tt, ti->GetTypeArgNum(), ti->GetTypeArgs());
+            CalculateGCTib(ti);
+            // Static class images already name their instantiated superclass.
+            if (!ti->IsEnum() && !ti->IsTempEnum() && ti->ReflectInfoIsNull() &&
+                tt != nullptr && !tt->ReflectInfoIsNull()) {
+                FillReflectInfo(tt, ti);
+            }
+        }
+        lock.lock();
+    }
+    CompleteTypeInfoNoLock(tiDesc);
+    return tiDesc->pendingUuid;
+}
+
+void TypeInfoManager::CompleteTypeInfoNoLock(GenericTiDesc* tiDesc)
+{
+    TypeInfo* canonical = tiDesc->typeInfo;
+    canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
+    canonical->SetUUID(tiDesc->pendingUuid);
+    LoaderManager::GetInstance()->RecordTypeInfo(canonical);
+    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+    BindPendingAliasesNoLock(tiDesc);
 }
 
 bool TypeInfoManager::ContainsTypeInfo(TypeInfo* ti)
@@ -420,7 +469,7 @@ void TypeInfoManager::RemoveTypeInfosForImage(uintptr_t begin, size_t size, uint
     for (auto it = registeredTypeInfos.begin(); it != registeredTypeInfos.end();) {
         TypeInfo* ti = *it;
         if (removed.count(ti) != 0) {
-            removedUUIDs.insert(ti->GetUUID());
+            removedUUIDs.insert(__atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE));
             it = registeredTypeInfos.erase(it);
         } else {
             ++it;
@@ -462,7 +511,7 @@ void TypeInfoManager::RemoveTypeInfosForImage(uintptr_t begin, size_t size, uint
         objectTi = nullptr;
     }
     for (TypeInfo* ti : registeredTypeInfos) {
-        removedUUIDs.erase(ti->GetUUID());
+        removedUUIDs.erase(__atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE));
     }
     for (U32 uuid : removedUUIDs) {
         auto mTableIt = mTableList.find(uuid);
@@ -811,6 +860,8 @@ void TypeInfoManager::GenericTiDescFastMap::Invalidate()
     tables.push_back(emptyTable);
     activeTable.store(emptyTable, std::memory_order_release);
     generation.fetch_add(1, std::memory_order_acq_rel);
+    // Unload invalidates the fast map; per-thread generic results go with it.
+    TypeInfoLookupCache::Advance();
 }
 
 void TypeInfoManager::InvalidateGenericTypeInfoFastMap()
@@ -830,15 +881,33 @@ TypeInfoManager::GenericTiDesc* TypeInfoManager::GetTypeInfo(TypeTemplate* tt, U
 
 TypeInfo* TypeInfoManager::GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    TypeInfo* cached = TypeInfoLookupCache::LookupGeneric(tt, argSize, args);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetOrCreateTypeInfoSlow(tt, argSize, args);
+}
+
+// Only published (INITED) instantiations are remembered per thread; the owner
+// of an in-progress creation still gets its unpublished TypeInfo uncached.
+ATTR_NO_INLINE TypeInfo* TypeInfoManager::GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(GENERIC);
+    // Sampled before the fast map is read; see TypeInfoLookupCache.
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
     ElfUnloadQuiescence::ReadScope reader;
     U64 fastMapGeneration = 0;
     GenericTiDesc* fastTypeInfoDesc = genericTypeInfoFastMap.Get(tt, argSize, args, fastMapGeneration);
     if (fastTypeInfoDesc != nullptr) {
+        TypeInfoLookupCache::FillGeneric(tt, argSize, args, fastTypeInfoDesc->typeInfo, lookupEpoch);
         return fastTypeInfoDesc->typeInfo;
     }
     auto typeInfoDesc = GetTypeInfo(tt, argSize, args);
     if (typeInfoDesc->IsInited()) {
         genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
+        TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
         return typeInfoDesc->typeInfo;
     }
     const U32 currentTid = static_cast<U32>(GetTid());
@@ -852,6 +921,7 @@ TypeInfo* TypeInfoManager::GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, Ty
     do {
         if (typeInfoDesc->IsInited()) {
             genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
+            TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
             return typeInfoDesc->typeInfo;
         }
         if (typeInfoDesc->IsIniting() && typeInfoDesc->tid.load() == currentTid) {
@@ -886,6 +956,8 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
     uintptr_t genericArgsAddr = Allocate(genericArgsSize);
     MapleRuntime::MemoryCopy(genericArgsAddr, genericArgsSize, reinterpret_cast<uintptr_t>(args), genericArgsSize);
     newTypeInfo->SetGenericArgs(reinterpret_cast<TypeInfo**>(genericArgsAddr));
+    registeredTypeInfos.insert(newTypeInfo);
+    tiDesc->pendingUuid = tiMaxUUID.fetch_add(1);
     tiDesc->typeInfo = newTypeInfo;
     tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
 
@@ -909,14 +981,10 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
         newTypeInfo->SetComponentTypeInfo(componentTypeTi);
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
-        AddTypeInfo(newTypeInfo);
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     } else if (tt->IsCFunc()) {
         newTypeInfo->SetInstanceSize(ptrSize);
         newTypeInfo->SetAlign(ptrSize);
-        AddTypeInfo(newTypeInfo);
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     }
     U32* offsets = reinterpret_cast<U32*>(Allocate(fieldNum * sizeof(U32)));
@@ -924,20 +992,25 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
     newTypeInfo->SetFieldAddr(reinterpret_cast<TypeInfo**>(Allocate(fieldNum * TYPEINFO_PTR_SIZE)));
 }
 
+void TypeInfoManager::PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super)
+{
+    ti->SetSuperTypeInfo(super);
+    // A thread that reached `ti` before this store may have remembered a
+    // subtype answer computed from the empty super chain. Advancing the epoch
+    // after the store retires that answer: its next query recomputes, and a
+    // reader that observes the new epoch also observes the super written here.
+    TypeInfoLookupCache::Advance();
+}
+
 void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
-    if (tt->IsArrayType() || tt->IsCFunc()) {
-        return;
-    }
     TypeInfo* newTypeInfo = tiDesc->typeInfo;
     FillOffsets(newTypeInfo, tt, argSize, args);
     CalculateGCTib(newTypeInfo);
     TypeInfo* super = tt->GetSuperTypeInfo(argSize, args);
-    newTypeInfo->SetSuperTypeInfo(super);
-    AddTypeInfo(newTypeInfo);
+    PublishSuperTypeInfo(newTypeInfo, super);
     AddMTable(tt, newTypeInfo, argSize, args);
     if (tt->ReflectInfoIsNull()) {
-        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         return;
     }
     if (tt->IsEnum() || tt->IsTempEnum()) {
@@ -945,7 +1018,6 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     } else {
         FillReflectInfo(tt, newTypeInfo);
     }
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
 }
 
 // Helper method to copy parameter information
@@ -1041,10 +1113,22 @@ void TypeInfoManager::InitAnyAndObjectType()
 
 void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
-    CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
-    if (tiDesc->IsIniting()) {
+    // Subtype answers involving the unpublished TypeInfo are not remembered.
+    TypeInfoLookupCache::ConstructionScope construction;
+    {
+        // A static registration can claim the key before the creator installs
+        // its header; then the caller waits for that registration's INITED.
+        std::lock_guard<std::recursive_mutex> lock(tiMutex);
+        if (!tiDesc->IsNotCreated()) {
+            return;
+        }
+        CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
+    }
+    if (!tt->IsArrayType() && !tt->IsCPointer() && !tt->IsCFunc()) {
         FillRemainingField(tiDesc, tt, argSize, args);
     }
+    std::lock_guard<std::recursive_mutex> lock(tiMutex);
+    CompleteTypeInfoNoLock(tiDesc);
 }
 
 bool TypeInfoManager::IsEnumInfoReady(TypeTemplate* tt, TypeInfo* ti)

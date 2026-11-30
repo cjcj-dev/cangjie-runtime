@@ -38,6 +38,10 @@
 
 #ifdef INTERPRETER_ENABLED
 #include "Interpreter/RuntimeTypes.h"
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+#include <pthread.h>
+#include <cstdlib>
+#endif
 #endif
 
 namespace MapleRuntime {
@@ -186,26 +190,29 @@ void TypeInfo::SetEnumDebugInfo(EnumDebugInfo* enumDebugInfo)
     this->enumDebugInfo = enumDebugInfo;
 }
 
-ATTR_NO_INLINE void TypeInfo::InitializeUUIDInReadScope()
+ATTR_NO_INLINE U32 TypeInfo::InitializeUUIDInReadScope()
 {
     // Keep first-use registration, its recursive lock and diagnostics out of
     // already-registered metadata lookups. The enclosing ReadScope and the
     // under-lock recheck are the same as in GetUUIDInReadScope's inline body.
-    TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
-    std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
-    if (IsInitialUUID()) {
-        manager.AddTypeInfo(this);
-    }
-    CHECK(!IsInitialUUID());
+    // A same-key static alias seen by the creator of its own key stays
+    // unpublished until INITED; the creator resolves the canonical UUID.
+    U32 id = TypeInfoManager::GetTypeInfoManager().ResolveTypeInfoUUID(this);
+    CHECK(id != 0);
+    return id;
 }
 
 void TypeInfo::TryInitMTable()
 {
     ElfUnloadQuiescence::ReadScope reader;
-    if (IsMTableDescUnInitialized()) {
-        TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
-        std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
-        TryInitMTableNoLock();
+    if (!IsInitialUUID() && !IsMTableDescUnInitialized()) {
+        return;
+    }
+    // Resolve before locking: this can wait for another key's creator.
+    const U32 id = GetUUIDInReadScope();
+    std::lock_guard<std::recursive_mutex> lock(TypeInfoManager::GetTypeInfoManager().tiMutex);
+    if (!IsInitialUUID()) {
+        TryInitMTableNoLock(id);
     }
 }
 
@@ -312,16 +319,191 @@ inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId
 }
 } // namespace
 
+std::atomic<U64> TypeInfoLookupCache::epoch { 1 };
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+// One pointer of initial-exec TLS per thread; the block is heap memory owned
+// by the thread and released by a pthread key destructor at thread exit.
+__thread TypeInfoLookupCache::Block* typeInfoLookupBlock MRT_TLS_INITIAL_EXEC = nullptr;
+#endif
+
+namespace {
+thread_local U32 lookupConstructionDepth MRT_TLS_INITIAL_EXEC = 0;
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+pthread_key_t lookupBlockKey;
+
+void ReleaseLookupBlock(void* block)
+{
+    // Key destructors run on the exiting thread, so this clears its pointer.
+    typeInfoLookupBlock = nullptr;
+    std::free(block);
+}
+
+TypeInfoLookupCache::Block* AcquireLookupBlock()
+{
+    if (LIKELY(typeInfoLookupBlock != nullptr)) {
+        return typeInfoLookupBlock;
+    }
+    static const bool keyReady = pthread_key_create(&lookupBlockKey, ReleaseLookupBlock) == 0;
+    if (!keyReady) {
+        return nullptr;
+    }
+    // Zeroed entries carry epoch 0, which never matches the live epoch (>= 1).
+    void* memory = std::calloc(1, sizeof(TypeInfoLookupCache::Block));
+    if (memory == nullptr) {
+        return nullptr;
+    }
+    if (pthread_setspecific(lookupBlockKey, memory) != 0) {
+        std::free(memory);
+        return nullptr;
+    }
+    typeInfoLookupBlock = static_cast<TypeInfoLookupCache::Block*>(memory);
+    return typeInfoLookupBlock;
+}
+#endif
+
+#if defined(MRT_TESTABLE_INTERNALS)
+// Per thread, so runtime service threads cannot perturb a test's counts.
+thread_local U64 lookupSlowPaths[static_cast<size_t>(TypeInfoLookupCache::Path::COUNT)] {};
+#endif
+} // namespace
+
+// The epoch is cleared first and published last, so a slot never matches while
+// its key and value are being replaced.
+void TypeInfoLookupCache::StoreGeneric(Block& block, U64 sampled, TypeTemplate* tt, U32 argSize, TypeInfo* args[],
+                                       TypeInfo* result)
+{
+    TypeInfo* key[MAX_GENERIC_ARGS];
+    if (result == nullptr || !TypeInfoLookupDetail::GenericKey(argSize, args, key)) {
+        return;
+    }
+    GenericEntry& entry = block.generic[TypeInfoLookupDetail::GenericSlot(tt, argSize, key)];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.tt = tt;
+    entry.argSize = argSize;
+    for (U32 idx = 0; idx < MAX_GENERIC_ARGS; ++idx) {
+        entry.args[idx] = key[idx];
+    }
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreMTable(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, FuncPtr* result)
+{
+    if (result == nullptr) {
+        return;
+    }
+    MTableEntry& entry =
+        block.mtable[TypeInfoLookupDetail::Slot<MTABLE_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, 0))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.receiver = receiver;
+    entry.itf = itf;
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreOuter(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, U64 index,
+                                     TypeInfo* result)
+{
+    if (result == nullptr) {
+        return;
+    }
+    OuterEntry& entry =
+        block.outer[TypeInfoLookupDetail::Slot<OUTER_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, index + 1))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.receiver = receiver;
+    entry.itf = itf;
+    entry.index = index;
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreSubType(Block& block, U64 sampled, TypeInfo* sub, TypeInfo* super, bool result)
+{
+    SubTypeEntry& entry =
+        block.subtype[TypeInfoLookupDetail::Slot<SUBTYPE_BITS>(TypeInfoLookupDetail::PairMix(sub, super, 0))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.sub = sub;
+    entry.super = super;
+    entry.result = result ? 1 : 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+void TypeInfoLookupCache::FillGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[], TypeInfo* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreGeneric(*block, sampled, tt, argSize, args, result);
+    }
+}
+
+void TypeInfoLookupCache::FillMTable(TypeInfo* receiver, TypeInfo* itf, FuncPtr* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreMTable(*block, sampled, receiver, itf, result);
+    }
+}
+
+void TypeInfoLookupCache::FillOuter(TypeInfo* receiver, TypeInfo* itf, U64 index, TypeInfo* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreOuter(*block, sampled, receiver, itf, index, result);
+    }
+}
+
+void TypeInfoLookupCache::FillSubType(TypeInfo* sub, TypeInfo* super, bool result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreSubType(*block, sampled, sub, super, result);
+    }
+}
+#else
+void TypeInfoLookupCache::FillGeneric(TypeTemplate*, U32, TypeInfo*[], TypeInfo*, U64) {}
+void TypeInfoLookupCache::FillMTable(TypeInfo*, TypeInfo*, FuncPtr*, U64) {}
+void TypeInfoLookupCache::FillOuter(TypeInfo*, TypeInfo*, U64, TypeInfo*, U64) {}
+void TypeInfoLookupCache::FillSubType(TypeInfo*, TypeInfo*, bool, U64) {}
+#endif
+
+TypeInfoLookupCache::ConstructionScope::ConstructionScope() { ++lookupConstructionDepth; }
+
+TypeInfoLookupCache::ConstructionScope::~ConstructionScope() { --lookupConstructionDepth; }
+
+bool TypeInfoLookupCache::InConstruction() { return lookupConstructionDepth != 0; }
+
+#if defined(MRT_TESTABLE_INTERNALS)
+U64 TypeInfoLookupCache::SlowPathCountForTest(Path path) { return lookupSlowPaths[static_cast<size_t>(path)]; }
+
+void TypeInfoLookupCache::CountSlowPath(Path path) { ++lookupSlowPaths[static_cast<size_t>(path)]; }
+#endif
+
+
 MTableDesc::MTableDesc(ArchUInt bitmap_)
 {
     mTableBitmap.tag = bitmap_;
 }
 
+std::vector<std::pair<TypeInfo*, ExtensionData*>> MTableDesc::SnapshotSupers()
+{
+    std::lock_guard<std::recursive_mutex> lock(mTableMutex);
+    std::vector<std::pair<TypeInfo*, ExtensionData*>> supers;
+    supers.reserve(mTable.size());
+    for (const auto& entry : mTable) {
+        supers.emplace_back(entry.second.GetSuperTi(), entry.second.GetExtensionData());
+    }
+    return supers;
+}
+
 void MTableDesc::PublishStableTable()
 {
-    // Traverse* normally runs under this recursive mutex; keep the helper
-    // correct for direct callers as well so the snapshot never races a map
-    // insertion or rehash.
+    // Copy entries under the same lock that protects insertion and rehash.
     std::lock_guard<std::recursive_mutex> tableLock(mTableMutex);
     if (!IsFullyHandled()) {
         return;
@@ -343,10 +525,9 @@ void MTableDesc::PublishStableTable()
     }
 }
 
-void TypeInfo::TryInitMTableNoLock()
+void TypeInfo::TryInitMTableNoLock(U32 tiUUID)
 {
     if (IsMTableDescUnInitialized()) {
-        auto tiUUID = GetUUID();
         auto& tim = TypeInfoManager::GetTypeInfoManager();
         auto desc = tim.GetMTableDesc(tiUUID);
         if (desc == nullptr) {
@@ -441,14 +622,11 @@ void TypeInfo::TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionDat
         TryInitMTable();
         MTableDesc* desc = GetMTableDesc();
         CHECK(desc != nullptr);
-        std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
-        desc->InvalidateStableTable();
         TraverseInnerExtensionDefs();
-        auto& mTable = desc->mTable;
-        for (const auto& superTypePair : mTable) {
-            auto superTi = superTypePair.second.GetSuperTi();
+        FuncPtr* replacement = nullptr;
+        for (const auto& [superTi, superEd] : desc->SnapshotSupers()) {
             // make sure super is the subtype of itf, and super is the direct super type of this type.
-            if (!superTypePair.second.GetExtensionData()->IsDirect()) {
+            if (!superEd->IsDirect()) {
                 continue;
             }
             auto edOfSuper = superTi->FindExtensionData(itf);
@@ -483,29 +661,40 @@ void TypeInfo::TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionDat
                 CHECK(memset_s(reinterpret_cast<void*>(newFt + itfFtSize + ftSize),
                                sizeof(OuterTiUnion) * incrementalSize,
                                0, sizeof(OuterTiUnion) * incrementalSize) == EOK);
-                extensionData->UpdateFuncTable(itfFtSize, newFt);
+                replacement = newFt;
                 break;
             }
         }
-        mTable.find(itfUUID)->second.ResetAtomicInfoArray(itfFtSize);
+        std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
+        desc->InvalidateStableTable();
+        if (replacement != nullptr) {
+            extensionData->UpdateFuncTable(itfFtSize, replacement);
+        }
+        desc->mTable.at(itfUUID).ResetAtomicInfoArray(itfFtSize);
         extensionData->SetFuncTableUpdated();
         desc->PublishStableTable();
     } while (true);
 }
 
-// This interface mustn't be invoked locklessly.
 void TypeInfo::AddMTable(TypeInfo* itf, ExtensionData* extensionData)
 {
     ElfUnloadQuiescence::ReadScope reader;
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
     StableMutationTestObserve();
 #endif
-    TryInitMTableNoLock();
+    TryInitMTable();
     U32 itfUUID = itf->GetUUID();
     CHECK(itfUUID != 0);
     MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
     std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
+    AddResolvedMTable(itf, itfUUID, extensionData);
+}
+
+// Caller holds this descriptor's table lock; the key is already resolved.
+void TypeInfo::AddResolvedMTable(TypeInfo* itf, U32 itfUUID, ExtensionData* extensionData)
+{
+    MTableDesc* desc = GetMTableDesc();
     // Resolve/initialize before catalog acquisition. The existing table lock
     // precedes catalog (outer resolution already uses this order). Commit the
     // persistent entry only while its image and TI dependencies remain linked.
@@ -663,15 +852,41 @@ static void ResolveInnerExtensionDefs(
     }
 }
 
+namespace {
+// Recursive where conditions may inspect entries already installed on this thread.
+// A different thread must finish its own traversal before treating a miss as final.
+struct PendingResolution {
+    explicit PendingResolution(MTableDesc* desc) : desc(desc), previous(current) { current = this; }
+    ~PendingResolution() { current = previous; }
+    static bool Contains(MTableDesc* desc)
+    {
+        for (auto* p = current; p != nullptr; p = p->previous) {
+            if (p->desc == desc) { return true; }
+        }
+        return false;
+    }
+    MTableDesc* desc;
+    PendingResolution* previous;
+    static thread_local PendingResolution* current;
+};
+thread_local PendingResolution* PendingResolution::current = nullptr;
+} // namespace
+
 void TypeInfo::TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> getInterface)
 {
     MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
-    if (!desc->NeedResolveInner()) {
+    if (!desc->NeedResolveInner() || PendingResolution::Contains(desc)) {
         return;
     }
+    TypeInfoLookupCache::ConstructionScope construction;
     TypeInfo* curType = this;
-    desc->pending.store(true, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+        if (!desc->NeedResolveInner()) { return; }
+        desc->pending.store(true, std::memory_order_release);
+    }
+    PendingResolution pending(desc);
     while (curType) {
         ResolveInnerExtensionDefs(this, curType, getInterface);
         if (curType->IsRawArray() || curType->IsVArray() || curType->IsCPointer()) {
@@ -679,8 +894,10 @@ void TypeInfo::TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> g
         }
         curType = curType->GetSuperTypeInfo();
     }
-    desc->pending.store(false, std::memory_order_relaxed);
+    std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+    if (!desc->NeedResolveInner()) { return; }
     desc->MarkInnerResolved();
+    desc->pending.store(false, std::memory_order_release);
     desc->PublishStableTable();
 }
 
@@ -688,9 +905,17 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
 {
     MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
-    if (!desc->NeedResolveOuter()) {
+    if (!desc->NeedResolveOuter() || PendingResolution::Contains(desc)) {
         return;
     }
+    PendingResolution pending(desc);
+    struct Match {
+        TypeInfo* itf;
+        U32 uuid;
+        ExtensionData* data;
+    };
+    std::vector<Match> matches;
+    TypeInfoLookupCache::ConstructionScope construction;
     U16 typeArgNum = GetTypeArgNum();
     TypeInfo** typeArgs = nullptr;
     TypeInfo* componentTypeInfo = GetComponentTypeInfo();
@@ -703,7 +928,7 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
         typeArgs = GetTypeArgs();
     }
     LoaderManager::GetInstance()->GetLoader()->VisitExtensionData(this,
-        [this, typeArgNum, typeArgs, getInterface](ExtensionData* extensionData) {
+        [typeArgNum, typeArgs, &matches, &getInterface](ExtensionData* extensionData) {
             uintptr_t matched = false;
             void* whereCondFn = reinterpret_cast<void*>(extensionData->GetWhereCondFn());
             if (whereCondFn == nullptr) {
@@ -720,11 +945,16 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
                     getInterface(extItf);
                 }
                 TypeInfoManager::GetTypeInfoManager().AddTypeInfo(extItf);
-                this->AddMTable(extItf, extensionData);
+                matches.push_back({extItf, extItf->GetUUID(), extensionData});
             }
             return false;
         },
         sourceGeneric);
+    std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+    if (!desc->NeedResolveOuter()) { return; }
+    for (const auto& match : matches) {
+        AddResolvedMTable(match.itf, match.uuid, match.data);
+    }
     desc->MarkOuterResolved();
     desc->PublishStableTable();
 }
@@ -735,15 +965,15 @@ void TypeInfo::GetInterfaces(std::vector<TypeInfo*> &itfs)
     TryInitMTable();
     MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
-    std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
     TraverseInnerExtensionDefs();
     if (IsGenericTypeInfo()) {
         TraverseOuterExtensionDefs();
     }
     U32 selfUUID = GetUUID();
+    std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
     for (const auto& pair : desc->mTable) {
         auto super = pair.second.GetSuperTi();
-        if (super == this || super->GetUUID() == selfUUID) {
+        if (super == this || pair.first == selfUUID) {
             continue;
         }
         if (super->IsInterface()) {
@@ -754,7 +984,9 @@ void TypeInfo::GetInterfaces(std::vector<TypeInfo*> &itfs)
 
 ExtensionData* TypeInfo::FindExtensionDataRecursively(TypeInfo* itf)
 {
-    if (this->GetUUID() == itf->GetUUID() || IsSameRootPackage(this, itf)) {
+    const U32 selfUUID = GetUUID();
+    const U32 itfUUID = itf->GetUUID();
+    if (selfUUID == itfUUID || IsSameRootPackage(this, itf)) {
         return nullptr;
     }
 
@@ -763,18 +995,15 @@ ExtensionData* TypeInfo::FindExtensionDataRecursively(TypeInfo* itf)
     StableMutationTestObserve();
 #endif
     CHECK(desc != nullptr);
-    std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
-    for (const auto& pair : desc->mTable) {
-        if (pair.first == GetUUID()) {
-            // Avoid infinite recursion. The mTAble may contain itself.
-            continue;
-        }
-        auto super = pair.second.GetSuperTi();
+    for (auto [super, extension] : desc->SnapshotSupers()) {
+        if (super == this || super->GetUUID() == selfUUID) { continue; }
         auto found = super->FindExtensionData(itf, true);
         if (found) {
-            // This won't cause the issue of iterator invalidation since the function will exit immediately.
+            std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+            auto existing = desc->mTable.find(itfUUID);
+            if (existing != desc->mTable.end()) { return existing->second.GetExtensionData(); }
             desc->InvalidateStableTable();
-            desc->mTable.emplace(itf->GetUUID(), InheritFuncTable(found, itf, found->GetFuncTableSize()));
+            desc->mTable.emplace(itfUUID, InheritFuncTable(found, itf, found->GetFuncTableSize()));
             if (desc->IsFullyHandled()) {
                 desc->PublishStableTable();
             }
@@ -791,36 +1020,41 @@ ExtensionData* TypeInfo::FindExtensionData(TypeInfo* itf, bool searchRecursively
     auto itfUUID = itf->GetUUID();
     MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
-    std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
-    if (!desc->IsFullyHandled()) {
-        // Why need this? Consider the following scenarios:
-        // interface I1<T> {}
-        // class CB<T> <: I1<T> where T <: I1<T>
-        // class CA <: CB<CA> {}
-        // Now, generated NonExtensionDatas = [..., CA_CB, CA_I1, ..., CB_I1] (ignore virtual functions).
-        // For the CA, when the CB is traversed, the CA is I1<CA> needs to be checked.
-        // In this case, IsSubType() is invoked to repeatedly generate the mTable of the CA. And The repeated
-        // invoking can be quickly filtered out.
-        if (desc->pending.load(std::memory_order_relaxed)) {
-            auto it = desc->mTable.find(itfUUID);
-            if (it != desc->mTable.end()) {
-                return it->second.GetExtensionData();
-            } else {
-                return itf->IsInterface() && searchRecursively ? FindExtensionDataRecursively(itf) : nullptr;
-            }
-        }
+    // A where condition may query the table currently being assembled by this
+    // thread. Other threads resolve independently; they cannot return a partial miss.
+    if (!desc->IsFullyHandled() &&
+        !(desc->pending.load(std::memory_order_acquire) && PendingResolution::Contains(desc))) {
         TraverseInnerExtensionDefs();
         TraverseOuterExtensionDefs();
     }
-    auto it = desc->mTable.find(itfUUID);
-    if (it != desc->mTable.end()) {
-        return it->second.GetExtensionData();
+    {
+        std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+        auto it = desc->mTable.find(itfUUID);
+        if (it != desc->mTable.end()) {
+            return it->second.GetExtensionData();
+        }
     }
     return itf->IsInterface() && searchRecursively ? FindExtensionDataRecursively(itf) : nullptr;
 }
 
 FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    FuncPtr* cached = TypeInfoLookupCache::LookupMTable(this, itf);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetMTableSlow(itf);
+}
+
+ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableSlow(TypeInfo* itf)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(MTABLE);
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    // Sampled before any table state is read; see TypeInfoLookupCache.
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     ElfUnloadQuiescence::ReadScope reader;
     if (GetUUIDInReadScope() == 0) {
         TypeInfoManager::GetTypeInfoManager().AddTypeInfo(this);
@@ -842,6 +1076,9 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
         if (publication != 0) {
             const auto& slot = TableLookupSlot(desc, itfUUID);
             if (slot.publication == publication && slot.interfaceId == itfUUID) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                TypeInfoLookupCache::FillMTable(this, itf, slot.result, lookupEpoch);
+#endif
                 return slot.result;
             }
         }
@@ -856,6 +1093,9 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
                         StableHitTestPause(0);
 #endif
                         FuncPtr* const result = ed->GetFuncTable();
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                        TypeInfoLookupCache::FillMTable(this, itf, result, lookupEpoch);
+#endif
                         if (publication != 0) {
                             TableLookupSlot(desc, itfUUID) = {publication, itfUUID, result};
                         }
@@ -887,6 +1127,21 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 
 TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    TypeInfo* cached = TypeInfoLookupCache::LookupOuter(this, itf, index);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetMethodOuterTISlow(itf, index);
+}
+
+ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(OUTER);
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     ElfUnloadQuiescence::ReadScope reader;
     U32 itfUUID = itf->GetUUIDInReadScope();
     if (this == itf || this->GetUUIDInReadScope() == itfUUID) {
@@ -910,6 +1165,9 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
                 auto* stableEntry = stableIt->second;
                 auto* outerTi = stableEntry->GetCachedTypeInfo(index);
                 if (LIKELY(outerTi != nullptr)) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                    TypeInfoLookupCache::FillOuter(this, itf, index, outerTi, lookupEpoch);
+#endif
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
                     StableHitTestPause(1);
 #endif
@@ -918,33 +1176,32 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
             }
         }
     }
-    std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
-    auto& mTable = desc->mTable;
-    auto it = mTable.find(itfUUID);
-    if (it == mTable.end()) {
-        LOG(RTLOG_FATAL, "expected interface %s is not in class %s", itf->GetName(), GetName());
-        return nullptr;
+    ExtensionData* ed;
+    FuncPtr* sampledTable;
+    {
+        std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+        auto it = desc->mTable.find(itfUUID);
+        CHECK_DETAIL(it != desc->mTable.end(), "expected interface %s in class %s", itf->GetName(), GetName());
+        if (auto* cached = it->second.GetCachedTypeInfo(index)) { return cached; }
+        ed = it->second.GetExtensionData();
+        CHECK(ed != nullptr);
+        sampledTable = ed->GetFuncTable();
     }
-    auto* outerTi = it->second.GetCachedTypeInfo(index);
-    if (LIKELY(outerTi != nullptr)) {
-        return outerTi;
+    // Keep the image read scope, but never an iterator or a table lock, across callbacks.
+    auto cache = [&](TypeInfo* value) {
+        std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
+        if (ed->GetFuncTable() == sampledTable) {
+            desc->mTable.at(itfUUID).SetCachedTypeInfo(index, value);
+        }
+        return value;
+    };
+    if (auto* outer = ed->GetOuterTi(this, index)) {
+        return cache(outer);
     }
-    auto* ed = it->second.GetExtensionData();
-    CHECK(ed != nullptr);
-    outerTi = ed->GetOuterTi(this, index);
-    if (outerTi != nullptr) {
-        it->second.SetCachedTypeInfo(index, outerTi);
-        return outerTi;
-    }
-    // Cache miss and GetOuterTi returned null: resolve by walking supers.
-    FuncPtr* funcTable = ed->GetFuncTable();
-    FuncPtr funcPtr = funcTable[index];
-    for (const auto& superTypePair : mTable) {
-        ExtensionData* thisEdSuper = superTypePair.second.GetExtensionData();
+    for (auto [superTi, thisEdSuper] : desc->SnapshotSupers()) {
         if (!thisEdSuper->IsTargetHasSameSourceWith(this)) {
             continue;
         }
-        TypeInfo* superTi = superTypePair.second.GetSuperTi();
         if (superTi == this || superTi->GetUUIDInReadScope() == GetUUIDInReadScope()) {
             continue;
         }
@@ -956,20 +1213,33 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
         if (funcPtrInSuper == nullptr) {
             continue;
         }
-        if (funcPtrInSuper == funcPtr) {
+        if (funcPtrInSuper == sampledTable[index]) {
             TypeInfo* res = superTi->GetMethodOuterTI(itf, index);
-            it->second.SetCachedTypeInfo(index, res);
-            return res;
+            return cache(res);
         }
         if (thisEdSuper->IsDirect()) {
             break;
         }
     }
-    it->second.SetCachedTypeInfo(index, this);
-    return this;
+    return cache(this);
 }
 
 FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI)
+{
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    FuncPtr* cachedTable = TypeInfoLookupCache::LookupMTable(this, itf);
+    if (LIKELY(cachedTable != nullptr)) {
+        TypeInfo* cachedOuter = TypeInfoLookupCache::LookupOuter(this, itf, index);
+        if (LIKELY(cachedOuter != nullptr)) {
+            *outerTI = cachedOuter;
+            return cachedTable;
+        }
+    }
+#endif
+    return GetMTableAndOuterTISlow(itf, index, outerTI);
+}
+
+ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
     // Stable-table hit for both results under one read admission and one
     // StableReadGuard/find. Every other case runs the unchanged GetMTable and
@@ -984,10 +1254,17 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
     // being retired cannot be accepted under the new generation.
     FuncPtr* funcTable = nullptr;
     TypeInfo* outer = nullptr;
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     {
         ElfUnloadQuiescence::ReadScope reader;
 #if defined(MRT_HAS_FUSED_LOOKUP_CACHE)
         if (LIKELY(FusedLookupFind(this, itf, index, funcTable, outer))) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+            TypeInfoLookupCache::FillMTable(this, itf, funcTable, lookupEpoch);
+            TypeInfoLookupCache::FillOuter(this, itf, index, outer, lookupEpoch);
+#endif
             *outerTI = outer;
             return funcTable;
         }
@@ -1020,6 +1297,12 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
             FusedLookupFill(this, itf, index, funcTable, outer, generation);
         }
 #endif
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+        if (LIKELY(funcTable != nullptr)) {
+            TypeInfoLookupCache::FillMTable(this, itf, funcTable, lookupEpoch);
+            TypeInfoLookupCache::FillOuter(this, itf, index, outer, lookupEpoch);
+        }
+#endif
     }
     if (LIKELY(funcTable != nullptr)) {
         *outerTI = outer;
@@ -1032,6 +1315,27 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
 
 bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const int cached = TypeInfoLookupCache::LookupSubType(this, typeInfo);
+    if (LIKELY(cached >= 0)) {
+        return cached != 0;
+    }
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+    const bool result = IsSubTypeSlow(typeInfo);
+    // An answer computed while this thread resolves MTable state or creates a
+    // generic TypeInfo can be partial; it is returned but not remembered.
+    if (!TypeInfoLookupCache::InConstruction()) {
+        TypeInfoLookupCache::FillSubType(this, typeInfo, result, lookupEpoch);
+    }
+    return result;
+#else
+    return IsSubTypeSlow(typeInfo);
+#endif
+}
+
+ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(SUBTYPE);
     // Keep the metadata graph walk under one admission scope.  GetUUID and
     // recursive IsSubType calls are already guarded individually, but their
     // thread-local nesting makes those inner scopes cheap once this outer

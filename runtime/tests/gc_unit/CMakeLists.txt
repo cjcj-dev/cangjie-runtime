@@ -135,6 +135,7 @@ set(GC_UNIT_SOURCES
     test_spawn_entry_c2r_stub.cpp
     test_thread_smr_reclaim.cpp
     test_typeinfo_arena.cpp
+    test_typeinfo_lookup_cache.cpp
     test_numa_mempolicy.cpp
     test_local_object_allocator_race.cpp
     test_stack_ptr_map_zero_alloc.cpp

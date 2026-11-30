@@ -1969,8 +1969,15 @@ extern "C" void CJ_MCC_ReadStaticStruct(MAddress dstPtr, size_t dstSize, MAddres
 extern "C" void* MCC_GetTypeInfoAnnotations(TypeInfo* cls, TypeInfo* arrayTi) { return cls->GetAnnotations(arrayTi); }
 
 // for generic
+// The CJ_MCC_* lookup entries below try the calling thread's
+// TypeInfoLookupCache inline before entering the runtime lookup, which
+// re-checks it and fills it on a miss.
 extern "C" TypeInfo* CJ_MCC_GetOrCreateTypeInfo(TypeTemplate* typeTemplate, U32 argSize, TypeInfo* typeArgs[])
 {
+    TypeInfo* cached = TypeInfoLookupCache::LookupGeneric(typeTemplate, argSize, typeArgs);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
     return TypeInfoManager::GetTypeInfoManager().GetOrCreateTypeInfo(typeTemplate, argSize, typeArgs);
 }
 
@@ -1982,9 +1989,11 @@ extern "C" bool CJ_MCC_IsSubType(TypeInfo* typeInfo, TypeInfo* superTypeInfo)
     if (typeInfo == superTypeInfo) {
         return true;
     }
-
-    bool isSub = typeInfo->IsSubType(superTypeInfo);
-    return isSub;
+    const int cached = TypeInfoLookupCache::LookupSubType(typeInfo, superTypeInfo);
+    if (LIKELY(cached >= 0)) {
+        return cached != 0;
+    }
+    return typeInfo->IsSubType(superTypeInfo);
 }
 
 static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTypeInfo)
@@ -2362,16 +2371,32 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
 
 extern "C" FuncPtr* CJ_MCC_GetMTable(TypeInfo* ti, TypeInfo* itf)
 {
+    FuncPtr* cached = TypeInfoLookupCache::LookupMTable(ti, itf);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
     return ti->GetMTable(itf);
 }
 
 extern "C" TypeInfo* CJ_MCC_GetMethodOuterTI(TypeInfo* ti, TypeInfo* itf, U64 index)
 {
+    TypeInfo* cached = TypeInfoLookupCache::LookupOuter(ti, itf, index);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
     return ti->GetMethodOuterTI(itf, index);
 }
 
 extern "C" FuncPtr* CJ_MCC_GetMTableAndOuterTI(TypeInfo* ti, TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
+    FuncPtr* cachedTable = TypeInfoLookupCache::LookupMTable(ti, itf);
+    if (LIKELY(cachedTable != nullptr)) {
+        TypeInfo* cachedOuter = TypeInfoLookupCache::LookupOuter(ti, itf, index);
+        if (LIKELY(cachedOuter != nullptr)) {
+            *outerTI = cachedOuter;
+            return cachedTable;
+        }
+    }
     return ti->GetMTableAndOuterTI(itf, index, outerTI);
 }
 

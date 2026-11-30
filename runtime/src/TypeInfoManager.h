@@ -35,6 +35,7 @@ private:
 class TypeInfoManager {
     friend class TypeInfo;
     friend class CJFileLoader;
+    friend class GenericPublicationTestAccess;
     friend class TypeInfoManagerTestAccess;
 public:
     // 1024: number of buckets for the hash map.
@@ -50,6 +51,10 @@ public:
     TypeInfo* GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void InvalidateGenericTypeInfoFastMap();
     void AddTypeInfo(TypeInfo* ti);
+    // Registers `ti` and returns its UUID. For a same-key static alias met by
+    // the creator of an INITING key, returns the canonical UUID without
+    // publishing it on the alias; the alias is bound at INITED.
+    U32 ResolveTypeInfoUUID(TypeInfo* ti);
     void RemoveTypeInfosInRange(uintptr_t begin, size_t size);
     void RemoveTypeInfosForImage(uintptr_t begin, size_t size, uintptr_t imageAddress);
     bool ContainsTypeInfo(TypeInfo* ti);
@@ -139,7 +144,8 @@ private:
     class GenericTiDesc {
     public:
         GenericTiDesc(TypeTemplate* pTypeTemplate, U32 pArgSize, TypeInfo* pArgs[])
-            : tt(pTypeTemplate), argSize(pArgSize), args(pArgs), hash(computeHash()) {
+            : tt(pTypeTemplate), argSize(pArgSize), args(pArgs) {
+            ResolveKey();
         }
 
         GenericTiDesc(GenericTiDesc &desc)
@@ -147,10 +153,14 @@ private:
             tt = desc.tt;
             argSize = desc.argSize;
             hash = desc.hash;
+            templateUUID = desc.templateUUID;
+            inlineUUIDs = desc.inlineUUIDs;
+            extraUUIDs = desc.extraUUIDs;
             argsVector.assign(desc.args, desc.args + desc.argSize);
             args = argsVector.data();
             tid.store(GetTid());
         }
+        ~GenericTiDesc() { delete pendingAliases; }
 
         GenericTiDesc& operator=(const GenericTiDesc& other) = delete;
         bool operator==(const GenericTiDesc &other) const;
@@ -158,18 +168,28 @@ private:
         U32 GetHash() const { return hash; }
 
         TypeInfo* typeInfo { nullptr };
-        bool IsNotCreated() { return typeInfo == nullptr; }
+        bool IsNotCreated() { return GetTypeInfoStatus() == TypeInfoStatus::TYPEINFO_NOT_CREATED; }
         bool IsIniting() { return status.load(std::memory_order_acquire) == TypeInfoStatus::TYPEINFO_INITING; }
         bool IsInited() { return status.load(std::memory_order_acquire) == TypeInfoStatus::TYPEINFO_INITED; }
         void SetTypeInfoStatus(TypeInfoStatus tiStatus) { status.store(tiStatus, std::memory_order_release); }
         TypeInfoStatus GetTypeInfoStatus() { return status.load(std::memory_order_acquire); }
         std::atomic<U32> tid = { 0 };
-        U32 computeHash();
         TypeTemplate* tt;
         U32 argSize;
         TypeInfo** args;
         U32 hash;
+        // Reserved at claim; visible to recursive owner lookups until publication.
+        U32 pendingUuid { 0 };
+        // Same-key static aliases registered by the creator while INITING.
+        // Guarded by tiMutex; allocated only on that re-entrant path.
+        std::vector<TypeInfo*>* pendingAliases { nullptr };
     private:
+        // Resolve only while constructing a lookup key, before visiting a bucket.
+        void ResolveKey();
+        const U32* ArgUUIDs() const { return extraUUIDs.empty() ? inlineUUIDs.data() : extraUUIDs.data(); }
+        U16 templateUUID;
+        std::array<U32, 2> inlineUUIDs {};
+        std::vector<U32> extraUUIDs;
         std::vector<TypeInfo*> argsVector = { };
         std::atomic<TypeInfoStatus> status { TypeInfoStatus::TYPEINFO_NOT_CREATED };
     };
@@ -246,7 +266,22 @@ private:
     GenericTiDesc* InsertGenericTiDesc(GenericTiDesc& desc);
     GenericTiDesc* GetGenericTiDesc(GenericTiDesc& desc);
     GenericTiDesc* GetTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    // Uncached body of GetOrCreateTypeInfo; the public entry tries the
+    // per-thread TypeInfoLookupCache first.
+    TypeInfo* GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+public:
+    // Writes the super TypeInfo of an instantiation under construction and
+    // retires per-thread subtype answers that may predate it.
+    static void PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super);
+private:
     void CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    // Copy the refreshed layout of `src` into `dst`, leaving dst->uuid untouched.
+    void CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src);
+    // Bind `alias` to the completed canonical; the UUID is release-stored last.
+    void BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical);
+    void CompleteTypeInfoNoLock(GenericTiDesc* tiDesc);
+    // Called under tiMutex after publishing INITED.
+    void BindPendingAliasesNoLock(GenericTiDesc* tiDesc);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
 
