@@ -234,7 +234,7 @@ Mutator::Mutator() : cjthread(nullptr)
 
 Mutator::~Mutator()
 {
-    if (localObjectAllocatorData != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
+    if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
     ReleaseAllocBuffer();
     tid = 0;
     stackBoundAddr = nullptr;
@@ -250,7 +250,7 @@ Mutator::~Mutator()
 
 void Mutator::ResetMutator()
 {
-    if (localObjectAllocatorData != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
+    if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
     CHECK_DETAIL(nativeFrameRoots.empty(), "native frame roots are not released");
     SetManagedContext(false);
     ReleaseAllocBuffer();
@@ -348,14 +348,14 @@ void Mutator::VisitProcessedRoots(const RootVisitor& visitor)
 
 void Mutator::VisitLocalRegionRoots(const RootVisitor& visitor)
 {
-    if (localObjectAllocatorData != nullptr) {
+    if (GetLocalObjectAllocatorData() != nullptr) {
         LocalObjectAllocator::Instance().VisitLocalObjectRefFields(*this, visitor);
     }
 }
 
 bool Mutator::IsLocalRegionAddress(MAddress address) const
 {
-    return localObjectAllocatorData != nullptr && LocalObjectAllocator::Instance().Contains(*this, address);
+    return GetLocalObjectAllocatorData() != nullptr && LocalObjectAllocator::Instance().Contains(*this, address);
 }
 
 void Mutator::VisitStackRoots(const RootVisitor& func)
@@ -753,7 +753,7 @@ intptr_t Mutator::FixExtendedStack(intptr_t frameBase, uint32_t adjustedSize, vo
         // takes MutatorLock and then the watermark lock, so this lock cannot be
         // held across MutatorLock.
         flush.Shift(stackOffset);
-        if (localObjectAllocatorData != nullptr) {
+        if (GetLocalObjectAllocatorData() != nullptr) {
             LocalObjectAllocator::Instance().RebaseFrames(*this, stackOffset);
         }
         UpdatePollValues(ThreadLocal::GetThreadLocalData());

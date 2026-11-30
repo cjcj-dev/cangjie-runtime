@@ -8,6 +8,8 @@
 #ifndef MRT_MUTATOR_H
 #define MRT_MUTATOR_H
 
+#include <atomic>
+#include <mutex>
 #include <new>
 
 #include <deque>
@@ -388,8 +390,18 @@ public:
     void VisitProcessedRoots(const RootVisitor& visitor);
     void VisitLocalRegionRoots(const RootVisitor& visitor);
     bool IsLocalRegionAddress(MAddress address) const;
-    void* GetLocalObjectAllocatorData() const { return localObjectAllocatorData; }
-    void SetLocalObjectAllocatorData(void* data) { localObjectAllocatorData = data; }
+    void* GetLocalObjectAllocatorData() const
+    {
+        return localObjectAllocatorData.load(std::memory_order_acquire);
+    }
+    void SetLocalObjectAllocatorData(void* data)
+    {
+        localObjectAllocatorData.store(data, std::memory_order_release);
+    }
+    std::mutex& GetLocalObjectAllocatorMutex() const
+    {
+        return localObjectAllocatorMutex;
+    }
     void VisitHeapRootSlots(ObjectRef& root, const RootVisitor& visitor);
 
     void VisitMutatorRoots(const RootVisitor& visitor)
@@ -547,7 +559,8 @@ protected:
     void CreateCurrentGCInfo();
 
 private:
-    void* localObjectAllocatorData = nullptr;
+    std::atomic<void*> localObjectAllocatorData { nullptr };
+    mutable std::mutex localObjectAllocatorMutex;
     // thread id
     uint32_t tid = 0;
     // cjthread ptr

@@ -135,6 +135,7 @@ set(GC_UNIT_SOURCES
     test_thread_smr_reclaim.cpp
     test_typeinfo_arena.cpp
     test_numa_mempolicy.cpp
+    test_local_object_allocator_race.cpp
 )
 
 add_executable(cj_gc_unit ${GC_UNIT_SOURCES})

@@ -35,12 +35,12 @@ constexpr size_t LOCAL_OBJECT_ALIGNMENT = sizeof(uint64_t);
 class LocalObjectRootRegistry {
 public:
     void AddFinalizer(BaseObject* obj);
-    bool RunFinalizer(Mutator& mutator, BaseObject* obj);
+    bool RunFinalizer(Mutator& mutator, BaseObject* obj, std::unique_lock<std::mutex>& guard);
     void AddLocalRoot(BaseObject* obj, RootSlot* field);
     void VisitRegisteredObjects(
         const std::function<void(BaseObject*, LocalObjectInfo::RootKind, uint8_t)>& visitor) const;
-    void VisitLocalObjectRefFields(const RootVisitor& visitor) const;
-    bool RunPendingFinalizers(Mutator& mutator);
+    void CollectLocalObjectRefFields(std::vector<RootSlot*>& outSlots) const;
+    bool RunPendingFinalizers(Mutator& mutator, std::unique_lock<std::mutex>& guard);
 
 private:
     enum class FinalizerState : uint8_t {
@@ -58,8 +58,8 @@ private:
         RootSlot* field;
     };
 
-    void VisitOneLocalObject(BaseObject* obj, const RootVisitor& visitor) const;
-    bool RunFinalizerAt(Mutator& mutator, size_t idx);
+    void CollectOneLocalObject(BaseObject* obj, std::vector<RootSlot*>& outSlots) const;
+    bool RunFinalizerAt(Mutator& mutator, size_t idx, std::unique_lock<std::mutex>& guard);
 
     // Compiler lowering registers each local-finalizer allocation exactly once.
     // Completed entries are removed; the order of entries is not significant.
@@ -156,7 +156,8 @@ private:
         RegionChunk* prev = nullptr;
         RegionChunk* next = nullptr;
         MAddress base = 0;
-        MAddress top = 0;
+        std::atomic<MAddress> top { 0 };
+        MAddress allocLimit = 0;
         size_t capacity = 0;
 
         MAddress GetEnd() const { return base + capacity; }
@@ -176,6 +177,9 @@ private:
         RegionChunk* currentChunk = nullptr;
         uint8_t* regionTop = nullptr;
         RegionFrame* currentFrame = nullptr;
+        size_t activeVisitors = 0;
+        RegionChunk* retiredChunks = nullptr;
+        bool pendingDestroy = false;
     };
 
     static constexpr size_t DEFAULT_CHUNK_SIZE = 4 * KB;
@@ -187,8 +191,11 @@ private:
     MutatorData* CreateData(Mutator& mutator);
     RegionChunk* AllocateChunk(size_t minSize);
     void ReleaseChunk(RegionChunk* chunk);
-    void AppendActiveChunk(MutatorData& data, RegionChunk* chunk);
-    void DetachActiveSuffix(MutatorData& data, RegionChunk* snapshotChunk);
+    void ReleaseChunkList(RegionChunk* head);
+    static void RetireChunkListLocked(MutatorData& data, RegionChunk* detachedHead);
+    void ReleaseVisitorPin(Mutator& mutator, MutatorData* data);
+    void AppendActiveChunk(Mutator& mutator, MutatorData& data, RegionChunk* chunk);
+    RegionChunk* DetachActiveSuffixLocked(MutatorData& data, RegionChunk* snapshotChunk);
     void VisitObjectsInFrame(Mutator& mutator, const MutatorData& data, const RegionFrame& frame,
                              const RegionFrame* child, const LocalObjectVisitor& visitor) const;
     void VisitObjectsInChunk(Mutator& mutator, const RegionFrame& frame, const RegionChunk& chunk,
@@ -250,14 +257,15 @@ void LocalObjectRootRegistry::AddFinalizer(BaseObject* obj)
     finalizers.push_back({ obj, FinalizerState::PENDING });
 }
 
-bool LocalObjectRootRegistry::RunFinalizer(Mutator& mutator, BaseObject* obj)
+bool LocalObjectRootRegistry::RunFinalizer(Mutator& mutator, BaseObject* obj,
+                                           std::unique_lock<std::mutex>& guard)
 {
     if (obj == nullptr) {
         return false;
     }
     for (size_t idx = 0; idx < finalizers.size(); ++idx) {
         if (finalizers[idx].obj == obj) {
-            return RunFinalizerAt(mutator, idx);
+            return RunFinalizerAt(mutator, idx, guard);
         }
     }
     return false;
@@ -303,36 +311,36 @@ void LocalObjectRootRegistry::VisitRegisteredObjects(
     }
 }
 
-void LocalObjectRootRegistry::VisitLocalObjectRefFields(const RootVisitor& visitor) const
+void LocalObjectRootRegistry::CollectLocalObjectRefFields(std::vector<RootSlot*>& outSlots) const
 {
     for (const LocalRootEntry& localRoot : localRoots) {
         RootSlot* field = localRoot.field;
         if (field == nullptr || !Heap::IsHeapAddress(raw(field->LoadPlain()))) {
             continue;
         }
-        visitor(*field);
+        outSlots.push_back(field);
     }
     for (const FinalizerEntry& entry : finalizers) {
         // RUNNING finalizers remain scan sources while user code executes,
         // so a re-entrant GC can still trace and update their heap fields.
-        VisitOneLocalObject(entry.obj, visitor);
+        CollectOneLocalObject(entry.obj, outSlots);
     }
 }
 
-void LocalObjectRootRegistry::VisitOneLocalObject(BaseObject* obj, const RootVisitor& visitor) const
+void LocalObjectRootRegistry::CollectOneLocalObject(BaseObject* obj, std::vector<RootSlot*>& outSlots) const
 {
     if (obj == nullptr) {
         return;
     }
-    obj->ForEachRefField([&visitor](RefField<>& field) {
+    obj->ForEachRefField([&outSlots](RefField<>& field) {
         RootSlot& slot = RootSlotAt(static_cast<void*>(&field));
         if (Heap::IsHeapAddress(raw(slot.LoadPlain()))) {
-            visitor(slot);
+            outSlots.push_back(&slot);
         }
     });
 }
 
-bool LocalObjectRootRegistry::RunPendingFinalizers(Mutator& mutator)
+bool LocalObjectRootRegistry::RunPendingFinalizers(Mutator& mutator, std::unique_lock<std::mutex>& guard)
 {
     bool ranFinalizer = false;
     size_t idx = 0;
@@ -341,7 +349,7 @@ bool LocalObjectRootRegistry::RunPendingFinalizers(Mutator& mutator)
             ++idx;
             continue;
         }
-        if (RunFinalizerAt(mutator, idx)) {
+        if (RunFinalizerAt(mutator, idx, guard)) {
             ranFinalizer = true;
             // The last entry was moved to idx. Process it before advancing.
             continue;
@@ -351,7 +359,8 @@ bool LocalObjectRootRegistry::RunPendingFinalizers(Mutator& mutator)
     return ranFinalizer;
 }
 
-bool LocalObjectRootRegistry::RunFinalizerAt(Mutator& mutator, size_t idx)
+bool LocalObjectRootRegistry::RunFinalizerAt(Mutator& mutator, size_t idx,
+                                             std::unique_lock<std::mutex>& guard)
 {
     CHECK_DETAIL(idx < finalizers.size(), "invalid local finalizer index %zu", idx);
     if (finalizers[idx].state != FinalizerState::PENDING) {
@@ -360,12 +369,17 @@ bool LocalObjectRootRegistry::RunFinalizerAt(Mutator& mutator, size_t idx)
 
     BaseObject* finalizerObj = finalizers[idx].obj;
     finalizers[idx].state = FinalizerState::RUNNING;
+    // User finalizer code can enter safepoints, trigger GC, or open/close nested
+    // local regions. Drop the per-mutator allocator lock across user execution.
+    guard.unlock();
     RunLocalObjectFinalizer(mutator, finalizerObj);
+    guard.lock();
 
     // User code may register or finish other finalizers and thereby reallocate
     // or reorder the vector. Locate this RUNNING entry again before removing it.
     size_t completedIdx = idx;
-    if (completedIdx >= finalizers.size() || finalizers[completedIdx].obj != finalizerObj) {
+    if (completedIdx >= finalizers.size() || finalizers[completedIdx].obj != finalizerObj ||
+        finalizers[completedIdx].state != FinalizerState::RUNNING) {
         completedIdx = finalizers.size();
         for (size_t currentIdx = 0; currentIdx < finalizers.size(); ++currentIdx) {
             if (finalizers[currentIdx].obj == finalizerObj &&
@@ -421,8 +435,11 @@ NativeLocalObjectAllocator::MutatorData* NativeLocalObjectAllocator::CreateData(
     data = new (std::nothrow) MutatorData();
     CHECK_DETAIL(data != nullptr, "new native local mutator data failed");
     data->ownerMutator = &mutator;
-    mutator.SetLocalObjectAllocatorData(data);
-    std::lock_guard<std::mutex> lock(activeDataMtx);
+    {
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        mutator.SetLocalObjectAllocatorData(data);
+    }
+    std::lock_guard<std::mutex> activeLock(activeDataMtx);
     activeData.push_back(data);
     return data;
 }
@@ -455,13 +472,15 @@ NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::AllocateChu
     }
     chunk->base = reinterpret_cast<MAddress>(memory);
     chunk->capacity = capacity;
-    chunk->top = chunk->base;
+    chunk->allocLimit = chunk->base + capacity;
+    chunk->top.store(chunk->base, std::memory_order_relaxed);
     return chunk;
 }
 
-void NativeLocalObjectAllocator::AppendActiveChunk(MutatorData& data, RegionChunk* chunk)
+void NativeLocalObjectAllocator::AppendActiveChunk(Mutator& mutator, MutatorData& data, RegionChunk* chunk)
 {
     CHECK_DETAIL(chunk != nullptr, "append null native chunk");
+    std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
     chunk->prev = data.currentChunk;
     chunk->next = nullptr;
     if (data.currentChunk != nullptr) {
@@ -470,7 +489,7 @@ void NativeLocalObjectAllocator::AppendActiveChunk(MutatorData& data, RegionChun
         data.regionData = chunk;
     }
     data.currentChunk = chunk;
-    data.regionTop = reinterpret_cast<uint8_t*>(chunk->top);
+    data.regionTop = reinterpret_cast<uint8_t*>(chunk->top.load(std::memory_order_relaxed));
 }
 
 void NativeLocalObjectAllocator::ReleaseChunk(RegionChunk* chunk)
@@ -482,22 +501,69 @@ void NativeLocalObjectAllocator::ReleaseChunk(RegionChunk* chunk)
     memoryBudget.Release(capacity);
 }
 
+void NativeLocalObjectAllocator::ReleaseChunkList(RegionChunk* head)
+{
+    while (head != nullptr) {
+        RegionChunk* next = head->prev;
+        ReleaseChunk(head);
+        head = next;
+    }
+}
+
+void NativeLocalObjectAllocator::RetireChunkListLocked(MutatorData& data, RegionChunk* detachedHead)
+{
+    while (detachedHead != nullptr) {
+        RegionChunk* next = detachedHead->prev;
+        detachedHead->prev = data.retiredChunks;
+        detachedHead->next = nullptr;
+        data.retiredChunks = detachedHead;
+        detachedHead = next;
+    }
+}
+
+void NativeLocalObjectAllocator::ReleaseVisitorPin(Mutator& mutator, MutatorData* data)
+{
+    RegionChunk* chunksToRelease = nullptr;
+    bool destroyData = false;
+    {
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        CHECK_DETAIL(data->activeVisitors > 0, "local allocator activeVisitors underflow");
+        --data->activeVisitors;
+        if (data->activeVisitors == 0) {
+            chunksToRelease = data->retiredChunks;
+            data->retiredChunks = nullptr;
+            destroyData = data->pendingDestroy;
+        }
+    }
+    ReleaseChunkList(chunksToRelease);
+    if (destroyData) {
+        delete data;
+    }
+}
+
 void NativeLocalObjectAllocator::StartRegion(Mutator& mutator, FrameAddress* ownerFA)
 {
     MutatorData* data = CreateData(mutator);
     RegionFrame* frame = new (std::nothrow) RegionFrame();
     CHECK_DETAIL(frame != nullptr, "new native local region frame failed");
 
-    frame->prev = data->currentFrame;
-    frame->top = data->regionTop;
-    frame->chunk = data->currentChunk;
-    frame->ownerFA = ownerFA;
+    RegionChunk* chunkSnapshot = nullptr;
+    uint8_t* topSnapshot = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        frame->prev = data->currentFrame;
+        frame->top = data->regionTop;
+        frame->chunk = data->currentChunk;
+        frame->ownerFA = ownerFA;
 
-    // A frame only records the current allocation position. Allocate() creates
-    // a chunk lazily when the first allocation cannot use the active chunk.
-    data->currentFrame = frame;
+        // A frame only records the current allocation position. Allocate() creates
+        // a chunk lazily when the first allocation cannot use the active chunk.
+        data->currentFrame = frame;
+        chunkSnapshot = data->currentChunk;
+        topSnapshot = data->regionTop;
+    }
     VLOG(LOCAL_REGION, "StartNativeLocalRegion: mutator %p, frame %p, ownerFA %p, chunk %p, top %p", &mutator,
-         frame, ownerFA, data->currentChunk, reinterpret_cast<void*>(data->regionTop));
+         frame, ownerFA, chunkSnapshot, reinterpret_cast<void*>(topSnapshot));
 }
 
 ALWAYS_INLINE MAddress NativeLocalObjectAllocator::TryAllocate(MutatorData& data, size_t size)
@@ -510,13 +576,14 @@ ALWAYS_INLINE MAddress NativeLocalObjectAllocator::TryAllocate(MutatorData& data
     if (chunk == nullptr) {
         return 0;
     }
-    MAddress addr = RoundUp<MAddress>(chunk->top, LOCAL_OBJECT_ALIGNMENT);
-    MAddress end = chunk->GetEnd();
+    MAddress addr = RoundUp<MAddress>(chunk->top.load(std::memory_order_relaxed), LOCAL_OBJECT_ALIGNMENT);
+    MAddress end = chunk->allocLimit;
     if (addr > end || size > end - addr) {
         return 0;
     }
-    chunk->top = addr + size;
-    data.regionTop = reinterpret_cast<uint8_t*>(chunk->top);
+    MAddress nextTop = addr + size;
+    chunk->top.store(nextTop, std::memory_order_release);
+    data.regionTop = reinterpret_cast<uint8_t*>(nextTop);
     return addr;
 }
 
@@ -535,7 +602,7 @@ MAddress NativeLocalObjectAllocator::Allocate(Mutator& mutator, size_t size)
     if (chunk == nullptr) {
         return 0;
     }
-    AppendActiveChunk(*data, chunk);
+    AppendActiveChunk(mutator, *data, chunk);
     addr = TryAllocate(*data, size);
     CHECK_DETAIL(addr != 0, "native local allocation failed after adding chunk");
     VLOG(LOCAL_REGION, "AllocNativeLocalObject: mutator %p, chunk %p, obj %p, objSize %zu", &mutator, chunk,
@@ -545,28 +612,37 @@ MAddress NativeLocalObjectAllocator::Allocate(Mutator& mutator, size_t size)
 
 void NativeLocalObjectAllocator::RunFinalizers(Mutator& mutator, RegionFrame& frame)
 {
-    while (frame.rootRegistry.RunPendingFinalizers(mutator)) {
+    std::unique_lock<std::mutex> guard(mutator.GetLocalObjectAllocatorMutex());
+    while (frame.rootRegistry.RunPendingFinalizers(mutator, guard)) {
     }
 }
 
-void NativeLocalObjectAllocator::DetachActiveSuffix(MutatorData& data, RegionChunk* snapshotChunk)
+NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::DetachActiveSuffixLocked(
+    MutatorData& data, RegionChunk* snapshotChunk)
 {
+    // Unlink the suffix and publish the rolled-back currentChunk while holding
+    // mutator.localObjectAllocatorMutex; callers release detached chunks after
+    // dropping the lock so concurrent Contains() never observes a freed node.
+    RegionChunk* detachedHead = nullptr;
     RegionChunk* chunk = data.currentChunk;
     while (chunk != snapshotChunk) {
         CHECK_DETAIL(chunk != nullptr, "native region snapshot chunk not found");
         RegionChunk* prev = chunk->prev;
-        ReleaseChunk(chunk);
+        chunk->prev = detachedHead;
+        chunk->next = nullptr;
+        detachedHead = chunk;
         chunk = prev;
     }
     if (snapshotChunk == nullptr) {
         data.regionData = nullptr;
         data.currentChunk = nullptr;
         data.regionTop = nullptr;
-        return;
+        return detachedHead;
     }
     data.currentChunk = snapshotChunk;
-    data.regionTop = reinterpret_cast<uint8_t*>(snapshotChunk->top);
+    data.regionTop = reinterpret_cast<uint8_t*>(snapshotChunk->top.load(std::memory_order_relaxed));
     snapshotChunk->next = nullptr;
+    return detachedHead;
 }
 
 void NativeLocalObjectAllocator::EndRegion(Mutator& mutator, FrameAddress* ownerFA)
@@ -606,27 +682,49 @@ void NativeLocalObjectAllocator::EndTopFrame(Mutator& mutator, MutatorData& data
     RegionFrame* frame = data.currentFrame;
     CHECK_DETAIL(frame != nullptr, "end native top frame without active frame");
     RunFinalizers(mutator, *frame);
-    DetachActiveSuffix(data, frame->chunk);
-    // Chunks appended by this frame have been released above and are cleared
-    // when AllocateChunk obtains them again.  The snapshot chunk remains
-    // active, however: rolling its bump pointer back would otherwise expose
-    // this frame's old object bytes to the next nested local region.
-    if (frame->chunk != nullptr) {
-        MAddress begin = reinterpret_cast<MAddress>(frame->top);
-        MAddress end = frame->chunk->top;
-        CHECK_DETAIL(begin >= frame->chunk->base && begin <= end && end <= frame->chunk->GetEnd(),
-                     "invalid native local rollback range [%p, %p) in chunk %p",
-                     reinterpret_cast<void*>(begin), reinterpret_cast<void*>(end), frame->chunk);
-        if (begin != end) {
-            MemorySet(begin, end - begin, 0, end - begin);
+
+    RegionChunk* chunksToRelease = nullptr;
+    MAddress rollbackBegin = 0;
+    MAddress rollbackEnd = 0;
+    bool shouldZeroTail = false;
+    {
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        CHECK_DETAIL(data.currentFrame == frame, "native top frame changed during finalization");
+        RegionChunk* detachedChunks = DetachActiveSuffixLocked(data, frame->chunk);
+        // Chunks appended by this frame have been unlinked above. If an active
+        // VisitLocalObjectRefFields() scan is executing its visitor outside this
+        // leaf lock, retire detached chunks and seal any rolled-back tail instead
+        // of zeroing or freeing memory while the visitor may still read/write it.
+        if (frame->chunk != nullptr) {
+            rollbackBegin = reinterpret_cast<MAddress>(frame->top);
+            rollbackEnd = frame->chunk->top.load(std::memory_order_relaxed);
+            CHECK_DETAIL(rollbackBegin >= frame->chunk->base && rollbackBegin <= rollbackEnd &&
+                             rollbackEnd <= frame->chunk->GetEnd(),
+                         "invalid native local rollback range [%p, %p) in chunk %p",
+                         reinterpret_cast<void*>(rollbackBegin), reinterpret_cast<void*>(rollbackEnd), frame->chunk);
+            frame->chunk->top.store(rollbackBegin, std::memory_order_release);
+            if (rollbackBegin != rollbackEnd) {
+                if (data.activeVisitors > 0) {
+                    frame->chunk->allocLimit = std::min(frame->chunk->allocLimit, rollbackBegin);
+                } else {
+                    shouldZeroTail = true;
+                }
+            }
+        }
+        data.regionTop = frame->top;
+        data.currentChunk = frame->chunk;
+        data.currentFrame = frame->prev;
+        if (data.activeVisitors > 0) {
+            RetireChunkListLocked(data, detachedChunks);
+        } else {
+            chunksToRelease = detachedChunks;
         }
     }
-    data.regionTop = frame->top;
-    data.currentChunk = frame->chunk;
-    if (data.currentChunk != nullptr) {
-        data.currentChunk->top = reinterpret_cast<MAddress>(frame->top);
+
+    if (shouldZeroTail) {
+        MemorySet(rollbackBegin, rollbackEnd - rollbackBegin, 0, rollbackEnd - rollbackBegin);
     }
-    data.currentFrame = frame->prev;
+    ReleaseChunkList(chunksToRelease);
     delete frame;
 }
 
@@ -643,6 +741,7 @@ void NativeLocalObjectAllocator::EndRegionsForFrame(Mutator& mutator, FrameAddre
 
 void NativeLocalObjectAllocator::RebaseFrames(Mutator& mutator, intptr_t offset)
 {
+    std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
     MutatorData* data = GetData(mutator);
     for (RegionFrame* frame = data == nullptr ? nullptr : data->currentFrame;
          frame != nullptr; frame = frame->prev) {
@@ -652,10 +751,15 @@ void NativeLocalObjectAllocator::RebaseFrames(Mutator& mutator, intptr_t offset)
 
 bool NativeLocalObjectAllocator::Contains(const Mutator& mutator, MAddress address) const
 {
+    if (address == 0 || GetData(mutator) == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
     const MutatorData* data = GetData(mutator);
     for (RegionChunk* chunk = data == nullptr ? nullptr : data->currentChunk;
          chunk != nullptr; chunk = chunk->prev) {
-        if (address >= chunk->base && address < chunk->top) {
+        MAddress top = chunk->top.load(std::memory_order_acquire);
+        if (address >= chunk->base && address < top) {
             return true;
         }
     }
@@ -694,15 +798,17 @@ void NativeLocalObjectAllocator::VisitObjectsInFrame(Mutator& mutator, const Mut
         (beginChunk == nullptr ? 0 : beginChunk->base) : reinterpret_cast<MAddress>(frame.top);
     RegionChunk* endChunk = child == nullptr ? data.currentChunk : child->chunk;
     MAddress end = child == nullptr ?
-        (endChunk == nullptr ? 0 : endChunk->top) : reinterpret_cast<MAddress>(child->top);
+        (endChunk == nullptr ? 0 : endChunk->top.load(std::memory_order_acquire)) :
+        reinterpret_cast<MAddress>(child->top);
     if (beginChunk == nullptr || endChunk == nullptr) {
         return;
     }
 
     for (RegionChunk* chunk = beginChunk; chunk != nullptr; chunk = chunk->next) {
+        MAddress chunkTop = chunk->top.load(std::memory_order_acquire);
         MAddress chunkBegin = chunk == beginChunk ? begin : chunk->base;
-        MAddress chunkEnd = chunk == endChunk ? end : chunk->top;
-        if (chunkBegin > chunkEnd || chunkBegin < chunk->base || chunkEnd > chunk->top) {
+        MAddress chunkEnd = chunk == endChunk ? end : chunkTop;
+        if (chunkBegin > chunkEnd || chunkBegin < chunk->base || chunkEnd > chunkTop) {
             LOG(RTLOG_ERROR, "invalid native local frame range [%p, %p) in chunk %p",
                 reinterpret_cast<void*>(chunkBegin), reinterpret_cast<void*>(chunkEnd), chunk);
             return;
@@ -749,14 +855,16 @@ NativeLocalObjectAllocator::RegionFrame* NativeLocalObjectAllocator::FindFrameOf
             (beginChunk == nullptr ? 0 : beginChunk->base) : reinterpret_cast<MAddress>(frame->top);
         RegionChunk* endChunk = child == nullptr ? data.currentChunk : child->chunk;
         MAddress end = child == nullptr ?
-            (endChunk == nullptr ? 0 : endChunk->top) : reinterpret_cast<MAddress>(child->top);
+            (endChunk == nullptr ? 0 : endChunk->top.load(std::memory_order_relaxed)) :
+            reinterpret_cast<MAddress>(child->top);
         if (beginChunk == nullptr || endChunk == nullptr) {
             continue;
         }
         for (RegionChunk* chunk = beginChunk; chunk != nullptr; chunk = chunk->next) {
+            MAddress chunkTop = chunk->top.load(std::memory_order_relaxed);
             MAddress chunkBegin = chunk == beginChunk ? begin : chunk->base;
-            MAddress chunkEnd = chunk == endChunk ? end : chunk->top;
-            if (chunkBegin > chunkEnd || chunkBegin < chunk->base || chunkEnd > chunk->top) {
+            MAddress chunkEnd = chunk == endChunk ? end : chunkTop;
+            if (chunkBegin > chunkEnd || chunkBegin < chunk->base || chunkEnd > chunkTop) {
                 LOG(RTLOG_ERROR, "invalid native local frame range [%p, %p) while locating object %p",
                     reinterpret_cast<void*>(chunkBegin), reinterpret_cast<void*>(chunkEnd), obj);
                 return nullptr;
@@ -808,6 +916,7 @@ void NativeLocalObjectAllocator::AddFinalizer(Mutator& mutator, BaseObject* obj)
     if (obj == nullptr) {
         return;
     }
+    std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
     MutatorData* data = GetData(mutator);
     RegionFrame* frame = data == nullptr ? nullptr : data->currentFrame;
     if (frame == nullptr) {
@@ -823,13 +932,16 @@ void NativeLocalObjectAllocator::RemoveFinalizer(Mutator& mutator, BaseObject* o
     if (obj == nullptr) {
         return;
     }
+    std::unique_lock<std::mutex> guard(mutator.GetLocalObjectAllocatorMutex());
     MutatorData* data = GetData(mutator);
     RegionFrame* frame = data == nullptr ? nullptr : FindFrameOfObject(*data, obj);
     if (frame == nullptr) {
+        guard.unlock();
         LOG(RTLOG_WARNING, "remove native local finalizer for object outside active frames: obj %p", obj);
         return;
     }
-    if (!frame->rootRegistry.RunFinalizer(mutator, obj)) {
+    if (!frame->rootRegistry.RunFinalizer(mutator, obj, guard)) {
+        guard.unlock();
         LOG(RTLOG_WARNING, "remove native local finalizer not pending or not registered: obj %p, frame %p",
             obj, frame);
     }
@@ -840,6 +952,7 @@ void NativeLocalObjectAllocator::AddLocalRoot(Mutator& mutator, BaseObject* obj,
     if (obj == nullptr || field == nullptr) {
         return;
     }
+    std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
     MutatorData* data = GetData(mutator);
     CHECK_DETAIL(data != nullptr && data->currentFrame != nullptr,
                  "add native local root without current frame: obj %p, field %p", obj, field);
@@ -853,12 +966,46 @@ void NativeLocalObjectAllocator::AddLocalRoot(Mutator& mutator, BaseObject* obj,
 
 void NativeLocalObjectAllocator::VisitLocalObjectRefFields(Mutator& mutator, const RootVisitor& visitor)
 {
-    MutatorData* data = GetData(mutator);
-    if (data == nullptr) {
+    if (GetData(mutator) == nullptr) {
         return;
     }
-    for (RegionFrame* frame = data->currentFrame; frame != nullptr; frame = frame->prev) {
-        frame->rootRegistry.VisitLocalObjectRefFields(visitor);
+    MutatorData* pinnedData = nullptr;
+    std::vector<RootSlot*> slots;
+    {
+        // Strict leaf lock: snapshot candidate slot pointers and pin chunk
+        // lifetime via activeVisitors, then release before invoking visitor().
+        // The GC root closure (ZStackWatermark::process_head -> HealOnce) may
+        // enter ZRelocateQueue::add_and_wait, and STW zVerify/zHeapIterator
+        // re-enters Contains() from inside visitor().
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        MutatorData* data = GetData(mutator);
+        if (data == nullptr) {
+            return;
+        }
+        for (RegionFrame* frame = data->currentFrame; frame != nullptr; frame = frame->prev) {
+            frame->rootRegistry.CollectLocalObjectRefFields(slots);
+        }
+        if (slots.empty()) {
+            return;
+        }
+        ++data->activeVisitors;
+        pinnedData = data;
+    }
+
+    struct VisitorPinGuard {
+        NativeLocalObjectAllocator* self;
+        Mutator* mutator;
+        MutatorData* data;
+        ~VisitorPinGuard()
+        {
+            self->ReleaseVisitorPin(*mutator, data);
+        }
+    } pinGuard { this, &mutator, pinnedData };
+
+    for (RootSlot* slot : slots) {
+        if (slot != nullptr && Heap::IsHeapAddress(raw(slot->LoadPlain()))) {
+            visitor(*slot);
+        }
     }
 }
 
@@ -873,7 +1020,7 @@ size_t NativeLocalObjectAllocator::GetAllocatedObjectBytes() const
         }
         for (RegionChunk* chunk = data->regionData; chunk != nullptr; chunk = chunk->next) {
             size_t accountedBytes = chunk == data->currentChunk
-                ? static_cast<size_t>(chunk->top - chunk->base)
+                ? static_cast<size_t>(chunk->top.load(std::memory_order_acquire) - chunk->base)
                 : chunk->capacity;
             total += accountedBytes;
         }
@@ -883,30 +1030,56 @@ size_t NativeLocalObjectAllocator::GetAllocatedObjectBytes() const
 
 void NativeLocalObjectAllocator::OnMutatorExit(Mutator& mutator)
 {
-    MutatorData* data = GetData(mutator);
-    if (data == nullptr) {
+    MutatorData* candidate = GetData(mutator);
+    if (candidate == nullptr) {
         return;
     }
     {
-        std::lock_guard<std::mutex> lock(activeDataMtx);
-        auto it = std::find(activeData.begin(), activeData.end(), data);
+        // Unregister from activeData before clearing chunks/frames so STW
+        // observers cannot race with a mutator exiting in saferegion.
+        // activeDataMtx and localObjectAllocatorMutex are never nested.
+        std::lock_guard<std::mutex> activeLock(activeDataMtx);
+        auto it = std::find(activeData.begin(), activeData.end(), candidate);
         if (it != activeData.end()) {
             *it = activeData.back();
             activeData.pop_back();
         }
     }
-    RegionChunk* chunk = data->regionData;
-    while (chunk != nullptr) {
-        RegionChunk* next = chunk->next;
-        ReleaseChunk(chunk);
-        chunk = next;
+    MutatorData* data = nullptr;
+    RegionChunk* chunksToRelease = nullptr;
+    RegionFrame* detachedFrames = nullptr;
+    bool destroyData = false;
+    {
+        // Serialize teardown against concurrent GC watermark scans holding a
+        // ThreadsListHandle (ZGC threads.cpp:1089-1114, threadSMR.cpp:912).
+        // If an active visitor is executing visitor(slot) outside this leaf lock,
+        // defer physical chunk reclamation and MutatorData deletion to ReleaseVisitorPin.
+        std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
+        data = GetData(mutator);
+        if (data == nullptr) {
+            return;
+        }
+        mutator.SetLocalObjectAllocatorData(nullptr);
+        RegionChunk* activeChunks = DetachActiveSuffixLocked(*data, nullptr);
+        detachedFrames = data->currentFrame;
+        data->currentFrame = nullptr;
+        RetireChunkListLocked(*data, activeChunks);
+        if (data->activeVisitors > 0) {
+            data->pendingDestroy = true;
+        } else {
+            chunksToRelease = data->retiredChunks;
+            data->retiredChunks = nullptr;
+            destroyData = true;
+        }
     }
-    while (data->currentFrame != nullptr) {
-        RegionFrame* frame = data->currentFrame;
-        data->currentFrame = frame->prev;
-        delete frame;
+    while (detachedFrames != nullptr) {
+        RegionFrame* prev = detachedFrames->prev;
+        delete detachedFrames;
+        detachedFrames = prev;
     }
-    mutator.SetLocalObjectAllocatorData(nullptr);
-    delete data;
+    ReleaseChunkList(chunksToRelease);
+    if (destroyData) {
+        delete data;
+    }
 }
 } // namespace MapleRuntime
