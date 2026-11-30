@@ -20,6 +20,8 @@ public:
     static size_t soft_max_capacity(size_t max_capacity);
     static bool use_per_cpu_shared_small_pages();
     static bool use_per_cpu_shared_small_pages(size_t soft_capacity);
+    static uint32_t small_page_shard_count();
+    static uint32_t small_page_shard_count(size_t soft_capacity);
     static uint32_t nparallel_workers();
     static uint32_t nconcurrent_workers();
     static size_t significant_heap_overhead();

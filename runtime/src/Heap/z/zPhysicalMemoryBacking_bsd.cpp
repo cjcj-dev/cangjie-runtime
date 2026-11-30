@@ -137,13 +137,19 @@ void ZPhysicalMemoryBacking::map(zaddress_unsafe addr, size_t size, zbacking_off
   }
 }
 
-void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size) const {
+void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size, zbacking_offset offset) const {
+  (void)offset;
   const void* const res = mmap(reinterpret_cast<void*>(untype(addr)), size, PROT_NONE,
        MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
   if (res == MAP_FAILED) {
     ZErrno err;
     LOG(RTLOG_FATAL, "Failed to map memory (%s)", err.to_string());
   }
+}
+
+void ZPhysicalMemoryBacking::populate(zaddress_unsafe addr, size_t size) const {
+  (void)addr;
+  (void)size;
 }
 
 }

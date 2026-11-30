@@ -48,6 +48,7 @@ public:
 
   void map(const ZVirtualMemory& vmem, uint32_t numa_id) const;
   void unmap(const ZVirtualMemory& vmem) const;
+  void populate(const ZVirtualMemory& vmem) const;
 
   void copy_physical_segments(const ZVirtualMemory& to, const ZVirtualMemory& from);
 

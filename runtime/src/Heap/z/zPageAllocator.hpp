@@ -203,6 +203,7 @@ public:
     size_t uncommit_physical(const ZVirtualMemory& vmem);
     void map_virtual(const ZVirtualMemory& vmem);
     void unmap_virtual(const ZVirtualMemory& vmem);
+    void populate_virtual(const ZVirtualMemory& vmem);
     void sort_segments_physical(const ZVirtualMemory& vmem);
     ZVirtualMemory prepare_harvested_and_claim_virtual(ZMemoryAllocation* allocation);
     void commit_increased_capacity(ZMemoryAllocation* allocation, const ZVirtualMemory& vmem);
@@ -353,6 +354,10 @@ public:
         return 0;
     }
     void request_ready_reserve(double allocationRate);
+    void request_ready_reserve_for_epoch(double allocationRate, uint64_t observedEpoch);
+    std::mutex& reserve_dispatch_mutex() { return reserveDispatchMutex; }
+    void clear_reserve_poke_pending() { reservePokePending.store(false, std::memory_order_release); }
+    void reset_reserve_rate() { lastReserveRateBytesPerSec.store(0, std::memory_order_relaxed); }
     uint64_t mutator_alloc_epoch() const { return mutatorAllocEpoch.load(std::memory_order_acquire); }
     uint64_t reserve_epoch_baseline() const { return reserveEpochBaseline.load(std::memory_order_acquire); }
     void mark_reserve_epoch_baseline()
@@ -522,6 +527,8 @@ private:
     std::vector<std::unique_ptr<ZPartition>> partitions;
     size_t nextPartition{0}; // A03n: preferred NUMA routing is deferred.
     void InitializePartitions(size_t maxCapacity);
+    size_t ready_reserve_target_locked(size_t soft, double allocationRate) const;
+    bool should_poke_ready_reserve_locked() const;
     bool refill_ready_reserve(double allocationRate);
     void PrintCacheOn() const;
     bool claim_capacity(ZPageAllocation* allocation);
@@ -569,6 +576,7 @@ private:
     // zPageAllocator.cpp:1518: ordinary allocation and stall share one owner.
     friend class Uncommitter;
     friend struct ZWave1PageAllocatorTestAccess;
+    friend struct UncommitterTestAccess;
     mutable std::mutex pageAllocatorMutex;
     ZList<ZPageAllocation> stalled;
     bool stallClosed{false};
@@ -588,6 +596,9 @@ private:
     std::atomic<size_t> mediumPagesByShift[kMediumSizeClasses]{};
     std::atomic<uint64_t> mutatorAllocEpoch{ 0 };
     std::atomic<uint64_t> reserveEpochBaseline{ 0 };
+    std::atomic<bool> reservePokePending{ false };
+    std::atomic<uint64_t> lastReserveRateBytesPerSec{ 0 };
+    std::mutex reserveDispatchMutex;
 
     uintptr_t regionHeapStart = 0; // the address of first region to allocate object
     uintptr_t regionHeapEnd = 0;

@@ -130,14 +130,39 @@ size_t ZHeuristics::soft_max_capacity(size_t max_capacity)
     return soft == 0 && !ZSoftMaxExplicitlySet ? max_capacity : std::min(max_capacity, soft);
 }
 
+uint32_t ZHeuristics::small_page_shard_count()
+{
+    return small_page_shard_count(soft_max_capacity(max_heap_size()));
+}
+
+uint32_t ZHeuristics::small_page_shard_count(size_t soft_capacity)
+{
+    // ZGC zHeuristics.cpp:69-75: static/explicit heaps retain the baseline
+    // per-CPU contract. Dynamic AHS heaps use bounded power-of-2 sharding
+    // (1 / 4 / 8 / 16) so 16c/32c/192c all activate at 64 MiB without wasting
+    // 192 * 2 MiB active small pages on high-core-count machines.
+    const uint32_t max_slots = std::max(1u, ZCPU::count());
+    if (!use_dynamic_soft_max()) {
+        return significant_heap_overhead() / max_slots >= ZPageSizeSmall ? max_slots : 1u;
+    }
+    if (soft_capacity <= 48 * MB) {
+        return 1u;
+    }
+    const uint32_t cpu_pow2 = static_cast<uint32_t>(
+        round_down_pow2(std::max<size_t>(1, OS::InitialActiveProcessorCount())));
+    const uint32_t cap_pow2 = static_cast<uint32_t>(
+        round_down_pow2(std::max<size_t>(1, soft_capacity / (16 * MB))));
+    const uint32_t bounded = std::min<uint32_t>({16u, cap_pow2, cpu_pow2});
+    const uint32_t target = soft_capacity >= 64 * MB
+        ? std::max(bounded, std::min<uint32_t>(4u, cpu_pow2))
+        : bounded;
+    return std::max<uint32_t>(1u, std::min<uint32_t>(target, max_slots));
+}
+
 bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 {
-    // ZGC zHeuristics.cpp:69-75: under AHS, soft_capacity tracks the working
-    // set across InitialActiveProcessorCount(); static/explicit heaps match
-    // baseline max_heap_size (significant_heap_overhead) and ZCPU::count().
     if (use_dynamic_soft_max()) {
-        const size_t overhead = static_cast<size_t>(soft_capacity * (2.0 * ZFragmentationLimit / 100.0));
-        return overhead / OS::InitialActiveProcessorCount() >= ZPageSizeSmall;
+        return small_page_shard_count(soft_capacity) > 1u;
     }
     const uint32_t ncpu = std::max(1u, ZCPU::count());
     return significant_heap_overhead() / ncpu >= ZPageSizeSmall;

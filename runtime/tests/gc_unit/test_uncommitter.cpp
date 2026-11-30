@@ -20,6 +20,7 @@
 #include "Heap/Allocator/RegionSpace.h"
 #include "zunittest.hpp"
 #include "Heap/z/zUncommitter.hpp"
+#include "Heap/z/z_globals.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "Mutator/MutatorManager.h"
@@ -52,6 +53,8 @@ struct UncommitterTestAccess {
     static bool Activate(Uncommitter& worker) { return worker.Activate(); }
     static size_t Budget(Uncommitter& worker) { return worker.toUncommit; }
     static size_t Uncommit(Uncommitter& worker) { return worker.Uncommit(); }
+    static void SetBudget(Uncommitter& worker, size_t size) { worker.toUncommit = size; }
+    static size_t Claimed() { return Partition().claimed; }
     static void Cancel()
     {
         auto& regions = Heap::GetHeap().page_allocator();
@@ -289,6 +292,160 @@ GC_COMPONENT_OTHER_VM_TEST(Uncommitter, UncommitIdleUnitsReleasesPhysical)
     std::fprintf(stderr, "TARGET_UNCOMMIT_RELEASE_ASSERT bytes=%zu\n", backendReleased);
     GC_EXPECT_EQ(backendReleased, ZGranuleSize);
 }
+
+#if defined(MRT_TESTABLE_INTERNALS)
+// R2: production Uncommitter must only deduct the prefix that uncommit_physical()
+// actually released and must re-cache the still-backed tail (never drop it).
+// GetCachedBytes() is capacity - used - claimed, so the tail checks measure the
+// mapped cache itself through product code: drain every cached extent with
+// ZMappedCache::remove_discontiguous, then insert them all back unchanged.
+static size_t MappedCacheBytes(ZPartition& partition)
+{
+    std::lock_guard<std::mutex> guard(partition.regionManager.pageAllocatorMutex);
+    ZArray<ZVirtualMemory> drained;
+    const size_t bytes = partition.cache.remove_discontiguous(partition.capacity, &drained);
+    for (const ZVirtualMemory vmem : drained) {
+        partition.cache.insert(vmem);
+    }
+    return bytes;
+}
+
+static void ProbePartialUncommit(size_t failLimit, size_t heapBytes, size_t budget)
+{
+    BindUncommitWorkerThread();
+    ProbeHeap heap(heapBytes / ZGranuleSize);
+    RegionManager& frm = Heap::GetHeap().page_allocator();
+    InitializeUncommitCache(frm, heap);
+    ZPartition& partition = *frm.partitions.front();
+    UncommitterTestAccess::ResetCancel();
+    Uncommitter& worker = UncommitterTestAccess::Current();
+    // Measure before PrepareChunk: draining lowers the cache watermark, which
+    // PrepareChunk then resets.
+    const size_t mappedBefore = MappedCacheBytes(partition);
+    UncommitterTestAccess::PrepareChunk(worker);
+    UncommitterTestAccess::SetBudget(worker, budget);
+    // zUncommitter.cpp:244: flush = min(release, budget, ChunkLimit(max capacity)).
+    const size_t chunk = Uncommitter::ChunkLimit(partition.currentMaxCapacity);
+    const size_t flushed = std::min(budget, chunk);
+    const size_t capacityBefore = frm.capacity();
+    const size_t cachedBefore = frm.GetCachedBytes();
+    ZFailUncommitLimit = failLimit;
+    const size_t released = UncommitterTestAccess::Uncommit(worker);
+    ZFailUncommitLimit = ~size_t{0};
+    const size_t mappedAfter = MappedCacheBytes(partition);
+    std::fprintf(stderr,
+                 "TARGET_PARTIAL_UNCOMMIT limit=%zu flushed=%zu chunk=%zu released=%zu capacity %zu->%zu "
+                 "cached %zu->%zu mapped_cache %zu->%zu\n",
+                 failLimit, flushed, chunk, released, capacityBefore, frm.capacity(), cachedBefore,
+                 frm.GetCachedBytes(), mappedBefore, mappedAfter);
+    GC_EXPECT_TRUE(released <= flushed);
+    GC_EXPECT_EQ(released % ZGranuleSize, 0U);
+    if (failLimit == 0) {
+        GC_EXPECT_EQ(released, 0U);
+    }
+    GC_EXPECT_EQ(frm.capacity(), capacityBefore - released);
+    GC_EXPECT_EQ(frm.GetCachedBytes(), cachedBefore - released);
+    GC_EXPECT_EQ(UncommitterTestAccess::Claimed(), 0U);
+    if (failLimit >= flushed) {
+        return;
+    }
+    // Partial (0 < failLimit < flushed) or failed (failLimit == 0) uncommit: the
+    // last_part/map_virtual/cache.insert path in zUncommitter.cpp must run and
+    // the still-backed tail (the whole flushed extent when failed) must stay
+    // in the mapped cache and be reusable.
+    const size_t tail = flushed - released;
+    if (failLimit > 0) {
+        GC_EXPECT_TRUE(flushed >= 2 * ZGranuleSize);
+    }
+    GC_EXPECT_EQ(released, failLimit);
+    GC_EXPECT_EQ(frm.capacity(), capacityBefore - failLimit);
+    // The still-backed tail must be back in the mapped cache.
+    GC_EXPECT_EQ(mappedAfter, mappedBefore - failLimit);
+    GC_EXPECT_TRUE(mappedAfter >= tail);
+    // Re-allocate one tail granule from the cache without committing capacity.
+    const size_t capacityAfter = frm.capacity();
+    ZVirtualMemory reused;
+    {
+        std::lock_guard<std::mutex> guard(partition.regionManager.pageAllocatorMutex);
+        reused = partition.cache.remove_contiguous(ZGranuleSize);
+    }
+    std::fprintf(stderr, "TARGET_PARTIAL_TAIL_REUSE tail=%zu reused=%zu capacity %zu->%zu\n", tail,
+                 reused.is_null() ? size_t{0} : reused.size(), capacityAfter, frm.capacity());
+    GC_EXPECT_FALSE(reused.is_null());
+    GC_EXPECT_EQ(reused.size(), ZGranuleSize);
+    GC_EXPECT_EQ(frm.capacity(), capacityAfter);
+    GC_EXPECT_EQ(MappedCacheBytes(partition), mappedAfter - ZGranuleSize);
+    {
+        std::lock_guard<std::mutex> guard(partition.regionManager.pageAllocatorMutex);
+        partition.cache.insert(reused);
+    }
+    GC_EXPECT_EQ(MappedCacheBytes(partition), mappedAfter);
+}
+
+// 512 MiB max capacity makes ChunkLimit 4 MiB (2 granules); the fault cap
+// releases only the first granule and leaves a 1-granule tail.
+GC_COMPONENT_OTHER_VM_TEST(Uncommitter, PartialUncommitKeepsFailedTailAccounted)
+{
+    ProbePartialUncommit(ZGranuleSize, 512 * MB, 2 * ZGranuleSize);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Uncommitter, FailedUncommitKeepsAllAccounted)
+{
+    ProbePartialUncommit(0, 64 * MB, 4 * ZGranuleSize);
+}
+
+// A waiter queued while the uncommitter holds the flushed extent as claimed
+// must be retried as soon as the failed extent is re-cached
+// (zUncommitter.cpp, same owner as the reserve rollback retry in
+// zPageAllocator.cpp). The request asks for the whole cache, so it can only be
+// satisfied from the cache if the flushed extent came back to it.
+GC_COMPONENT_OTHER_VM_TEST(Uncommitter, FailedUncommitTailWakesStalledAllocation)
+{
+    BindUncommitWorkerThread();
+    ProbeHeap heap(64 * MB / ZGranuleSize);
+    RegionManager& frm = Heap::GetHeap().page_allocator();
+    InitializeUncommitCache(frm, heap);
+    ZPartition& partition = *frm.partitions.front();
+    UncommitterTestAccess::ResetCancel();
+    Uncommitter& worker = UncommitterTestAccess::Current();
+    const size_t mappedBefore = MappedCacheBytes(partition);
+    UncommitterTestAccess::PrepareChunk(worker);
+    UncommitterTestAccess::SetBudget(worker, 4 * ZGranuleSize);
+    const size_t capacityBefore = frm.capacity();
+    ZPageAllocation request(mappedBefore, 0, PageAge::old);
+    {
+        std::lock_guard<std::mutex> guard(frm.pageAllocatorMutex);
+        frm.stalled.insert_last(&request);
+    }
+    ZFailUncommitLimit = 0;
+    const size_t released = UncommitterTestAccess::Uncommit(worker);
+    ZFailUncommitLimit = ~size_t{0};
+    bool woke = true;
+    {
+        std::lock_guard<std::mutex> guard(frm.pageAllocatorMutex);
+        for (ZPageAllocation* r = frm.stalled.first(); r != nullptr; r = frm.stalled.next(r)) {
+            if (r == &request) {
+                woke = false;
+            }
+        }
+        if (!woke) {
+            frm.stalled.remove(&request);
+        }
+    }
+    const ZMemoryAllocation* allocation = request.single_partition_allocation()->allocation();
+    const ZVirtualMemory whole = allocation->satisfied_from_cache_vmem();
+    size_t fromCache = whole.is_null() ? size_t{0} : whole.size();
+    for (const ZVirtualMemory vmem : *allocation->partial_vmems()) {
+        fromCache += vmem.size();
+    }
+    std::fprintf(stderr, "TARGET_WAITER_WAKEUP released=%zu woke=%d from_cache=%zu mapped_before=%zu capacity %zu->%zu\n",
+                 released, woke ? 1 : 0, fromCache, mappedBefore, capacityBefore, frm.capacity());
+    GC_EXPECT_EQ(released, 0U);
+    GC_EXPECT_EQ(frm.capacity(), capacityBefore);
+    GC_EXPECT_TRUE(woke);
+    GC_EXPECT_EQ(fromCache, mappedBefore);
+}
+#endif
 
 static void ExercisePartitionWorker(bool enabled)
 {

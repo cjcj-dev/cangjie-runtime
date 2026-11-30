@@ -50,10 +50,13 @@ double ZSoftMaxPolicy::proactive_time(double average, double deviation)
 
 size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
                              double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
-                             bool warm, bool stalling, bool completed_cycle)
+                             bool warm, bool stalling, bool completed_cycle, bool major_completed)
 {
     const uint32_t cpus = std::max(1u, active_cpus);
     if (completed_cycle) {
+        if (major_completed && live_envelope > 0.0) {
+            live_envelope = std::min(live_envelope, double(live) * 1.15);
+        }
         live_envelope = std::max(double(live), live_envelope * 0.8 + live * 0.2);
         if (gc_cpu_load > 0.12 * cpus) {
             ++high_cpu_cycles;
@@ -62,7 +65,8 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
         }
     }
     const double target_live = std::max(live_envelope * 2.4, live_envelope + 16 * MB);
-    const double cpu_window = std::min(0.06, std::max(0.03, gc_cpu_time / (0.05 * cpus)));
+    const uint32_t window_cpus = std::min(cpus, 16u);
+    const double cpu_window = std::min(0.06, std::max(0.03, gc_cpu_time / (0.05 * window_cpus)));
     const double raw_rate = live_envelope + allocation_rate * cpu_window + headroom;
     const double rate_cap = std::max(live_envelope * 2.5, double(480 * MB));
     const double target_rate = std::min(raw_rate, rate_cap);
@@ -858,10 +862,19 @@ void ZDirector::run_thread()
             }
             const bool completed = new_young || new_old;
             // Measure live footprint from young mark-end live bytes (excluding
-            // concurrent allocations during relocate) plus current old-gen pages
-            // (capturing newly promoted pages before the next major cycle).
+            // concurrent allocations during relocate) plus old-gen measured live
+            // bytes. Only Major GC marks OldGen; between Major GCs, old.general.used
+            // includes dead promoted midlife objects that Minor GC cannot collect,
+            // so once OldGen is warm keep old_live anchored to old.liveAtMarkEnd
+            // instead of letting unverified promotions spike live_envelope.
             const size_t young_live = std::min(young.stat_heap.liveAtMarkEnd, young.general.used);
-            const size_t live = young_live + old.general.used;
+            const size_t old_bound = new_old
+                ? old.stat_heap.liveAtMarkEnd
+                : (old.stat_heap.liveAtMarkEnd + old.stat_heap.liveAtMarkEnd / 16);
+            const size_t old_live = (new_old || (old.cycle.isWarm && old.stat_heap.liveAtMarkEnd > 0))
+                ? std::min(old_bound, old.general.used)
+                : old.general.used;
+            const size_t live = young_live + old_live;
             const double cpu_time = young.cycle.serialTime + young.cycle.parallelTime;
             // A just-finished cycle has nearly zero timeSinceLast. Use the
             // sampled interval between young cycles once warmup is complete.
@@ -871,14 +884,19 @@ void ZDirector::run_thread()
             const size_t headroom = ZHeuristics::relocation_headroom(soft, stats.heap.largest_medium_page_size);
             const size_t next = sizing.update(soft, regions.current_max_capacity(), stats.heap.used,
                 live, headroom, rate, cpu_time, cpu_load,
-                OS::InitialActiveProcessorCount(), old.cycle.isWarm, regions.IsAllocationStalling(), completed);
+                OS::InitialActiveProcessorCount(), old.cycle.isWarm, regions.IsAllocationStalling(),
+                completed, new_old);
             if (next != soft) {
                 stats.heap.soft_max_heap_size = regions.set_soft_max_capacity(next);
                 VLOG(REPORT, "SoftMaxHeapSize: %zuM -> %zuM", soft / MB, stats.heap.soft_max_heap_size / MB);
             }
+            const uint64_t current_baseline = regions.reserve_epoch_baseline();
+            if (last_seen_alloc_epoch < current_baseline) {
+                last_seen_alloc_epoch = current_baseline;
+            }
             if (observed_epoch > last_seen_alloc_epoch) {
                 if (regions.capacity() < stats.heap.soft_max_heap_size) {
-                    regions.request_ready_reserve(std::max(rate, 1.0));
+                    regions.request_ready_reserve_for_epoch(std::max(rate, 1.0), observed_epoch);
                 }
                 last_seen_alloc_epoch = observed_epoch;
             }

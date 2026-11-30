@@ -7,6 +7,7 @@
 // ZGC os/linux/gc/z/zPhysicalMemoryBacking_linux.hpp:31-77.
 
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -18,12 +19,16 @@ class ZErrno;
 
 class ZPhysicalMemoryBacking {
 private:
-  int      _fd;
-  size_t   _size;
-  uint64_t _filesystem;
-  size_t   _block_size;
-  size_t   _available;
-  bool     _initialized;
+  int       _fd;
+  uintptr_t _anon_base;
+  size_t    _size;
+  uint64_t  _filesystem;
+  size_t    _block_size;
+  size_t    _available;
+  bool      _use_anon;
+  bool      _anon_thp;
+  bool      _initialized;
+  mutable std::atomic<size_t> _anon_committed;
 
   void warn_available_space(size_t max_capacity) const;
   void warn_max_map_count(size_t max_capacity) const;
@@ -62,7 +67,8 @@ public:
   size_t uncommit(zbacking_offset offset, size_t length) const;
 
   void map(zaddress_unsafe addr, size_t size, zbacking_offset offset) const;
-  void unmap(zaddress_unsafe addr, size_t size) const;
+  void unmap(zaddress_unsafe addr, size_t size, zbacking_offset offset = zbacking_offset(0)) const;
+  void populate(zaddress_unsafe addr, size_t size) const;
 };
 
 } // namespace MapleRuntime

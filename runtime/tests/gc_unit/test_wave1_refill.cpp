@@ -19,12 +19,14 @@ GC_TEST(Wave1Refill, QuietBusyLargeAndReset)
     constexpr size_t maximum = 256 * kb;
     buffer.ResizeTLAB(128 * 1024 * kb, 1.0, maximum);
     GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 32 * kb);
+    GC_EXPECT_TRUE(buffer.InitialRefillWasteLimit() >= size_t{2064});
     alignas(uintptr_t) uintptr_t word = 0;
     for (int i = 0; i < 50; ++i) {
         buffer.FillTLAB(reinterpret_cast<uintptr_t>(&word), sizeof(word));
         GC_EXPECT_EQ(buffer.Allocate(sizeof(word), AllocType::MOVEABLE_OBJECT), reinterpret_cast<uintptr_t>(&word));
     }
-    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 64 * kb);
+    // Busy tier is driven by refillRate (> 256 MB/s), decoupled from refill count.
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maximum), 32 * kb);
     GC_EXPECT_EQ(buffer.ComputeTLABSize(72 * kb, maximum), 80 * kb);
     GC_EXPECT_EQ(buffer.ComputeTLABSize(252 * kb, maximum), maximum);
     GC_EXPECT_EQ(buffer.ComputeTLABSize(maximum + 8, maximum), size_t{0});
@@ -38,23 +40,30 @@ GC_TEST(Wave1Refill, SustainedRateAdmitsAndIdleRevokesLargeSlice)
 {
     TLABRefillRate rate;
     constexpr uint64_t window = 4000000;
-    constexpr size_t fastBytes = 4 * window;
+    constexpr size_t busyBytes = 2 * window; // 2 GB/s (> 256 MB/s, < 3 GB/s)
+    constexpr size_t fastBytes = 4 * window; // 4 GB/s (> 3 GB/s)
     uint64_t now = 1;
     rate.Observe(0, now);
+    GC_EXPECT_EQ(rate.SmallObjectCap(), size_t{32 * 1024});
+    rate.Observe(busyBytes, now += window);
+    GC_EXPECT_TRUE(rate.IsBusy());
+    GC_EXPECT_EQ(rate.SmallObjectCap(), size_t{64 * 1024});
     rate.Observe(fastBytes, now += window);
-    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{64 * 1024});
+    GC_EXPECT_EQ(rate.SmallObjectCap(), size_t{64 * 1024});
     rate.Observe(fastBytes, now += window);
-    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{256 * 1024});
+    GC_EXPECT_EQ(rate.SmallObjectCap(), size_t{256 * 1024});
     rate.Observe(0, now += 5 * window);
-    GC_EXPECT_EQ(rate.SmallObjectCap(true), size_t{64 * 1024});
+    GC_EXPECT_FALSE(rate.IsBusy());
+    GC_EXPECT_EQ(rate.SmallObjectCap(), size_t{32 * 1024});
     rate.Observe(fastBytes, now += window);
-    rate.Observe(window, now += window);
+    rate.Observe(window / 8, now += window); // 125 MB/s (< 256 MB/s)
+    GC_EXPECT_FALSE(rate.IsBusy());
     GC_EXPECT_EQ(rate.SmallObjectCap(false), size_t{32 * 1024});
 }
 
 namespace {
 constexpr size_t MaxSlice = 256 * 1024;
-constexpr size_t NormalBusySlice = 64 * 1024;
+constexpr size_t QuietSlice = 32 * 1024;
 
 // Follow the allocator's retire/compute/fill sequence. An oversized object
 // then takes the outside path, leaving both the bounds empty and the rate hot.
@@ -81,12 +90,12 @@ void LeaveHotBufferEmpty(AllocBuffer& buffer)
 }
 } // namespace
 
-GC_TEST(Wave1Refill, EmptyGCRetirementRevokesHotSlice)
+GC_TEST(Wave1Refill, GCRetirementPreservesHotSliceAcrossShortCycle)
 {
     AllocBuffer buffer;
     LeaveHotBufferEmpty(buffer);
     buffer.RetireTLAB(true);
-    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), NormalBusySlice);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), MaxSlice);
 }
 
 GC_TEST(Wave1Refill, FirstRefillAfterEmptyIdleRevokesHotSlice)
@@ -96,7 +105,7 @@ GC_TEST(Wave1Refill, FirstRefillAfterEmptyIdleRevokesHotSlice)
     std::this_thread::sleep_for(std::chrono::milliseconds(24));
     // The first small object's slow path, with no intervening fill or GC.
     buffer.RetireTLAB(false);
-    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), NormalBusySlice);
+    GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), QuietSlice);
 }
 
 GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, RequestsKeepGlobalPollArmedUntilLastRemoval)

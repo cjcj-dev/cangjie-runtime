@@ -23,9 +23,14 @@ public:
         explicit PerAge(PageAge pageAge);
         const PageAge age;
         bool usePerCpuSharedSmallPages;
+        uint32_t smallPageShardCount;
+        uint32_t smallPageShardMask;
         ZPerCPU<ZPage*> sharedSmallPage;
         ZContended<ZPage*> sharedMediumPage;
         ZLock mediumPageAllocLock;
+
+        void update_small_page_sharding(size_t soft_capacity);
+        uint32_t small_page_slot() const;
 
         ZPage* alloc_page(ZPageType type, size_t size, ZAllocationFlags flags);
         void undo_alloc_page(ZPage* page);
@@ -55,16 +60,29 @@ private:
     ZDeferredConstructed<PerAge> objectAllocators[kPageAgeCount];
 };
 
-// zObjectAllocator.cpp:48-54 (per-CPU shared small pages are always in use;
-// ZHeuristics::use_per_cpu_shared_small_pages belongs to the allocator package).
+// zObjectAllocator.cpp:48-54: bounded power-of-2 sharding under AHS, full
+// per-CPU indexing on static/explicit heaps when ZHeuristics enables it.
+inline uint32_t ZObjectAllocator::PerAge::small_page_slot() const
+{
+    const uint32_t shards = __atomic_load_n(&smallPageShardCount, __ATOMIC_RELAXED);
+    if (shards <= 1u) {
+        return 0u;
+    }
+    const uint32_t cpu = ZCPU::id();
+    if (shards == ZCPU::count()) {
+        return cpu;
+    }
+    return cpu & __atomic_load_n(&smallPageShardMask, __ATOMIC_RELAXED);
+}
+
 inline ZPage** ZObjectAllocator::PerAge::shared_small_page_addr()
 {
-    return __atomic_load_n(&usePerCpuSharedSmallPages, __ATOMIC_RELAXED) ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
+    return sharedSmallPage.addr(small_page_slot());
 }
 
 inline ZPage* const* ZObjectAllocator::PerAge::shared_small_page_addr() const
 {
-    return __atomic_load_n(&usePerCpuSharedSmallPages, __ATOMIC_RELAXED) ? sharedSmallPage.addr() : sharedSmallPage.addr(0);
+    return sharedSmallPage.addr(small_page_slot());
 }
 
 inline ZPage** ZObjectAllocator::PerAge::shared_medium_page_addr()

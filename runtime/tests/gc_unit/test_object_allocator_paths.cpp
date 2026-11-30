@@ -347,9 +347,17 @@ void* AllocateFastMedium(void*)
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, ManagedSizeRouting) { RunAllocatorCase(AllocateSizedObjects); }
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, DirtyHeaderInitialization) { RunAllocatorCase(InitializeDirtyObjectHeaders); }
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, TLABsShareSmallPage) { RunAllocatorCase(AllocateTLABSlices); }
-GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, FastMediumConsumesCachedActualSize) { RunAllocatorCase(AllocateFastMedium); }
+GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, FastMediumConsumesCachedActualSize)
+{
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
+    RunAllocatorCase(AllocateFastMedium);
+}
 
-GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, ManagedFastMediumConsumesCachedPage) { RunAllocatorCase(AllocateManagedFastMedium); }
+GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, ManagedFastMediumConsumesCachedPage)
+{
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
+    RunAllocatorCase(AllocateManagedFastMedium);
+}
 
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, RelocationCapacityDoesNotStartCollection) { RunAllocatorCase(AllocateRelocationCapacity); }
 GC_RUNTIME_OTHER_VM_TEST(ObjectAllocatorPaths, NonBlockingCapacityDoesNotStartCollection) { RunAllocatorCase(AllocateNonBlockingCapacity); }

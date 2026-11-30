@@ -26,7 +26,8 @@ public:
   size_t commit(zbacking_offset offset, size_t length, uint32_t numa_id) const;
   size_t uncommit(zbacking_offset offset, size_t length) const;
   void map(zaddress_unsafe addr, size_t size, zbacking_offset offset) const;
-  void unmap(zaddress_unsafe addr, size_t size) const;
+  void unmap(zaddress_unsafe addr, size_t size, zbacking_offset offset = zbacking_offset(0)) const;
+  void populate(zaddress_unsafe addr, size_t size) const;
 };
 
 }

@@ -20,7 +20,7 @@ public:
     static double proactive_time(double average, double deviation);
     size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
                   double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,
-                  bool warm, bool stalling, bool completed_cycle);
+                  bool warm, bool stalling, bool completed_cycle, bool major_completed = false);
 
 private:
     double live_envelope = 0;

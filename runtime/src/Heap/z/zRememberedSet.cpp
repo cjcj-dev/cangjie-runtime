@@ -16,10 +16,15 @@ int ZRememberedSet::_current = 0;
 
 void ZRememberedSet::flip()
 {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     _current ^= 1;
 }
 
-ZRememberedSet::ZRememberedSet() : _bitmap{ ZMovableBitMap(), ZMovableBitMap() } {}
+ZRememberedSet::ZRememberedSet() : _bitmap{ ZMovableBitMap(), ZMovableBitMap() }
+{
+    _dirty[0].store(false, std::memory_order_relaxed);
+    _dirty[1].store(false, std::memory_order_relaxed);
+}
 
 bool ZRememberedSet::is_initialized() const
 {
@@ -46,33 +51,59 @@ bool ZRememberedSet::is_cleared_previous() const
 
 void ZRememberedSet::clear_previous()
 {
-    previous()->clear_large();
+    const int prev = _current ^ 1;
+    if (!_dirty[prev].load(std::memory_order_acquire)) {
+        return;
+    }
+    _bitmap[prev].clear_large();
+    _dirty[prev].store(false, std::memory_order_release);
 }
 
 void ZRememberedSet::swap_remset_bitmaps()
 {
     CHECK(previous()->is_empty());
-    current()->iterate([&](BitMap::idx_t index) {
-        previous()->set_bit(index);
+    const int cur = _current;
+    const int prev = cur ^ 1;
+    if (!_dirty[cur].load(std::memory_order_acquire)) {
+        _dirty[prev].store(false, std::memory_order_release);
+        return;
+    }
+    bool copied = false;
+    _bitmap[cur].iterate([&](BitMap::idx_t index) {
+        _bitmap[prev].set_bit(index);
+        copied = true;
         return true;
     });
-    current()->clear_large();
+    if (copied) {
+        _dirty[prev].store(true, std::memory_order_release);
+    }
+    _bitmap[cur].clear_large();
+    _dirty[cur].store(false, std::memory_order_release);
 }
 
 ZBitMap::ReverseIterator ZRememberedSet::iterator_reverse_previous()
 {
+    if (!is_dirty_previous()) {
+        return ZBitMap::ReverseIterator(previous(), 0, 0);
+    }
     return ZBitMap::ReverseIterator(previous());
 }
 
 ZRememberedSet::Iterator ZRememberedSet::iterator_limited_current(uintptr_t offset, size_t size)
 {
     const size_t index = to_index(offset);
+    if (!is_dirty_current()) {
+        return Iterator(*current(), index, index);
+    }
     return Iterator(*current(), index, index + to_bit_size(size));
 }
 
 ZRememberedSet::Iterator ZRememberedSet::iterator_limited_previous(uintptr_t offset, size_t size)
 {
     const size_t index = to_index(offset);
+    if (!is_dirty_previous()) {
+        return Iterator(*previous(), index, index);
+    }
     return Iterator(*previous(), index, index + to_bit_size(size));
 }
 

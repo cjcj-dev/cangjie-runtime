@@ -444,6 +444,7 @@ MAIN_SOURCES=(
   "$SRC/test_numa_mempolicy.cpp"
   "$SRC/test_local_object_allocator_race.cpp"
   "$SRC/test_stack_ptr_map_zero_alloc.cpp"
+  "$SRC/test_wave2_rt_tail_scale.cpp"
 )
 
 PUBLICATION_COMPILE_FLAGS=(

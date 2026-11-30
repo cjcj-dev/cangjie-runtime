@@ -48,19 +48,40 @@ inline BitMap::idx_t ZRememberedSet::to_bit_size(size_t size)
     return size / sizeof(RefField<>);
 }
 
+inline bool ZRememberedSet::is_dirty_current() const
+{
+    return _dirty[_current].load(std::memory_order_acquire);
+}
+
+inline bool ZRememberedSet::is_dirty_previous() const
+{
+    return _dirty[_current ^ 1].load(std::memory_order_acquire);
+}
+
 inline bool ZRememberedSet::at_current(uintptr_t offset) const
 {
+    if (!is_dirty_current()) {
+        return false;
+    }
     return current()->at(to_index(offset));
 }
 
 inline bool ZRememberedSet::at_previous(uintptr_t offset) const
 {
+    if (!is_dirty_previous()) {
+        return false;
+    }
     return previous()->at(to_index(offset));
 }
 
 inline bool ZRememberedSet::set_current(uintptr_t offset)
 {
-    return current()->par_set_bit(to_index(offset), std::memory_order_relaxed);
+    const int cur = _current;
+    const bool res = _bitmap[cur].par_set_bit(to_index(offset), std::memory_order_relaxed);
+    if (!_dirty[cur].load(std::memory_order_relaxed)) {
+        _dirty[cur].store(true, std::memory_order_release);
+    }
+    return res;
 }
 
 inline void ZRememberedSet::unset_non_par_current(uintptr_t offset)
@@ -85,12 +106,18 @@ void ZRememberedSet::iterate_bitmap(Function function, CHeapBitMap* bitmap)
 template<typename Function>
 void ZRememberedSet::iterate_previous(Function function)
 {
+    if (!is_dirty_previous()) {
+        return;
+    }
     iterate_bitmap(function, previous());
 }
 
 template<typename Function>
 void ZRememberedSet::iterate_current(Function function)
 {
+    if (!is_dirty_current()) {
+        return;
+    }
     iterate_bitmap(function, current());
 }
 

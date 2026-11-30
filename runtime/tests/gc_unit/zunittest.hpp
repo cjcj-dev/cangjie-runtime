@@ -210,7 +210,7 @@ public:
   }
 
   ~ZTestHeapMapping() {
-    _backing()->unmap(ZOffset::address_unsafe(_offset), _size);
+    _backing()->unmap(ZOffset::address_unsafe(_offset), _size, zbacking_offset(0));
     _backing()->uncommit(zbacking_offset(0), _size);
     _backing.TearDown();
     _reserver.TearDown();

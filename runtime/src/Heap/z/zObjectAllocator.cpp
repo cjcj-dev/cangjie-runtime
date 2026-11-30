@@ -88,12 +88,28 @@ void RegionManager::RetireTLAB(AllocBuffer& buffer, TLABStatistics& statistics)
     buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), tlabRequestedFraction.Average() / threads, ZObjectSizeLimitSmall);
 }
 
+void ZObjectAllocator::PerAge::update_small_page_sharding(size_t soft_capacity)
+{
+    const uint32_t shards = ZHeuristics::small_page_shard_count(soft_capacity);
+    const bool perCpu = ZHeuristics::use_per_cpu_shared_small_pages(soft_capacity);
+    const bool isPow2 = shards != 0 && (shards & (shards - 1u)) == 0;
+    const uint32_t mask = (shards == ZCPU::count() && !isPow2) ? 0u : (shards - 1u);
+    __atomic_store_n(&smallPageShardCount, shards, __ATOMIC_RELAXED);
+    __atomic_store_n(&smallPageShardMask, mask, __ATOMIC_RELAXED);
+    __atomic_store_n(&usePerCpuSharedSmallPages, perCpu, __ATOMIC_RELAXED);
+}
+
 // zObjectAllocator.cpp:40-45
 ZObjectAllocator::PerAge::PerAge(PageAge pageAge)
     : age(pageAge),
-      usePerCpuSharedSmallPages(ZHeuristics::use_per_cpu_shared_small_pages()),
+      usePerCpuSharedSmallPages(false),
+      smallPageShardCount(1u),
+      smallPageShardMask(0u),
       sharedSmallPage(nullptr),
-      sharedMediumPage(nullptr) {}
+      sharedMediumPage(nullptr)
+{
+    update_small_page_sharding(ZHeuristics::soft_max_capacity(ZHeuristics::max_heap_size()));
+}
 
 // ZObjectAllocator::PerAge::alloc_page, ZHeap::alloc_page/account_alloc_page.
 ZPage* RegionManager::AllocateSharedPage(size_t size, ZPageType role,
@@ -236,8 +252,7 @@ void ZObjectAllocator::PerAge::retire_pages()
     sharedMediumPage.set(nullptr);
     sharedSmallPage.set_all(nullptr);
     if (ZHeuristics::use_dynamic_soft_max()) {
-        __atomic_store_n(&usePerCpuSharedSmallPages,
-            ZHeuristics::use_per_cpu_shared_small_pages(Heap::GetHeap().soft_max_capacity()), __ATOMIC_RELAXED);
+        update_small_page_sharding(Heap::GetHeap().soft_max_capacity());
     }
 }
 

@@ -115,8 +115,11 @@ void Uncommitter::Start()
 {
     CHECK(!started);
     {
+        std::lock_guard<std::mutex> dispatchGuard(partition.regionManager.reserve_dispatch_mutex());
         std::lock_guard<std::mutex> guard(lock);
         reserveRate = 0;
+        partition.regionManager.reset_reserve_rate();
+        partition.regionManager.clear_reserve_poke_pending();
         partition.regionManager.mark_reserve_epoch_baseline();
         stopped.store(false, std::memory_order_release);
     }
@@ -171,8 +174,9 @@ bool Uncommitter::Wait(uint64_t timeout)
         if (reserveRate > 0) {
             const double rate = reserveRate;
             reserveRate = 0;
+            partition.regionManager.clear_reserve_poke_pending();
             guard.unlock();
-            for (unsigned batch = 0; batch < 8 && !stopped.load(std::memory_order_acquire); ++batch) {
+            for (unsigned batch = 0; batch < 12 && !stopped.load(std::memory_order_acquire); ++batch) {
                 if (!partition.regionManager.refill_ready_reserve(rate)) {
                     break;
                 }
@@ -250,21 +254,52 @@ size_t Uncommitter::Uncommit()
     // zUncommitter.cpp:405-411: unmap and uncommit flushed memory outside the
     // allocator owner and safepoint participation; the claimed extents are not
     // allocatable.
+    // Only the prefix actually released by uncommit_physical() leaves capacity
+    // and returns to the free physical/virtual registries; a still-backed tail
+    // is re-mapped and re-cached so it stays accounted under capacity.
+    size_t uncommittedTotal = 0;
+    ZArray<ZVirtualMemory> retainedVmems;
     for (const ZVirtualMemory vmem : flushedVmems) {
         partition.unmap_virtual(vmem);
-        partition.uncommit_physical(vmem);
-        partition.free_physical(vmem);
-        partition.free_virtual(vmem);
+        const size_t uncommitted = partition.uncommit_physical(vmem);
+        CHECK(uncommitted <= vmem.size());
+        CHECK(uncommitted % ZGranuleSize == 0);
+        if (uncommitted > 0) {
+            const ZVirtualMemory released = vmem.first_part(uncommitted);
+            partition.free_physical(released);
+            partition.free_virtual(released);
+        }
+        if (uncommitted < vmem.size()) {
+            const ZVirtualMemory retained = vmem.last_part(uncommitted);
+            partition.map_virtual(retained);
+            retainedVmems.append(retained);
+        }
+        uncommittedTotal += uncommitted;
     }
 
     {
         // zUncommitter.cpp:413-420: rejoin, adjust claimed and capacity.
         ScopedObjectAccess participation;
         std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
+        for (const ZVirtualMemory retained : retainedVmems) {
+            partition.cache.insert(retained);
+        }
         partition.claimed -= flushed;
-        partition.decrease_capacity(flushed, false);
-        RegisterUncommit(flushed);
-        return flushed;
+        if (uncommittedTotal == 0) {
+            // Backing refused every granule: keep all accounting and end this
+            // cycle instead of retrying the same failing extents.
+            // Re-cached capacity is allocatable again: retry queued waiters
+            // under the same owner (as the reserve rollback in zPageAllocator.cpp).
+            regions.SatisfyStalledAllocations();
+            Cancel();
+            return 0;
+        }
+        partition.decrease_capacity(uncommittedTotal, false);
+        RegisterUncommit(uncommittedTotal);
+        if (!retainedVmems.is_empty()) {
+            regions.SatisfyStalledAllocations();
+        }
+        return uncommittedTotal;
     }
 }
 

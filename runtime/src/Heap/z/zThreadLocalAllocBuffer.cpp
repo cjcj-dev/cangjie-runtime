@@ -129,14 +129,10 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 // threadLocalAllocBuffer.cpp:130-158: make the unused tail parsable before retirement.
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
-    if (gcWaste) {
-        refillRate = TLABRefillRate{};
-    } else {
-        refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
-    }
-    // An oversized allocation can leave no slice. The next slow refill
-    // still samples the elapsed window (zero consumed bytes), and a GC
-    // retirement above still clears the history. Only tail work needs bounds.
+    // Preserve refillRate across GC retirements: active high-rate threads keep
+    // their 64/256 KiB TLAB tier across short GC intervals, while idle threads
+    // naturally decay once elapsed > 4 * windowNs.
+    refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
     if (tlab.start == 0) { return; }
     const size_t waste = tlab.end - tlab.top;
     CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, true);
@@ -155,7 +151,7 @@ size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const
     if (objectSize > maxSize || maxSize < MinTLABSize) { return 0; }
     constexpr size_t largeThreshold = 64 * 1024;
     constexpr size_t largeSlack = 8 * 1024;
-    const bool busy = tlabRefills.load(std::memory_order_relaxed) >= 50;
+    const bool busy = refillRate.IsBusy();
     const size_t smallCap = refillRate.SmallObjectCap(busy);
     const size_t cap = objectSize > largeThreshold ? maxSize :
         std::min(maxSize, std::max(objectSize, smallCap));
@@ -177,12 +173,15 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
 }
 
 // HotSpot threadLocalAllocBuffer.cpp:62-68. This runtime stores byte sizes.
+// Scale with desiredTLABSize (1/12 = 2,728 B on 32 KiB TLABs, vs 512 B before)
+// so 2 KiB-class objects (e.g. lru 2,064 B) refill cleanly without spilling to
+// mem_allocate_outside_tlab(), while tiny fresh-thread TLABs (2 KiB) and 3 KiB
+// retain-tail probes still preserve a usable retainable tail.
 size_t AllocBuffer::InitialRefillWasteLimit() const
 {
-    constexpr size_t refillWasteFraction = 64;
-    // HotSpot divides in HeapWords; preserve that rounding in byte units.
-    return (desiredTLABSize.load(std::memory_order_relaxed) / sizeof(uintptr_t) / refillWasteFraction) *
-           sizeof(uintptr_t);
+    const size_t desired = desiredTLABSize.load(std::memory_order_relaxed);
+    const size_t cap = std::max(desired, MinTLABSize);
+    return AlignDown(cap / 12, sizeof(uintptr_t));
 }
 
 // HotSpot threadLocalAllocBuffer.cpp:68; convert HeapWords to byte units.

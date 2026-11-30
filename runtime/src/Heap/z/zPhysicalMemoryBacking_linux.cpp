@@ -14,9 +14,11 @@
 #include "RuntimeConfig.h"
 #include "Heap/z/zPhysicalMemoryBacking_linux.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -32,9 +34,11 @@
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zErrno.hpp"
 #include "Heap/z/zGlobals.hpp"
+#include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zLargePages.inline.hpp"
 #include "Heap/z/zMountPoint_linux.hpp"
 #include "Heap/z/zNUMA.inline.hpp"
+#include "Heap/z/z_globals.hpp"
 
 namespace MapleRuntime {
 
@@ -81,7 +85,22 @@ namespace MapleRuntime {
 // Proc file entry for max map mount
 #define ZFILENAME_PROC_MAX_MAP_COUNT     "/proc/sys/vm/max_map_count"
 
-// Sysfs file for transparent huge page on tmpfs
+// mremap(2) / madvise(2) flags
+#ifndef MREMAP_MAYMOVE
+#define MREMAP_MAYMOVE                   1
+#endif
+#ifndef MREMAP_FIXED
+#define MREMAP_FIXED                     2
+#endif
+#ifndef MREMAP_DONTUNMAP
+#define MREMAP_DONTUNMAP                 4
+#endif
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE              23
+#endif
+
+// Sysfs files for transparent huge pages
+#define ZFILENAME_THP_ENABLED            "/sys/kernel/mm/transparent_hugepage/enabled"
 #define ZFILENAME_SHMEM_ENABLED          "/sys/kernel/mm/transparent_hugepage/shmem_enabled"
 
 // Cangjie heap filename
@@ -103,6 +122,136 @@ static const char* ZPreferredHugetlbfsMountpoints[] = {
 
 static int z_fallocate_hugetlbfs_attempts = 3;
 static bool z_fallocate_supported = true;
+static std::atomic<bool> z_madv_populate_write_supported{true};
+
+static bool z_sysfs_bracket_equals(const char* path, const char* token1, const char* token2) {
+  FILE* const file = fopen(path, "r");
+  if (file == nullptr) {
+    return false;
+  }
+  char line[256];
+  bool matched = false;
+  if (fgets(line, sizeof(line), file) != nullptr) {
+    const char* const open = strchr(line, '[');
+    const char* const close = open != nullptr ? strchr(open, ']') : nullptr;
+    if (open != nullptr && close != nullptr) {
+      const size_t len = static_cast<size_t>(close - open - 1);
+      matched = (token1 != nullptr && strlen(token1) == len && strncmp(open + 1, token1, len) == 0) ||
+                (token2 != nullptr && strlen(token2) == len && strncmp(open + 1, token2, len) == 0);
+    }
+  }
+  fclose(file);
+  return matched;
+}
+
+static bool z_anon_thp_available() {
+  return z_sysfs_bracket_equals(ZFILENAME_THP_ENABLED, "madvise", "always");
+}
+
+static bool z_shmem_thp_disabled() {
+  return z_sysfs_bracket_equals(ZFILENAME_SHMEM_ENABLED, "never", "deny");
+}
+
+static bool z_env_flag_true(const char* name) {
+  const char* const value = GetRuntimeConfigValue(name);
+  return value != nullptr && strcmp(value, "1") == 0;
+}
+
+static bool z_env_flag_false(const char* name) {
+  const char* const value = GetRuntimeConfigValue(name);
+  return value != nullptr && (strcmp(value, "0") == 0 || strcmp(value, "false") == 0);
+}
+
+static bool z_should_use_anon_backing() {
+  if (ZLargePages::is_explicit() || z_env_flag_true("cjUseLargePages")) {
+    return false;
+  }
+  const char* const backing = GetRuntimeConfigValue("cjHeapBacking");
+  if (backing != nullptr) {
+    if (strcmp(backing, "memfd") == 0) {
+      return false;
+    }
+    if (strcmp(backing, "anon") == 0) {
+      return true;
+    }
+  }
+  if (GetRuntimeConfigValue("cjAllocateHeapAt") != nullptr) {
+    return false;
+  }
+  return z_anon_thp_available() && z_shmem_thp_disabled();
+}
+
+// Move exactly one ZGranuleSize granule. MREMAP_DONTUNMAP keeps a (fresh,
+// empty) mapping at src, so the source VA is never left unmapped and cannot be
+// claimed by an unrelated mmap(2) before the PROT_NONE placeholder is restored.
+// A single granule always lies within a single VMA, so the cross-VMA EFAULT of
+// a multi-granule mremap(2) cannot occur.
+static bool z_mremap_granule(uintptr_t src, uintptr_t dst) {
+  return mremap(reinterpret_cast<void*>(src), ZGranuleSize, ZGranuleSize,
+                MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP, reinterpret_cast<void*>(dst)) != MAP_FAILED;
+}
+
+// Init-time probe (run once, before the anonymous backing is selected): let the
+// kernel pick the destination of one granule of a private 2-granule mapping with
+// MREMAP_MAYMOVE|MREMAP_DONTUNMAP (no MREMAP_FIXED). No caller-chosen target VA
+// exists, so a failure can never have torn down, and nothing here ever unmaps,
+// a VMA the probe did not create itself. Any failure (EINVAL on < 5.7, ENOSYS,
+// ENOMEM, ...) selects memfd backing; there is no runtime fallback to a
+// non-DONTUNMAP mremap(2).
+static bool z_mremap_dontunmap_probe() {
+  void* const src = mmap(nullptr, 2 * ZGranuleSize, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (src == MAP_FAILED) {
+    return false;
+  }
+  *static_cast<volatile char*>(src) = 0x5a;
+  void* const moved = mremap(src, ZGranuleSize, ZGranuleSize, MREMAP_MAYMOVE | MREMAP_DONTUNMAP);
+  if (moved == MAP_FAILED) {
+    (void)munmap(src, 2 * ZGranuleSize);
+    return false;
+  }
+  const bool ok = *static_cast<volatile char*>(moved) == 0x5a && *static_cast<volatile char*>(src) == 0;
+  (void)munmap(moved, ZGranuleSize);
+  (void)munmap(src, 2 * ZGranuleSize);
+  return ok;
+}
+
+// Move [src, src+size) to [dst, dst+size) one granule at a time. A failed
+// mremap(MREMAP_FIXED) may already have torn down the dst reservation (Linux
+// mremap_to() unmaps the fixed target before its remaining checks), so no
+// user-space re-reservation or reverse move can be atomic. Match ZGC
+// zPhysicalMemoryBacking_linux.cpp:698 (map failure is fatal): abort
+// immediately, before any other thread can observe a lost reservation or a
+// partially moved physical segment.
+static void z_mremap_move_range(uintptr_t src, uintptr_t dst, size_t size) {
+  for (size_t off = 0; off < size; off += ZGranuleSize) {
+    if (!z_mremap_granule(src + off, dst + off)) {
+      ZErrno err;
+      LOG(RTLOG_FATAL, "Failed to remap anonymous backing granule (%s)", err.to_string());
+      std::abort();
+    }
+  }
+}
+
+// Cached single probe outcome, shared with ZLargePages::pd_initialize()
+// (zLargePages_linux.cpp) so the large-page mode and the selected backing can
+// never disagree: if the probe fails, both take the memfd path.
+bool z_mremap_dontunmap_available();
+bool z_mremap_dontunmap_available() {
+  static const bool available = z_mremap_dontunmap_probe();
+  return available;
+}
+
+static bool z_anon_backing_selected() {
+  if (!z_should_use_anon_backing()) {
+    return false;
+  }
+  if (!z_mremap_dontunmap_available()) {
+    VLOG(REPORT, "Heap Backing: MREMAP_DONTUNMAP unsupported, using memfd backing");
+    return false;
+  }
+  return true;
+}
 
 static int z_memfd_create(const char* name, unsigned int flags) {
   return static_cast<int>(syscall(SYS_memfd_create, name, flags));
@@ -114,11 +263,49 @@ static int z_fallocate(int fd, int mode, size_t offset, size_t length) {
 
 ZPhysicalMemoryBacking::ZPhysicalMemoryBacking(size_t max_capacity)
   : _fd(-1),
+    _anon_base(0),
     _size(0),
     _filesystem(0),
     _block_size(0),
     _available(0),
-    _initialized(false) {
+    _use_anon(false),
+    _anon_thp(false),
+    _initialized(false),
+    _anon_committed(0) {
+  if (z_anon_backing_selected()) {
+    _use_anon = true;
+    _anon_thp = !z_env_flag_false("cjUseTransparentHugePages") && z_anon_thp_available();
+    _block_size = ZGranuleSize;
+    if (max_capacity == 0) {
+      _size = 0;
+      _initialized = true;
+      return;
+    }
+    const size_t reserve_size = max_capacity + ZGranuleSize;
+    void* const raw = mmap(nullptr, reserve_size, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (raw == MAP_FAILED) {
+      ZErrno err;
+      ZInitialize::error("Failed to reserve anonymous backing address space (%s)", err.to_string());
+      return;
+    }
+    const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(raw);
+    const uintptr_t aligned_addr = AlignUp(raw_addr, ZGranuleSize);
+    const size_t prefix = aligned_addr - raw_addr;
+    const size_t suffix = reserve_size - prefix - max_capacity;
+    if (prefix > 0) {
+      (void)munmap(reinterpret_cast<void*>(raw_addr), prefix);
+    }
+    if (suffix > 0) {
+      (void)munmap(reinterpret_cast<void*>(aligned_addr + max_capacity), suffix);
+    }
+    _anon_base = aligned_addr;
+    _size = max_capacity;
+    _initialized = true;
+    VLOG(REPORT, "Heap Backing: anonymous (THP=%s, capacity=%zuM)",
+         _anon_thp ? "enabled" : "disabled", max_capacity / MB);
+    return;
+  }
 
   // Create backing file
   _fd = create_fd(ZFILENAME_HEAP);
@@ -198,7 +385,11 @@ ZPhysicalMemoryBacking::ZPhysicalMemoryBacking(size_t max_capacity)
 
 ZPhysicalMemoryBacking::~ZPhysicalMemoryBacking() {
   // ZGC keeps the backing file for the whole VM lifetime; gtests here build
-  // and tear down backings, so release the descriptor.
+  // and tear down backings, so release the descriptor and anonymous reserve.
+  if (_anon_base != 0 && _size > 0) {
+    (void)munmap(reinterpret_cast<void*>(_anon_base), _size);
+    _anon_base = 0;
+  }
   if (_fd != -1) {
     close(_fd);
     _fd = -1;
@@ -374,7 +565,9 @@ void ZPhysicalMemoryBacking::warn_max_map_count(size_t max_capacity) const {
 
 void ZPhysicalMemoryBacking::warn_commit_limits(size_t max_capacity) const {
   // Warn if available space is too low
-  warn_available_space(max_capacity);
+  if (!_use_anon) {
+    warn_available_space(max_capacity);
+  }
 
   // Warn if max map count is too low
   warn_max_map_count(max_capacity);
@@ -609,6 +802,52 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
   DLOG(ALLOC, "Committing memory: %zuM-%zuM (%zuM)",
        untype(offset) / MB, untype(to_zbacking_offset_end(offset, length)) / MB, length / MB);
 
+  if (_use_anon) {
+    assert(untype(offset) % ZGranuleSize == 0);
+    assert(length % ZGranuleSize == 0);
+    assert(untype(offset) + length <= _size);
+    void* const target = reinterpret_cast<void*>(_anon_base + untype(offset));
+    // The range is part of the PROT_NONE _anon_base reservation (or a granule
+    // left RW by a prior MADV_DONTNEED uncommit). mprotect(2) only changes the
+    // protection of the existing VMA; unlike mmap(MAP_FIXED) it never unmaps the
+    // reservation first, so a failure (ENOMEM: vm.max_map_count, RLIMIT_DATA,
+    // overcommit) leaves the VA owned by the runtime and commit_default() simply
+    // retries a smaller prefix (cf. ZGC zPhysicalMemoryBacking_linux.cpp:574).
+    if (mprotect(target, length, PROT_READ | PROT_WRITE) != 0) {
+      ZErrno err;
+      LOG(RTLOG_ERROR, "Failed to commit anonymous backing memory (%s)", err.to_string());
+      (void)mprotect(target, length, PROT_NONE); // best effort: undo a partial change
+      return false;
+    }
+    // Decide the THP policy while this commit exclusively owns the granule (no
+    // deferred/lockless promotion). Small heaps and cjUseTransparentHugePages=0
+    // are pinned to 4 KiB pages with MADV_NOHUGEPAGE so THP=always hosts cannot
+    // inflate them; larger heaps get MADV_HUGEPAGE.
+    // A static heap (max capacity < 48 MiB, e.g. cjDynamicSoftMaxHeapSize=0) is
+    // small for its whole lifetime and takes the same 4 KiB policy.
+    const size_t committed_after = _anon_committed.fetch_add(length, std::memory_order_relaxed) + length;
+    const size_t soft_max = SoftMaxHeapSize.load(std::memory_order_relaxed);
+    const size_t thp_threshold = 48 * MB;
+    const bool static_small_heap = _size < thp_threshold;
+    const bool dynamic_small_heap = ZHeuristics::use_dynamic_soft_max() && soft_max > 0 &&
+                                    soft_max < thp_threshold && committed_after < thp_threshold;
+    const bool small_heap = static_small_heap || dynamic_small_heap;
+    const bool use_thp = _anon_thp && (z_env_flag_true("cjUseTransparentHugePages") || !small_heap);
+    if (use_thp) {
+      // Best effort: a refused MADV_HUGEPAGE only leaves 4 KiB pages.
+      (void)madvise(target, length, MADV_HUGEPAGE);
+    } else if (madvise(target, length, MADV_NOHUGEPAGE) != 0 && errno != EINVAL) {
+      // EINVAL: kernel built without THP, so nothing can be promoted. Any other
+      // error leaves THP=always free to inflate the granule: fail this commit.
+      ZErrno err;
+      LOG(RTLOG_ERROR, "Failed to pin anonymous backing memory to small pages (%s)", err.to_string());
+      _anon_committed.fetch_sub(length, std::memory_order_relaxed);
+      (void)mprotect(target, length, PROT_NONE); // best effort; the VMA stays reserved
+      return false;
+    }
+    return true;
+  }
+
 retry:
   const ZErrno err = fallocate(false /* punch_hole */, offset, length);
   if (err) {
@@ -644,6 +883,18 @@ size_t ZPhysicalMemoryBacking::commit_numa_preferred(zbacking_offset offset, siz
   constexpr unsigned long kMaxNumaNodes = sizeof(unsigned long) * 8;
   const uint32_t node = NumaTopology::SealProcessTopology().NodeAt(numa_id);
   unsigned long mask = node < kMaxNumaNodes ? (1UL << node) : 0UL;
+  if (_use_anon) {
+    const size_t committed = commit_default(offset, length);
+#if defined(SYS_mbind)
+    if (committed > 0 && mask != 0UL) {
+      void* const target = reinterpret_cast<void*>(_anon_base + untype(offset));
+      if (syscall(SYS_mbind, target, committed, kMpolPreferred, &mask, kMaxNumaNodes, 0UL) != 0) {
+        LOG(RTLOG_WARNING, "backing NUMA mbind failed: %d", errno);
+      }
+    }
+#endif
+    return committed;
+  }
   if (syscall(SYS_set_mempolicy, kMpolPreferred, &mask, kMaxNumaNodes) != 0) {
     LOG(RTLOG_WARNING, "backing NUMA preference failed: %d", errno);
   }
@@ -700,6 +951,28 @@ size_t ZPhysicalMemoryBacking::uncommit(zbacking_offset offset, size_t length) c
   DLOG(ALLOC, "Uncommitting memory: %zuM-%zuM (%zuM)",
        untype(offset) / MB, untype(to_zbacking_offset_end(offset, length)) / MB, length / MB);
 
+  if (_use_anon) {
+    assert(untype(offset) % ZGranuleSize == 0);
+    assert(length % ZGranuleSize == 0);
+    assert(untype(offset) + length <= _size);
+    // MADV_DONTNEED on the private anonymous backing frees its 4 KiB and THP
+    // pages synchronously without replacing or splitting the VMA, so a failed
+    // granule keeps its mapping and contents intact and the returned prefix is
+    // exactly what was released (cf. ZGC zPhysicalMemoryBacking_linux.cpp:574).
+    size_t released = 0;
+    while (released < length) {
+      void* const target = reinterpret_cast<void*>(_anon_base + untype(offset) + released);
+      if (madvise(target, ZGranuleSize, MADV_DONTNEED) != 0) {
+        ZErrno err;
+        LOG(RTLOG_ERROR, "Failed to uncommit anonymous backing memory (%s)", err.to_string());
+        break;
+      }
+      released += ZGranuleSize;
+    }
+    _anon_committed.fetch_sub(released, std::memory_order_relaxed);
+    return released;
+  }
+
   const ZErrno err = fallocate(true /* punch_hole */, offset, length);
   if (err) {
     LOG(RTLOG_ERROR, "Failed to uncommit memory (%s)", err.to_string());
@@ -710,6 +983,22 @@ size_t ZPhysicalMemoryBacking::uncommit(zbacking_offset offset, size_t length) c
 }
 
 void ZPhysicalMemoryBacking::map(zaddress_unsafe addr, size_t size, zbacking_offset offset) const {
+  if (_use_anon) {
+    assert(untype(addr) % ZGranuleSize == 0);
+    assert(untype(offset) % ZGranuleSize == 0);
+    assert(size % ZGranuleSize == 0);
+    assert(untype(offset) + size <= _size);
+    const uintptr_t src = _anon_base + untype(offset);
+    const uintptr_t dst = untype(addr);
+    z_mremap_move_range(src, dst, size);
+    const void* const placeholder = mmap(reinterpret_cast<void*>(src), size, PROT_NONE,
+                                         MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+    if (placeholder == MAP_FAILED) {
+      ZErrno err;
+      LOG(RTLOG_FATAL, "Failed to restore anonymous backing placeholder (%s)", err.to_string());
+    }
+    return;
+  }
   const void* const res = mmap((void*)untype(addr), size, PROT_READ|PROT_WRITE, MAP_FIXED|MAP_SHARED, _fd, static_cast<off_t>(untype(offset)));
   if (res == MAP_FAILED) {
     ZErrno err;
@@ -717,7 +1006,24 @@ void ZPhysicalMemoryBacking::map(zaddress_unsafe addr, size_t size, zbacking_off
   }
 }
 
-void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size) const {
+void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size, zbacking_offset offset) const {
+  if (_use_anon) {
+    assert(untype(addr) % ZGranuleSize == 0);
+    assert(untype(offset) % ZGranuleSize == 0);
+    assert(size % ZGranuleSize == 0);
+    assert(untype(offset) + size <= _size);
+    const uintptr_t src = untype(addr);
+    const uintptr_t dst = _anon_base + untype(offset);
+    z_mremap_move_range(src, dst, size);
+    const void* const placeholder = mmap(reinterpret_cast<void*>(src), size, PROT_NONE,
+                                         MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+    if (placeholder == MAP_FAILED) {
+      ZErrno err;
+      LOG(RTLOG_FATAL, "Failed to restore heap placeholder (%s)", err.to_string());
+    }
+    return;
+  }
+  (void)offset;
   // Note that we must keep the address space reservation intact and just detach
   // the backing memory. For this reason we map a new anonymous, non-accessible
   // and non-reserved page over the mapping instead of actually unmapping.
@@ -725,6 +1031,17 @@ void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size) const {
   if (res == MAP_FAILED) {
     ZErrno err;
     LOG(RTLOG_FATAL, "Failed to map memory (%s)", err.to_string());
+  }
+}
+
+void ZPhysicalMemoryBacking::populate(zaddress_unsafe addr, size_t size) const {
+  if (size == 0 || !z_madv_populate_write_supported.load(std::memory_order_relaxed)) {
+    return;
+  }
+  if (madvise(reinterpret_cast<void*>(untype(addr)), size, MADV_POPULATE_WRITE) != 0) {
+    if (errno == EINVAL || errno == ENOSYS) {
+      z_madv_populate_write_supported.store(false, std::memory_order_relaxed);
+    }
   }
 }
 

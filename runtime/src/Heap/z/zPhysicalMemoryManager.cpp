@@ -289,9 +289,22 @@ void ZPhysicalMemoryManager::map(const ZVirtualMemory& vmem, uint32_t numa_id) c
 
 // Unmap virtual memory from physical memory
 void ZPhysicalMemoryManager::unmap(const ZVirtualMemory& vmem) const {
+  const zbacking_index* const pmem = _physical_mappings.addr(vmem.start());
   const zaddress_unsafe addr = ZOffset::address_unsafe(vmem.start());
   const size_t size = vmem.size();
-  _backing.unmap(addr, size);
+
+  size_t unmapped = 0;
+
+  for_each_segment_apply(pmem, size, [&](zbacking_offset segment_start, size_t segment_size) {
+    _backing.unmap(to_zaddress_unsafe(untype(addr) + unmapped), segment_size, segment_start);
+    unmapped += segment_size;
+  });
+
+  assert(unmapped == size);
+}
+
+void ZPhysicalMemoryManager::populate(const ZVirtualMemory& vmem) const {
+  _backing.populate(ZOffset::address_unsafe(vmem.start()), vmem.size());
 }
 
 void ZPhysicalMemoryManager::copy_physical_segments(const ZVirtualMemory& to, const ZVirtualMemory& from) {

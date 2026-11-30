@@ -152,11 +152,70 @@ void ZWave1PageAllocatorTestAccess::SetTestReserveBeforePublish(std::function<vo
 void RegionManager::request_ready_reserve(double allocationRate)
 {
 #if defined(__linux__) || defined(hongmeng)
+    const double clampedRate = std::max(allocationRate, 1.0);
+    lastReserveRateBytesPerSec.store(static_cast<uint64_t>(clampedRate), std::memory_order_relaxed);
     if (!partitions.empty()) {
-        partitions.front()->uncommitter.RequestReserve(allocationRate);
+        partitions.front()->uncommitter.RequestReserve(clampedRate);
     }
 #else
     (void)allocationRate;
+#endif
+}
+
+void RegionManager::request_ready_reserve_for_epoch(double allocationRate, uint64_t observedEpoch)
+{
+#if defined(__linux__) || defined(hongmeng)
+    // Serialize against Uncommitter::Start() (reserveDispatchMutex -> uncommitter.lock)
+    // so a ZDirector tick that sampled mutatorAllocEpoch before Start() cannot
+    // deliver a stale reserve request after Start() advanced reserveEpochBaseline.
+    std::lock_guard<std::mutex> dispatchGuard(reserveDispatchMutex);
+    if (observedEpoch <= reserve_epoch_baseline()) {
+        return;
+    }
+    request_ready_reserve(allocationRate);
+#else
+    (void)allocationRate;
+    (void)observedEpoch;
+#endif
+}
+
+size_t RegionManager::ready_reserve_target_locked(size_t soft, double allocationRate) const
+{
+    // Match ZDirector's 10 ms period with a 15 ms reserve window once soft_max
+    // exceeds 48 MiB, while keeping small heaps (<= 48 MiB) on the conservative
+    // 2 MiB floor / 4 ms window to protect small-heap RSS.
+    const size_t min_reserve = soft <= 48 * MB ? ZGranuleSize : 8 * MB;
+    const size_t max_reserve = soft <= 48 * MB ? 32 * MB : 48 * MB;
+    const double window_s = soft <= 48 * MB ? 0.004 : 0.015;
+    return AlignUp(static_cast<size_t>(
+        std::max(double(min_reserve), std::min(double(max_reserve), allocationRate * window_s))), ZGranuleSize);
+}
+
+bool RegionManager::should_poke_ready_reserve_locked() const
+{
+#if defined(__linux__) || defined(hongmeng)
+    if (stallClosed || !ZHeuristics::use_dynamic_soft_max() || !ConcurrentGCThread::IsRuntimeInitialized()) {
+        return false;
+    }
+    const size_t committed = capacity();
+    const size_t soft = soft_max_capacity();
+    if (committed >= soft || soft <= 48 * MB) {
+        return false;
+    }
+    const uint64_t storedRate = lastReserveRateBytesPerSec.load(std::memory_order_relaxed);
+    if (storedRate == 0) {
+        return false;
+    }
+    const double rate = static_cast<double>(storedRate);
+    const size_t target = ready_reserve_target_locked(soft, rate);
+    const size_t low_watermark = std::max<size_t>(ZGranuleSize, target / 2);
+    size_t ready = 0;
+    for (const auto& partition : partitions) {
+        ready += partition->cached_bytes();
+    }
+    return ready < low_watermark;
+#else
+    return false;
 #endif
 }
 
@@ -184,9 +243,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         if (committed >= soft || stallClosed) {
             return false;
         }
-        const size_t min_reserve = soft <= 48 * MB ? ZGranuleSize : 8 * MB;
-        const size_t target = AlignUp(static_cast<size_t>(
-            std::max(double(min_reserve), std::min(double(32 * MB), allocationRate * 0.004))), ZGranuleSize);
+        const size_t target = ready_reserve_target_locked(soft, allocationRate);
         size_t ready = 0;
         for (const auto& partition : partitions) {
             ready += partition->cached_bytes();
@@ -233,7 +290,11 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
             selected->free_virtual(failed);
         }
         if (committed > 0) {
-            selected->map_virtual(vmem.first_part(committed));
+            const ZVirtualMemory mapped = vmem.first_part(committed);
+            selected->map_virtual(mapped);
+            if (!ZHeuristics::use_dynamic_soft_max() || soft_max_capacity() > 40 * MB) {
+                selected->populate_virtual(mapped);
+            }
         }
     }
 #if defined(MRT_TESTABLE_INTERNALS)
@@ -331,6 +392,7 @@ size_t ZPartition::commit_physical(const ZVirtualMemory& vmem) { return regionMa
 size_t ZPartition::uncommit_physical(const ZVirtualMemory& vmem) { return regionManager.physicalMemory->uncommit(vmem); }
 void ZPartition::map_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->map(vmem, numaId); }
 void ZPartition::unmap_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->unmap(vmem); }
+void ZPartition::populate_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->populate(vmem); }
 void ZPartition::sort_segments_physical(const ZVirtualMemory& vmem)
 {
     regionManager.physicalMemory->sort_segments_physical(vmem);
@@ -825,12 +887,37 @@ void ZPageAllocation::Satisfy(bool value)
 // ZGC zPageAllocator.cpp:1518-1542: a single decision owns both enqueue and wait.
 bool RegionManager::ClaimCapacityOrStall(AllocationStallRequest& request)
 {
+    bool pokeReserve = false;
     {
         std::lock_guard<std::mutex> lock(pageAllocatorMutex);
-        if (ClaimAllocationLocked(request)) { return true; }
-        if (request.Flags().non_blocking() || stallClosed) { return false; }
-        stalled.insert_last(&request);
+        if (ClaimAllocationLocked(request)) {
+            if (!reservePokePending.load(std::memory_order_relaxed) &&
+                should_poke_ready_reserve_locked()) {
+                pokeReserve = !reservePokePending.exchange(true, std::memory_order_acq_rel);
+            }
+        } else {
+            if (request.Flags().non_blocking() || stallClosed) { return false; }
+            stalled.insert_last(&request);
+            goto stall;
+        }
     }
+    if (pokeReserve) {
+        // Same dispatch lock as request_ready_reserve_for_epoch() and
+        // Uncommitter::Start(): the rate re-read and the dispatch cannot straddle
+        // a Start() reset.
+        std::lock_guard<std::mutex> dispatchGuard(reserveDispatchMutex);
+        const uint64_t storedRate = lastReserveRateBytesPerSec.load(std::memory_order_relaxed);
+        if (storedRate == 0) {
+            // Uncommitter::Start() reset the rate after should_poke_ready_reserve_locked()
+            // sampled a non-zero value. Drop the pre-Start poke instead of seeding a
+            // post-Start reserve, and release the pending flag so later pokes still fire.
+            reservePokePending.store(false, std::memory_order_release);
+        } else {
+            request_ready_reserve(static_cast<double>(storedRate));
+        }
+    }
+    return true;
+stall:
     return StallAllocation(request);
 }
 

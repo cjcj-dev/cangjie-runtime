@@ -11,6 +11,8 @@
 #include "Heap/z/zBitMap.hpp"
 #include "Heap/z/zAddress.hpp"
 
+#include <atomic>
+
 namespace MapleRuntime {
 
 class ZPage;
@@ -57,6 +59,7 @@ public:
     static int _current;
 
     ZMovableBitMap _bitmap[2];
+    std::atomic<bool> _dirty[2];
 
     CHeapBitMap* current();
     const CHeapBitMap* current() const;
@@ -109,6 +112,9 @@ public:
     void iterate_previous(Function function);
     template<typename Function>
     void iterate_current(Function function);
+
+    bool is_dirty_current() const;
+    bool is_dirty_previous() const;
 
     bool is_cleared_current() const;
     bool is_cleared_previous() const;

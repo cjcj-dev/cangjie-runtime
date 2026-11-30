@@ -82,24 +82,35 @@ public:
         const uint64_t elapsed = now - start;
         constexpr uint64_t windowNs = 4000000;
         if (elapsed < windowNs) { return; }
-        // Two full windows above 3 GB/s admit a larger slice. An idle
-        // interval or a slow window immediately returns to the normal cap.
-        highWindows = elapsed <= 4 * windowNs && bytes > 3 * elapsed
-            ? std::min(highWindows + 1, 2u) : 0;
+        // Empty-TLAB probes (used == 0) only decay after genuine idle (> 4 windows);
+        // they do not close/promote an in-progress window before real allocation occurs.
+        if (used == 0 && elapsed <= 4 * windowNs) { return; }
+        // Two full windows above 3 GB/s admit a 256 KiB slice; sustained > 256 MB/s
+        // admits a 64 KiB slice. An idle interval (> 4 windows) or slow window drops back.
+        if (elapsed <= 4 * windowNs) {
+            busyRate = bytes * 1000ULL > 256ULL * elapsed;
+            highWindows = bytes > 3 * elapsed ? std::min(highWindows + 1, 2u) : 0;
+        } else {
+            busyRate = false;
+            highWindows = 0;
+        }
         bytes = 0;
         start = now;
     }
 
-    size_t SmallObjectCap(bool busy) const
+    bool IsBusy() const { return busyRate || highWindows > 0; }
+
+    size_t SmallObjectCap(bool busy = false) const
     {
         if (highWindows == 2) { return 256 * 1024; }
-        return (busy ? 64 : 32) * 1024;
+        return ((busy || busyRate) ? 64 : 32) * 1024;
     }
 
 private:
     uint64_t start = 0;
     uint64_t bytes = 0;
     unsigned highWindows = 0;
+    bool busyRate = false;
 };
 
 // HotSpot gcUtil.cpp:29-56, TLABAllocationWeight=35. Startup samples

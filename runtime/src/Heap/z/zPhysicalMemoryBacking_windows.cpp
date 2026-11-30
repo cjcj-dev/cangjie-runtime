@@ -143,8 +143,14 @@ void ZPhysicalMemoryBacking::map(zaddress_unsafe addr, size_t size, zbacking_off
   _impl->map(addr, size, offset);
 }
 
-void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size) const {
+void ZPhysicalMemoryBacking::unmap(zaddress_unsafe addr, size_t size, zbacking_offset offset) const {
+  (void)offset;
   _impl->unmap(addr, size);
+}
+
+void ZPhysicalMemoryBacking::populate(zaddress_unsafe addr, size_t size) const {
+  (void)addr;
+  (void)size;
 }
 
 }
