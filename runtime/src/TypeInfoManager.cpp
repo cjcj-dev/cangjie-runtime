@@ -364,9 +364,15 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         TypeInfo* canonical = tiDesc->typeInfo;
         CHECK(canonical != nullptr);
         if (canonical == ti) {
-            ti->SetUUID(tiMaxUUID.fetch_add(1));
-            ti->TryInitMTableNoLock();
-            return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
+            if (tiDesc->pendingUuid != 0) {
+                return tiDesc->pendingUuid;
+            }
+            if (!canonical->IsInitialUUID()) {
+                return __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
+            }
+            canonical->SetUUID(tiMaxUUID.fetch_add(1));
+            canonical->TryInitMTableNoLock();
+            return __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
         }
         if (canonical->IsInitialUUID()) {
             AddTypeInfo(canonical);
@@ -382,7 +388,8 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         if (std::find(pending.begin(), pending.end(), ti) == pending.end()) {
             pending.push_back(ti);
         }
-        return __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
+        return tiDesc->pendingUuid != 0 ? tiDesc->pendingUuid
+                                        : __atomic_load_n(&canonical->uuid, __ATOMIC_ACQUIRE);
     }
     if (tiDesc->typeInfo != nullptr && !tiDesc->typeInfo->IsInitialUUID()) {
         // Completed canonical: copy every field before release-storing the UUID.
@@ -392,9 +399,8 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
     // First registration of this key: `ti` becomes the canonical.
-    ti->SetUUID(tiMaxUUID.fetch_add(1));
+    const U32 pendingUuid = tiMaxUUID.fetch_add(1);
     tiDesc->typeInfo = ti;
-    ti->TryInitMTableNoLock();
     if (UNLIKELY(ti->NeedRefresh())) {
         CHECK(ti->IsObjectType());
         TypeTemplate* tt = ti->sourceGeneric;
@@ -406,6 +412,7 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         // Claim the key, then run the compiler field callbacks without tiMutex:
         // they may wait for another creator that needs tiMutex to publish
         // (zForwarding.cpp:285: never hold what the completing party needs).
+        tiDesc->pendingUuid = pendingUuid;
         tiDesc->tid.store(currentTid, std::memory_order_release);
         tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
         lock.unlock();
@@ -415,6 +422,13 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
             CalculateGCTib(ti);
         }
         lock.lock();
+        // Publish the canonical UUID only after the unlocked layout refresh;
+        // readers that observe INITING must continue waiting on the descriptor.
+        ti->SetUUID(pendingUuid);
+        ti->TryInitMTableNoLock();
+    } else {
+        ti->SetUUID(pendingUuid);
+        ti->TryInitMTableNoLock();
     }
     BindPendingAliasesNoLock(tiDesc);
     LoaderManager::GetInstance()->RecordTypeInfo(ti);

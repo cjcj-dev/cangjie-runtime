@@ -434,6 +434,40 @@ struct PausedCreation {
         g_superWindow = nullptr;
     }
 };
+
+struct StaticRefreshWindow {
+    TypeInfo* s1 = nullptr;
+    TypeInfo* s2 = nullptr;
+    TypeInfo* scalar = nullptr;
+    std::atomic<bool> s2CallbackEntered { false };
+    std::atomic<bool> s2Release { false };
+    std::atomic<bool> s1CallbackEntered { false };
+    std::atomic<bool> s1Paused { false };
+    std::atomic<bool> s1Release { false };
+};
+StaticRefreshWindow* g_staticRefreshWindow = nullptr;
+
+TypeInfo* StaticRefreshS2Field(U32, TypeInfo**)
+{
+    auto& window = *g_staticRefreshWindow;
+    window.s2CallbackEntered.store(true, std::memory_order_release);
+    while (!window.s2Release.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    return window.scalar;
+}
+
+TypeInfo* StaticRefreshS1Field(U32, TypeInfo**)
+{
+    auto& window = *g_staticRefreshWindow;
+    window.s1CallbackEntered.store(true, std::memory_order_release);
+    TypeInfoManager::GetTypeInfoManager().AddTypeInfo(window.s2);
+    window.s1Paused.store(true, std::memory_order_release);
+    while (!window.s1Release.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    return window.s2;
+}
 } // namespace
 
 // Recursive registration inside generic construction must not publish INITED
@@ -576,14 +610,29 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, NonOwnerAddTypeInfoDoesNotPublishI
     auto registrationInWindow = registration.wait_for(std::chrono::seconds(0));
     const bool canonicalUUIDUnassigned = registered && canonical->IsInitialUUID();
     const bool descUnchanged = duplicate->GetMTableDesc() == &originalDesc;
+
+    auto uuidProbe = std::async(std::launch::async, [&] {
+        ElfUnloadQuiescence::ReadScope reader;
+        return canonical->GetUUIDInReadScope();
+    });
+    auto mTableProbe = std::async(std::launch::async, [&] {
+        canonical->TryInitMTable();
+        return canonical->GetMTableDesc();
+    });
+    const auto uuidProbeInWindow = uuidProbe.wait_for(std::chrono::seconds(1));
+    const auto mTableProbeInWindow = mTableProbe.wait_for(std::chrono::seconds(1));
     fixture.Finish();
     auto* registeredByName = registration.get();
     auto [result, lookupByName] = probe.get();
+    const U32 uuidAfterProbe = uuidProbe.get();
+    auto* mTableAfterProbe = mTableProbe.get();
     GC_EXPECT_TRUE(registered);
     GC_EXPECT_TRUE(registrationInWindow == std::future_status::timeout);
     GC_EXPECT_TRUE(canonicalUUIDUnassigned);
     GC_EXPECT_TRUE(descUnchanged);
     GC_EXPECT_TRUE(lookupInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(uuidProbeInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(mTableProbeInWindow == std::future_status::timeout);
     GC_EXPECT_TRUE(result == canonical && result == fixture.created);
     GC_EXPECT_TRUE(registeredByName == canonical && lookupByName == canonical);
     GC_EXPECT_TRUE(result->GetSuperTypeInfo() == fixture.window.base);
@@ -593,6 +642,123 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, NonOwnerAddTypeInfoDoesNotPublishI
     GC_EXPECT_TRUE(duplicate->GetMTableDesc() == canonical->GetMTableDesc());
     GC_EXPECT_TRUE(canonical->GetReflectInfo() == &fixture.reflection);
     GC_EXPECT_TRUE(duplicate->GetReflectInfo() == canonical->GetReflectInfo());
+    GC_EXPECT_EQ(uuidAfterProbe, canonical->GetUUID());
+    GC_EXPECT_TRUE(mTableAfterProbe == canonical->GetMTableDesc());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, FillOffsetsCallbackDoesNotHoldTiMutexWhileWaiting)
+{
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+
+    DYN_TypeInfo argument {};
+    DYN_TypeInfo scalar {};
+    InitScalar(argument, "lookup:StaticArgument", 801);
+    InitScalar(scalar, "lookup:StaticScalar", 802);
+    TypeInfo* args[] = { reinterpret_cast<TypeInfo*>(&argument) };
+
+    TemplateLayout s1Layout {};
+    TemplateLayout s2Layout {};
+    GenericFunc s1Fields[] = { reinterpret_cast<GenericFunc>(&StaticRefreshS1Field) };
+    GenericFunc s2Fields[] = { reinterpret_cast<GenericFunc>(&StaticRefreshS2Field) };
+    s1Layout.name = "lookup:StaticS1";
+    s1Layout.type = TypeKind::TYPE_KIND_CLASS;
+    s1Layout.fieldNum = 1;
+    s1Layout.typeArgsNum = 1;
+    s1Layout.uuid.store(803, std::memory_order_relaxed);
+    s1Layout.fieldFns = s1Fields;
+    s2Layout.name = "lookup:StaticS2";
+    s2Layout.type = TypeKind::TYPE_KIND_CLASS;
+    s2Layout.fieldNum = 1;
+    s2Layout.typeArgsNum = 1;
+    s2Layout.uuid.store(804, std::memory_order_relaxed);
+    s2Layout.fieldFns = s2Fields;
+
+    DYN_TypeInfo s1Image {};
+    DYN_TypeInfo s2Image {};
+    auto* s1 = reinterpret_cast<TypeInfo*>(&s1Image);
+    auto* s2 = reinterpret_cast<TypeInfo*>(&s2Image);
+    s1->SetName(s1Layout.name);
+    s1->SetType(TypeKind::TYPE_KIND_CLASS);
+    s1->SetTypeArgNum(1);
+    s1->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&s1Layout));
+    s1->SetGenericArgs(args);
+    s2->SetName(s2Layout.name);
+    s2->SetType(TypeKind::TYPE_KIND_CLASS);
+    s2->SetTypeArgNum(1);
+    s2->SetSourceGeneric(reinterpret_cast<TypeTemplate*>(&s2Layout));
+    s2->SetGenericArgs(args);
+
+    StaticRefreshWindow window;
+    window.s1 = s1;
+    window.s2 = s2;
+    window.scalar = reinterpret_cast<TypeInfo*>(&scalar);
+    g_staticRefreshWindow = &window;
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+
+    auto threadA = std::async(std::launch::async, [&] {
+        manager.AddTypeInfo(s2);
+        return s2;
+    });
+    const auto oneSecond = std::chrono::seconds(1);
+    const auto s2Deadline = std::chrono::steady_clock::now() + oneSecond;
+    while (!window.s2CallbackEntered.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < s2Deadline) {
+        std::this_thread::yield();
+    }
+
+    auto threadB = std::async(std::launch::async, [&] {
+        manager.AddTypeInfo(s1);
+        return s1;
+    });
+    const auto s1CallbackDeadline = std::chrono::steady_clock::now() + oneSecond;
+    while (!window.s1CallbackEntered.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < s1CallbackDeadline) {
+        std::this_thread::yield();
+    }
+    const auto threadBInCallback = threadB.wait_for(std::chrono::milliseconds(100));
+    const bool s1EnteredBeforeS2Release = window.s1CallbackEntered.load(std::memory_order_acquire);
+
+    window.s2Release.store(true, std::memory_order_release);
+    const auto s1PauseDeadline = std::chrono::steady_clock::now() + oneSecond;
+    while (!window.s1Paused.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < s1PauseDeadline) {
+        std::this_thread::yield();
+    }
+
+    auto threadC = std::async(std::launch::async, [&] {
+        manager.AddTypeInfo(s1);
+        return s1;
+    });
+    const auto threadCInWindow = threadC.wait_for(std::chrono::milliseconds(100));
+    const bool s1UUIDUnpublished = s1->IsInitialUUID();
+
+    window.s1Release.store(true, std::memory_order_release);
+    auto* completedS2 = threadA.get();
+    auto* completedS1 = threadB.get();
+    auto* completedS1ByC = threadC.get();
+    g_staticRefreshWindow = nullptr;
+
+    GC_EXPECT_TRUE(window.s2CallbackEntered.load(std::memory_order_acquire));
+    GC_EXPECT_TRUE(window.s1CallbackEntered.load(std::memory_order_acquire));
+    GC_EXPECT_TRUE(s1EnteredBeforeS2Release);
+    GC_EXPECT_TRUE(threadBInCallback == std::future_status::timeout);
+    GC_EXPECT_TRUE(window.s1Paused.load(std::memory_order_acquire));
+    GC_EXPECT_TRUE(threadCInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(s1UUIDUnpublished);
+    GC_EXPECT_TRUE(completedS1 == s1 && completedS1ByC == s1);
+    GC_EXPECT_TRUE(completedS2 == s2);
+    GC_EXPECT_FALSE(s1->IsInitialUUID());
+    GC_EXPECT_FALSE(s2->IsInitialUUID());
+    GC_EXPECT_TRUE(s1->GetFieldType(0) == s2);
+    GC_EXPECT_TRUE(s2->GetFieldType(0) == reinterpret_cast<TypeInfo*>(&scalar));
+    GC_EXPECT_TRUE(s1->GetFieldOffsets() != nullptr);
+    GC_EXPECT_TRUE(s2->GetFieldOffsets() != nullptr);
+    GC_EXPECT_TRUE(s1->GetMTableDesc() != nullptr);
+    GC_EXPECT_TRUE(s2->GetMTableDesc() != nullptr);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 

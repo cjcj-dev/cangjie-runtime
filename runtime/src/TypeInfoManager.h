@@ -174,6 +174,9 @@ private:
         U32 argSize;
         TypeInfo** args;
         U32 hash;
+        // Reserved by the creator while a static NeedRefresh registration is
+        // INITING; published to the TypeInfo only after layout refresh.
+        U32 pendingUuid { 0 };
         // Same-key static aliases registered by the creator while INITING.
         // Guarded by tiMutex; allocated only on that re-entrant path.
         std::vector<TypeInfo*>* pendingAliases { nullptr };
