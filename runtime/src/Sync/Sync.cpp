@@ -10,8 +10,13 @@
 #include "Common/WeakHandle.inline.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zBarrier.hpp"
+#include "Common/SuspendibleThreadSet.h"
+#include "Mutator/Mutator.h"
+#include "Mutator/ThreadLocal.h"
 #include <atomic>
 #include <mutex>
+#include <unordered_set>
+#include <vector>
 
 #include "Base/TimeUtils.h"
 #include "schedule.h"
@@ -84,28 +89,131 @@ static void DestroyMutexWait(NativeMutexWait* n)
     delete n;
 }
 
-void SyncRetireDead()
+#if defined(MRT_TESTABLE_INTERNALS)
+static std::atomic<void (*)()> g_syncRetirePeekObserver{ nullptr };
+void SyncSetRetirePeekObserverForTest(void (*observer)())
 {
-    std::lock_guard<std::mutex> lg(g_syncNativeListMutex);
-    NativeWaitSet** wpp = &g_waitSets;
-    while (*wpp != nullptr) {
-        NativeWaitSet* n = *wpp;
-        if (n->busy.load() == 0 && (n->object.is_null() || n->object.peek() == nullptr)) {
-            *wpp = n->next;
-            DestroyWaitSet(n);
+    g_syncRetirePeekObserver.store(observer, std::memory_order_release);
+}
+#endif
+
+// A dead handle is any handle whose referent is gone. peek() runs the phantom
+// no-keep-alive barrier: while resurrection is blocked it is
+// ZBarrier::blocking_load_barrier_on_phantom_oop_field_preloaded, which may
+// mark a young referent (keep_alive_young) and heal the slot with the
+// mark-good colour. The check and the colour must therefore sit inside one
+// interval that no GC pause can split.
+static bool SyncHandleIsDead(const WeakHandle& handle)
+{
+#if defined(MRT_TESTABLE_INTERNALS)
+    if (auto observer = g_syncRetirePeekObserver.load(std::memory_order_acquire)) {
+        observer();
+    }
+#endif
+    return handle.is_null() || handle.peek() == nullptr;
+}
+
+// Unlink idle nodes whose handle was classified dead. Called with
+// g_syncNativeListMutex held and outside the suspendible thread set.
+template <typename Node>
+static void SyncUnlinkDead(Node** head, const std::unordered_set<Node*>& dead, std::vector<Node*>& retired)
+{
+    Node** pp = head;
+    while (*pp != nullptr) {
+        Node* n = *pp;
+        if (dead.count(n) != 0 && n->busy.load() == 0) {
+            *pp = n->next;
+            retired.push_back(n);
         } else {
-            wpp = &n->next;
+            pp = &n->next;
         }
     }
-    NativeMutexWait** mpp = &g_mutexWaits;
-    while (*mpp != nullptr) {
-        NativeMutexWait* n = *mpp;
-        if (n->busy.load() == 0 && (n->object.is_null() || n->object.peek() == nullptr)) {
-            *mpp = n->next;
-            DestroyMutexWait(n);
-        } else {
-            mpp = &n->next;
+}
+
+// ZGC zWeakRootsProcessor.cpp:60-65 reports dead counts from the driver thread
+// after the STS-joined workers finish, and the num-dead callbacks
+// (stringTable.cpp:617, resolvedMethodTable.cpp) only record the count; any
+// oop access happens later on a thread that blocks safepoints
+// (zVerify.cpp:63-110). The previous retire ran peek() on ZDriverMajor outside
+// the STS, so a young mark start pause could complete between the
+// keep_alive_young IsPhaseMark() check and the mark-good colour, healing the
+// slot with the new young mark bit while its young referent stayed unmarked.
+//
+// Lock protocol: g_syncNativeListMutex is never held across STS membership.
+// Mutators take it in LinkWaitSet/LinkMutexWait while possibly outside a safe
+// region, so holding it across join()/yield() could stall a pause behind a
+// mutator that is itself waiting for the lock. Phases 1 and 3 take the list
+// mutex without STS; phase 2 runs the barriers in the STS without the mutex.
+// g_syncRetireMutex serialises retire passes, so nodes snapshotted in phase 1
+// are only destroyed by this pass. It is never taken by a mutator or a pause.
+void SyncRetireDead()
+{
+    static std::mutex g_syncRetireMutex;
+    std::lock_guard<std::mutex> retireGuard(g_syncRetireMutex);
+
+    // Phase 1: snapshot idle nodes.
+    std::vector<NativeWaitSet*> waitCandidates;
+    std::vector<NativeMutexWait*> mutexCandidates;
+    {
+        std::lock_guard<std::mutex> lg(g_syncNativeListMutex);
+        for (NativeWaitSet* n = g_waitSets; n != nullptr; n = n->next) {
+            if (n->busy.load() == 0) {
+                waitCandidates.push_back(n);
+            }
         }
+        for (NativeMutexWait* n = g_mutexWaits; n != nullptr; n = n->next) {
+            if (n->busy.load() == 0) {
+                mutexCandidates.push_back(n);
+            }
+        }
+    }
+    if (waitCandidates.empty() && mutexCandidates.empty()) {
+        return;
+    }
+
+    // Phase 2: classify. A mutator outside a safe region already blocks
+    // pauses; any other thread joins the STS for the barrier window and
+    // publishes its mark stacks before leaving it, so young mark end cannot
+    // miss a keep-alive push (zMark.cpp:830-835).
+    std::unordered_set<NativeWaitSet*> deadWaits;
+    std::unordered_set<NativeMutexWait*> deadMutexes;
+    {
+        Mutator* mutator = ThreadLocal::GetMutator();
+        const bool joinSts = mutator == nullptr || mutator->InSaferegion();
+        SuspendibleThreadSetJoiner stsJoiner(joinSts);
+        for (NativeWaitSet* n : waitCandidates) {
+            if (SyncHandleIsDead(n->object)) {
+                deadWaits.insert(n);
+            }
+        }
+        for (NativeMutexWait* n : mutexCandidates) {
+            if (SyncHandleIsDead(n->object)) {
+                deadMutexes.insert(n);
+            }
+        }
+        if (joinSts) {
+            ThreadLocal::FlushCurrentThreadMarkStacks();
+        }
+    }
+    if (deadWaits.empty() && deadMutexes.empty()) {
+        return;
+    }
+
+    // Phase 3: unlink nodes that are still idle.
+    std::vector<NativeWaitSet*> retiredWaits;
+    std::vector<NativeMutexWait*> retiredMutexes;
+    {
+        std::lock_guard<std::mutex> lg(g_syncNativeListMutex);
+        SyncUnlinkDead(&g_waitSets, deadWaits, retiredWaits);
+        SyncUnlinkDead(&g_mutexWaits, deadMutexes, retiredMutexes);
+    }
+
+    // Phase 4: destroy outside every lock.
+    for (NativeWaitSet* n : retiredWaits) {
+        DestroyWaitSet(n);
+    }
+    for (NativeMutexWait* n : retiredMutexes) {
+        DestroyMutexWait(n);
     }
 }
 

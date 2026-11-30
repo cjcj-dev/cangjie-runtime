@@ -5,6 +5,12 @@
 #include "Sync/Sync.h"
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
+#if defined(MRT_TESTABLE_INTERNALS)
+#include "Common/SuspendibleThreadSet.h"
+#include <atomic>
+#include <chrono>
+#include <thread>
+#endif
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -119,3 +125,73 @@ GC_RUNTIME_OTHER_VM_TEST(SyncNativeWait, CollectionRetiresUnreachableOwnerOnce)
     GC_EXPECT_TRUE(inputPresent);
     GC_EXPECT_TRUE(retired);
 }
+
+#if defined(MRT_TESTABLE_INTERNALS)
+namespace {
+std::atomic<bool> g_retirePeekObserved{ false };
+std::atomic<bool> g_pauseCompletedDuringPeek{ false };
+std::atomic<bool> g_pauseRequestPublished{ false };
+std::atomic<bool> g_pauseCompleted{ false };
+std::thread g_pauseThread;
+
+void OnPauseRequestPublished() { g_pauseRequestPublished.store(true); }
+
+// Runs on the retiring thread right before the first weak-handle peek. A
+// pause (the young mark start rendezvous) is requested from another thread;
+// it must not complete while the barrier window is open, otherwise the
+// keep_alive_young phase check and the mark-good colour can straddle it.
+void ObserveRetirePeek()
+{
+    if (g_retirePeekObserved.exchange(true)) {
+        return;
+    }
+    g_pauseThread = std::thread([] {
+        SuspendibleThreadSet::synchronize();
+        g_pauseCompleted.store(true);
+    });
+    using Clock = std::chrono::steady_clock;
+    const auto published = Clock::now() + std::chrono::seconds(5);
+    while (!g_pauseCompleted.load() && !g_pauseRequestPublished.load() && Clock::now() < published) {
+        std::this_thread::yield();
+    }
+    const auto settle = Clock::now() + std::chrono::milliseconds(200);
+    while (!g_pauseCompleted.load() && Clock::now() < settle) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    g_pauseCompletedDuringPeek.store(g_pauseCompleted.load());
+}
+} // namespace
+
+// Crash B/B2: OopStorage::report_num_dead runs on ZDriverMajor after the
+// weak-roots workers leave the STS (zWeakRootsProcessor.cpp:60-65). The Sync
+// num-dead callback must not run its phantom barriers there unsynchronised.
+GC_TEST(SyncNativeWait, RetireFromDriverPeeksInsideSuspendibleThreadSet)
+{
+    GcHeapFixture fx;
+    CJWaitQueue* queue = reinterpret_cast<CJWaitQueue*>(fx.obj0);
+    GC_EXPECT_TRUE(MCC_WaitQueueInit(queue) == 0);
+    NativeWaitSet* n = queue->waitNative;
+    GC_EXPECT_TRUE(n != nullptr);
+    n->busy.store(0);
+    g_retirePeekObserved.store(false);
+    g_pauseCompletedDuringPeek.store(false);
+    g_pauseRequestPublished.store(false);
+    g_pauseCompleted.store(false);
+    SuspendibleThreadSet::SetRequestPublishedCallback(OnPauseRequestPublished);
+    SyncSetRetirePeekObserverForTest(ObserveRetirePeek);
+    // A plain native thread stands in for ZDriverMajor: no mutator, no STS.
+    std::thread driver([] { SyncWeakOopStorage().report_num_dead(1); });
+    driver.join();
+    SyncSetRetirePeekObserverForTest(nullptr);
+    if (g_pauseThread.joinable()) {
+        g_pauseThread.join();
+        SuspendibleThreadSet::desynchronize();
+    }
+    SuspendibleThreadSet::SetRequestPublishedCallback(nullptr);
+    GC_EXPECT_TRUE(g_retirePeekObserved.load());
+    GC_EXPECT_FALSE(g_pauseCompletedDuringPeek.load());
+    GC_EXPECT_TRUE(queue->waitNative == n);
+    GC_EXPECT_TRUE(n->object.resolve() == fx.obj0);
+    std::fprintf(stderr, "SYNC_RETIRE_PEEK_INSIDE_STS_ASSERT_EXECUTED\n");
+}
+#endif

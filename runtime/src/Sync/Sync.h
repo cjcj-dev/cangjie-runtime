@@ -34,6 +34,10 @@ struct NativeMutexWait {
 
 OopStorage& SyncWeakOopStorage();
 void SyncRetireDead();
+#if defined(MRT_TESTABLE_INTERNALS)
+// Called on the retiring thread immediately before each weak-handle peek.
+void SyncSetRetirePeekObserverForTest(void (*observer)());
+#endif
 
 #ifdef __cplusplus
 extern "C" {
