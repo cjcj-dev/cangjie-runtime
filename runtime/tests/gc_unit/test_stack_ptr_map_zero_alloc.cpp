@@ -473,7 +473,7 @@ namespace {
 // Red arm for the whole binary: GC_UNIT_RED_NO_RAW_SCAN=1 turns the raw
 // out-pointer scan in StackWatermarkFramesIterator off.
 const bool g_rawScanRedArm = [] {
-    if (std::getenv("GC_UNIT_RED_NO_RAW_SCAN") != nullptr) { StackWatermark::rawStackScanDisabledForTest = true; }
+    if (std::getenv("GC_UNIT_RED_NO_RAW_SCAN") != nullptr) { StackWatermark::SetRawStackScanDisabledForTest(true); }
     return true;
 }();
 

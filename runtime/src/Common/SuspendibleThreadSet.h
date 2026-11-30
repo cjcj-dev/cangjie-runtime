@@ -26,6 +26,9 @@ public:
     static bool should_yield() { return suspendAll.load(std::memory_order_relaxed); }
     static void yield()
     {
+#if defined(MRT_TESTABLE_INTERNALS)
+        NoteYieldForTest();
+#endif
         if (should_yield()) {
             yield_slow();
         }
@@ -35,6 +38,9 @@ public:
 #if defined(MRT_TESTABLE_INTERNALS)
     // Observe a published request after dropping stsLock; never changes STS state.
     static void SetRequestPublishedCallback(void (*callback)());
+    // Count yield() calls on the calling thread; never changes STS state.
+    static void NoteYieldForTest();
+    static size_t YieldCallsForTest();
 #endif
 };
 

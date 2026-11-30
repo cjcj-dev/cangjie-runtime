@@ -113,6 +113,20 @@ void SuspendibleThreadSet::SetRequestPublishedCallback(void (*callback)())
 {
     requestPublishedCallback.store(callback, std::memory_order_release);
 }
+
+namespace {
+thread_local size_t g_yieldCallsForTest = 0;
+}
+
+void SuspendibleThreadSet::NoteYieldForTest()
+{
+    ++g_yieldCallsForTest;
+}
+
+size_t SuspendibleThreadSet::YieldCallsForTest()
+{
+    return g_yieldCallsForTest;
+}
 #endif
 
 void SuspendibleThreadSet::desynchronize()

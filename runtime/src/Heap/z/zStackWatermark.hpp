@@ -36,6 +36,7 @@ public:
 #if defined(MRT_TESTABLE_INTERNALS)
     // Red arm for the raw out-pointer scan in StackWatermarkFramesIterator.
     static bool rawStackScanDisabledForTest;
+    static void SetRawStackScanDisabledForTest(bool disabled);
 #endif
     virtual ~StackWatermark();
     static uint32_t PackState(uint32_t epoch, bool done) { return (epoch << 1) | (done ? 1u : 0u); }

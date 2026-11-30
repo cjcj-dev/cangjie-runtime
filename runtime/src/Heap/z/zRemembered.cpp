@@ -152,6 +152,13 @@ bool ZRemembered::scan_page_and_clear_remset(ZPage* page) const
     return result;
 }
 
+#if defined(MRT_TESTABLE_INTERNALS)
+bool ZRemembered::ScanPageAndClearRemsetForTest(ZPage* page) const
+{
+    return scan_page_and_clear_remset(page);
+}
+#endif
+
 static void fill_containing(std::vector<ZRememberedSetContaining>* array, ZPage* page)
 {
     ZRememberedSetContainingIterator iter(page);

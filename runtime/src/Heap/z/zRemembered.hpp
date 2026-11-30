@@ -67,6 +67,10 @@ public:
     bool is_remembered(volatile zpointer* p) const;
     void register_found_old(ZPage* page);
     void remap_current(ZRemsetTableIterator* iter);
+#if defined(MRT_TESTABLE_INTERNALS)
+    // Runs the single-page remset scan on the calling thread.
+    bool ScanPageAndClearRemsetForTest(ZPage* page) const;
+#endif
 };
 
 struct ZRemsetTableEntry {

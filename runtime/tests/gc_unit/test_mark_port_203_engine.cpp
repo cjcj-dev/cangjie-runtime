@@ -789,6 +789,52 @@ GC_TEST(RememberedClear845, ConsumedPreviousSlotsAreAbsentOnRescan)
     GC_EXPECT_EQ(published, true);
 }
 
+#if defined(MRT_TESTABLE_INTERNALS)
+// Crash A: ZGC zRemembered.cpp:127-168 scans one page inside a single STS
+// interval and yields only between pages (zRemembered.cpp:536). The port
+// yielded every 256 fields, and a safepoint taken there could release the page
+// under the scan. Scan one page holding more than 256 remembered fields on this
+// thread and count SuspendibleThreadSet::yield() calls.
+GC_TEST(RememberedPageScanCrashA, NoYieldInsideOnePageScan)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture fixture;
+    auto& heap = Heap::GetHeap();
+    auto& young = heap.young();
+    MapleRuntime::GcUnit::InitializeGenerationWorkers(young, 1);
+    young.Mark().Start();
+    // Old marking makes the scan visit every remembered field of the page.
+    heap.old().set_phase(ZGenerationPhase::Mark);
+    auto* page = fixture.region0();
+    constexpr size_t kFields = 600;
+    const MAddress base = reinterpret_cast<MAddress>(fixture.obj0) + 4096;
+    for (size_t i = 0; i < kFields; ++i) {
+        auto* slot = reinterpret_cast<volatile zpointer*>(base + i * sizeof(zpointer));
+        *slot = StoreGoodPointer(nullptr);
+        page->remember(slot);
+    }
+    heap.remembered().flip();
+    size_t published = 0;
+    page->oops_do_remembered([&](volatile zpointer*) { ++published; });
+    // Positive control: a direct yield on this thread is counted.
+    const size_t before = SuspendibleThreadSet::YieldCallsForTest();
+    SuspendibleThreadSet::yield();
+    const size_t control = SuspendibleThreadSet::YieldCallsForTest() - before;
+    const size_t start = SuspendibleThreadSet::YieldCallsForTest();
+    heap.remembered().ScanPageAndClearRemsetForTest(page);
+    const size_t inPage = SuspendibleThreadSet::YieldCallsForTest() - start;
+    size_t remaining = 0;
+    page->oops_do_remembered([&](volatile zpointer*) { ++remaining; });
+    std::fprintf(stderr, "CRASH_A_PAGE_SCAN published=%zu control=%zu in_page_yields=%zu remaining=%zu\n",
+                 published, control, inPage, remaining);
+    young.StopWorkers();
+    GC_EXPECT_EQ(published, kFields);
+    GC_EXPECT_EQ(control, size_t{1});
+    GC_EXPECT_EQ(inPage, size_t{0});
+    GC_EXPECT_EQ(remaining, size_t{0});
+}
+#endif
+
 // ZGC zMarkStack.cpp:313: flush always publishes, even for worker overflow
 // producers. Overflow must therefore be consumed before the flushed segment.
 namespace {

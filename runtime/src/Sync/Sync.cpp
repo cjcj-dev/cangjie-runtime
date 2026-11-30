@@ -135,9 +135,11 @@ static void SyncUnlinkDead(Node** head, const std::unordered_set<Node*>& dead, s
 // (stringTable.cpp:617, resolvedMethodTable.cpp) only record the count; any
 // oop access happens later on a thread that blocks safepoints
 // (zVerify.cpp:63-110). The previous retire ran peek() on ZDriverMajor outside
-// the STS, so a young mark start pause could complete between the
-// keep_alive_young IsPhaseMark() check and the mark-good colour, healing the
-// slot with the new young mark bit while its young referent stayed unmarked.
+// the STS, so it could run inside a young mark start pause: after
+// flip_young_mark_start() had published the new mark-good mask but before
+// set_phase(Mark). keep_alive_young then saw IsPhaseMark() false and did not
+// mark the young referent, yet the slot was healed with the new mark-good
+// colour, so later loads skipped the mark barrier for an unmarked object.
 //
 // Lock protocol: g_syncNativeListMutex is never held across STS membership.
 // Mutators take it in LinkWaitSet/LinkMutexWait while possibly outside a safe
@@ -269,6 +271,15 @@ bool MCC_FutureIsComplete(void* ptr)
 #endif
 }
 
+// WeakHandle::resolve() in this file only runs on the owning mutator outside a
+// safe region, so no pause can complete inside its barrier:
+// - NativeFutureIsComplete is the WaitqueuePush check (waitqueue.cpp:296,328),
+//   called from CJ_MCC_FutureWait before CJThreadPark; the timer path
+//   (WaitqueueCallback) never calls it.
+// - MRT_FutureWait, MCC_MutexLockSlowPathImpl and MonitorWait resolve after
+//   MRT_SuspendWithTimeout/MRT_SemAcquire return; a parked cjthread resumes
+//   through Mutator::PreparedToRun -> DoLeaveSaferegion (processor.cpp,
+//   CJThreadParkInForeignThread), which waits for any pause in progress.
 static bool NativeFutureIsComplete(void* nativePtr)
 {
     NativeWaitSet* n = reinterpret_cast<NativeWaitSet*>(nativePtr);

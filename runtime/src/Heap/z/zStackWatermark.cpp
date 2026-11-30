@@ -198,6 +198,11 @@ private:
 
 #if defined(MRT_TESTABLE_INTERNALS)
 bool StackWatermark::rawStackScanDisabledForTest = false;
+
+void StackWatermark::SetRawStackScanDisabledForTest(bool disabled)
+{
+    rawStackScanDisabledForTest = disabled;
+}
 #endif
 
 uint32_t StackWatermark::epoch_id()
