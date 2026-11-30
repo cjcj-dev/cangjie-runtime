@@ -196,7 +196,6 @@ ATTR_NO_INLINE void TypeInfo::InitializeUUIDInReadScope()
     // already-registered metadata lookups. The enclosing ReadScope and the
     // under-lock recheck are the same as in GetUUIDInReadScope's inline body.
     TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
-    std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
     if (IsInitialUUID()) {
         manager.AddTypeInfo(this);
     }
@@ -208,6 +207,11 @@ void TypeInfo::TryInitMTable()
     ElfUnloadQuiescence::ReadScope reader;
     if (IsMTableDescUnInitialized()) {
         TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
+        // AddTypeInfo may wait for another generic creator. Do not retain a
+        // recursive tiMutex acquisition across that wait.
+        if (IsInitialUUID()) {
+            InitializeUUIDInReadScope();
+        }
         std::lock_guard<std::recursive_mutex> lock(manager.tiMutex);
         TryInitMTableNoLock();
     }

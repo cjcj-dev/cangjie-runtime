@@ -355,6 +355,7 @@ struct SuperWindow {
     TypeTemplate* tt = nullptr;
     TypeInfo** args = nullptr;
     TypeInfo* base = nullptr;
+    bool registerEarly = true;
     std::atomic<TypeInfo*> unpublished { nullptr };
     std::atomic<int> phase { 0 };
 };
@@ -366,10 +367,12 @@ void* WindowedSuper(U32, TypeInfo**)
 {
     SuperWindow& window = *g_superWindow;
     auto& manager = TypeInfoManager::GetTypeInfoManager();
-    // Recursive request for the instance under construction, then its
-    // recursive registration (first UUID assignment).
+    // Request the instance under construction. Some tests also register it
+    // recursively here; the non-owner registration test needs a zero UUID.
     TypeInfo* self = manager.GetOrCreateTypeInfo(window.tt, 1, window.args);
-    manager.AddTypeInfo(self);
+    if (window.registerEarly) {
+        manager.AddTypeInfo(self);
+    }
     window.unpublished.store(self, std::memory_order_release);
     window.phase.store(1, std::memory_order_release);
     while (window.phase.load(std::memory_order_acquire) != 2) {
@@ -384,11 +387,12 @@ struct PausedCreation {
     DYN_TypeInfo base {};
     TypeInfo* args[1] { reinterpret_cast<TypeInfo*>(&argument) };
     TemplateLayout layout {};
+    ReflectInfo reflection {};
     SuperWindow window;
     TypeInfo* created = nullptr;
     std::thread creator;
 
-    void Start()
+    void Start(bool registerEarly = true)
     {
         InitScalar(argument, "lookup:Argument", 701);
         InitScalar(base, "lookup:Base", 702);
@@ -398,9 +402,11 @@ struct PausedCreation {
         layout.typeArgsNum = 1;
         layout.uuid.store(703);
         layout.superFn = reinterpret_cast<GenericFunc>(&WindowedSuper);
+        layout.reflectInfo = &reflection;
         window.tt = reinterpret_cast<TypeTemplate*>(&layout);
         window.args = args;
         window.base = reinterpret_cast<TypeInfo*>(&base);
+        window.registerEarly = registerEarly;
         g_superWindow = &window;
         creator = std::thread([this] {
             created = TypeInfoManager::GetTypeInfoManager().GetOrCreateTypeInfo(window.tt, 1, args);
@@ -521,9 +527,10 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, NonOwnerAddTypeInfoDoesNotPublishI
     param.heapParam.heapSize = 32 * 1024;
     GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
     PausedCreation fixture;
-    fixture.Start();
+    fixture.Start(false);
     auto& manager = TypeInfoManager::GetTypeInfoManager();
     auto* canonical = fixture.window.unpublished.load();
+    MTableDesc originalDesc(0);
     DYN_TypeInfo image {};
     auto* duplicate = reinterpret_cast<TypeInfo*>(&image);
     duplicate->SetName(canonical->GetName());
@@ -531,21 +538,50 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, NonOwnerAddTypeInfoDoesNotPublishI
     duplicate->SetTypeArgNum(1);
     duplicate->SetSourceGeneric(fixture.window.tt);
     duplicate->SetGenericArgs(fixture.args);
-    manager.AddTypeInfo(duplicate);
+    duplicate->SetMTableDesc(&originalDesc);
+    auto registration = std::async(std::launch::async, [&] {
+        std::lock_guard<std::recursive_mutex> tableLock(originalDesc.mTableMutex);
+        manager.AddTypeInfo(duplicate);
+        return CJ_MCC_GetTypeByMangledName(duplicate->GetName());
+    });
+
+    // ContainsTypeInfo takes tiMutex; seeing the insertion proves that the
+    // worker reached registration and released the mutex while A is paused.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    bool registered = false;
+    do {
+        registered = manager.ContainsTypeInfo(duplicate);
+        std::this_thread::yield();
+    } while (!registered && std::chrono::steady_clock::now() < deadline);
 
     std::promise<void> starting;
     auto probe = std::async(std::launch::async, [&] {
         starting.set_value();
-        return manager.GetOrCreateTypeInfo(fixture.window.tt, 1, fixture.args);
+        auto* result = manager.GetOrCreateTypeInfo(fixture.window.tt, 1, fixture.args);
+        return std::make_pair(result, CJ_MCC_GetTypeByMangledName(duplicate->GetName()));
     });
     starting.get_future().wait();
-    auto beforeCompletion = probe.wait_for(std::chrono::seconds(1));
+    auto lookupInWindow = probe.wait_for(std::chrono::seconds(1));
+    auto registrationInWindow = registration.wait_for(std::chrono::seconds(0));
+    const bool canonicalUUIDUnassigned = registered && canonical->IsInitialUUID();
+    const bool descUnchanged = duplicate->GetMTableDesc() == &originalDesc;
     fixture.Finish();
-    auto* result = probe.get();
-    GC_EXPECT_TRUE(beforeCompletion == std::future_status::timeout);
+    auto* registeredByName = registration.get();
+    auto [result, lookupByName] = probe.get();
+    GC_EXPECT_TRUE(registered);
+    GC_EXPECT_TRUE(registrationInWindow == std::future_status::timeout);
+    GC_EXPECT_TRUE(canonicalUUIDUnassigned);
+    GC_EXPECT_TRUE(descUnchanged);
+    GC_EXPECT_TRUE(lookupInWindow == std::future_status::timeout);
     GC_EXPECT_TRUE(result == canonical && result == fixture.created);
+    GC_EXPECT_TRUE(registeredByName == canonical && lookupByName == canonical);
     GC_EXPECT_TRUE(result->GetSuperTypeInfo() == fixture.window.base);
+    GC_EXPECT_FALSE(canonical->IsInitialUUID());
     GC_EXPECT_EQ(image.uuid, canonical->GetUUID());
+    GC_EXPECT_TRUE(canonical->GetMTableDesc() != nullptr && canonical->GetMTableDesc() != &originalDesc);
+    GC_EXPECT_TRUE(duplicate->GetMTableDesc() == canonical->GetMTableDesc());
+    GC_EXPECT_TRUE(canonical->GetReflectInfo() == &fixture.reflection);
+    GC_EXPECT_TRUE(duplicate->GetReflectInfo() == canonical->GetReflectInfo());
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 

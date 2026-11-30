@@ -266,7 +266,7 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
     } else {
         typeInfoName = ti->GetName();
     }
-    std::lock_guard<std::recursive_mutex> lock(tiMutex);
+    std::unique_lock<std::recursive_mutex> lock(tiMutex);
     registeredTypeInfos.insert(ti);
     if (!ti->IsInitialUUID()) {
         return;
@@ -278,6 +278,19 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
         ti->MarkMTableUninitialized();
     }
     if (isGeneric) {
+        // A static duplicate must not publish fields from an in-progress
+        // dynamic instance. Release tiMutex while waiting so the creator can
+        // finish its own registration and publish INITED.
+        if (tiDesc->IsIniting() && tiDesc->tid.load(std::memory_order_acquire) != static_cast<U32>(GetTid())) {
+            lock.unlock();
+            while (!tiDesc->IsInited()) {
+                sched_yield();
+            }
+            lock.lock();
+            if (!ti->IsInitialUUID()) {
+                return;
+            }
+        }
         // Keep the dynamic instance canonical even when its first UUID request
         // comes from a static duplicate before the creator registers itself.
         if (tiDesc->IsIniting() && tiDesc->typeInfo != ti && tiDesc->typeInfo->IsInitialUUID()) {
@@ -318,10 +331,10 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
         // Only the creator publishes that descriptor and its loader entry.
         const bool constructing = tiDesc->IsIniting();
         if (!constructing) {
-            tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
             if (!hasExisted) {
                 LoaderManager::GetInstance()->RecordTypeInfo(ti);
             }
+            tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
         }
     } else {
         auto it = nonGenericTypeInfos.find(typeInfoName);
@@ -1090,10 +1103,10 @@ void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, 
     if (!tt->IsArrayType() && !tt->IsCPointer() && !tt->IsCFunc()) {
         FillRemainingField(tiDesc, tt, argSize, args);
     }
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
     if (tiDesc->typeInfo->IsGenericTypeInfo()) {
         LoaderManager::GetInstance()->RecordTypeInfo(tiDesc->typeInfo);
     }
+    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
 }
 
 bool TypeInfoManager::IsEnumInfoReady(TypeTemplate* tt, TypeInfo* ti)
