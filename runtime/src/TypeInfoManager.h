@@ -246,6 +246,9 @@ private:
     GenericTiDesc* InsertGenericTiDesc(GenericTiDesc& desc);
     GenericTiDesc* GetGenericTiDesc(GenericTiDesc& desc);
     GenericTiDesc* GetTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    // Uncached body of GetOrCreateTypeInfo; the public entry tries the
+    // per-thread TypeInfoLookupCache first.
+    TypeInfo* GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);

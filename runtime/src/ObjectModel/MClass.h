@@ -249,6 +249,273 @@ private:
     // The size of this array is the same as the virtual function count in this extension data.
     AtomicTypeInfoArray cachedTypeInfos;
 };
+// Linux/glibc keeps every native image mapped for the life of the process
+// (ElfUnloadQuiescence::RetainsNativeImages), so a TypeInfo, its interface
+// tables and its generic instantiations keep one address until an explicit
+// unload retires them. Stable-table hook builds must observe every stable hit
+// and keep the uncached paths.
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__) && !defined(__OHOS__) && \
+    !defined(MRT_STABLE_HIT_TEST_HOOK) && !defined(MRT_BROKEN_STABLE_WAIT)
+#define MRT_HAS_TYPEINFO_LOOKUP_CACHE 1
+#endif
+
+class TypeInfo;
+class TypeTemplate;
+
+// Per-thread, direct-mapped memo of the metadata lookups that compiled code
+// reaches on every generic allocation, interface call and checked cast:
+//   generic instantiation (template, args[0..2])  -> TypeInfo*
+//   interface table       (receiver, interface)   -> FuncPtr*
+//   method outer TI       (receiver, itf, index)  -> TypeInfo*
+//   subtype test          (sub, super)            -> bool
+// Each entry carries the epoch sampled before its value was computed and hits
+// only while the global epoch is unchanged. Every mutation that can change one
+// of these answers advances the epoch: retiring a published MTable snapshot
+// (every MTable insertion and unload goes through that retirement under the
+// table lock), generic fast-map invalidation on image unload, and
+// TypeInfoManager init/fini. Entries hold only API results that live as long
+// as their image, never pointers into map storage.
+// The cache block is heap allocated on the first fill and released by a
+// pthread key destructor; the initial-exec TLS segment grows by one pointer
+// and one counter only.
+class TypeInfoLookupCache final {
+public:
+    static constexpr U32 MAX_GENERIC_ARGS = 3;
+    static constexpr U32 GENERIC_BITS = 8;
+    static constexpr U32 MTABLE_BITS = 7;
+    static constexpr U32 OUTER_BITS = 7;
+    static constexpr U32 SUBTYPE_BITS = 7;
+
+    struct GenericEntry {
+        U64 epoch;
+        TypeTemplate* tt;
+        U64 argSize;
+        TypeInfo* args[MAX_GENERIC_ARGS];
+        TypeInfo* result;
+    };
+    struct MTableEntry {
+        U64 epoch;
+        TypeInfo* receiver;
+        TypeInfo* itf;
+        FuncPtr* result;
+    };
+    struct OuterEntry {
+        U64 epoch;
+        TypeInfo* receiver;
+        TypeInfo* itf;
+        U64 index;
+        TypeInfo* result;
+    };
+    struct SubTypeEntry {
+        U64 epoch;
+        TypeInfo* sub;
+        TypeInfo* super;
+        U64 result;
+    };
+    struct Block {
+        GenericEntry generic[size_t { 1 } << GENERIC_BITS];
+        MTableEntry mtable[size_t { 1 } << MTABLE_BITS];
+        OuterEntry outer[size_t { 1 } << OUTER_BITS];
+        SubTypeEntry subtype[size_t { 1 } << SUBTYPE_BITS];
+    };
+
+    // Sampled before the lookup whose result will be filled.
+    static U64 Epoch() { return epoch.load(std::memory_order_acquire); }
+    // Called once the mutation is visible to readers that synchronize with it.
+    static void Advance() { (void)epoch.fetch_add(1, std::memory_order_seq_cst); }
+
+    // Calling-thread cache. Lookups never allocate; a miss is nullptr (or -1
+    // for subtype). `sampled` must be the Epoch() read before the source
+    // lookup started; a fill with a stale epoch never hits.
+    static TypeInfo* LookupGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    static FuncPtr* LookupMTable(TypeInfo* receiver, TypeInfo* itf);
+    static TypeInfo* LookupOuter(TypeInfo* receiver, TypeInfo* itf, U64 index);
+    static int LookupSubType(TypeInfo* sub, TypeInfo* super);
+    static void FillGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[], TypeInfo* result, U64 sampled);
+    static void FillMTable(TypeInfo* receiver, TypeInfo* itf, FuncPtr* result, U64 sampled);
+    static void FillOuter(TypeInfo* receiver, TypeInfo* itf, U64 index, TypeInfo* result, U64 sampled);
+    static void FillSubType(TypeInfo* sub, TypeInfo* super, bool result, U64 sampled);
+
+    // The same operations on an explicit block and epoch.
+    static TypeInfo* FindGeneric(const Block& block, U64 current, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
+    static FuncPtr* FindMTable(const Block& block, U64 current, TypeInfo* receiver, TypeInfo* itf);
+    static TypeInfo* FindOuter(const Block& block, U64 current, TypeInfo* receiver, TypeInfo* itf, U64 index);
+    static int FindSubType(const Block& block, U64 current, TypeInfo* sub, TypeInfo* super);
+    static void StoreGeneric(Block& block, U64 sampled, TypeTemplate* tt, U32 argSize, TypeInfo* args[],
+                             TypeInfo* result);
+    static void StoreMTable(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, FuncPtr* result);
+    static void StoreOuter(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, U64 index,
+                           TypeInfo* result);
+    static void StoreSubType(Block& block, U64 sampled, TypeInfo* sub, TypeInfo* super, bool result);
+
+    // Marks a thread that is resolving MTable state or creating a generic
+    // TypeInfo. Answers computed meanwhile can be partial (pending tables,
+    // unpublished TypeInfos), so no subtype result is filled until it ends.
+    class ConstructionScope final {
+    public:
+        ConstructionScope();
+        ~ConstructionScope();
+        ConstructionScope(const ConstructionScope&) = delete;
+        ConstructionScope& operator=(const ConstructionScope&) = delete;
+    };
+    static bool InConstruction();
+
+#if defined(MRT_TESTABLE_INTERNALS)
+    enum class Path : U32 { GENERIC = 0, MTABLE, OUTER, SUBTYPE, COUNT };
+    // Calling-thread count of uncached (slow-path) lookups per kind.
+    static U64 SlowPathCountForTest(Path path);
+    static void CountSlowPath(Path path);
+#endif
+
+private:
+    static std::atomic<U64> epoch;
+};
+
+#if defined(MRT_TESTABLE_INTERNALS)
+#define MRT_TYPEINFO_LOOKUP_SLOW_PATH(kind) \
+    TypeInfoLookupCache::CountSlowPath(TypeInfoLookupCache::Path::kind)
+#else
+#define MRT_TYPEINFO_LOOKUP_SLOW_PATH(kind) ((void)0)
+#endif
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+// Owned by MClass.cpp. A trivially initialized __thread pointer needs no C++
+// TLS wrapper call, so the inline hit paths below stay leaf code in every
+// CJ_MCC_* entry that uses them.
+extern __thread TypeInfoLookupCache::Block* typeInfoLookupBlock MRT_TLS_INITIAL_EXEC;
+#endif
+
+namespace TypeInfoLookupDetail {
+inline bool EpochMatches(U64 entryEpoch, U64 current)
+{
+#if defined(MRT_BROKEN_TYPEINFO_CACHE_EPOCH)
+    // Test-only fault injection: accept an entry from any epoch.
+    (void)current;
+    return entryEpoch != 0;
+#else
+    return entryEpoch == current;
+#endif
+}
+
+constexpr U64 MIX_A = 0x9E3779B97F4A7C15ULL;
+constexpr U64 MIX_B = 0xC2B2AE3D27D4EB4FULL;
+constexpr U64 MIX_C = 0x165667B19E3779F9ULL;
+constexpr U64 MIX_D = 0x27D4EB2F165667C5ULL;
+
+inline U64 Bits(const void* pointer) { return static_cast<U64>(reinterpret_cast<uintptr_t>(pointer)); }
+
+// Multiplication carries every key bit into the top bits used as the slot.
+template <U32 BITS>
+inline size_t Slot(U64 mixed)
+{
+    return static_cast<size_t>(mixed >> (64 - BITS));
+}
+
+inline U64 PairMix(const TypeInfo* first, const TypeInfo* second, U64 extra)
+{
+    return Bits(first) * MIX_A ^ Bits(second) * MIX_B ^ extra * MIX_C;
+}
+
+inline size_t GenericSlot(const TypeTemplate* tt, U32 argSize, TypeInfo* const key[])
+{
+    const U64 mixed = (Bits(tt) + argSize) * MIX_A ^ Bits(key[0]) * MIX_B ^ Bits(key[1]) * MIX_C ^
+        Bits(key[2]) * MIX_D;
+    return Slot<TypeInfoLookupCache::GENERIC_BITS>(mixed);
+}
+
+// Arguments past argSize are compared as nullptr, so one fixed-width compare
+// covers 0..MAX_GENERIC_ARGS arguments without reading past the caller array.
+inline bool GenericKey(U32 argSize, TypeInfo* args[], TypeInfo* key[])
+{
+    if (argSize > TypeInfoLookupCache::MAX_GENERIC_ARGS) {
+        return false;
+    }
+    for (U32 idx = 0; idx < TypeInfoLookupCache::MAX_GENERIC_ARGS; ++idx) {
+        key[idx] = idx < argSize ? args[idx] : nullptr;
+    }
+    return true;
+}
+} // namespace TypeInfoLookupDetail
+
+inline TypeInfo* TypeInfoLookupCache::FindGeneric(const Block& block, U64 current, TypeTemplate* tt, U32 argSize,
+                                                  TypeInfo* args[])
+{
+    TypeInfo* key[MAX_GENERIC_ARGS];
+    if (!TypeInfoLookupDetail::GenericKey(argSize, args, key)) {
+        return nullptr;
+    }
+    const GenericEntry& entry = block.generic[TypeInfoLookupDetail::GenericSlot(tt, argSize, key)];
+    if (TypeInfoLookupDetail::EpochMatches(entry.epoch, current) && entry.tt == tt && entry.argSize == argSize &&
+        entry.args[0] == key[0] && entry.args[1] == key[1] && entry.args[2] == key[2]) {
+        return entry.result;
+    }
+    return nullptr;
+}
+
+inline FuncPtr* TypeInfoLookupCache::FindMTable(const Block& block, U64 current, TypeInfo* receiver, TypeInfo* itf)
+{
+    const MTableEntry& entry =
+        block.mtable[TypeInfoLookupDetail::Slot<MTABLE_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, 0))];
+    if (TypeInfoLookupDetail::EpochMatches(entry.epoch, current) && entry.receiver == receiver && entry.itf == itf) {
+        return entry.result;
+    }
+    return nullptr;
+}
+
+inline TypeInfo* TypeInfoLookupCache::FindOuter(const Block& block, U64 current, TypeInfo* receiver, TypeInfo* itf,
+                                                U64 index)
+{
+    const OuterEntry& entry =
+        block.outer[TypeInfoLookupDetail::Slot<OUTER_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, index + 1))];
+    if (TypeInfoLookupDetail::EpochMatches(entry.epoch, current) && entry.receiver == receiver && entry.itf == itf &&
+        entry.index == index) {
+        return entry.result;
+    }
+    return nullptr;
+}
+
+inline int TypeInfoLookupCache::FindSubType(const Block& block, U64 current, TypeInfo* sub, TypeInfo* super)
+{
+    const SubTypeEntry& entry =
+        block.subtype[TypeInfoLookupDetail::Slot<SUBTYPE_BITS>(TypeInfoLookupDetail::PairMix(sub, super, 0))];
+    if (TypeInfoLookupDetail::EpochMatches(entry.epoch, current) && entry.sub == sub && entry.super == super) {
+        return entry.result != 0 ? 1 : 0;
+    }
+    return -1;
+}
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+inline TypeInfo* TypeInfoLookupCache::LookupGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
+{
+    const Block* block = typeInfoLookupBlock;
+    return LIKELY(block != nullptr) ? FindGeneric(*block, Epoch(), tt, argSize, args) : nullptr;
+}
+
+inline FuncPtr* TypeInfoLookupCache::LookupMTable(TypeInfo* receiver, TypeInfo* itf)
+{
+    const Block* block = typeInfoLookupBlock;
+    return LIKELY(block != nullptr) ? FindMTable(*block, Epoch(), receiver, itf) : nullptr;
+}
+
+inline TypeInfo* TypeInfoLookupCache::LookupOuter(TypeInfo* receiver, TypeInfo* itf, U64 index)
+{
+    const Block* block = typeInfoLookupBlock;
+    return LIKELY(block != nullptr) ? FindOuter(*block, Epoch(), receiver, itf, index) : nullptr;
+}
+
+inline int TypeInfoLookupCache::LookupSubType(TypeInfo* sub, TypeInfo* super)
+{
+    const Block* block = typeInfoLookupBlock;
+    return LIKELY(block != nullptr) ? FindSubType(*block, Epoch(), sub, super) : -1;
+}
+#else
+inline TypeInfo* TypeInfoLookupCache::LookupGeneric(TypeTemplate*, U32, TypeInfo*[]) { return nullptr; }
+inline FuncPtr* TypeInfoLookupCache::LookupMTable(TypeInfo*, TypeInfo*) { return nullptr; }
+inline TypeInfo* TypeInfoLookupCache::LookupOuter(TypeInfo*, TypeInfo*, U64) { return nullptr; }
+inline int TypeInfoLookupCache::LookupSubType(TypeInfo*, TypeInfo*) { return -1; }
+#endif
+
+
 struct MTableDesc {
     using StableTable = std::unordered_map<U32, const InheritFuncTable*>;
 
@@ -342,6 +609,14 @@ struct MTableDesc {
     {
         tablePublication.store(0, std::memory_order_release);
         auto* old = stableTable.exchange(nullptr, std::memory_order_seq_cst);
+        // Callers mutate the table under mTableMutex right after this call.
+        // Retire every per-thread lookup result filled from `old` and every
+        // subtype answer read from a fully handled table before the mutation.
+        // A table that is neither published nor fully handled has no cached
+        // dependants: lookups first resolve it fully under the same lock.
+        if (old != nullptr || IsFullyHandled()) {
+            TypeInfoLookupCache::Advance();
+        }
         if (old == nullptr) {
             return;
         }
@@ -934,6 +1209,12 @@ private:
     // find ExtensionData of this TypeInfo and itf
     ExtensionData* FindExtensionData(TypeInfo* itf, bool searchRecursively = false);
     ExtensionData* FindExtensionDataRecursively(TypeInfo* itf);
+    // Uncached bodies of the public lookups; the public entries try the
+    // per-thread TypeInfoLookupCache first.
+    FuncPtr* GetMTableSlow(TypeInfo* itf);
+    TypeInfo* GetMethodOuterTISlow(TypeInfo* itf, U64 index);
+    FuncPtr* GetMTableAndOuterTISlow(TypeInfo* itf, U64 index, TypeInfo** outerTI);
+    bool IsSubTypeSlow(TypeInfo* typeInfo);
     // 0: functable, 1: is_sub_type
     std::pair<FuncPtr*, bool> FindMTable(U32 itfUUID);
 

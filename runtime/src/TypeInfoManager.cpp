@@ -149,6 +149,8 @@ TypeInfoManager& TypeInfoManager::GetTypeInfoManager() { return *typeInfoManager
 
 void TypeInfoManager::Init()
 {
+    // Per-thread lookup results never outlive one TypeInfoManager lifetime.
+    TypeInfoLookupCache::Advance();
     std::lock_guard<std::mutex> lock(allocationMutex);
     NewMMap(mapMemory);
     static_assert(sizeof(HeapSlot<>) == sizeof(uintptr_t),
@@ -175,6 +177,7 @@ void TypeInfoManager::Init()
 
 void TypeInfoManager::Fini()
 {
+    TypeInfoLookupCache::Advance();
     // Published method tables and generated TypeInfos contain image metadata
     // pointers, and image TypeInfos in turn retain pointers into this arena.
     // Native image retention alone cannot preserve that dependency closure.
@@ -811,6 +814,8 @@ void TypeInfoManager::GenericTiDescFastMap::Invalidate()
     tables.push_back(emptyTable);
     activeTable.store(emptyTable, std::memory_order_release);
     generation.fetch_add(1, std::memory_order_acq_rel);
+    // Unload invalidates the fast map; per-thread generic results go with it.
+    TypeInfoLookupCache::Advance();
 }
 
 void TypeInfoManager::InvalidateGenericTypeInfoFastMap()
@@ -830,15 +835,33 @@ TypeInfoManager::GenericTiDesc* TypeInfoManager::GetTypeInfo(TypeTemplate* tt, U
 
 TypeInfo* TypeInfoManager::GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    TypeInfo* cached = TypeInfoLookupCache::LookupGeneric(tt, argSize, args);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetOrCreateTypeInfoSlow(tt, argSize, args);
+}
+
+// Only published (INITED) instantiations are remembered per thread; the owner
+// of an in-progress creation still gets its unpublished TypeInfo uncached.
+ATTR_NO_INLINE TypeInfo* TypeInfoManager::GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(GENERIC);
+    // Sampled before the fast map is read; see TypeInfoLookupCache.
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
     ElfUnloadQuiescence::ReadScope reader;
     U64 fastMapGeneration = 0;
     GenericTiDesc* fastTypeInfoDesc = genericTypeInfoFastMap.Get(tt, argSize, args, fastMapGeneration);
     if (fastTypeInfoDesc != nullptr) {
+        TypeInfoLookupCache::FillGeneric(tt, argSize, args, fastTypeInfoDesc->typeInfo, lookupEpoch);
         return fastTypeInfoDesc->typeInfo;
     }
     auto typeInfoDesc = GetTypeInfo(tt, argSize, args);
     if (typeInfoDesc->IsInited()) {
         genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
+        TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
         return typeInfoDesc->typeInfo;
     }
     const U32 currentTid = static_cast<U32>(GetTid());
@@ -852,6 +875,7 @@ TypeInfo* TypeInfoManager::GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, Ty
     do {
         if (typeInfoDesc->IsInited()) {
             genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
+            TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
             return typeInfoDesc->typeInfo;
         }
         if (typeInfoDesc->IsIniting() && typeInfoDesc->tid.load() == currentTid) {
@@ -1041,6 +1065,8 @@ void TypeInfoManager::InitAnyAndObjectType()
 
 void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
+    // Subtype answers involving the unpublished TypeInfo are not remembered.
+    TypeInfoLookupCache::ConstructionScope construction;
     CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
     if (tiDesc->IsIniting()) {
         FillRemainingField(tiDesc, tt, argSize, args);

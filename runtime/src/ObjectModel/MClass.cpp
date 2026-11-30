@@ -38,6 +38,10 @@
 
 #ifdef INTERPRETER_ENABLED
 #include "Interpreter/RuntimeTypes.h"
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+#include <pthread.h>
+#include <cstdlib>
+#endif
 #endif
 
 namespace MapleRuntime {
@@ -309,6 +313,172 @@ inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId
     return tableCache[((address >> 4) ^ (address >> 9) ^ interfaceId) & 31];
 }
 } // namespace
+
+std::atomic<U64> TypeInfoLookupCache::epoch { 1 };
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+// One pointer of initial-exec TLS per thread; the block is heap memory owned
+// by the thread and released by a pthread key destructor at thread exit.
+__thread TypeInfoLookupCache::Block* typeInfoLookupBlock MRT_TLS_INITIAL_EXEC = nullptr;
+#endif
+
+namespace {
+thread_local U32 lookupConstructionDepth MRT_TLS_INITIAL_EXEC = 0;
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+pthread_key_t lookupBlockKey;
+
+void ReleaseLookupBlock(void* block)
+{
+    // Key destructors run on the exiting thread, so this clears its pointer.
+    typeInfoLookupBlock = nullptr;
+    std::free(block);
+}
+
+TypeInfoLookupCache::Block* AcquireLookupBlock()
+{
+    if (LIKELY(typeInfoLookupBlock != nullptr)) {
+        return typeInfoLookupBlock;
+    }
+    static const bool keyReady = pthread_key_create(&lookupBlockKey, ReleaseLookupBlock) == 0;
+    if (!keyReady) {
+        return nullptr;
+    }
+    // Zeroed entries carry epoch 0, which never matches the live epoch (>= 1).
+    void* memory = std::calloc(1, sizeof(TypeInfoLookupCache::Block));
+    if (memory == nullptr) {
+        return nullptr;
+    }
+    if (pthread_setspecific(lookupBlockKey, memory) != 0) {
+        std::free(memory);
+        return nullptr;
+    }
+    typeInfoLookupBlock = static_cast<TypeInfoLookupCache::Block*>(memory);
+    return typeInfoLookupBlock;
+}
+#endif
+
+#if defined(MRT_TESTABLE_INTERNALS)
+// Per thread, so runtime service threads cannot perturb a test's counts.
+thread_local U64 lookupSlowPaths[static_cast<size_t>(TypeInfoLookupCache::Path::COUNT)] {};
+#endif
+} // namespace
+
+// The epoch is cleared first and published last, so a slot never matches while
+// its key and value are being replaced.
+void TypeInfoLookupCache::StoreGeneric(Block& block, U64 sampled, TypeTemplate* tt, U32 argSize, TypeInfo* args[],
+                                       TypeInfo* result)
+{
+    TypeInfo* key[MAX_GENERIC_ARGS];
+    if (result == nullptr || !TypeInfoLookupDetail::GenericKey(argSize, args, key)) {
+        return;
+    }
+    GenericEntry& entry = block.generic[TypeInfoLookupDetail::GenericSlot(tt, argSize, key)];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.tt = tt;
+    entry.argSize = argSize;
+    for (U32 idx = 0; idx < MAX_GENERIC_ARGS; ++idx) {
+        entry.args[idx] = key[idx];
+    }
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreMTable(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, FuncPtr* result)
+{
+    if (result == nullptr) {
+        return;
+    }
+    MTableEntry& entry =
+        block.mtable[TypeInfoLookupDetail::Slot<MTABLE_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, 0))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.receiver = receiver;
+    entry.itf = itf;
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreOuter(Block& block, U64 sampled, TypeInfo* receiver, TypeInfo* itf, U64 index,
+                                     TypeInfo* result)
+{
+    if (result == nullptr) {
+        return;
+    }
+    OuterEntry& entry =
+        block.outer[TypeInfoLookupDetail::Slot<OUTER_BITS>(TypeInfoLookupDetail::PairMix(receiver, itf, index + 1))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.receiver = receiver;
+    entry.itf = itf;
+    entry.index = index;
+    entry.result = result;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+void TypeInfoLookupCache::StoreSubType(Block& block, U64 sampled, TypeInfo* sub, TypeInfo* super, bool result)
+{
+    SubTypeEntry& entry =
+        block.subtype[TypeInfoLookupDetail::Slot<SUBTYPE_BITS>(TypeInfoLookupDetail::PairMix(sub, super, 0))];
+    entry.epoch = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.sub = sub;
+    entry.super = super;
+    entry.result = result ? 1 : 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    entry.epoch = sampled;
+}
+
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+void TypeInfoLookupCache::FillGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[], TypeInfo* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreGeneric(*block, sampled, tt, argSize, args, result);
+    }
+}
+
+void TypeInfoLookupCache::FillMTable(TypeInfo* receiver, TypeInfo* itf, FuncPtr* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreMTable(*block, sampled, receiver, itf, result);
+    }
+}
+
+void TypeInfoLookupCache::FillOuter(TypeInfo* receiver, TypeInfo* itf, U64 index, TypeInfo* result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreOuter(*block, sampled, receiver, itf, index, result);
+    }
+}
+
+void TypeInfoLookupCache::FillSubType(TypeInfo* sub, TypeInfo* super, bool result, U64 sampled)
+{
+    if (Block* block = AcquireLookupBlock()) {
+        StoreSubType(*block, sampled, sub, super, result);
+    }
+}
+#else
+void TypeInfoLookupCache::FillGeneric(TypeTemplate*, U32, TypeInfo*[], TypeInfo*, U64) {}
+void TypeInfoLookupCache::FillMTable(TypeInfo*, TypeInfo*, FuncPtr*, U64) {}
+void TypeInfoLookupCache::FillOuter(TypeInfo*, TypeInfo*, U64, TypeInfo*, U64) {}
+void TypeInfoLookupCache::FillSubType(TypeInfo*, TypeInfo*, bool, U64) {}
+#endif
+
+TypeInfoLookupCache::ConstructionScope::ConstructionScope() { ++lookupConstructionDepth; }
+
+TypeInfoLookupCache::ConstructionScope::~ConstructionScope() { --lookupConstructionDepth; }
+
+bool TypeInfoLookupCache::InConstruction() { return lookupConstructionDepth != 0; }
+
+#if defined(MRT_TESTABLE_INTERNALS)
+U64 TypeInfoLookupCache::SlowPathCountForTest(Path path) { return lookupSlowPaths[static_cast<size_t>(path)]; }
+
+void TypeInfoLookupCache::CountSlowPath(Path path) { ++lookupSlowPaths[static_cast<size_t>(path)]; }
+#endif
+
 
 MTableDesc::MTableDesc(ArchUInt bitmap_)
 {
@@ -668,6 +838,7 @@ void TypeInfo::TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> g
     if (!desc->NeedResolveInner()) {
         return;
     }
+    TypeInfoLookupCache::ConstructionScope construction;
     TypeInfo* curType = this;
     desc->pending.store(true, std::memory_order_relaxed);
     while (curType) {
@@ -689,6 +860,7 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
     if (!desc->NeedResolveOuter()) {
         return;
     }
+    TypeInfoLookupCache::ConstructionScope construction;
     U16 typeArgNum = GetTypeArgNum();
     TypeInfo** typeArgs = nullptr;
     TypeInfo* componentTypeInfo = GetComponentTypeInfo();
@@ -819,6 +991,22 @@ ExtensionData* TypeInfo::FindExtensionData(TypeInfo* itf, bool searchRecursively
 
 FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    FuncPtr* cached = TypeInfoLookupCache::LookupMTable(this, itf);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetMTableSlow(itf);
+}
+
+ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableSlow(TypeInfo* itf)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(MTABLE);
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    // Sampled before any table state is read; see TypeInfoLookupCache.
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     ElfUnloadQuiescence::ReadScope reader;
     if (GetUUIDInReadScope() == 0) {
         TypeInfoManager::GetTypeInfoManager().AddTypeInfo(this);
@@ -840,6 +1028,9 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
         if (publication != 0) {
             const auto& slot = TableLookupSlot(desc, itfUUID);
             if (slot.publication == publication && slot.interfaceId == itfUUID) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                TypeInfoLookupCache::FillMTable(this, itf, slot.result, lookupEpoch);
+#endif
                 return slot.result;
             }
         }
@@ -854,6 +1045,9 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
                         StableHitTestPause(0);
 #endif
                         FuncPtr* const result = ed->GetFuncTable();
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                        TypeInfoLookupCache::FillMTable(this, itf, result, lookupEpoch);
+#endif
                         if (publication != 0) {
                             TableLookupSlot(desc, itfUUID) = {publication, itfUUID, result};
                         }
@@ -885,6 +1079,21 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 
 TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    TypeInfo* cached = TypeInfoLookupCache::LookupOuter(this, itf, index);
+    if (LIKELY(cached != nullptr)) {
+        return cached;
+    }
+#endif
+    return GetMethodOuterTISlow(itf, index);
+}
+
+ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(OUTER);
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     ElfUnloadQuiescence::ReadScope reader;
     U32 itfUUID = itf->GetUUIDInReadScope();
     if (this == itf || this->GetUUIDInReadScope() == itfUUID) {
@@ -908,6 +1117,9 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
                 auto* stableEntry = stableIt->second;
                 auto* outerTi = stableEntry->GetCachedTypeInfo(index);
                 if (LIKELY(outerTi != nullptr)) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+                    TypeInfoLookupCache::FillOuter(this, itf, index, outerTi, lookupEpoch);
+#endif
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
                     StableHitTestPause(1);
 #endif
@@ -969,6 +1181,21 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
 
 FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    FuncPtr* cachedTable = TypeInfoLookupCache::LookupMTable(this, itf);
+    if (LIKELY(cachedTable != nullptr)) {
+        TypeInfo* cachedOuter = TypeInfoLookupCache::LookupOuter(this, itf, index);
+        if (LIKELY(cachedOuter != nullptr)) {
+            *outerTI = cachedOuter;
+            return cachedTable;
+        }
+    }
+#endif
+    return GetMTableAndOuterTISlow(itf, index, outerTI);
+}
+
+ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 index, TypeInfo** outerTI)
+{
     // Stable-table hit for both results under one read admission and one
     // StableReadGuard/find. Every other case runs the unchanged GetMTable and
     // GetMethodOuterTI in their original order, each with its own admission.
@@ -982,10 +1209,17 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
     // being retired cannot be accepted under the new generation.
     FuncPtr* funcTable = nullptr;
     TypeInfo* outer = nullptr;
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+#endif
     {
         ElfUnloadQuiescence::ReadScope reader;
 #if defined(MRT_HAS_FUSED_LOOKUP_CACHE)
         if (LIKELY(FusedLookupFind(this, itf, index, funcTable, outer))) {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+            TypeInfoLookupCache::FillMTable(this, itf, funcTable, lookupEpoch);
+            TypeInfoLookupCache::FillOuter(this, itf, index, outer, lookupEpoch);
+#endif
             *outerTI = outer;
             return funcTable;
         }
@@ -1018,6 +1252,12 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
             FusedLookupFill(this, itf, index, funcTable, outer, generation);
         }
 #endif
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+        if (LIKELY(funcTable != nullptr)) {
+            TypeInfoLookupCache::FillMTable(this, itf, funcTable, lookupEpoch);
+            TypeInfoLookupCache::FillOuter(this, itf, index, outer, lookupEpoch);
+        }
+#endif
     }
     if (LIKELY(funcTable != nullptr)) {
         *outerTI = outer;
@@ -1030,6 +1270,27 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
 
 bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 {
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    const int cached = TypeInfoLookupCache::LookupSubType(this, typeInfo);
+    if (LIKELY(cached >= 0)) {
+        return cached != 0;
+    }
+    const U64 lookupEpoch = TypeInfoLookupCache::Epoch();
+    const bool result = IsSubTypeSlow(typeInfo);
+    // An answer computed while this thread resolves MTable state or creates a
+    // generic TypeInfo can be partial; it is returned but not remembered.
+    if (!TypeInfoLookupCache::InConstruction()) {
+        TypeInfoLookupCache::FillSubType(this, typeInfo, result, lookupEpoch);
+    }
+    return result;
+#else
+    return IsSubTypeSlow(typeInfo);
+#endif
+}
+
+ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
+{
+    MRT_TYPEINFO_LOOKUP_SLOW_PATH(SUBTYPE);
     // Keep the metadata graph walk under one admission scope.  GetUUID and
     // recursive IsSubType calls are already guarded individually, but their
     // thread-local nesting makes those inner scopes cheap once this outer
