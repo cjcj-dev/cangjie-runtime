@@ -7,6 +7,7 @@
 // gc/z/zCPU.hpp:33-50
 #pragma once
 #include <cstdint>
+#include "Base/Macros.h"
 
 namespace MapleRuntime {
 class ZCPU {
@@ -20,8 +21,8 @@ private:
     struct alignas(64) PaddedZCPUAffinity : ZCPUAffinity {};
 
     static PaddedZCPUAffinity*        _affinity;
-    static thread_local const void*   _self;
-    static thread_local uint32_t      _cpu;
+    static thread_local const void*   _self MRT_TLS_INITIAL_EXEC;
+    static thread_local uint32_t      _cpu MRT_TLS_INITIAL_EXEC;
 
     static uint32_t id_slow();
 

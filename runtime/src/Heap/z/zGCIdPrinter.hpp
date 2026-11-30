@@ -6,6 +6,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include "Base/Macros.h"
 
 namespace MapleRuntime {
 // gc/shared/gcId.cpp:79-88: collection context belongs to the executing
@@ -26,7 +27,7 @@ private:
     }
     static uint64_t& CurrentSlot()
     {
-        static thread_local uint64_t id = 0;
+        static thread_local uint64_t id MRT_TLS_INITIAL_EXEC = 0;
         return id;
     }
     const uint64_t previous;

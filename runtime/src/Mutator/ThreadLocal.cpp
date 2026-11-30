@@ -11,6 +11,7 @@
 #include "Common/ThreadCache.h"
 #include "schedule.h"
 #include "Base/Globals.h"
+#include "Base/Macros.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
 #include "Mutator/Handshake.h"
@@ -27,7 +28,7 @@ extern "C" void* __dso_handle;
 
 namespace MapleRuntime {
 RwLock ThreadLocal::tlEnableLock;
-MRT_EXPORT thread_local uint64_t threadLocalData[sizeof(ThreadLocalData) / sizeof(uint64_t)] = {
+MRT_EXPORT thread_local uint64_t threadLocalData[sizeof(ThreadLocalData) / sizeof(uint64_t)] MRT_TLS_INITIAL_EXEC = {
 #if UINTPTR_MAX == UINT64_MAX
     0, 0, 0, 0, 0, 0, ThreadLocalData::DisarmedPollWord
 #else

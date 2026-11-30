@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Base/Globals.h"
+#include "Base/Macros.h"
 #include "Common/TypeDef.h"
 #include "ExceptionManager.inline.h"
 #include "Interpreter/Options.h"
@@ -300,7 +301,7 @@ struct TableLookupEntry {
     U32 interfaceId;
     FuncPtr* result;
 };
-thread_local TableLookupEntry tableCache[32]{};
+thread_local TableLookupEntry tableCache[32] MRT_TLS_INITIAL_EXEC{};
 
 inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId)
 {

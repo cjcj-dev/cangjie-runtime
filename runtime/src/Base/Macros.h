@@ -26,6 +26,17 @@
 #define MRT_EXPORT __attribute__((visibility("default")))
 #endif
 
+// libcangjie-runtime.so is a DT_NEEDED dependency on Linux and is never
+// dlopen'ed, so hot thread_locals can use the static TLS block: the
+// initial-exec model reads %fs/tpidr_el0 + GOT offset instead of calling
+// __tls_get_addr. Other targets keep the compiler default model.
+#if defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__) && \
+    (defined(__x86_64__) || defined(__aarch64__))
+#define MRT_TLS_INITIAL_EXEC __attribute__((tls_model("initial-exec")))
+#else
+#define MRT_TLS_INITIAL_EXEC
+#endif
+
 #if defined(__APPLE__)
 #define ATTR_HOT
 #define ATTR_COLD

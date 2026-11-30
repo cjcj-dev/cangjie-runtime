@@ -13,6 +13,7 @@
 #include <mutex>
 #include <pthread.h>
 
+#include "Base/Macros.h"
 #include "Base/Semaphore.h"
 #include "Heap/z/zGCIdPrinter.hpp"
 
@@ -130,10 +131,10 @@ class WorkerThread {
     friend class WorkerThreadExitTask;
 
 private:
-    static thread_local uint32_t _worker_id;
+    static thread_local uint32_t _worker_id MRT_TLS_INITIAL_EXEC;
     // Infrastructure difference (see ~WorkerThreads): the exit request that
     // the destructor dispatches is observed by the running thread here.
-    static thread_local bool _exit_requested;
+    static thread_local bool _exit_requested MRT_TLS_INITIAL_EXEC;
 
     WorkerTaskDispatcher* const _dispatcher;
     pthread_t _thread;
