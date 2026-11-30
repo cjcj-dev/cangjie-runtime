@@ -470,12 +470,18 @@ GC_TEST(StackPtrMapZeroAlloc, WatermarkClosesDistantFrameFromGcRegRoot)
 
 #if defined(__x86_64__)
 namespace {
+#if defined(MRT_TESTABLE_INTERNALS)
 // Red arm for the whole binary: GC_UNIT_RED_NO_RAW_SCAN=1 turns the raw
-// out-pointer scan in StackWatermarkFramesIterator off.
+// out-pointer scan in StackWatermarkFramesIterator off. The hook exists only in
+// a MRT_TESTABLE_INTERNALS product; a plain Release product always scans.
 const bool g_rawScanRedArm = [] {
     if (std::getenv("GC_UNIT_RED_NO_RAW_SCAN") != nullptr) { StackWatermark::SetRawStackScanDisabledForTest(true); }
     return true;
 }();
+int RawScanDisabled() { return StackWatermark::rawStackScanDisabledForTest ? 1 : 0; }
+#else
+int RawScanDisabled() { return 0; }
+#endif
 
 // Crash C shape (LookupExprHandler$g: mov %rax,(%rbx)): the sender of the safepoint
 // holds a raw addrspace(0) out-pointer into frame 8 in RBX. RBX is not in the stack
@@ -497,7 +503,7 @@ GC_TEST(StackWatermarkRawOutPointer, SafepointClosesFrameNamedOnlyByRawRegister)
     const bool bounded = !chain.owner.GetStackWatermark().IsDone();
     std::fprintf(stderr, "RAW_OUT_POINTER_TARGET frontier=%p target=%p bounded=%d disabled=%d\n",
                  reinterpret_cast<void*>(frontier), reinterpret_cast<void*>(chain.target), bounded,
-                 StackWatermark::rawStackScanDisabledForTest ? 1 : 0);
+                 RawScanDisabled());
     // The frame owning the out-slot is processed before the callee can store into it.
     GC_EXPECT_TRUE(frontier > chain.target);
     // Closing stops above frame 8: the remaining caller frames stay lazy.
@@ -516,6 +522,66 @@ GC_TEST(StackWatermarkRawOutPointer, ControlWithoutOutPointerStaysLazy)
     GC_EXPECT_TRUE(frontier < chain.target);
     GC_EXPECT_TRUE(bounded);
 }
+// Crash C end to end. The callee holds a raw out-pointer to frame 8's GC slot
+// in RBX, reaches the safepoint, stores a fresh heap object through RBX after
+// the safepoint, then returns frame by frame (after_unwind per return,
+// stackWatermark.inline.hpp:109-124). Frame 8 must already be processed when
+// the store happens; otherwise its later lazy turn heals the fresh value with
+// the frame's previous colour. The fixture object has no forwarding, so that
+// heal is an identity here: the frontier at the store carries the red arm, the
+// slot comparison checks that no turn after the store rewrote the value.
+GC_TEST(StackWatermarkRawOutPointer, StoreThroughRawRegisterSurvivesCalleeReturn)
+{
+    GcHeapFixture fx;
+    GcRegOnlyWatermarkChain chain;
+    chain.frames[8][54] = 0;
+    MakeRawOutPointerChain(chain, chain.target);
+    StackWatermarkSet::on_safepoint(chain.owner);
+    const uintptr_t frontierAtStore = chain.owner.GetStackWatermark().last_processed_raw();
+    auto* slot = reinterpret_cast<uintptr_t*>(chain.target);
+    const uintptr_t fresh = reinterpret_cast<uintptr_t>(fx.obj0);
+    *slot = fresh;
+    auto& context = chain.owner.GetUnwindContext();
+    for (unsigned k = 1; k <= 8; ++k) {
+        context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&chain.frames[k][56]));
+        // Each exposed sender sits at an ordinary call (row 0): no register roots.
+        context.frameInfo.mFrame.SetIP(GcRegOnlyWatermarkChain::descStorage.pc);
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&chain.frames[k - 1][58]));
+        StackWatermarkSet::after_unwind(chain.owner);
+    }
+    const uintptr_t after = *slot;
+    std::fprintf(stderr, "RAW_OUT_POINTER_STORE_UNWIND frontier_at_store=%p target=%p fresh=%p slot=%p disabled=%d\n",
+                 reinterpret_cast<void*>(frontierAtStore), reinterpret_cast<void*>(chain.target),
+                 reinterpret_cast<void*>(fresh), reinterpret_cast<void*>(after), RawScanDisabled());
+    GC_EXPECT_TRUE(frontierAtStore > chain.target);
+    GC_EXPECT_TRUE(fresh != 0);
+    GC_EXPECT_TRUE(after == fresh);
+}
+
+#if defined(MRT_TESTABLE_INTERNALS)
+// The StackPtrMap gcRegRoot closure alone (raw scan off) still closes frame 8;
+// the R13 fixture leaves RBX empty, so this isolates the older mechanism.
+GC_TEST(StackPtrMapZeroAlloc, WatermarkClosesDistantFrameFromGcRegRootWithoutRawScan)
+{
+    const bool previous = StackWatermark::rawStackScanDisabledForTest;
+    StackWatermark::SetRawStackScanDisabledForTest(true);
+    uintptr_t frontier = 0;
+    uintptr_t target = 0;
+    bool bounded = false;
+    {
+        GcRegOnlyWatermarkChain chain;
+        StackWatermarkSet::on_safepoint(chain.owner);
+        frontier = chain.owner.GetStackWatermark().last_processed_raw();
+        bounded = !chain.owner.GetStackWatermark().IsDone();
+        target = chain.target;
+    }
+    StackWatermark::SetRawStackScanDisabledForTest(previous);
+    std::fprintf(stderr, "GC_REG_WATERMARK_NO_RAW frontier=%p target=%p bounded=%d\n",
+                 reinterpret_cast<void*>(frontier), reinterpret_cast<void*>(target), bounded);
+    GC_EXPECT_TRUE(frontier > target);
+    GC_EXPECT_TRUE(bounded);
+}
+#endif
 #endif
 
 #if defined(__linux__)

@@ -130,6 +130,7 @@ GC_RUNTIME_OTHER_VM_TEST(SyncNativeWait, CollectionRetiresUnreachableOwnerOnce)
 namespace {
 std::atomic<bool> g_retirePeekObserved{ false };
 std::atomic<bool> g_pauseCompletedDuringPeek{ false };
+std::atomic<bool> g_pauseRequestedDuringPeek{ false };
 std::atomic<bool> g_pauseRequestPublished{ false };
 std::atomic<bool> g_pauseCompleted{ false };
 std::thread g_pauseThread;
@@ -158,6 +159,7 @@ void ObserveRetirePeek()
     while (!g_pauseCompleted.load() && Clock::now() < settle) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    g_pauseRequestedDuringPeek.store(g_pauseRequestPublished.load());
     g_pauseCompletedDuringPeek.store(g_pauseCompleted.load());
 }
 } // namespace
@@ -175,6 +177,7 @@ GC_TEST(SyncNativeWait, RetireFromDriverPeeksInsideSuspendibleThreadSet)
     n->busy.store(0);
     g_retirePeekObserved.store(false);
     g_pauseCompletedDuringPeek.store(false);
+    g_pauseRequestedDuringPeek.store(false);
     g_pauseRequestPublished.store(false);
     g_pauseCompleted.store(false);
     SuspendibleThreadSet::SetRequestPublishedCallback(OnPauseRequestPublished);
@@ -188,7 +191,11 @@ GC_TEST(SyncNativeWait, RetireFromDriverPeeksInsideSuspendibleThreadSet)
         SuspendibleThreadSet::desynchronize();
     }
     SuspendibleThreadSet::SetRequestPublishedCallback(nullptr);
+    std::fprintf(stderr, "SYNC_RETIRE_PEEK_WINDOW requested=%d completed=%d\n",
+                 g_pauseRequestedDuringPeek.load() ? 1 : 0, g_pauseCompletedDuringPeek.load() ? 1 : 0);
     GC_EXPECT_TRUE(g_retirePeekObserved.load());
+    // The window only proves something once the pause was really requested in it.
+    GC_EXPECT_TRUE(g_pauseRequestedDuringPeek.load());
     GC_EXPECT_FALSE(g_pauseCompletedDuringPeek.load());
     GC_EXPECT_TRUE(queue->waitNative == n);
     GC_EXPECT_TRUE(n->object.resolve() == fx.obj0);

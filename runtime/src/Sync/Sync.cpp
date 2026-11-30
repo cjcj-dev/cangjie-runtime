@@ -210,7 +210,8 @@ void SyncRetireDead()
         SyncUnlinkDead(&g_mutexWaits, deadMutexes, retiredMutexes);
     }
 
-    // Phase 4: destroy outside every lock.
+    // Phase 4: destroy outside g_syncNativeListMutex and the STS, while
+    // g_syncRetireMutex still serializes retirement.
     for (NativeWaitSet* n : retiredWaits) {
         DestroyWaitSet(n);
     }

@@ -132,15 +132,31 @@ private:
     // ancestor frame on this stack extends stackTarget, and covers_stack_target()
     // keeps processing until that frame is done. The saved FP chain ([FA], RBP/X29)
     // is skipped, so frames without such a pointer keep the lazy frontier.
+    // Every read is bounded by this mutator's stack: a register save slot is read
+    // only when the whole aligned word lies on the stack, and the linear scan reads
+    // only full words inside [SP, FA) with both ends on the stack. A managed (or
+    // located return-safepoint) frame on this stack whose [SP, FA) cannot be
+    // bounded may still hold an out-pointer: close the whole stack
+    // (kCloseWholeStack) instead of skipping it. A frame whose FA is not on this
+    // stack cannot own a slot that consider() accepts. A return-safepoint stub at
+    // the top has no sender SP; its save area is published through the register
+    // map read above.
+    static constexpr uintptr_t kMaxRawFrameScanBytes = uintptr_t(1) << 20;
+    static constexpr uintptr_t kCloseWholeStack = ~uintptr_t(0);
     void scan_raw_stack_targets(const FrameInfo& frame, uintptr_t& stackTarget)
     {
 #if defined(MRT_TESTABLE_INTERNALS)
         if (StackWatermark::rawStackScanDisabledForTest) { return; }
 #endif
+        constexpr uintptr_t kWord = sizeof(uintptr_t);
+        const FrameType type = frame.GetFrameType();
         const uintptr_t fa = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
-        if (fa == 0) { return; }
+        const uintptr_t sp = frame.mFrame.GetSP();
+        if (fa < kWord) { return; }
+        const bool mustCover = owner.owner.IsStackAddr(fa) &&
+            (type == FrameType::MANAGED || (type == FrameType::RETURN_SAFEPOINT && sp != 0));
         auto consider = [&](uintptr_t target) {
-            if (target > fa && target > stackTarget && (target & (sizeof(uintptr_t) - 1)) == 0 &&
+            if (target > fa && target > stackTarget && (target & (kWord - 1)) == 0 &&
                 owner.owner.IsStackAddr(target)) {
                 stackTarget = target;
             }
@@ -152,14 +168,21 @@ private:
 #elif defined(__aarch64__)
             if (reg == Register::X29) { continue; }
 #endif
-            if (!registers.HasReg(reg) || registers.addrMap[reg] == nullptr) { continue; }
-            consider(*reinterpret_cast<const uintptr_t*>(registers.addrMap[reg]));
+            if (!registers.HasReg(reg)) { continue; }
+            const uintptr_t slot = reinterpret_cast<uintptr_t>(registers.addrMap[reg]);
+            if (slot == 0 || (slot & (kWord - 1)) != 0 || !owner.owner.IsStackAddr(slot) ||
+                !owner.owner.IsStackAddr(slot + kWord - 1)) {
+                continue;
+            }
+            consider(*reinterpret_cast<const uintptr_t*>(slot));
         }
-        const uintptr_t sp = frame.mFrame.GetSP();
-        constexpr uintptr_t kMaxScannedFrame = 1u << 20;
-        if (sp == 0 || sp >= fa || fa - sp > kMaxScannedFrame || !owner.owner.IsStackAddr(sp)) { return; }
-        for (uintptr_t word = (sp + sizeof(uintptr_t) - 1) & ~(sizeof(uintptr_t) - 1); word < fa;
-             word += sizeof(uintptr_t)) {
+        if (sp == 0 || sp > fa || fa - sp > kMaxRawFrameScanBytes) {
+            if (mustCover) { stackTarget = kCloseWholeStack; }
+            return;
+        }
+        // A frame outside this stack cannot own a slot that consider() accepts.
+        if (!owner.owner.IsStackAddr(sp) || !owner.owner.IsStackAddr(fa)) { return; }
+        for (uintptr_t word = (sp + kWord - 1) & ~(kWord - 1); word + kWord <= fa; word += kWord) {
             consider(*reinterpret_cast<const uintptr_t*>(word));
         }
     }
