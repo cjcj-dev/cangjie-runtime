@@ -44,10 +44,20 @@ StoreBarrierBuffer* StoreBarrierBuffer::buffer_for_store(bool heal)
     if (heal) {
         return nullptr;
     }
-    if (IsGcThread() || Mutator::GetMutator() == nullptr) {
+    // A scheduler identity can still exist after unbind. Only the mutator
+    // actually bound to this carrier can append under its watermark.
+    Mutator* const mutator = ThreadLocal::GetMutator();
+    if (!kBufferStoreBarriers || IsGcThread() || mutator == nullptr || mutator->IsGCDetached()) {
         return nullptr;
     }
-    return kBufferStoreBarriers ? ThreadLocal::GetGCData().storeBarrierBuffer : nullptr;
+    // A root worker may already be starting this mutator's watermark. Its
+    // epoch publication orders buffer processing before the next append.
+    StackWatermarkSet::start_processing(*mutator);
+    auto* buffer = mutator->GetGCData().storeBarrierBuffer;
+    if (buffer->lastProcessedColor != ZPointerStoreGoodMask) {
+        buffer->on_new_phase();
+    }
+    return buffer;
 }
 
 void StoreBarrierBuffer::install_base_pointers_inner()
@@ -76,7 +86,7 @@ void StoreBarrierBuffer::install_base_pointers()
         return;
     }
     std::lock_guard<std::mutex> locker(basePointerLock);
-    if (ZPointer::remap_bits(lastInstalledColor) != ZPointerRemapped) {
+    if (ZPointer::remap_bits(lastInstalledColor) != ZPointerRemapped && !IsEmpty()) {
         install_base_pointers_inner();
     }
     lastInstalledColor = ::g_cjStoreGoodMask;
@@ -153,6 +163,7 @@ void StoreBarrierBuffer::on_new_phase()
     install_base_pointers();
     for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
         on_new_phase_relocate(i);
+        check_live_slot(i);
         on_new_phase_remember(i);
         on_new_phase_mark(i);
     }
@@ -160,10 +171,26 @@ void StoreBarrierBuffer::on_new_phase()
     lastProcessedColor = ::g_cjStoreGoodMask;
 }
 
+void StoreBarrierBuffer::check_live_slot(size_t i) const
+{
+    CHECK_DETAIL(Heap::page(reinterpret_cast<MAddress>(buffer[i].p)) != nullptr,
+        "store barrier slot %p has no page: buffer=%p owner=%p detached=%d lastProcessedColor=%#zx "
+        "lastInstalledColor=%#zx currentColor=%#zx basePointer=%#zx",
+        buffer[i].p, this, owner, owner != nullptr && owner->IsGCDetached(), lastProcessedColor,
+        lastInstalledColor, ZPointerStoreGoodMask, untype(basePointers[i]));
+}
+
 void StoreBarrierBuffer::Flush()
 {
+    // handshake.cpp:323-328: process the previous epoch before consuming
+    // entries on behalf of an owner. Phase processing itself drains them.
+    if (lastProcessedColor != ZPointerStoreGoodMask) {
+        on_new_phase();
+        return;
+    }
     for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
         const StoreBarrierEntry& entry = buffer[i];
+        check_live_slot(i);
         const zaddress addr = ZBarrier::make_load_good(entry.prev);
         ZBarrier::mark_and_remember(reinterpret_cast<volatile zpointer*>(entry.p), addr);
     }

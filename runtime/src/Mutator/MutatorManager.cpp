@@ -238,6 +238,7 @@ void MutatorManager::RemoveMutator(Mutator& mutator)
     }
     if (!mutator.IsGCDetached()) {
         BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
+        CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
         ThreadsSMRSupport::remove_thread(&mutator);
         mutator.SetGCDetached();
     }

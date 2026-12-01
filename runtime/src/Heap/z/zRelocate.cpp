@@ -89,24 +89,23 @@ namespace MapleRuntime {
 static const ZStatCriticalPhase ZCriticalPhaseRelocationStall("Relocation Stall");
 
 // ZGC zRelocate.cpp:1051-1078: claim each thread once across the workers.
-class ZRelocateStoreBufferInstallBasePointersThreadClosure {
-public:
-    void do_thread(Mutator& mutator)
-    {
-        mutator.GetGCData().storeBarrierBuffer->install_base_pointers();
-    }
-};
-
 class ZRelocateStoreBufferInstallBasePointersTask final : public ZTask {
     JavaThreadsIterator threads;
+    std::atomic<bool> claimedNative{false};
 public:
     explicit ZRelocateStoreBufferInstallBasePointersTask(ZGeneration* generation)
         : ZTask("ZRelocateStoreBufferInstallBasePointersTask"), threads(generation->id_optional()) {}
 
     void work() override
     {
-        ZRelocateStoreBufferInstallBasePointersThreadClosure closure;
-        threads.Apply([&](Mutator& mutator) { closure.do_thread(mutator); });
+        threads.Apply([](Mutator& mutator) { mutator.GetGCData().storeBarrierBuffer->install_base_pointers(); });
+        // Pin native storage with the same iterator as VisitOwners. A parked
+        // logical owner is already pinned by threads; never follow carrier TLS.
+        if (!claimedNative.exchange(true, std::memory_order_relaxed)) {
+            ThreadGCData::VisitNativeOwners([](ThreadGCData& data, ThreadLocalData*) {
+                data.storeBarrierBuffer->install_base_pointers();
+            });
+        }
     }
 };
 

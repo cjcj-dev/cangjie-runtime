@@ -601,7 +601,10 @@ void ZStackWatermark::start_processing_impl(void* context)
         (ZGeneration::old() != nullptr && ZGeneration::old()->is_phase_mark())) {
         ZThreadLocalAllocBuffer::retire(owner, allocStats);
     }
-    if (owner.GetGCData().storeBarrierBuffer != nullptr) { owner.GetGCData().storeBarrierBuffer->on_new_phase(); }
+    auto* buffer = owner.GetGCData().storeBarrierBuffer;
+    if (buffer != nullptr && buffer->lastProcessedColor != ZPointerStoreGoodMask) {
+        buffer->on_new_phase();
+    }
     StackWatermark::start_processing_impl(context);
     // StackWatermark::start_processing_impl creates no frames iterator outside a
     // managed context, so no managed frame can hold a head field: close now.

@@ -51,9 +51,14 @@ void ThreadGCData::VisitOwners(
             visitor(owner->GetGCData(), owner, nullptr);
         }
     }
+    VisitNativeOwners([&](ThreadGCData& data, ThreadLocalData* tls) { visitor(data, nullptr, tls); });
+}
+
+void ThreadGCData::VisitNativeOwners(const std::function<void(ThreadGCData&, ThreadLocalData*)>& visitor)
+{
     for (CleanThreadLocalData::Iterator it; !it.End(); it.Step()) {
         auto* owner = it.Current();
-        visitor(owner->nativeData, nullptr, owner->NativeTLS());
+        visitor(owner->nativeData, owner->NativeTLS());
     }
 }
 } // namespace MapleRuntime

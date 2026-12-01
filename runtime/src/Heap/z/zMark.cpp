@@ -698,11 +698,20 @@ bool ZMark::HandshakeFlush(ZMark* domain)
     auto& manager = MutatorManager::Instance();
     bool flushed = false;
     if (manager.WorldStopped()) {
-        // ZGC zMark.cpp:954-970: pause rendezvous excludes native producers;
-        // the NJT Iterator separately protects the complete owner inventory.
-        for (CleanThreadLocalData::Iterator it; !it.End(); it.Step()) {
-            flushed = FlushTargetGCData(it.Current()->nativeData, domain) || flushed;
-        }
+        // ZGC zMark.cpp:954-970 leaves current-phase Java buffers and stacks
+        // to the owning thread. Catch up a parked logical owner's older buffer
+        // before its forwarding table can be retired. Work produced by these
+        // barriers belongs to the pause thread, which TryEnd flushes last.
+        ThreadGCData::VisitOwners([&](ThreadGCData& data, Mutator* owner, ThreadLocalData*) {
+            if (owner != nullptr) {
+                auto* buffer = data.storeBarrierBuffer;
+                if (!buffer->IsEmpty() && buffer->lastProcessedColor != ZPointerStoreGoodMask) {
+                    buffer->on_new_phase();
+                }
+            } else {
+                flushed = FlushTargetGCData(data, domain) || flushed;
+            }
+        });
         return flushed;
     }
 
@@ -721,7 +730,9 @@ bool ZMark::Flush()
 // ZGC zMark.cpp:998-1004: buffer processing may produce more stack work.
 bool ZMark::Flush(ThreadGCData& data)
 {
-    if (data.managedOwner) {
+    std::unique_lock<std::mutex> lock(data.nativeFlushLock, std::defer_lock);
+    if (!data.managedOwner) { lock.lock(); }
+    if (data.storeBarrierBuffer != nullptr && !data.storeBarrierBuffer->IsEmpty()) {
         data.storeBarrierBuffer->Flush();
     }
     return data.FlushMarkStacks(*this);

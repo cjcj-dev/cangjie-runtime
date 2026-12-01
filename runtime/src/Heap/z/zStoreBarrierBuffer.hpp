@@ -14,6 +14,7 @@
 #include "Heap/z/zAddress.hpp"
 
 namespace MapleRuntime {
+class Mutator;
 constexpr bool kBufferStoreBarriers = true;
 constexpr size_t kStoreBarrierBufferLength = 32;
 
@@ -45,6 +46,7 @@ public:
     StoreBarrierEntry buffer[kStoreBarrierBufferLength] {};
 
 private:
+    void check_live_slot(size_t i) const;
     void clear();
     void install_base_pointers_inner();
     void on_new_phase_relocate(size_t i);
@@ -60,6 +62,8 @@ public:
     zaddress_unsafe basePointers[kStoreBarrierBufferLength] {};
     // ZGC zStoreBarrierBuffer.hpp:61: byte index growing downwards.
     size_t current;
+    // Kept after the compiler-visible byte cursor. Native buffers have no mutator.
+    const Mutator* owner = nullptr;
 
 public:
     static constexpr size_t BufferSizeBytes = kStoreBarrierBufferLength * sizeof(StoreBarrierEntry);

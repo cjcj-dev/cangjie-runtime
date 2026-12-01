@@ -43,6 +43,8 @@ struct ThreadGCData {
 
     // Stable owner kind; carrier binding never changes this identity.
     const bool managedOwner;
+    // A native TLS destructor and a pause can publish the same native owner.
+    std::mutex nativeFlushLock;
     explicit ThreadGCData(bool managed = false)
         : storeBarrierBuffer(nullptr), managedOwner(managed) {}
 
@@ -57,6 +59,7 @@ struct ThreadGCData {
     static Masks PublishedMasks();
     void InstallMasks(const Masks& masks);
     bool FlushMarkStacks(ZMark& domain);
+    static void VisitNativeOwners(const std::function<void(ThreadGCData&, ThreadLocalData*)>& visitor);
     static void VisitOwners(const std::function<void(ThreadGCData&, Mutator*, ThreadLocalData*)>& visitor);
     ThreadGCData(const ThreadGCData&) = delete;
     ThreadGCData& operator=(const ThreadGCData&) = delete;

@@ -987,6 +987,15 @@ void ZGenerationOld::collect(void* timer)
         DriverLocker locker;
         wait_scope.acquired();
         concurrent_remap_young_roots();
+        // A native owner has no stack watermark. Finish its pending young
+        // remap before the old flip would require two sets of object starts.
+        ThreadGCData::VisitNativeOwners([](ThreadGCData& data, ThreadLocalData*) {
+            std::lock_guard<std::mutex> lock(data.nativeFlushLock);
+            auto* buffer = data.storeBarrierBuffer;
+            if (!buffer->IsEmpty() && buffer->lastProcessedColor != ZPointerStoreGoodMask) {
+                buffer->on_new_phase();
+            }
+        });
         abortpoint();
         drop_raw_data_held_pages();
         pause_relocate_start();

@@ -1636,3 +1636,107 @@ static void CheckPhaseMark1313(bool active)
 }
 GC_OTHER_VM_TEST(Remset1313, BufferOldMark) { CheckPhaseMark1313(true); }
 GC_OTHER_VM_TEST(Remset1313, BufferOutsideOldMarkControl) { CheckPhaseMark1313(false); }
+
+namespace {
+enum class BufferOwner { Detached, ParkedNative, Attached };
+
+void CheckStoreBufferAcrossRelocate(BufferOwner kind)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture fx;
+    auto& young = Heap::GetHeap().young();
+    ZGenerationTest::SetTenuringThreshold(young, 1);
+    fx.region1()->reset(PageAge::eden);
+    auto& manager = MutatorManager::Instance();
+    Mutator* mutator = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    auto& data = kind == BufferOwner::ParkedNative ? ThreadLocal::GetNativeGCData() : mutator->GetGCData();
+    auto& buffer = *data.storeBarrierBuffer;
+    // Two sparse survivor pages make an out-of-place promotion reclaim a page.
+    ZPage* pages[2];
+    BaseObject* objects[2];
+    for (size_t i = 0; i < 2; ++i) {
+        pages[i] = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::survivor1,
+                                    NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(pages[i] != nullptr);
+        objects[i] = fx.PlaceObject(pages[i]->alloc_object(2 * sizeof(void*)));
+        HeapSlotAt<>(reinterpret_cast<MAddress>(objects[i]) + TYPEINFO_PTR_SIZE)
+            .StoreColoured(StoreGoodPointer(fx.obj1));
+        ZPageTest::MakeRelocatable(*pages[i]);
+        GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(pages[i], objects[i]));
+    }
+    GC_EXPECT_TRUE(BeginForwardingArena(Generation::Young, {pages[0], pages[1]}));
+    const MAddress from = reinterpret_cast<MAddress>(objects[0]);
+    const MAddress slot = from + TYPEINFO_PTR_SIZE;
+    buffer.add(reinterpret_cast<volatile zpointer*>(slot), zpointer::null);
+    const size_t entry = buffer.Current();
+    bool detachedClean = false;
+    if (kind == BufferOwner::Detached) {
+        // Remove sees a phase change before the carrier has run its watermark.
+        ZGlobalsPointers::flip_young_mark_start();
+        manager.RemoveMutator(*mutator);
+        detachedClean = mutator->IsGCDetached() && buffer.IsEmpty() &&
+            buffer.lastProcessedColor == ZPointerStoreGoodMask;
+        manager.UnbindMutator(*mutator);
+    }
+
+    ZGlobalsPointers::flip_young_relocate_start();
+    young.set_phase(ZGenerationPhase::Relocate);
+    if (kind != BufferOwner::Detached) {
+        // The promotion worker skips a store-good field. Only processing the
+        // pending entry can remember the offset on the destination page.
+        HeapSlotAt<>(slot).StoreColoured(StoreGoodPointer(fx.obj1));
+    }
+    young.Workers()->set_active();
+    ZRelocate::StartRelocationTasks(young.id());
+    young.relocate().relocate(&young.relocation_set());
+    young.Workers()->set_inactive();
+    const MAddress to = young.forwarding(from)->find(from);
+    GC_EXPECT_TRUE(to != 0 && to != from && Heap::page(slot) == nullptr);
+    const MAddress liveSlot = to + TYPEINFO_PTR_SIZE;
+    GC_EXPECT_TRUE(Heap::is_old(liveSlot));
+    const bool before = SlotPageRemembered(liveSlot);
+    const bool installed = untype(buffer.basePointers[entry]) == from;
+
+    if (kind == BufferOwner::Attached) {
+        StackWatermarkSet::on_safepoint(*mutator);
+    } else if (kind == BufferOwner::ParkedNative) {
+        // Mark-end consumes all owners under the pause, including native data
+        // that the carrier is not currently using.
+        manager.StopTheWorld();
+        ZMark::FlushAllGenerations();
+        manager.StartTheWorld();
+    } else {
+        // GC detach is terminal for a logical thread. Reuse the carrier with
+        // a new owner and exercise the same mark flush as on re-entry.
+        manager.DestroyMutator(mutator);
+        mutator = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        young.Mark().Flush(mutator->GetGCData());
+    }
+    const bool remembered = SlotPageRemembered(liveSlot);
+    const bool rebased = kind == BufferOwner::Detached ||
+        (buffer.IsEmpty() && reinterpret_cast<MAddress>(buffer.buffer[entry].p) == liveSlot);
+    manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::fprintf(stderr, "store buffer owner=%u source_absent=1 installed=%d rebased=%d "
+        "detached_clean=%d remembered_before=%d remembered_after=%d\n",
+        static_cast<unsigned>(kind), installed, rebased, detachedClean, before, remembered);
+    GC_EXPECT_TRUE(remembered && rebased);
+    if (kind == BufferOwner::Detached) {
+        GC_EXPECT_TRUE(detachedClean);
+    } else {
+        GC_EXPECT_TRUE(installed && !before);
+    }
+}
+} // namespace
+
+GC_OTHER_VM_TEST(StoreBarrierBuffer, DetachedMutatorStoreBufferAcrossRelocate)
+{
+    CheckStoreBufferAcrossRelocate(BufferOwner::Detached);
+}
+GC_OTHER_VM_TEST(StoreBarrierBuffer, ParkedOrBorrowedGCDataStoreBufferInstalledAndRebased)
+{
+    CheckStoreBufferAcrossRelocate(BufferOwner::ParkedNative);
+}
+GC_OTHER_VM_TEST(StoreBarrierBuffer, AttachedMutatorWatermarkAcrossRelocate)
+{
+    CheckStoreBufferAcrossRelocate(BufferOwner::Attached);
+}
