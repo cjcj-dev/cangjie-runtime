@@ -50,12 +50,11 @@ StoreBarrierBuffer* StoreBarrierBuffer::buffer_for_store(bool heal)
     if (!kBufferStoreBarriers || IsGcThread() || mutator == nullptr || mutator->IsGCDetached()) {
         return nullptr;
     }
-    // A root worker may already be starting this mutator's watermark. Its
-    // epoch publication orders buffer processing before the next append.
-    StackWatermarkSet::start_processing(*mutator);
+    // A leaf barrier has no published managed frame anchor. Use the direct
+    // barrier until the watermark has finished processing the old entries.
     auto* buffer = mutator->GetGCData().storeBarrierBuffer;
-    if (buffer->lastProcessedColor != ZPointerStoreGoodMask) {
-        buffer->on_new_phase();
+    if (buffer == nullptr || __atomic_load_n(&buffer->lastProcessedColor, __ATOMIC_ACQUIRE) != ZPointerStoreGoodMask) {
+        return nullptr;
     }
     return buffer;
 }
@@ -168,7 +167,7 @@ void StoreBarrierBuffer::on_new_phase()
         on_new_phase_mark(i);
     }
     clear();
-    lastProcessedColor = ::g_cjStoreGoodMask;
+    __atomic_store_n(&lastProcessedColor, ::g_cjStoreGoodMask, __ATOMIC_RELEASE);
 }
 
 void StoreBarrierBuffer::check_live_slot(size_t i) const

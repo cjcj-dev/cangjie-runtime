@@ -74,6 +74,7 @@ void ZBarrierSet::on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLoc
     // ZGC zBarrierSet.cpp:256-267. The lifecycle owner publishes the data.
     data.InstallMasks(masks);
     if (data.storeBarrierBuffer == nullptr) { on_thread_create(data); }
+    CHECK(data.storeBarrierBuffer->IsEmpty());
     data.storeBarrierBuffer->owner = owner;
     data.storeBarrierBuffer->Initialize(masks.storeGood);
     if (owner != nullptr) {

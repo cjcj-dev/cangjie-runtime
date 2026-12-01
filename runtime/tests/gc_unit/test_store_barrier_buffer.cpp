@@ -1740,3 +1740,39 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, AttachedMutatorWatermarkAcrossRelocate)
 {
     CheckStoreBufferAcrossRelocate(BufferOwner::Attached);
 }
+
+GC_OTHER_VM_TEST(StoreBarrierBuffer, LeafStoreBeforeWatermarkDoesNotCloseStackWatermark)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture fx;
+    auto* mutator = MutatorManager::Instance().CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    struct DetachOnExit {
+        ~DetachOnExit() { MutatorManager::Instance().DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD); }
+    } detachOnExit;
+    auto& watermark = mutator->GetStackWatermark();
+    auto& buffer = *mutator->GetGCData().storeBarrierBuffer;
+    auto* slot = reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
+    const zpointer prev = StoreGoodPointer(fx.obj1);
+    const uintptr_t oldColor = buffer.lastProcessedColor;
+    buffer.add(slot, prev);
+    const size_t entry = buffer.Current();
+
+    ZGlobalsPointers::flip_young_mark_start();
+    const auto epoch = StackWatermark::epoch_id();
+    const auto state = watermark.PackedState();
+    GC_EXPECT_TRUE(ThreadLocal::GetMutator() == mutator && !mutator->IsGCDetached() && !mutator->IsManagedContext());
+    GC_EXPECT_TRUE(!watermark.processing_started() && !watermark.IsDone(epoch));
+    GC_EXPECT_TRUE(oldColor != ZPointerStoreGoodMask);
+
+    auto* selected = StoreBarrierBuffer::buffer_for_store(false);
+    GC_EXPECT_FALSE(watermark.IsDone(epoch));
+    GC_EXPECT_EQ(watermark.PackedState(), state);
+    GC_EXPECT_TRUE(selected == nullptr);
+    GC_EXPECT_EQ(buffer.lastProcessedColor, oldColor);
+    GC_EXPECT_EQ(buffer.Current(), entry);
+    GC_EXPECT_TRUE(buffer.buffer[entry].p == slot && buffer.buffer[entry].prev == prev);
+
+    StackWatermarkSet::on_safepoint(*mutator);
+    GC_EXPECT_TRUE(watermark.IsDone(epoch) && buffer.IsEmpty());
+    GC_EXPECT_TRUE(StoreBarrierBuffer::buffer_for_store(false) == &buffer);
+}
