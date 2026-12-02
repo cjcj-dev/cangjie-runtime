@@ -82,6 +82,17 @@ GC_TEST(GcDirector, SingleCompletionConsumedOnceAcrossSamplingBoundary)
     GC_EXPECT_EQ(tick(endTime + 60000), 216 * MB);
 }
 
+GC_TEST(GcDirector, CompletionSequenceRolloverConsumedExactlyOnce)
+{
+    uint64_t lastCompleted = UINT64_MAX;
+    ZStatCycleStats stats;
+    stats.completedCollections = 0;
+    GC_EXPECT_TRUE(stats.ConsumeCompletion(lastCompleted));
+    GC_EXPECT_FALSE(stats.ConsumeCompletion(lastCompleted));
+    stats.completedCollections = 1;
+    GC_EXPECT_TRUE(stats.ConsumeCompletion(lastCompleted));
+}
+
 GC_TEST(GcDirector, CycleUsesWorkerAccountingAndControlledClock)
 {
     ZStatCycle cycle;

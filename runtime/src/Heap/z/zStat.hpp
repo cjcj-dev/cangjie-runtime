@@ -88,7 +88,7 @@ struct ZStatCycleStats {
 
     bool ConsumeCompletion(uint64_t& lastCompleted) const
     {
-        const bool completed = completedCollections > lastCompleted;
+        const bool completed = completedCollections != lastCompleted;
         lastCompleted = completedCollections;
         return completed;
     }
