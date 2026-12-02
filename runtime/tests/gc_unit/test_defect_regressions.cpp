@@ -35,7 +35,7 @@ extern "C" void MCC_WriteRefField(const MapleRuntime::ObjectPtr ref, const Maple
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Mutator/ThreadLocal.h"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
 #include "Mutator/MutatorManager.h"
 #include "Concurrency/Concurrency.h"
 #include "Common/Runtime.h"
@@ -121,6 +121,7 @@ public:
     {
         ExportTestRuntime::Ensure();
         ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
     }
     ~InstalledExportMutator() { ThreadLocal::SetMutator(previous); }
 private:

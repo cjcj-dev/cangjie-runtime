@@ -1657,10 +1657,12 @@ static void CheckPromotionRemset1313(bool flip, int referent, bool buffered = fa
     Mutator* mutator = nullptr;
     if (buffered) {
         mutator = MutatorManager::Instance().CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        MRT_LeaveSaferegion();
         auto& field = HeapSlotAt<>(reinterpret_cast<MAddress>(object) + 8);
         field.StoreColoured(to_zpointer(raw(StoreGoodPointer(nullptr)) ^ ZPointerMarkedOldMask));
         CJ_MCC_StoreBarrierOnHeapField(reinterpret_cast<volatile zpointer*>(&field));
         field.StoreColoured(StoreGoodPointer(nullptr));
+        MRT_EnterSaferegion(false);
     }
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(source, object));
     ZPageTest::MakeRelocatable(*source);

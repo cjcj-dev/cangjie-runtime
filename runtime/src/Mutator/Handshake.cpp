@@ -361,8 +361,16 @@ void UpdatePollValues(ThreadLocalData* tls)
     if (tls == nullptr || tls != ThreadLocal::GetThreadLocalData()) {
         return;
     }
+    // OpenJDK safepointMechanism.inline.hpp:66-82 and
+    // safepointMechanism.cpp:94-128. A carrier may update its poll while
+    // the logical owner is parked. Recheck the epoch across disarm as well
+    // as the safepoint requests, so a racing flip keeps the poll armed.
+    const auto needsPoll = [tls] {
+        return HasPendingSafepoint(tls) ||
+               (tls->mutator != nullptr && !tls->mutator->GetStackWatermark().processing_started());
+    };
     for (;;) {
-        const bool armed = HasPendingSafepoint(tls);
+        const bool armed = needsPoll();
         const uintptr_t watermark = tls->mutator == nullptr ? 0 :
             StackWatermarkSet::lowest_watermark(*tls->mutator);
         // HotSpot safepointMechanism.cpp:81-94: same word, three states.
@@ -370,7 +378,7 @@ void UpdatePollValues(ThreadLocalData* tls)
             (watermark == 0 ? ThreadLocalData::DisarmedPollWord : watermark);
         tls->SetPollWord(pollWord);
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (!armed && HasPendingSafepoint(tls)) {
+        if (!armed && needsPoll()) {
             continue;
         }
         break;

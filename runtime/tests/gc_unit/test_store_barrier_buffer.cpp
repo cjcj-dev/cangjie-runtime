@@ -44,7 +44,7 @@
 #include "Heap/z/zBarrier.hpp"
 #include "Heap/z/zBarrier.hpp"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
 #include "mark_publication_fixture.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "ObjectModel/RefField.inline.h"
@@ -54,6 +54,9 @@
 #include "ObjectModel/FieldInfo.h"
 
 #include "Heap/z/zAccess.hpp"
+#include "Common/Handle.h"
+#include "Heap/z/zObjectAllocator.hpp"
+#include "Heap/z/zRootsIterator.hpp"
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -96,7 +99,10 @@ private:
 class InstalledMutatorScope final {
 public:
     explicit InstalledMutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
-    { ThreadLocal::SetMutator(&mutator); }
+    {
+        ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
+    }
     ~InstalledMutatorScope() { ThreadLocal::SetMutator(saved); }
 private:
     Mutator* saved;
@@ -1638,7 +1644,7 @@ GC_OTHER_VM_TEST(Remset1313, BufferOldMark) { CheckPhaseMark1313(true); }
 GC_OTHER_VM_TEST(Remset1313, BufferOutsideOldMarkControl) { CheckPhaseMark1313(false); }
 
 namespace {
-enum class BufferOwner { Detached, ParkedNative, Attached };
+enum class BufferOwner { Detached, Parked, Attached };
 
 void CheckStoreBufferAcrossRelocate(BufferOwner kind)
 {
@@ -1649,7 +1655,7 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     fx.region1()->reset(PageAge::eden);
     auto& manager = MutatorManager::Instance();
     Mutator* mutator = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
-    auto& data = kind == BufferOwner::ParkedNative ? ThreadLocal::GetNativeGCData() : mutator->GetGCData();
+    auto& data = mutator->GetGCData();
     auto& buffer = *data.storeBarrierBuffer;
     // Two sparse survivor pages make an out-of-place promotion reclaim a page.
     ZPage* pages[2];
@@ -1670,6 +1676,7 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     buffer.add(reinterpret_cast<volatile zpointer*>(slot), zpointer::null);
     const size_t entry = buffer.Current();
     bool detachedClean = false;
+    if (kind == BufferOwner::Parked) { manager.UnbindMutator(*mutator); }
     if (kind == BufferOwner::Detached) {
         // Remove sees a phase change before the carrier has run its watermark.
         ZGlobalsPointers::flip_young_mark_start();
@@ -1699,12 +1706,12 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
 
     if (kind == BufferOwner::Attached) {
         StackWatermarkSet::on_safepoint(*mutator);
-    } else if (kind == BufferOwner::ParkedNative) {
-        // Mark-end consumes all owners under the pause, including native data
-        // that the carrier is not currently using.
-        manager.StopTheWorld();
-        ZMark::FlushAllGenerations();
-        manager.StartTheWorld();
+    } else if (kind == BufferOwner::Parked) {
+        // Recompute the carrier poll after rebinding. Re-entry must redeem
+        // the relocated slot before the first managed store.
+        manager.BindMutator(*mutator);
+        UpdatePollValues(ThreadLocal::GetThreadLocalData());
+        mutator->LeaveSaferegion();
     } else {
         // GC detach is terminal for a logical thread. Reuse the carrier with
         // a new owner and exercise the same mark flush as on re-entry.
@@ -1732,9 +1739,9 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, DetachedMutatorStoreBufferAcrossRelocate)
 {
     CheckStoreBufferAcrossRelocate(BufferOwner::Detached);
 }
-GC_OTHER_VM_TEST(StoreBarrierBuffer, ParkedOrBorrowedGCDataStoreBufferInstalledAndRebased)
+GC_OTHER_VM_TEST(StoreBarrierBuffer, ParkedManagedReentryRebasesBeforeFirstStore)
 {
-    CheckStoreBufferAcrossRelocate(BufferOwner::ParkedNative);
+    CheckStoreBufferAcrossRelocate(BufferOwner::Parked);
 }
 GC_OTHER_VM_TEST(StoreBarrierBuffer, AttachedMutatorWatermarkAcrossRelocate)
 {
@@ -1772,7 +1779,226 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, LeafStoreBeforeWatermarkDoesNotCloseStackWa
     GC_EXPECT_EQ(buffer.Current(), entry);
     GC_EXPECT_TRUE(buffer.buffer[entry].p == slot && buffer.buffer[entry].prev == prev);
 
-    StackWatermarkSet::on_safepoint(*mutator);
+    mutator->LeaveSaferegion();
     GC_EXPECT_TRUE(watermark.IsDone(epoch) && buffer.IsEmpty());
     GC_EXPECT_TRUE(StoreBarrierBuffer::buffer_for_store(false) == &buffer);
+}
+
+// OpenJDK zMark.cpp:960-966, zStackWatermark.cpp:203-206. A pause
+// between two owner stores cannot consume the first under the new epoch.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, PauseLeavesManagedEpochToOwner)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    heap.region1()->reset(PageAge::eden);
+    std::atomic<bool> parked{false};
+    std::atomic<bool> resume{false};
+    StoreBarrierBuffer* buffer = nullptr;
+    auto* first = reinterpret_cast<volatile zpointer*>(SlotAt(heap, 16));
+    auto* second = reinterpret_cast<volatile zpointer*>(SlotAt(heap, 17));
+    *first = StoreGoodPointer(heap.obj1);
+    *second = StoreGoodPointer(heap.obj1);
+    bool remembered = false;
+    std::thread owner([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* thread = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        thread->LeaveSaferegion();
+        buffer = thread->GetGCData().storeBarrierBuffer;
+        buffer->add(first, zpointer::null);
+        thread->EnterSaferegion(false);
+        parked.store(true, std::memory_order_release);
+        while (!resume.load(std::memory_order_acquire)) { std::this_thread::yield(); }
+        thread->LeaveSaferegion();
+        buffer->add(second, zpointer::null);
+        Heap::GetHeap().young().Mark().Flush(thread->GetGCData());
+        remembered = SlotPageRemembered(reinterpret_cast<MAddress>(first)) &&
+                     SlotPageRemembered(reinterpret_cast<MAddress>(second));
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    while (!parked.load(std::memory_order_acquire)) { std::this_thread::yield(); }
+    auto& manager = MutatorManager::Instance();
+    manager.StopTheWorld();
+    ZGlobalsPointers::flip_old_mark_start();
+    ZMark::FlushAllGenerations();
+    const bool deferred = buffer->Pending() == 1 && buffer->lastProcessedColor != ZPointerStoreGoodMask;
+    manager.StartTheWorld();
+    resume.store(true, std::memory_order_release);
+    owner.join();
+    GC_EXPECT_TRUE(deferred);
+    GC_EXPECT_TRUE(remembered);
+}
+
+// OpenJDK zStoreBarrierBuffer.cpp:81-101,109-119,143-159. The claim can
+// precede owner re-entry. A subsequently appended slot belongs to the new
+// remap epoch even when the same physical buffer cell retains an older base.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, EmptyInstallBeforeCursorReuse)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    auto& manager = MutatorManager::Instance();
+    Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    auto& buffer = *owner->GetGCData().storeBarrierBuffer;
+    const size_t index = buffer.Capacity() - 1;
+    buffer.basePointers[index] = to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj1));
+    ZGlobalsPointers::flip_young_relocate_start();
+    buffer.install_base_pointers();
+    const bool claimed = buffer.IsEmpty() && buffer.lastInstalledColor == ZPointerStoreGoodMask;
+    UpdatePollValues(ThreadLocal::GetThreadLocalData());
+    owner->LeaveSaferegion();
+    const bool processed = buffer.lastProcessedColor == buffer.lastInstalledColor;
+    auto* slot = reinterpret_cast<volatile zpointer*>(SlotAt(heap, 16));
+    buffer.add(slot, zpointer::null);
+    buffer.Flush();
+    const bool remembered = buffer.buffer[index].p == slot && SlotPageRemembered(reinterpret_cast<MAddress>(slot));
+    manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_TRUE(claimed && processed && remembered);
+}
+
+
+namespace {
+struct StoreStressResult {
+    unsigned youngStores = 0;
+    unsigned remembered = 0;
+    unsigned surviving = 0;
+    unsigned collections = 0;
+};
+
+void* StressYoungCollections(void* context)
+{
+    auto& result = *static_cast<StoreStressResult*>(context);
+    auto& heap = Heap::GetHeap();
+    Mutator* owner = ThreadLocal::GetMutator();
+    owner->SetManagedContext(false);
+    HandleMark roots(*owner);
+    alignas(TypeInfo) static unsigned char storage[2][sizeof(TypeInfo)]{};
+    auto* holderType = reinterpret_cast<TypeInfo*>(storage[0]);
+    auto* valueType = reinterpret_cast<TypeInfo*>(storage[1]);
+    for (TypeInfo* type : {holderType, valueType}) {
+        type->SetType(TypeKind::TYPE_KIND_CLASS);
+        type->SetInstanceSize(sizeof(uintptr_t));
+        TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(type), sizeof(TypeInfo));
+    }
+    GCTib layout{};
+    layout.tag = SIGN_BIT | 1;
+    holderType->SetGCTib(layout);
+    constexpr unsigned rounds = 4;
+    constexpr unsigned batch = 48;
+    std::vector<Handle> holders;
+    for (unsigned i = 0; i < rounds * batch; ++i) {
+        auto* holder = reinterpret_cast<BaseObject*>(heap.object_allocator().alloc_for_relocation(
+            TYPEINFO_PTR_SIZE + sizeof(uintptr_t), PageAge::old));
+        holder->SetClassInfo(holderType);
+        HeapSlotAt<>(reinterpret_cast<MAddress>(holder) + TYPEINFO_PTR_SIZE).StoreColoured(StoreGoodPointer(nullptr));
+        holders.emplace_back(owner, holder);
+    }
+
+    std::atomic<unsigned> requested{0};
+    std::atomic<unsigned> completed{0};
+    std::thread collector([&] {
+        for (unsigned round = 1; round <= rounds; ++round) {
+            while (requested.load(std::memory_order_acquire) < round) { std::this_thread::yield(); }
+            heap.RequestGC(GC_REASON_YOUNG);
+            completed.store(round, std::memory_order_release);
+        }
+    });
+    for (unsigned round = 1; round <= rounds; ++round) {
+        for (unsigned i = (round - 1) * batch; i < round * batch; ++i) {
+            auto* child = static_cast<BaseObject*>(MCC_NewObject(valueType, TYPEINFO_PTR_SIZE + sizeof(uintptr_t)));
+            *reinterpret_cast<uintptr_t*>(reinterpret_cast<MAddress>(child) + TYPEINFO_PTR_SIZE) = i + 1;
+            auto& slot = HeapSlotAt<>(reinterpret_cast<MAddress>(holders[i]()) + TYPEINFO_PTR_SIZE);
+            result.youngStores += Heap::is_old(reinterpret_cast<MAddress>(&slot)) &&
+                Heap::page(reinterpret_cast<MAddress>(child))->IsYoungRegion();
+            slot.StoreColoured(StoreBadPointer(nullptr));
+            CJ_MCC_StoreBarrierOnHeapField(reinterpret_cast<volatile zpointer*>(&slot));
+            slot.StoreColoured(StoreGoodPointer(child));
+            if (i % batch == batch / 2) { requested.store(round, std::memory_order_release); }
+            if ((i + 1) % 8 == 0) {
+                heap.young().Mark().Flush(owner->GetGCData());
+                for (unsigned j = i - 7; j <= i; ++j) {
+                    result.remembered += SlotPageRemembered(reinterpret_cast<MAddress>(holders[j]()) + TYPEINFO_PTR_SIZE);
+                }
+                ProcessSafepointIfRequested(ThreadLocal::GetThreadLocalData());
+            }
+        }
+        while (completed.load(std::memory_order_acquire) < round) {
+            ProcessSafepointIfRequested(ThreadLocal::GetThreadLocalData());
+            std::this_thread::yield();
+        }
+    }
+    collector.join();
+    // Include the stores that completed after the last concurrent mark start.
+    heap.RequestGC(GC_REASON_YOUNG);
+    result.collections = completed.load() + 1;
+    for (unsigned i = 0; i < holders.size(); ++i) {
+        auto& slot = HeapSlotAt<>(reinterpret_cast<MAddress>(holders[i]()) + TYPEINFO_PTR_SIZE);
+        BaseObject* child = HeapAccess<>::oop_load(&slot);
+        if (child != nullptr && Heap::page(reinterpret_cast<MAddress>(child)) != nullptr &&
+            child->GetTypeInfo() == valueType &&
+            *reinterpret_cast<uintptr_t*>(reinterpret_cast<MAddress>(child) + TYPEINFO_PTR_SIZE) == i + 1) {
+            ++result.surviving;
+        }
+    }
+    owner->SetManagedContext(true);
+    return nullptr;
+}
+} // namespace
+
+GC_RUNTIME_OTHER_VM_TEST(StoreBarrierBuffer, ConcurrentYoungCollectionsPreserveEveryStore)
+{
+    RuntimeParam params{};
+    params.heapParam.heapSize = 128 * 1024;
+    params.coParam.processorNum = 2;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+    StoreStressResult result;
+    auto task = RunCJTask(StressYoungCollections, &result);
+    void* value = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &value), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(result.collections, 5u);
+    GC_EXPECT_EQ(result.youngStores, 192u);
+    GC_EXPECT_EQ(result.remembered, result.youngStores);
+    GC_EXPECT_EQ(result.surviving, result.remembered);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+// OpenJDK zStoreBarrierBuffer.inline.hpp:37-44 and handshake.cpp:697-709.
+// Stop the compiler medium path immediately after its cursor reservation.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    auto& manager = MutatorManager::Instance();
+    Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    owner->LeaveSaferegion();
+    auto& buffer = *owner->GetGCData().storeBarrierBuffer;
+    auto* slot = reinterpret_cast<volatile zpointer*>(SlotAt(heap, 16));
+    class FlushOwner final : public HandshakeClosure {
+    public:
+        FlushOwner() : HandshakeClosure("store buffer publication") {}
+        void do_thread(Mutator* target) override
+        {
+            Heap::GetHeap().young().Mark().Flush(target->GetGCData());
+            processed = true;
+        }
+        bool processed = false;
+    } closure;
+    HandshakeOperation operation(&closure, owner);
+    buffer.current -= sizeof(StoreBarrierEntry);
+    bool claimed = false;
+    std::thread observer([&] {
+        owner->GetHandshakeState().add_operation(&operation);
+        claimed = owner->GetHandshakeState().try_process();
+    });
+    observer.join();
+    const bool reserved = buffer.Pending() == 1 && !closure.processed;
+    buffer.buffer[buffer.Current()] = {slot, zpointer::null};
+    owner->EnterSaferegion(false);
+    std::thread handshaker([&] { owner->GetHandshakeState().try_process(); });
+    handshaker.join();
+    const bool consumed = closure.processed && buffer.IsEmpty() && SlotPageRemembered(reinterpret_cast<MAddress>(slot));
+    manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_TRUE(!claimed && reserved && consumed);
 }

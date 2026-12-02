@@ -698,19 +698,10 @@ bool ZMark::HandshakeFlush(ZMark* domain)
     auto& manager = MutatorManager::Instance();
     bool flushed = false;
     if (manager.WorldStopped()) {
-        // ZGC zMark.cpp:954-970 leaves current-phase Java buffers and stacks
-        // to the owning thread. Catch up a parked logical owner's older buffer
-        // before its forwarding table can be retired. Work produced by these
-        // barriers belongs to the pause thread, which TryEnd flushes last.
-        ThreadGCData::VisitOwners([&](ThreadGCData& data, Mutator* owner, ThreadLocalData*) {
-            if (owner != nullptr) {
-                auto* buffer = data.storeBarrierBuffer;
-                if (!buffer->IsEmpty() && buffer->lastProcessedColor != ZPointerStoreGoodMask) {
-                    buffer->on_new_phase();
-                }
-            } else {
-                flushed = FlushTargetGCData(data, domain) || flushed;
-            }
+        // OpenJDK zMark.cpp:960-966. Managed buffers are consumed by
+        // watermark processing and the concurrent handshake.
+        ThreadGCData::VisitNativeOwners([&](ThreadGCData& data, ThreadLocalData*) {
+            flushed = FlushTargetGCData(data, domain) || flushed;
         });
         return flushed;
     }
@@ -730,11 +721,12 @@ bool ZMark::Flush()
 // ZGC zMark.cpp:998-1004: buffer processing may produce more stack work.
 bool ZMark::Flush(ThreadGCData& data)
 {
-    std::unique_lock<std::mutex> lock(data.nativeFlushLock, std::defer_lock);
-    if (!data.managedOwner) { lock.lock(); }
-    if (data.storeBarrierBuffer != nullptr && !data.storeBarrierBuffer->IsEmpty()) {
-        data.storeBarrierBuffer->Flush();
+    // OpenJDK zMark.cpp:998-1004. Native owners publish mark stacks only.
+    if (!data.managedOwner) {
+        std::lock_guard<std::mutex> lock(data.nativeFlushLock);
+        return data.FlushMarkStacks(*this);
     }
+    data.storeBarrierBuffer->Flush();
     return data.FlushMarkStacks(*this);
 }
 
@@ -782,9 +774,8 @@ bool ZMark::TryEnd()
     }
     (void)Flush(ThreadLocal::GetThreadLocalData());
     // zMark.cpp:954-970: resurrected, then non-Java flush; empty stripes => complete.
-    (void)HandshakeFlush(this);
-    (void)FlushStacks();
-    if (!stripes.IsEmpty()) {
+    const bool published = HandshakeFlush(this);
+    if (FlushStacks() || published || !stripes.IsEmpty()) {
         return false;
     }
     return true;

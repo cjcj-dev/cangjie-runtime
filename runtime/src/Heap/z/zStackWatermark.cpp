@@ -602,7 +602,8 @@ void ZStackWatermark::start_processing_impl(void* context)
         ZThreadLocalAllocBuffer::retire(owner, allocStats);
     }
     auto* buffer = owner.GetGCData().storeBarrierBuffer;
-    if (buffer != nullptr && buffer->lastProcessedColor != ZPointerStoreGoodMask) {
+    // OpenJDK zStackWatermark.cpp:202-206. Publish the epoch after draining.
+    if (buffer != nullptr) {
         buffer->on_new_phase();
     }
     StackWatermark::start_processing_impl(context);

@@ -7,7 +7,7 @@
 
 #include "Heap/z/zBarrier.hpp"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
 #include "Mutator/ThreadLocal.h"
 #include "ObjectModel/RefField.inline.h"
 
@@ -48,6 +48,7 @@ public:
     explicit InstalledMutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
     {
         ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
     }
     ~InstalledMutatorScope() { ThreadLocal::SetMutator(saved); }
 

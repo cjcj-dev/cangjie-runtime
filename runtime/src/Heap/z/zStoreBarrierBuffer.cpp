@@ -50,13 +50,12 @@ StoreBarrierBuffer* StoreBarrierBuffer::buffer_for_store(bool heal)
     if (!kBufferStoreBarriers || IsGcThread() || mutator == nullptr || mutator->IsGCDetached()) {
         return nullptr;
     }
-    // A leaf barrier has no published managed frame anchor. Use the direct
-    // barrier until the watermark has finished processing the old entries.
-    auto* buffer = mutator->GetGCData().storeBarrierBuffer;
-    if (buffer == nullptr || __atomic_load_n(&buffer->lastProcessedColor, __ATOMIC_ACQUIRE) != ZPointerStoreGoodMask) {
-        return nullptr;
-    }
-    return buffer;
+    // OpenJDK zStoreBarrierBuffer.inline.hpp:46-57 and zStackWatermark.cpp:203-206.
+    // A parked owner can be claimed by a handshaker. Re-entry publishes
+    // its watermark before compiled code can append. A leaf has no frame anchor.
+    if (mutator->InSaferegion()) { return nullptr; }
+    DCHECK(mutator->GetStackWatermark().processing_started());
+    return mutator->GetGCData().storeBarrierBuffer;
 }
 
 void StoreBarrierBuffer::install_base_pointers_inner()
@@ -85,7 +84,8 @@ void StoreBarrierBuffer::install_base_pointers()
         return;
     }
     std::lock_guard<std::mutex> locker(basePointerLock);
-    if (ZPointer::remap_bits(lastInstalledColor) != ZPointerRemapped && !IsEmpty()) {
+    // OpenJDK zStoreBarrierBuffer.cpp:109-119. Claim this remap exactly once.
+    if (ZPointer::remap_bits(lastInstalledColor) != ZPointerRemapped) {
         install_base_pointers_inner();
     }
     lastInstalledColor = ::g_cjStoreGoodMask;
@@ -167,7 +167,7 @@ void StoreBarrierBuffer::on_new_phase()
         on_new_phase_mark(i);
     }
     clear();
-    __atomic_store_n(&lastProcessedColor, ::g_cjStoreGoodMask, __ATOMIC_RELEASE);
+    lastProcessedColor = ::g_cjStoreGoodMask;
 }
 
 void StoreBarrierBuffer::check_live_slot(size_t i) const
@@ -181,12 +181,8 @@ void StoreBarrierBuffer::check_live_slot(size_t i) const
 
 void StoreBarrierBuffer::Flush()
 {
-    // handshake.cpp:323-328: process the previous epoch before consuming
-    // entries on behalf of an owner. Phase processing itself drains them.
-    if (lastProcessedColor != ZPointerStoreGoodMask) {
-        on_new_phase();
-        return;
-    }
+    // OpenJDK zStoreBarrierBuffer.cpp:270-284. The handshake prepares
+    // the watermark before consuming current-phase entries.
     for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
         const StoreBarrierEntry& entry = buffer[i];
         check_live_slot(i);

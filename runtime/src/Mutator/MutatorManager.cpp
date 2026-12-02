@@ -237,6 +237,9 @@ void MutatorManager::RemoveMutator(Mutator& mutator)
         MutatorManagementWLock();
     }
     if (!mutator.IsGCDetached()) {
+        // OpenJDK handshake.cpp:323-328 and zBarrierSet.cpp:270-272.
+        // Lock acquisition can span a phase change on the final transition.
+        StackWatermarkSet::start_processing(mutator);
         BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
         CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
         ThreadsSMRSupport::remove_thread(&mutator);

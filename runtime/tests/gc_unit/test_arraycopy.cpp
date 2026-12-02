@@ -8,7 +8,7 @@
 #include "ObjectModel/MObject.inline.h"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
 #include <array>
 
 #include "Heap/z/zAccess.hpp"
@@ -133,6 +133,7 @@ public:
     {
         ThreadLocal::GetThreadLocalData()->buffer = &alloc;
         ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
     }
     ~ArrayCopyMutatorScope()
     {

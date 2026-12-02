@@ -43,7 +43,7 @@
 #include "Heap/z/zDriver.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zBarrier.hpp"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
 #include "mark_publication_fixture.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "ObjectModel/RefField.inline.h"
@@ -88,6 +88,7 @@ public:
     explicit MutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
     {
         ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
     }
     ~MutatorScope() { ThreadLocal::SetMutator(saved); }
 
