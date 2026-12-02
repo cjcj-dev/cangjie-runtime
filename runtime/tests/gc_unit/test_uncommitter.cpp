@@ -5,6 +5,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include <exception>
 #include <limits>
 #include <future>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include "Heap/z/zPageAllocator.hpp"
 #undef private
 #include "Common/ScopedObjectAccess.h"
+#include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zVirtualMemoryManager.hpp"
 #include "Heap/Allocator/RegionSpace.h"
 #include "zunittest.hpp"
@@ -30,6 +32,7 @@ extern "C" int CJ_ScheduleManagerInit();
 #include "gc_unittest.hpp"
 
 #include "gc_product_access_test.hpp"
+#include "gc_capacity_objects.hpp"
 
 namespace MapleRuntime {
 struct UncommitterTestAccess {
@@ -81,6 +84,71 @@ struct UncommitterTestAccess {
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
+
+GC_RUNTIME_OTHER_VM_TEST(Uncommitter, ReleaseFreeHeapKeepsLiveDataAndReserve)
+{
+    GC_EXPECT_EQ(setenv("cjUncommit", "1", 1), 0);
+    GC_EXPECT_EQ(setenv("cjUncommitDelay", "0", 1), 0);
+    GC_EXPECT_EQ(setenv("cjSoftMaxHeapSize", "256MB", 1), 0);
+    RuntimeParam params{};
+    params.heapParam.heapSize = 512 * 1024;
+    params.coParam.processorNum = 1;
+    params.gcParam.concGCThreads = 1;
+    params.gcParam.concGCThreadsSet = true;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+    std::exception_ptr failure;
+    const auto task = RunCJTask(+[](void* arg) -> void* {
+        try {
+            ScopedObjectAccess access;
+            auto& heap = Heap::GetHeap();
+            auto& regions = heap.page_allocator();
+            auto& roots = heap.cross_vm().export_roots();
+            const auto live = AllocateRootedCapacity(16 * MB, true);
+            auto* object = roots.GetExportRoot(live.front());
+            GC_EXPECT_TRUE(object != nullptr);
+            auto* payload = reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(object) + TYPEINFO_PTR_SIZE);
+            constexpr uint64_t marker = 0xfeed1234dead5678ULL;
+            *payload = marker;
+
+            auto* spare = regions.TakeRegion(96 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+            GC_EXPECT_TRUE(spare != nullptr);
+            regions.free_page(spare);
+            const size_t before = regions.capacity();
+            const size_t keep = before - 3 * ZGranuleSize + 1;
+            const bool wasSafe = Mutator::GetMutator()->InSaferegion();
+            GC_EXPECT_EQ(CJ_MCC_ReleaseFreeHeap(keep), 2 * ZGranuleSize);
+            const size_t afterKeep = regions.capacity();
+            GC_EXPECT_EQ(afterKeep, before - 2 * ZGranuleSize);
+            GC_EXPECT_EQ(CJ_MCC_ReleaseFreeHeap(keep), size_t{0});
+
+            const size_t floor = regions.GetAllocatedSize() +
+                ZHeuristics::relocation_headroom(regions.soft_max_capacity(), regions.largest_medium_page_size()) +
+                8 * MB;
+            GC_EXPECT_TRUE(floor < afterKeep);
+            GC_EXPECT_EQ(CJ_MCC_ReleaseFreeHeap(0), afterKeep - floor);
+            GC_EXPECT_EQ(regions.capacity(), floor);
+            GC_EXPECT_EQ(Mutator::GetMutator()->InSaferegion(), wasSafe);
+            GC_EXPECT_TRUE(roots.GetExportRoot(live.front()) == object);
+            GC_EXPECT_EQ(*payload, marker);
+            const auto subsequent = AllocateRootedCapacity(64 * MB, true);
+            GC_EXPECT_TRUE(roots.GetExportRoot(subsequent.front()) != nullptr);
+            GC_EXPECT_EQ(*payload, marker);
+            roots.RemoveExportRoot(subsequent.front());
+            roots.RemoveExportRoot(live.front());
+        } catch (...) {
+            *static_cast<std::exception_ptr*>(arg) = std::current_exception();
+        }
+        return nullptr;
+    }, &failure);
+    GC_EXPECT_TRUE(task != nullptr);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
+}
 
 GC_TEST(Uncommitter, ParseDelayDefaultAndOff)
 {

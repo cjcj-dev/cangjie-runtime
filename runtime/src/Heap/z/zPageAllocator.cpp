@@ -769,6 +769,28 @@ size_t RegionManager::set_soft_max_capacity(size_t size)
     return soft;
 }
 
+size_t RegionManager::ReleaseFreeHeap(size_t keepBytes)
+{
+    if (!Uncommitter::ZUncommit()) {
+        return 0;
+    }
+    // Join safepoints only during the accounting at either end of each chunk.
+    ScopedEnterSaferegion safe(false);
+    std::unique_lock<std::shared_mutex> releaseGate(uncommitGate);
+    const size_t budget = capacity();
+    size_t released = 0;
+    for (const auto& partition : partitions) {
+        while (released < budget) {
+            const size_t chunk = partition->uncommitter.ReleaseChunk(keepBytes, budget - released);
+            if (chunk == 0) {
+                break;
+            }
+            released += chunk;
+        }
+    }
+    return released;
+}
+
 void RegionManager::Initialize(size_t pageSize, uintptr_t regionInfoAddr, ZVirtualMemoryManager& virtualMemory,
                                ZPhysicalMemoryManager& physicalMemory, const HeapParam& heapParam,
                                double garbageThreshold)

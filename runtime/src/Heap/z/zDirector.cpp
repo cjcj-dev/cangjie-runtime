@@ -54,6 +54,7 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
 {
     const uint32_t cpus = std::max(1u, active_cpus);
     if (completed_cycle) {
+        stall_expanded_this_cycle = false;
         if (major_completed && live_envelope > 0.0) {
             live_envelope = std::min(live_envelope, double(live) * 1.15);
         }
@@ -80,7 +81,9 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
     if (stalling) {
         stable_cycles = 0;
         high_cpu_cycles = 0;
-        return aligned(std::max({double(target), used + 2.0 * headroom, soft * 1.5}));
+        const double stall_soft = stall_expanded_this_cycle ? double(soft) : soft * 1.5;
+        stall_expanded_this_cycle = true;
+        return aligned(std::max({double(target), used + 2.0 * headroom, stall_soft}));
     }
     // Give the initial warmup collections a chance to sample a small heap,
     // while still expanding once active usage exceeds the initial soft limit

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 #include "Heap/z/zFuture.hpp"
 #include "Heap/z/zSafeDelete.inline.hpp"
@@ -339,6 +340,7 @@ public:
     size_t GetCommittedCapacity() const { return capacity(); }
     void StartUncommitters();
     void StopUncommitters();
+    size_t ReleaseFreeHeap(size_t keepBytes);
 
     size_t GetHeapCapacity() const { return heapCapacity; }
     size_t soft_max_capacity() const;
@@ -577,6 +579,9 @@ private:
     friend class Uncommitter;
     friend struct ZWave1PageAllocatorTestAccess;
     friend struct UncommitterTestAccess;
+    // Background chunks share the gate. Explicit release owns it across chunks
+    // so background uncommit cannot spend the same capacity above its floor.
+    std::shared_mutex uncommitGate;
     mutable std::mutex pageAllocatorMutex;
     ZList<ZPageAllocation> stalled;
     bool stallClosed{false};

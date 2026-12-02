@@ -5,7 +5,7 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 CANGJIE {
-  global: *;
+  global: CJ_MCC_ReleaseFreeHeap; *;
   local: unwindPCForSafepointHandlerStub;unwindPCForN2CStub;unwindPCForC2NStub;
       unwindPCForC2RStubStart;unwindPCForC2RStubEnd;unwindPCForStackGrowStub;
       unwindPCForRuntimeStubStart;unwindPCForRuntimeStubEnd;unwindPCForC2NStubExceptionReturn;

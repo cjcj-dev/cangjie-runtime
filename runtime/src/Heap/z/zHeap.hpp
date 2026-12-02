@@ -122,6 +122,7 @@ public:
     // already used by allocator, including memory block cached for speeding up allocation.
     // we measure it in OS page granularity because physical memory is occupied by page.
     size_t GetUsedPageSize() const;
+    size_t ReleaseFreeHeap(size_t keepBytes) { return _page_allocator.ReleaseFreeHeap(keepBytes); }
 
     // total memory allocated for each allocation request, including memory fragment for alignment or padding.
     size_t GetAllocatedSize() const;

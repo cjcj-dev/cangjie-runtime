@@ -519,6 +519,14 @@ extern "C" MRT_EXPORT bool MRT_CheckRuntimeFinished()
     return g_runtimeFinished.load();
 }
 
+size_t CJ_MCC_ReleaseFreeHeap(size_t keepBytes)
+{
+    if (!MapleRuntime::ConcurrentGCThread::IsRuntimeInitialized() || g_runtimeFinished.load()) {
+        return 0;
+    }
+    return MapleRuntime::Heap::GetHeap().ReleaseFreeHeap(keepBytes);
+}
+
 ScheduleHandle GetScheduler()
 {
     ScheduleHandle scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();

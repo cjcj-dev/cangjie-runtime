@@ -18,6 +18,9 @@
 
 namespace MapleRuntime {
 class ZPartition;
+class RegionManager;
+template <typename T> class ZArray;
+class ZVirtualMemory;
 
 // zUncommitter.hpp:33-71: a ZThread per partition. ZGC starts it in the
 // constructor; this runtime's finalizer thread owns Start/Stop (P05), so the
@@ -53,10 +56,13 @@ public:
     void RequestReserve(double allocationRate);
 
 private:
+    friend class RegionManager;
     bool Wait(uint64_t timeout);
     bool ShouldContinue();
     bool Activate();
     size_t Uncommit();
+    size_t ReleaseChunk(size_t keepBytes, size_t budget);
+    size_t UncommitClaimed(const ZArray<ZVirtualMemory>& vmems, size_t flushed, bool background);
     void RegisterUncommit(size_t size);
     void ResetCycle();
     void Deactivate();

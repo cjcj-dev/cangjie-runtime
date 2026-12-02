@@ -14,6 +14,7 @@
 #include <cstdio>
 
 #include "Heap/Allocator/RegionSpace.h"
+#include "Heap/z/zHeuristics.hpp"
 #include "Base/Globals.h"
 #include "Common/ScopedObjectAccess.h"
 #include "Mutator/MutatorManager.h"
@@ -225,6 +226,11 @@ size_t Uncommitter::Uncommit()
 {
     CHECK(CycleIsActive());
     RegionManager& regions = partition.regionManager;
+    std::shared_lock<std::shared_mutex> uncommitGate(regions.uncommitGate, std::defer_lock);
+    {
+        ScopedEnterSaferegion safe(false);
+        uncommitGate.lock();
+    }
     ZArray<ZVirtualMemory> flushedVmems;
     size_t flushed = 0;
     {
@@ -250,6 +256,49 @@ size_t Uncommitter::Uncommit()
         }
         partition.claimed += flushed;
     }
+    return UncommitClaimed(flushedVmems, flushed, true);
+}
+
+size_t Uncommitter::ReleaseChunk(size_t keepBytes, size_t budget)
+{
+    RegionManager& regions = partition.regionManager;
+    ZArray<ZVirtualMemory> vmems;
+    size_t flushed;
+    {
+        ScopedObjectAccess participation;
+        std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
+        if (regions.stallClosed || !regions.stalled.is_empty()) {
+            return 0;
+        }
+        size_t committed = 0;
+        size_t used = 0;
+        for (const auto& candidate : regions.partitions) {
+            committed += candidate->capacity.load() - candidate->claimed.load();
+            used += candidate->used;
+        }
+        const size_t soft = regions.soft_max_capacity();
+        const size_t headroom = ZHeuristics::relocation_headroom(soft, regions.largest_medium_page_size());
+        const auto rate = regions.lastReserveRateBytesPerSec.load(std::memory_order_relaxed);
+        const size_t reserve = regions.ready_reserve_target_locked(soft, rate);
+        const size_t retain = std::max(keepBytes, used + headroom + reserve);
+        const size_t excess = committed - std::min(committed, retain);
+        const size_t localCommitted = partition.capacity.load() - partition.claimed.load();
+        const size_t localRetain = std::max(partition.minCapacity, partition.used);
+        const size_t localExcess = localCommitted - std::min(localCommitted, localRetain);
+        const size_t flush = AlignDown(std::min({excess, localExcess, budget,
+                                                ChunkLimit(partition.currentMaxCapacity)}), ZGranuleSize);
+        if (flush == 0) {
+            return 0;
+        }
+        flushed = partition.cache.remove_for_uncommit(flush, &vmems);
+        partition.claimed += flushed;
+    }
+    return flushed == 0 ? 0 : UncommitClaimed(vmems, flushed, false);
+}
+
+size_t Uncommitter::UncommitClaimed(const ZArray<ZVirtualMemory>& flushedVmems, size_t flushed, bool background)
+{
+    RegionManager& regions = partition.regionManager;
 
     // zUncommitter.cpp:405-411: unmap and uncommit flushed memory outside the
     // allocator owner and safepoint participation; the claimed extents are not
@@ -285,19 +334,19 @@ size_t Uncommitter::Uncommit()
             partition.cache.insert(retained);
         }
         partition.claimed -= flushed;
-        if (uncommittedTotal == 0) {
-            // Backing refused every granule: keep all accounting and end this
-            // cycle instead of retrying the same failing extents.
-            // Re-cached capacity is allocatable again: retry queued waiters
-            // under the same owner (as the reserve rollback in zPageAllocator.cpp).
-            regions.SatisfyStalledAllocations();
-            Cancel();
-            return 0;
+        if (uncommittedTotal != 0) {
+            partition.decrease_capacity(uncommittedTotal, false);
+            if (background) {
+                RegisterUncommit(uncommittedTotal);
+            }
         }
-        partition.decrease_capacity(uncommittedTotal, false);
-        RegisterUncommit(uncommittedTotal);
+        // Re-cached capacity is allocatable again. Retry queued waiters under
+        // the same owner, then stop a background cycle that made no progress.
         if (!retainedVmems.is_empty()) {
             regions.SatisfyStalledAllocations();
+        }
+        if (background && uncommittedTotal == 0) {
+            Cancel();
         }
         return uncommittedTotal;
     }

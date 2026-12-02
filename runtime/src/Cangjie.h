@@ -395,6 +395,10 @@ MRT_EXPORT enum RTErrorCode SetCJCommandLineArgs(int argc, const char* argv[]);
  */
 MRT_EXPORT enum RTErrorCode FiniCJRuntime(void);
 
+/* Release excess free heap backing during a running runtime. Returns the
+ * number of bytes uncommitted. keepBytes is a floor on committed capacity. */
+MRT_EXPORT size_t CJ_MCC_ReleaseFreeHeap(size_t keepBytes);
+
 /*
  * @brief Set Cangjie runtime initialization flag.
  * @attention

@@ -30,6 +30,25 @@
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
 
+GC_COMPONENT_OTHER_VM_TEST(GcDirector, StallExpansionRunsOncePerCompletedCycle)
+{
+    ZSoftMaxPolicy policy;
+    size_t soft = 64 * MB;
+    auto tick = [&](bool stalling, bool completed) {
+        soft = policy.update(soft, 2 * GB, 16 * MB, 8 * MB, ZGranuleSize, 0, 0, 0, 16,
+                             true, stalling, completed);
+        return soft;
+    };
+    GC_EXPECT_EQ(tick(true, false), 96 * MB);
+    for (unsigned i = 0; i < 7; ++i) {
+        GC_EXPECT_EQ(tick(true, false), 96 * MB);
+    }
+    GC_EXPECT_EQ(tick(false, false), 96 * MB);
+    GC_EXPECT_EQ(tick(true, false), 96 * MB);
+    GC_EXPECT_EQ(tick(true, true), 144 * MB);
+    GC_EXPECT_EQ(tick(true, false), 144 * MB);
+}
+
 GC_TEST(GcDirector, CycleUsesWorkerAccountingAndControlledClock)
 {
     ZStatCycle cycle;
