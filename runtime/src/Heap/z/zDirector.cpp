@@ -140,7 +140,6 @@ struct ZDirectorGenerationGeneralStats {
 
 struct ZDirectorGenerationStats {
     ZStatCycleStats cycle;
-    uint64_t cycle_end = 0;
     ZStatWorkersStats workers{};
     ZWorkerResizeStats resize;
     ZStatHeapStats stat_heap;
@@ -737,12 +736,6 @@ static ZDirectorStats sample_stats()
     stats.heap.total_collections = ZCollectedHeap::heap()->total_collections();
     stats.young_stats.cycle = (*ZGeneration::young()).CycleStats().Stats(now);
     stats.old_stats.cycle = (*ZGeneration::old()).CycleStats().Stats(now);
-    // Stats returns time since cycle end against this exact sample timestamp.
-    const auto end = [now](const ZStatCycleStats& cycle) {
-        return now - static_cast<uint64_t>(std::llround(cycle.timeSinceLast * SECOND_TO_NANO_SECOND));
-    };
-    stats.young_stats.cycle_end = end(stats.young_stats.cycle);
-    stats.old_stats.cycle_end = end(stats.old_stats.cycle);
     stats.young_stats.workers = (*ZGeneration::young()).StatWorkers()->stats();
     stats.old_stats.workers = (*ZGeneration::old()).StatWorkers()->stats();
     stats.young_stats.resize = sample_worker_resize_stats(stats.young_stats.cycle, stats.young_stats.workers,
@@ -810,10 +803,9 @@ uint64_t ZWave1DirectorTestAccess::TestTickCount()
 void ZDirector::run_thread()
 {
     ZSoftMaxPolicy sizing;
-    bool initialized_cycles = false;
     bool initialized_alloc_epoch = false;
-    uint64_t previous_young_end = 0;
-    uint64_t previous_old_end = 0;
+    uint64_t last_young_completed = 0;
+    uint64_t last_old_completed = 0;
     uint64_t last_seen_alloc_epoch = 0;
     while (wait_for_tick()) {
         if (!ConcurrentGCThread::IsRuntimeInitialized()) {
@@ -842,27 +834,10 @@ void ZDirector::run_thread()
         if (ZHeuristics::use_dynamic_soft_max()) {
             const auto& young = stats.young_stats;
             const auto& old = stats.old_stats;
-            // ZStatCycle::Stats reports timeSinceLast in double seconds, so
-            // reconstructing cycle_end has ~1-2 ns rounding jitter; require
-            // > 10 us advance to count only real completed GC cycles.
-            constexpr uint64_t kCycleEndEpsilonNs = 10000ULL;
-            bool new_young = false;
-            bool new_old = false;
-            if (!initialized_cycles) {
-                initialized_cycles = true;
-                previous_young_end = young.cycle_end;
-                previous_old_end = old.cycle_end;
-                new_young = stats.heap.total_collections > 0;
-            } else {
-                if (young.cycle_end > previous_young_end + kCycleEndEpsilonNs) {
-                    previous_young_end = young.cycle_end;
-                    new_young = true;
-                }
-                if (old.cycle_end > previous_old_end + kCycleEndEpsilonNs) {
-                    previous_old_end = old.cycle_end;
-                    new_old = true;
-                }
-            }
+            // The heap's total_collections counts mark starts. Use the
+            // sequences published with each generation's end statistics.
+            const bool new_young = young.cycle.ConsumeCompletion(last_young_completed);
+            const bool new_old = old.cycle.ConsumeCompletion(last_old_completed);
             const bool completed = new_young || new_old;
             // Measure live footprint from young mark-end live bytes (excluding
             // concurrent allocations during relocate) plus old-gen measured live

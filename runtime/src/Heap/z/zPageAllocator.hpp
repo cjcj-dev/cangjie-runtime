@@ -180,6 +180,7 @@ public:
     size_t minCapacity{0};
     std::atomic<size_t> capacity{0};
     std::atomic<size_t> claimed{0};
+    size_t pendingIncrease{0}; // Regular allocation growth under pageAllocatorMutex.
     size_t used{0};
     std::atomic<size_t> currentMaxCapacity{0};
     ZPartition(uint32_t id, RegionManager& manager)

@@ -475,6 +475,7 @@ bool ZPartition::claim_capacity(ZMemoryAllocation* allocation)
 {
     if (available() < allocation->size()) { return false; }
     claim_from_cache_or_increase_capacity(allocation);
+    pendingIncrease += allocation->increased_capacity();
     used += allocation->size();
     return true;
 }
@@ -595,7 +596,13 @@ bool RegionManager::commit_and_map_single_partition(ZSinglePartitionAllocation* 
 
 void RegionManager::commit(ZMemoryAllocation* allocation, const ZVirtualMemory& vmem)
 {
-    if (allocation->increased_capacity() > 0) { allocation->partition().commit_increased_capacity(allocation, vmem); }
+    if (allocation->increased_capacity() == 0) { return; }
+    ZPartition& partition = allocation->partition();
+    partition.commit_increased_capacity(allocation, vmem);
+    if (!allocation->commit_failed()) {
+        std::lock_guard<std::mutex> lock(pageAllocatorMutex);
+        partition.pendingIncrease -= allocation->increased_capacity();
+    }
 }
 
 bool RegionManager::commit_single_partition(ZSinglePartitionAllocation* single, const ZVirtualMemory& vmem)
@@ -640,6 +647,7 @@ void ZPartition::free_memory_alloc_failed(ZMemoryAllocation* allocation)
     CHECK_DETAIL(allocation->harvested() + allocation->committed_capacity() == freed,
                  "must have freed all: %zu + %zu == %zu", allocation->harvested(), allocation->committed_capacity(), freed);
     const size_t remaining = allocation->size() - freed;
+    pendingIncrease -= allocation->increased_capacity();
     if (remaining > 0) { decrease_capacity(remaining, allocation->commit_failed()); }
 }
 

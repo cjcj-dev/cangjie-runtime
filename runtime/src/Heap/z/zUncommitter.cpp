@@ -273,7 +273,7 @@ size_t Uncommitter::ReleaseChunk(size_t keepBytes, size_t budget)
         size_t committed = 0;
         size_t used = 0;
         for (const auto& candidate : regions.partitions) {
-            committed += candidate->capacity.load() - candidate->claimed.load();
+            committed += candidate->capacity.load() - candidate->claimed.load() - candidate->pendingIncrease;
             used += candidate->used;
         }
         const size_t soft = regions.soft_max_capacity();
@@ -282,7 +282,7 @@ size_t Uncommitter::ReleaseChunk(size_t keepBytes, size_t budget)
         const size_t reserve = regions.ready_reserve_target_locked(soft, rate);
         const size_t retain = std::max(keepBytes, used + headroom + reserve);
         const size_t excess = committed - std::min(committed, retain);
-        const size_t localCommitted = partition.capacity.load() - partition.claimed.load();
+        const size_t localCommitted = partition.capacity.load() - partition.claimed.load() - partition.pendingIncrease;
         const size_t localRetain = std::max(partition.minCapacity, partition.used);
         const size_t localExcess = localCommitted - std::min(localCommitted, localRetain);
         const size_t flush = AlignDown(std::min({excess, localExcess, budget,
@@ -340,9 +340,8 @@ size_t Uncommitter::UncommitClaimed(const ZArray<ZVirtualMemory>& flushedVmems, 
                 RegisterUncommit(uncommittedTotal);
             }
         }
-        // Re-cached capacity is allocatable again. Retry queued waiters under
-        // the same owner, then stop a background cycle that made no progress.
-        if (!retainedVmems.is_empty()) {
+        // Releasing the claim restores availability even after a full uncommit.
+        if (flushed > 0) {
             regions.SatisfyStalledAllocations();
         }
         if (background && uncommittedTotal == 0) {

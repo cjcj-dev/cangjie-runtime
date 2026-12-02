@@ -49,6 +49,39 @@ GC_COMPONENT_OTHER_VM_TEST(GcDirector, StallExpansionRunsOncePerCompletedCycle)
     GC_EXPECT_EQ(tick(true, false), 144 * MB);
 }
 
+GC_TEST(GcDirector, SingleCompletionConsumedOnceAcrossSamplingBoundary)
+{
+    ZStatCycle young;
+    ZStatCycle old;
+    ZStatWorkers workers;
+    ZSoftMaxPolicy policy;
+    uint64_t lastYoung = 0;
+    uint64_t lastOld = 0;
+    size_t soft = 64 * MB;
+    auto tick = [&](uint64_t now) {
+        const bool newYoung = young.Stats(now).ConsumeCompletion(lastYoung);
+        const bool newOld = old.Stats(now).ConsumeCompletion(lastOld);
+        soft = policy.update(soft, 2 * GB, 16 * MB, 8 * MB, ZGranuleSize, 0, 0, 0, 16,
+                             true, true, newYoung || newOld, newOld);
+        return soft;
+    };
+    young.Initialize(0);
+    old.Initialize(0);
+    GC_EXPECT_EQ(tick(0), 96 * MB);
+    young.AtStart(10000);
+    constexpr uint64_t sampleTime = 30000;
+    constexpr uint64_t endTime = 50000;
+    // The first tick captured its timestamp before AtEnd and reads Stats after.
+    young.AtEnd(endTime, &workers, false, true);
+    GC_EXPECT_EQ(young.Stats(sampleTime).timeSinceLast, 0.0);
+    GC_EXPECT_EQ(tick(sampleTime), 144 * MB);
+    GC_EXPECT_EQ(tick(endTime + 20000), 144 * MB);
+    old.AtStart(endTime + 30000);
+    old.AtEnd(endTime + 40000, &workers, false, true);
+    GC_EXPECT_EQ(tick(endTime + 50000), 216 * MB);
+    GC_EXPECT_EQ(tick(endTime + 60000), 216 * MB);
+}
+
 GC_TEST(GcDirector, CycleUsesWorkerAccountingAndControlledClock)
 {
     ZStatCycle cycle;

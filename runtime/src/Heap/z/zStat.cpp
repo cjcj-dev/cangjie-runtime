@@ -246,6 +246,7 @@ void ZStatCycle::Initialize(uint64_t now)
 {
     std::lock_guard<std::mutex> guard(lock);
     start = end = now;
+    completedCollections = 0;
     warmupCycles = 0;
     lastActiveWorkers = 1;
     serial = Sequence{};
@@ -270,6 +271,7 @@ void ZStatCycle::AtEnd(uint64_t now, ZStatWorkers* statWorkers, bool warmup, boo
     // zStat.cpp:1242-1268
     const uint64_t previousEnd = hasEnded ? endOfLast : 0;
     end = now;
+    ++completedCollections;
     endOfLast = now;
     hasEnded = true;
     if (warmup && warmupCycles < 3) {
@@ -295,6 +297,7 @@ ZStatCycleStats ZStatCycle::Stats(uint64_t now) const
 {
     std::lock_guard<std::mutex> guard(lock);
     ZStatCycleStats out;
+    out.completedCollections = completedCollections;
     out.warmupCycles = warmupCycles;
     out.timeSinceLast = static_cast<double>(now - std::min(now, end)) / SECOND_TO_NANO_SECOND;
     out.serialTime = serial.average;

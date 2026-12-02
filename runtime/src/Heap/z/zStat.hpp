@@ -70,6 +70,7 @@ public:
 // zStat.cpp:1226-1330: cycle inputs used by the director are always
 // collected independently of log output.
 struct ZStatCycleStats {
+    uint64_t completedCollections = 0;
     uint32_t warmupCycles = 0;
     double timeSinceLast = 0;
     double serialTime = 0;
@@ -84,6 +85,13 @@ struct ZStatCycleStats {
     double avgCycleInterval = 0;
     double parallelDuration = 0;
     double parallelDurationSd = 0;
+
+    bool ConsumeCompletion(uint64_t& lastCompleted) const
+    {
+        const bool completed = completedCollections > lastCompleted;
+        lastCompleted = completedCollections;
+        return completed;
+    }
 };
 
 // utilities/numberSeq.cpp:35-49,79-94: exponentially decaying mean
@@ -112,6 +120,7 @@ private:
     mutable std::mutex lock;
     uint64_t start = 0;
     uint64_t end = 0;
+    uint64_t completedCollections = 0;
     uint32_t warmupCycles = 0;
     double lastActiveWorkers = 1;
     Sequence serial;

@@ -14,7 +14,7 @@
 #include "Heap/Allocator/CartesianTree.h"
 #define private public
 #include "Heap/z/zPageAllocator.hpp"
-#include "Heap/z/zPageAllocator.hpp"
+#include "Heap/z/zPhysicalMemoryManager.hpp"
 #undef private
 #include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zHeuristics.hpp"
@@ -56,6 +56,10 @@ struct UncommitterTestAccess {
     static bool Activate(Uncommitter& worker) { return worker.Activate(); }
     static size_t Budget(Uncommitter& worker) { return worker.toUncommit; }
     static size_t Uncommit(Uncommitter& worker) { return worker.Uncommit(); }
+    static size_t ReleaseChunk(Uncommitter& worker, size_t keep, size_t budget)
+    {
+        return worker.ReleaseChunk(keep, budget);
+    }
     static void SetBudget(Uncommitter& worker, size_t size) { worker.toUncommit = size; }
     static size_t Claimed() { return Partition().claimed; }
     static void Cancel()
@@ -320,6 +324,105 @@ static void InitializeUncommitCache(RegionManager& frm, ProbeHeap& heap)
     // remaining capacity, using the same product prime implementation.
     auto& partition = *frm.partitions.front();
     GC_EXPECT_TRUE(partition.prime(partition.currentMaxCapacity - partition.capacity));
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Uncommitter, ReleaseFreeHeapExcludesPendingUncommittedCapacity)
+{
+    GC_EXPECT_EQ(setenv("cjUncommit", "1", 1), 0);
+    GC_EXPECT_EQ(setenv("cjUncommitDelay", "0", 1), 0);
+    GC_EXPECT_EQ(setenv("cjEnableGC", "0", 1), 0);
+    GC_EXPECT_EQ(setenv("cjSoftMaxHeapSize", "512MB", 1), 0);
+    RuntimeParam params{};
+    params.heapParam.heapSize = 512 * 1024;
+    params.coParam.processorNum = 1;
+    params.gcParam.concGCThreads = 1;
+    params.gcParam.concGCThreadsSet = true;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+    BindUncommitWorkerThread();
+    RegionManager& regions = Heap::GetHeap().page_allocator();
+    ZPage* spare = regions.TakeRegion(128 * MB, ZPageType::large, PageAge::old, NonBlockingAllocationFlags());
+    GC_EXPECT_TRUE(spare != nullptr);
+    regions.free_page(spare);
+    const size_t keep = regions.capacity();
+
+    // Stop the allocation between the locked claim and the off-lock virtual
+    // reservation. No cached extent can satisfy a request larger than the heap's backing.
+    ZPageAllocation request(keep + ZGranuleSize, 0, PageAge::old, NonBlockingAllocationFlags());
+    {
+        std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
+        GC_EXPECT_TRUE(regions.ClaimAllocationLocked(request));
+    }
+    const auto* allocation = request.single_partition_allocation()->allocation();
+    GC_EXPECT_TRUE(allocation->increased_capacity() > 0);
+    GC_EXPECT_EQ(regions.capacity(), keep + allocation->increased_capacity());
+    const size_t released = std::async(std::launch::async, [keep] {
+        BindUncommitWorkerThread();
+        return CJ_MCC_ReleaseFreeHeap(keep);
+    }).get();
+
+    ZArray<ZVirtualMemory> saved;
+    const uint32_t numaId = allocation->partition().numaId;
+    regions.virtualMemory->remove_from_low_many_at_most(ZAddressOffsetMax, numaId, &saved);
+    GC_EXPECT_TRUE(regions.claim_virtual_memory(&request).is_null());
+    regions.free_after_alloc_page_failed(&request);
+    for (const ZVirtualMemory vmem : saved) {
+        regions.virtualMemory->insert(vmem, numaId);
+    }
+    GC_EXPECT_EQ(released, size_t{0});
+    GC_EXPECT_EQ(regions.capacity(), keep);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_COMPONENT_OTHER_VM_TEST(Uncommitter, ReleaseFreeHeapWakesStalledAllocationOnFullSuccess)
+{
+    BindUncommitWorkerThread();
+    ProbeHeap heap(512 * MB / ZGranuleSize);
+    RegionManager& regions = Heap::GetHeap().page_allocator();
+    InitializeUncommitCache(regions, heap);
+    ZPartition& partition = *regions.partitions.front();
+    // Give the request a single eligible partition even on multi-NUMA hosts.
+    for (size_t i = 1; i < regions.partitions.size(); ++i) {
+        regions.partitions[i]->decrease_capacity(0, true);
+    }
+    const size_t before = regions.capacity();
+    ZPageAllocation request(partition.available(), 0, PageAge::old);
+
+    // Block the physical registry hand-back so the real ReleaseChunk holds
+    // its claim until the test has queued the waiter.
+    ZLock& registryLock = regions.physicalMemory->_partition_registries.get(partition.numaId)._lock;
+    std::unique_lock<ZLock> holdRegistry(registryLock);
+    auto release = std::async(std::launch::async, [&] {
+        BindUncommitWorkerThread();
+        return UncommitterTestAccess::ReleaseChunk(partition.uncommitter, before - ZGranuleSize, ZGranuleSize);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (partition.claimed == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    bool queued = false;
+    {
+        std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
+        if (partition.claimed == ZGranuleSize && !regions.ClaimAllocationLocked(request)) {
+            regions.stalled.insert_last(&request);
+            queued = true;
+        }
+    }
+    holdRegistry.unlock();
+    const size_t released = release.get();
+    GC_EXPECT_TRUE(queued);
+    GC_EXPECT_EQ(released, ZGranuleSize);
+    {
+        std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
+        if (regions.stalled.first() == &request) {
+            regions.stalled.remove(&request);
+            request.Satisfy(false);
+        }
+    }
+    GC_EXPECT_TRUE(request.Wait());
+    GC_EXPECT_EQ(partition.claimed.load(), size_t{0});
+    GC_EXPECT_EQ(request.single_partition_allocation()->allocation()->increased_capacity(), released);
+    regions.free_after_alloc_page_failed(&request);
+    GC_EXPECT_EQ(regions.capacity(), before - released);
 }
 
 static size_t ProbeProductUncommit(bool cancelFirst)
