@@ -42,6 +42,7 @@ extern "C" void CJ_ScheduleAllCJThreadVisit(void (*visitor)(void*, void*), void*
 #include "Heap/Allocator/RegionSpace.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
+#include "Mutator/VMOperation.h"
 #include "ObjectModel/MArray.inline.h"
 #include "ObjectModel/MObject.h"
 #include "TypeInfoManager.h"
@@ -716,28 +717,55 @@ void* RunMarkAllocationCase(void* rawExisting)
     bool completedTargetLive = false;
     uint64_t after = 0;
     {
-        // Exclude concurrent automatic collections while inspecting the
-        // completed cycle's livemap and page state, before releasing holderRoot.
+        // Exclude new young cycles with DriverLocker, then snapshot holder and
+        // completedTarget on VMThread at a safepoint so:
+        // 1) z_verify_safepoints_are_blocked() (zVerify.cpp:37-43) holds in Debug,
+        // 2) neither young nor old concurrent relocation can race with inspection.
         ScopedEnterSaferegion safe(false);
         DriverLocker locker;
-        holder = static_cast<MArray*>(heap.cross_vm().export_roots().GetExportRoot(holderRoot));
-        page = Heap::page(reinterpret_cast<uintptr_t>(holder));
-        auto& completedField = HeapSlotAt<>(reinterpret_cast<uintptr_t>(holder->ConvertToCArray()));
-        BaseObject* completedTarget = HeapAccess<>::oop_load(&(completedField));
-        // The request includes relocation. Check the actual field result here;
-        // the mark-end predicate was observed before relocation at the success exit.
-        completedValue = completedTarget != nullptr &&
-            static_cast<MArray*>(completedTarget)->GetLength() == 16;
-        std::fprintf(stderr, "MARK_ALLOC_COMPLETED_VALUE_ASSERT_EXECUTED length_valid=%d\n", completedValue);
-        // zRelocate.cpp:868-874 resets a survivor target or clones a promoted
-        // page. A newly initialized target may still be allocating in its domain.
-        resampled = page->age() != PageAge::eden &&
-                    page->BirthSequence() <= page->generation()->seqnum();
-        after = Heap::GetHeap().young().seqnum();
-        ZPage* const completedTargetPage =
-            completedTarget != nullptr ? Heap::page(reinterpret_cast<uintptr_t>(completedTarget)) : nullptr;
-        completedTargetLive = completedTargetPage != nullptr &&
-            productLive(completedTargetPage, completedTarget);
+        class InspectMarkAllocationOp final : public VMOperation {
+        public:
+            InspectMarkAllocationOp(Heap& heapRef, U64 rootId,
+                                    const decltype(productLive)& liveFn,
+                                    bool& valueOut, bool& resampledOut,
+                                    bool& targetLiveOut, uint64_t& afterOut)
+                : heap_(heapRef), holderRoot_(rootId), productLive_(liveFn),
+                  completedValue_(valueOut), resampled_(resampledOut),
+                  completedTargetLive_(targetLiveOut), after_(afterOut) {}
+            const char* name() const override { return "InspectMarkAllocationOp"; }
+            bool evaluate_at_safepoint() const override { return true; }
+            void doit() override
+            {
+                MArray* const currentHolder =
+                    static_cast<MArray*>(heap_.cross_vm().export_roots().GetExportRoot(holderRoot_));
+                ZPage* const currentPage = Heap::page(reinterpret_cast<uintptr_t>(currentHolder));
+                auto& completedField = HeapSlotAt<>(reinterpret_cast<uintptr_t>(currentHolder->ConvertToCArray()));
+                BaseObject* const completedTarget = HeapAccess<>::oop_load(&(completedField));
+                // The request includes relocation. Check the actual field result here;
+                // the mark-end predicate was observed before relocation at the success exit.
+                completedValue_ = completedTarget != nullptr &&
+                    static_cast<MArray*>(completedTarget)->GetLength() == 16;
+                std::fprintf(stderr, "MARK_ALLOC_COMPLETED_VALUE_ASSERT_EXECUTED length_valid=%d\n", completedValue_);
+                // zRelocate.cpp:868-874 resets a survivor target or clones a promoted
+                // page. A newly initialized target may still be allocating in its domain.
+                resampled_ = currentPage->age() != PageAge::eden &&
+                             currentPage->BirthSequence() <= currentPage->generation()->seqnum();
+                after_ = Heap::GetHeap().young().seqnum();
+                ZPage* const completedTargetPage =
+                    completedTarget != nullptr ? Heap::page(reinterpret_cast<uintptr_t>(completedTarget)) : nullptr;
+                completedTargetLive_ = completedTargetPage != nullptr &&
+                    productLive_(completedTargetPage, completedTarget);
+            }
+        private:
+            Heap& heap_;
+            U64 holderRoot_;
+            const decltype(productLive)& productLive_;
+            bool& completedValue_;
+            bool& resampled_;
+            bool& completedTargetLive_;
+            uint64_t& after_;
+        } inspectOp(heap, holderRoot, productLive, completedValue, resampled, completedTargetLive, after);
+        VMThread::execute(&inspectOp);
     }
     const bool nextCycle = after > during;
     std::fprintf(stderr, "MARK_ALLOC_NEXT_CYCLE_ASSERT_EXECUTED before=%llu after=%llu resampled=%d\n",

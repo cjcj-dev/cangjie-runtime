@@ -2160,7 +2160,13 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, GetAndTryTagObjPreservesYoungMarkBarrier)
     GC_EXPECT_FALSE(ZPointer::is_marked_young(afterTag));
     GC_EXPECT_FALSE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
 
-    // Young mark scanning the field must still take the slow path and mark obj1.
+    // Young mark scanning the field runs on a GC worker thread (zVerify.cpp:39)
+    // and must still take the slow path and mark obj1.
+    struct ScopedGCThreadType {
+        ThreadType saved;
+        ScopedGCThreadType() : saved(ThreadLocal::GetThreadType()) { ThreadLocal::SetThreadType(ThreadType::GC_THREAD); }
+        ~ScopedGCThreadType() { ThreadLocal::SetThreadType(saved); }
+    } gcThreadScope;
     ZBarrier::MarkBarrierOnYoungOopField(field);
     GC_EXPECT_TRUE(ZPointer::is_store_good(field.GetFieldValue(std::memory_order_relaxed)));
     GC_EXPECT_TRUE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
