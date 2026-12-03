@@ -262,8 +262,9 @@ GC_TEST(FixedLoadShift16ABI, ProductSymbolsAndAllFourRemapPhases)
     GC_EXPECT_EQ(g_cjLoadShift, 16u);
 
     GcHeapFixture fixture;
-    NativeSlot slot(color_null());
-    auto* globalBase = reinterpret_cast<ObjectPtr>(uintptr_t(1));
+    auto* heapField = &fixture.obj1->GetRefField(sizeof(BaseObject));
+    GC_EXPECT_TRUE(Heap::IsHeapAddress(heapField));
+    new (heapField) RefField<false>(color_null());
     const uintptr_t expectedAddr = reinterpret_cast<uintptr_t>(fixture.obj0);
 
     for (int oldPhase = 0; oldPhase < 2; ++oldPhase) {
@@ -272,14 +273,15 @@ GC_TEST(FixedLoadShift16ABI, ProductSymbolsAndAllFourRemapPhases)
             GC_EXPECT_EQ(g_cjFixedLoadShift16, 16u);
             GC_EXPECT_EQ(ZPointer::load_shift_lookup(ZPointerLoadGoodMask), 16);
 
-            MCC_WriteRefField(fixture.obj0, globalBase, &slot);
-            const zpointer written = slot.GetFieldValue();
+            // Reuse the slot so the next store processes the previous phase's colour.
+            MCC_WriteRefField(fixture.obj0, fixture.obj1, heapField);
+            const zpointer written = heapField->GetFieldValue();
             const uintptr_t rawWord = raw(written);
             GC_EXPECT_TRUE(is_valid(written));
             GC_EXPECT_TRUE(ZPointer::is_store_good(written));
             GC_EXPECT_EQ(rawWord >> 16, expectedAddr);
             GC_EXPECT_EQ(rawWord & ~ZPointerAllMetadataMask, expectedAddr << 16);
-            GC_EXPECT_TRUE(CJ_MCC_ReadRefField(globalBase, &slot) == fixture.obj0);
+            GC_EXPECT_TRUE(CJ_MCC_ReadRefField(fixture.obj1, heapField) == fixture.obj0);
 
             ZGlobalsPointers::flip_young_relocate_start();
             GC_EXPECT_EQ(g_cjLoadShift, 16u);
