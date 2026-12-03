@@ -52,9 +52,9 @@ bool ZBarrier::TryUpdateRefFieldImpl(BaseObject* obj, RefField<>& field, BaseObj
         if (toObj == nullptr) {
             return false;
         }
-        // R7：写回必须经规范色单产地，禁 plain RefField<>(toObj)。
-        // expected 仍是 observed-raw（oldRef.GetFieldValue()）；模板 = GetAndTryTagRefField。
-        RefField<> tmpField = ZBarrier::GetAndTryTagRefField(toObj);
+        // ZGC zBarrier.inline.hpp:456-466: heal only load-good bits so
+        // relocation/remap updates never forge mark or store-good bits.
+        RefField<> tmpField(ZAddress::load_good(from_object(toObj), oldRef.GetFieldValue()));
         if (field.CompareExchange(oldRef.GetFieldValue(), tmpField.GetFieldValue())) {
             if (obj != nullptr) {
                 DLOG(TRACE, "update obj %p<%p>(%zu)+%zu ref-field@%p: %#zx -> %#zx", obj, obj->GetTypeInfo(),
@@ -83,11 +83,10 @@ bool ZBarrier::TryUpdateRefFieldImpl(BaseObject* obj, RefField<>& field, BaseObj
 
 BaseObject* ZBarrier::GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefField<>& field)
 {
-    RefField<> oldField(field);
+    const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
     const char* sourceKind = kind == RefSlotKind::WEAK_REFERENT ? "weak" : "strong";
-    BaseObject* latest = nullptr;
-    if (ZPointer::is_mark_good(oldField.GetFieldValue())) {
-        BaseObject* targetObj = to_object(oldField.GetTargetObject());
+    if (ZPointer::is_load_good_or_null(observed)) {
+        BaseObject* targetObj = to_object(RefField<>(observed).GetTargetObject());
         if (!Heap::IsHeapAddress(targetObj)) {
             return nullptr;
         }
@@ -97,19 +96,24 @@ BaseObject* ZBarrier::GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefFiel
                      obj->GetTypeInfo()->GetName(), BaseObject::FieldOffset(obj, &field));
         return targetObj;
     }
-    latest = to_object(ZBarrier::make_load_good(oldField.GetFieldValue()));
+    BaseObject* latest = to_object(ZBarrier::make_load_good(observed));
     // target object could be null or non-heap for some static variable.
     if (!Heap::IsHeapAddress(latest)) {
         return nullptr;
     }
     CHECK_DETAIL(latest->IsValidObject(), "Invalid object %p is referenced by %s object %p: %s and offset %zd",
                  latest, sourceKind, obj, obj->GetTypeInfo()->GetName(), BaseObject::FieldOffset(obj, &field));
-    RefField<> newField = ZBarrier::GetAndTryTagRefField(latest);
-    if (oldField.GetFieldValue() == newField.GetFieldValue()) {
+    // ZGC zHeapIterator.cpp:209, zBarrier.inline.hpp:456-466: a read-only
+    // graph walk must only heal load-good bits; stamping store-good/marked
+    // bits without marking bypasses an active young/old mark barrier.
+    const zpointer healed = ZAddress::load_good(from_object(latest), observed);
+    if (observed == healed) {
         DLOG(TRACE, "trace obj %p ref@%p: %p<%p>(%zu)", obj, &field, latest, latest->GetTypeInfo(), latest->GetSize());
-    } else if (field.CompareExchange(oldField.GetFieldValue(), newField.GetFieldValue())) {
-        DLOG(TRACE, "trace obj %p ref@%p: %#zx => %#zx->%p<%p>(%zu)", obj, &field, raw(oldField.GetFieldValue()),
-            raw(newField.GetFieldValue()), latest, latest->GetTypeInfo(), latest->GetSize());
+    } else {
+        ZBarrier::self_heal(ZBarrier::is_load_good_or_null_fast_path,
+                            reinterpret_cast<volatile zpointer*>(&field), observed, healed, false);
+        DLOG(TRACE, "trace obj %p ref@%p: %#zx => %#zx->%p<%p>(%zu)", obj, &field, raw(observed),
+            raw(healed), latest, latest->GetTypeInfo(), latest->GetSize());
     }
     return latest;
 }

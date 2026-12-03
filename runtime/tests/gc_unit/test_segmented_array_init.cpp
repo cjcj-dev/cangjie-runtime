@@ -711,20 +711,34 @@ void* RunMarkAllocationCase(void* rawExisting)
     markPhase.reset();
     // The next real driver cycle resamples allocation watermarks and relocates.
     Heap::GetHeap().RequestGC(GC_REASON_YOUNG);
-    holder = static_cast<MArray*>(heap.cross_vm().export_roots().GetExportRoot(holderRoot));
-    page = Heap::page(reinterpret_cast<uintptr_t>(holder));
-    auto& completedField = HeapSlotAt<>(reinterpret_cast<uintptr_t>(holder->ConvertToCArray()));
-    BaseObject* completedTarget = HeapAccess<>::oop_load(&(completedField));
-    // The request includes relocation. Check the actual field result here;
-    // the mark-end predicate was observed before relocation at the success exit.
-    const bool completedValue = completedTarget != nullptr &&
-        static_cast<MArray*>(completedTarget)->GetLength() == 16;
-    std::fprintf(stderr, "MARK_ALLOC_COMPLETED_VALUE_ASSERT_EXECUTED length_valid=%d\n", completedValue);
-    // zRelocate.cpp:868-874 resets a survivor target or clones a promoted
-    // page. A newly initialized target may still be allocating in its domain.
-    const bool resampled = page->age() != PageAge::eden &&
-                           page->BirthSequence() <= page->generation()->seqnum();
-    const auto after = Heap::GetHeap().young().seqnum();
+    bool completedValue = false;
+    bool resampled = false;
+    bool completedTargetLive = false;
+    uint64_t after = 0;
+    {
+        // Exclude concurrent automatic collections while inspecting the
+        // completed cycle's livemap and page state, before releasing holderRoot.
+        ScopedEnterSaferegion safe(false);
+        DriverLocker locker;
+        holder = static_cast<MArray*>(heap.cross_vm().export_roots().GetExportRoot(holderRoot));
+        page = Heap::page(reinterpret_cast<uintptr_t>(holder));
+        auto& completedField = HeapSlotAt<>(reinterpret_cast<uintptr_t>(holder->ConvertToCArray()));
+        BaseObject* completedTarget = HeapAccess<>::oop_load(&(completedField));
+        // The request includes relocation. Check the actual field result here;
+        // the mark-end predicate was observed before relocation at the success exit.
+        completedValue = completedTarget != nullptr &&
+            static_cast<MArray*>(completedTarget)->GetLength() == 16;
+        std::fprintf(stderr, "MARK_ALLOC_COMPLETED_VALUE_ASSERT_EXECUTED length_valid=%d\n", completedValue);
+        // zRelocate.cpp:868-874 resets a survivor target or clones a promoted
+        // page. A newly initialized target may still be allocating in its domain.
+        resampled = page->age() != PageAge::eden &&
+                    page->BirthSequence() <= page->generation()->seqnum();
+        after = Heap::GetHeap().young().seqnum();
+        ZPage* const completedTargetPage =
+            completedTarget != nullptr ? Heap::page(reinterpret_cast<uintptr_t>(completedTarget)) : nullptr;
+        completedTargetLive = completedTargetPage != nullptr &&
+            productLive(completedTargetPage, completedTarget);
+    }
     const bool nextCycle = after > during;
     std::fprintf(stderr, "MARK_ALLOC_NEXT_CYCLE_ASSERT_EXECUTED before=%llu after=%llu resampled=%d\n",
                  static_cast<unsigned long long>(during),
@@ -734,7 +748,7 @@ void* RunMarkAllocationCase(void* rawExisting)
     const uintptr_t status = (retiredTLAB ? 0 : 1024) | (implicit ? 0 : 1) | (live ? 0 : 2) |
         (targetLive ? 0 : 4) | (excluded ? 0 : 8) | (nextCycle ? 0 : 16) |
         (resampled ? 0 : 32) |
-        (productLive(Heap::page(reinterpret_cast<uintptr_t>(completedTarget)), completedTarget) ? 0 : 128) |
+        (completedTargetLive ? 0 : 128) |
         (completedValue ? 0 : 256) |
         ((phase == ZGenerationPhase::Mark) ? 0 : 64);
     std::fprintf(stderr, "MARK_ALLOC_ASSERT_RESULT status=%zu "

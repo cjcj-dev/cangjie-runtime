@@ -1,5 +1,9 @@
 #include "Base/Panic.h"
 #include "Mutator/VMOperation.h"
+#if defined(MRT_TESTABLE_INTERNALS)
+#include <cstring>
+#include <vector>
+#endif
 #include "Base/GcLog.h"
 #include "Base/Log.h"
 #include "Common/ScopedObjectAccess.h"
@@ -15,6 +19,9 @@ public:
     const char* name() const override { return "Halt"; }
 };
 VMThreadHaltOperation haltOperation;
+#if defined(MRT_TESTABLE_INTERNALS)
+std::vector<VMOperation*> g_waitingOperations;
+#endif
 }
 
 VMThread::VMThread() : nextOperation(&haltOperation) {}
@@ -43,6 +50,23 @@ bool VMThread::is_terminated()
     std::lock_guard<std::mutex> guard(vmThread.lock);
     return vmThread.terminated;
 }
+
+#if defined(MRT_TESTABLE_INTERNALS)
+bool VMThread::HasWaitingOperationNamed(const char* name)
+{
+    if (name == nullptr) {
+        return false;
+    }
+    auto& vmThread = instance();
+    std::lock_guard<std::mutex> guard(vmThread.lock);
+    for (const VMOperation* op : g_waitingOperations) {
+        if (op != nullptr && op->name() != nullptr && std::strcmp(op->name(), name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
 
 VMOperation* VMThread::vm_operation()
 {
@@ -77,9 +101,22 @@ void VMThread::wait_until_executed(VMOperation* operation)
 {
     ScopedEnterSaferegion saferegion(false);
     std::unique_lock<std::mutex> guard(lock);
+#if defined(MRT_TESTABLE_INTERNALS)
+    if (nextOperation != nullptr) {
+        g_waitingOperations.push_back(operation);
+    }
+#endif
     while (!set_next_operation(operation)) {
         condition.wait(guard);
     }
+#if defined(MRT_TESTABLE_INTERNALS)
+    for (auto it = g_waitingOperations.begin(); it != g_waitingOperations.end(); ++it) {
+        if (*it == operation) {
+            g_waitingOperations.erase(it);
+            break;
+        }
+    }
+#endif
     condition.notify_all();
     while (nextOperation == operation) {
         condition.wait(guard);

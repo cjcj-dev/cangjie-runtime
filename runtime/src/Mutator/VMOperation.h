@@ -6,6 +6,9 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#if defined(MRT_TESTABLE_INTERNALS)
+#include "Base/Macros.h"
+#endif
 
 namespace MapleRuntime {
 struct ThreadLocalData;
@@ -36,6 +39,9 @@ public:
     static bool is_VM_thread();
     static bool is_running();
     static bool is_terminated();
+#if defined(MRT_TESTABLE_INTERNALS)
+    MRT_EXPORT static bool HasWaitingOperationNamed(const char* name);
+#endif
 private:
     VMThread();
     static VMThread& instance();

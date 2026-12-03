@@ -2010,6 +2010,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
 // a safepoint pause (WorldStopped() == true). Short-circuiting on global
 // WorldStopped() skips managed mutators and strands old mark stack entries
 // across VM_ZMarkEndOld.
+#if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
 GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepointPause)
 {
     B09RuntimeFixture runtime;
@@ -2017,6 +2018,20 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
     heap.region0()->reset(PageAge::old);
     heap.region1()->reset(PageAge::eden);
     MarkPublicationFixture marking;
+
+    struct ScopedFlagSetter {
+        std::atomic<bool>& flag;
+        ~ScopedFlagSetter() { flag.store(true, std::memory_order_release); }
+    };
+    struct ScopedThreadJoiner {
+        std::thread& thread;
+        ~ScopedThreadJoiner()
+        {
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
 
     std::atomic<bool> ownerReady{false};
     std::atomic<bool> ownerRelease{false};
@@ -2039,6 +2054,8 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
         }
         manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     });
+    ScopedThreadJoiner ownerJoin{owner};
+    ScopedFlagSetter ownerReleaseGuard{ownerRelease};
     while (!ownerReady.load(std::memory_order_acquire)) {
         std::this_thread::yield();
     }
@@ -2066,26 +2083,31 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
     } pauseOp(pauseEntered, pauseRelease);
 
     std::thread pauseDriver([&] { VMThread::execute(&pauseOp); });
+    ScopedThreadJoiner pauseJoin{pauseDriver};
+    ScopedFlagSetter pauseReleaseGuard{pauseRelease};
     while (!pauseEntered.load(std::memory_order_acquire)) {
         std::this_thread::yield();
     }
     GC_EXPECT_TRUE(MutatorManager::Instance().WorldStopped());
 
-    std::atomic<bool> flushStarted{false};
     std::atomic<bool> flushDone{false};
     std::atomic<bool> flushResult{false};
     std::thread majorDriver([&] {
-        flushStarted.store(true, std::memory_order_release);
         const bool published = Heap::GetHeap().old().Mark().TryTerminateFlush();
         flushResult.store(published, std::memory_order_release);
         flushDone.store(true, std::memory_order_release);
     });
-    while (!flushStarted.load(std::memory_order_acquire)) {
+    ScopedThreadJoiner majorJoin{majorDriver};
+    // Release pauseRelease before joining majorDriver/pauseDriver on early exit.
+    ScopedFlagSetter pauseReleaseBeforeMajorJoin{pauseRelease};
+
+    // Wait deterministically until majorDriver either queues ZMarkFlushStacks
+    // behind the active VMThread pause (correct) or returns prematurely (bug).
+    while (!flushDone.load(std::memory_order_acquire) &&
+           !VMThread::HasWaitingOperationNamed("ZMarkFlushStacks")) {
         std::this_thread::yield();
     }
-    // Give a broken WorldStopped() short-circuit time to return prematurely
-    // while VMThread is still inside HoldPauseOp.
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    const bool queuedBehindPause = VMThread::HasWaitingOperationNamed("ZMarkFlushStacks");
     const bool finishedDuringPause = flushDone.load(std::memory_order_acquire);
     pauseRelease.store(true, std::memory_order_release);
     pauseDriver.join();
@@ -2096,8 +2118,50 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
     ownerRelease.store(true, std::memory_order_release);
     owner.join();
 
+    GC_EXPECT_TRUE(queuedBehindPause);
     GC_EXPECT_FALSE(finishedDuringPause);
     GC_EXPECT_TRUE(flushResult.load(std::memory_order_acquire));
     GC_EXPECT_TRUE(stackEmptyAfterFlush);
     GC_EXPECT_TRUE(stripeHasWork);
+}
+#endif
+
+// ZGC zHeapIterator.cpp:209, zBarrier.inline.hpp:456-466: read-only cross-VM
+// export-root traversal at Old Mark End (ZBarrier::GetAndTryTagObj) must only
+// heal load-good bits and never forge store-good/marked-young bits during a
+// concurrent young mark phase.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, GetAndTryTagObjPreservesYoungMarkBarrier)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::eden);
+    heap.region1()->reset(PageAge::eden);
+    // Color field with the previous cycle's store-good bits.
+    RefField<> field = ZBarrier::GetAndTryTagRefField(heap.obj1);
+
+    // Advance young relocate + mark phases so field is both load-bad and store-bad.
+    ZGlobalsPointers::flip_young_relocate_start();
+    ZGlobalsPointers::flip_young_mark_start();
+    MarkPublicationFixture marking;
+    ZPageTest::MakeRelocatable(*heap.region0());
+    ZPageTest::MakeRelocatable(*heap.region1());
+
+    const zpointer beforeTag = field.GetFieldValue(std::memory_order_relaxed);
+    GC_EXPECT_TRUE(ZPointer::is_load_bad(beforeTag));
+    GC_EXPECT_TRUE(ZPointer::is_store_bad(beforeTag));
+    GC_EXPECT_FALSE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
+
+    BaseObject* seen = ZBarrier::GetAndTryTagObj(ZBarrier::RefSlotKind::STRONG, heap.obj0, field);
+    GC_EXPECT_TRUE(seen == heap.obj1);
+
+    const zpointer afterTag = field.GetFieldValue(std::memory_order_relaxed);
+    GC_EXPECT_TRUE(ZPointer::is_load_good(afterTag));
+    GC_EXPECT_TRUE(ZPointer::is_store_bad(afterTag));
+    GC_EXPECT_FALSE(ZPointer::is_marked_young(afterTag));
+    GC_EXPECT_FALSE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
+
+    // Young mark scanning the field must still take the slow path and mark obj1.
+    ZBarrier::MarkBarrierOnYoungOopField(field);
+    GC_EXPECT_TRUE(ZPointer::is_store_good(field.GetFieldValue(std::memory_order_relaxed)));
+    GC_EXPECT_TRUE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
 }
