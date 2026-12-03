@@ -204,6 +204,7 @@ public:
     void DestroyRuntimeMutator(ThreadType threadType);
 
     bool WorldStopped() const { return worldStopped.load(std::memory_order_acquire); }
+    bool WorldStoppedByCurrentThread() const;
 
     bool SyncTriggered() const { return syncTriggered.load(); }
 
@@ -331,6 +332,7 @@ public:
     std::recursive_mutex syncMutex;
     std::atomic<bool> syncTriggered = { false };
     std::atomic<bool> worldStopped = { false };
+    std::atomic<ThreadLocalData*> worldStoppedOwner = { nullptr };
     std::list<Mutator*> undoneLightSyncMutators;
 
     // Runtime mutators are not necessarily owned by a scheduler CJThread, so

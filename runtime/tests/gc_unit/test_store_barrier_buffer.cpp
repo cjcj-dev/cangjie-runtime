@@ -57,6 +57,7 @@
 #include "Common/Handle.h"
 #include "Heap/z/zObjectAllocator.hpp"
 #include "Heap/z/zRootsIterator.hpp"
+#include "Mutator/VMOperation.h"
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -2001,4 +2002,102 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
     const bool consumed = closure.processed && buffer.IsEmpty() && SlotPageRemembered(reinterpret_cast<MAddress>(slot));
     manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     GC_EXPECT_TRUE(!claimed && reserved && consumed);
+}
+
+// OpenJDK zMark.cpp:587-595,954-971. A concurrent ZMark::Flush() (from
+// TryTerminateFlush / TryProactiveFlush on a non-VM thread) must serialize its
+// global handshake through VMThread even if another generation currently holds
+// a safepoint pause (WorldStopped() == true). Short-circuiting on global
+// WorldStopped() skips managed mutators and strands old mark stack entries
+// across VM_ZMarkEndOld.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepointPause)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    heap.region1()->reset(PageAge::eden);
+    MarkPublicationFixture marking;
+
+    std::atomic<bool> ownerReady{false};
+    std::atomic<bool> ownerRelease{false};
+    Mutator* ownerPtr = nullptr;
+    size_t privateBefore = 0;
+
+    std::thread owner([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* thread = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        thread->LeaveSaferegion();
+        StackWatermarkSet::on_safepoint(*thread);
+        // Push an unmarked old object onto this managed mutator's old mark stack.
+        ZBarrier::Mark<false, false, false, false>(from_object(heap.obj0));
+        privateBefore = thread->GetGCData().markStacks[1].Population();
+        ownerPtr = thread;
+        thread->EnterSaferegion(false);
+        ownerReady.store(true, std::memory_order_release);
+        while (!ownerRelease.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    while (!ownerReady.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    GC_EXPECT_EQ(privateBefore, 1u);
+
+    std::atomic<bool> pauseEntered{false};
+    std::atomic<bool> pauseRelease{false};
+    class HoldPauseOp final : public VMOperation {
+    public:
+        HoldPauseOp(std::atomic<bool>& entered, std::atomic<bool>& release)
+            : entered_(entered), release_(release) {}
+        const char* name() const override { return "HoldPauseOp"; }
+        bool evaluate_at_safepoint() const override { return true; }
+        bool skip_thread_oop_barriers() const override { return true; }
+        void doit() override
+        {
+            entered_.store(true, std::memory_order_release);
+            while (!release_.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    private:
+        std::atomic<bool>& entered_;
+        std::atomic<bool>& release_;
+    } pauseOp(pauseEntered, pauseRelease);
+
+    std::thread pauseDriver([&] { VMThread::execute(&pauseOp); });
+    while (!pauseEntered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    GC_EXPECT_TRUE(MutatorManager::Instance().WorldStopped());
+
+    std::atomic<bool> flushStarted{false};
+    std::atomic<bool> flushDone{false};
+    std::atomic<bool> flushResult{false};
+    std::thread majorDriver([&] {
+        flushStarted.store(true, std::memory_order_release);
+        const bool published = Heap::GetHeap().old().Mark().TryTerminateFlush();
+        flushResult.store(published, std::memory_order_release);
+        flushDone.store(true, std::memory_order_release);
+    });
+    while (!flushStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    // Give a broken WorldStopped() short-circuit time to return prematurely
+    // while VMThread is still inside HoldPauseOp.
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    const bool finishedDuringPause = flushDone.load(std::memory_order_acquire);
+    pauseRelease.store(true, std::memory_order_release);
+    pauseDriver.join();
+    majorDriver.join();
+
+    const bool stackEmptyAfterFlush = ownerPtr->GetGCData().markStacks[1].IsEmpty();
+    const bool stripeHasWork = !Heap::GetHeap().old().Mark().Stripes().IsEmpty();
+    ownerRelease.store(true, std::memory_order_release);
+    owner.join();
+
+    GC_EXPECT_FALSE(finishedDuringPause);
+    GC_EXPECT_TRUE(flushResult.load(std::memory_order_acquire));
+    GC_EXPECT_TRUE(stackEmptyAfterFlush);
+    GC_EXPECT_TRUE(stripeHasWork);
 }

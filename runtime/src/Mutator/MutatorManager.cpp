@@ -503,6 +503,12 @@ bool MutatorManager::AcknowledgeMarkFlushForCurrentThread()
     return pending;
 }
 
+bool MutatorManager::WorldStoppedByCurrentThread() const
+{
+    return WorldStopped() &&
+           worldStoppedOwner.load(std::memory_order_acquire) == ThreadLocal::GetThreadLocalData();
+}
+
 void MutatorManager::StopTheWorld()
 {
     syncMutex.lock();
@@ -517,6 +523,7 @@ void MutatorManager::StopTheWorld()
 
     size_t mutatorCount = GetMutatorCount();
     if (UNLIKELY(mutatorCount == 0)) {
+        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
         worldStopped.store(true, std::memory_order_release);
         return;
     }
@@ -524,6 +531,7 @@ void MutatorManager::StopTheWorld()
     DemandSuspensionForSync();
     WaitUntilAllMutatorStopped();
 
+    worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
     worldStopped.store(true, std::memory_order_release);
 }
 
@@ -531,6 +539,7 @@ void MutatorManager::StartTheWorld() noexcept
 {
     syncTriggered.store(false);
     worldStopped.store(false, std::memory_order_release);
+    worldStoppedOwner.store(nullptr, std::memory_order_release);
 
     CancelSuspensionAfterSync();
     SetSuspensionMutatorCount(0);
@@ -573,11 +582,13 @@ void MutatorManager::StartLightSync()
 
     size_t mutatorCount = GetMutatorCount();
     if (UNLIKELY(mutatorCount == 0)) {
+        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
         worldStopped.store(true, std::memory_order_release);
     } else {
         SetSuspensionMutatorCount(static_cast<uint32_t>(mutatorCount));
         DemandSuspensionForSync();
         WaitUntilAllMutatorStopped();
+        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
         worldStopped.store(true, std::memory_order_release);
     }
 }
@@ -590,6 +601,7 @@ void MutatorManager::StopLightSync() noexcept
 
     syncTriggered.store(false);
     worldStopped.store(false, std::memory_order_release);
+    worldStoppedOwner.store(nullptr, std::memory_order_release);
 
     CancelSuspensionAfterSync();
     SetSuspensionMutatorCount(0);

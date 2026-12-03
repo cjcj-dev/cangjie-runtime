@@ -136,6 +136,7 @@ private:
     void follow_array_object(MarkContext& ctx, MArray* array, bool finalizable);
     size_t CalculateNStripes(size_t nworkers) const;
     static bool HandshakeFlush(ZMark* domain);
+    static bool FlushNativeOwners(ZMark* domain);
     static bool FlushThreadLocal(ThreadLocalData* tls, ZMark* domain);
 
     MarkingSMR smr;

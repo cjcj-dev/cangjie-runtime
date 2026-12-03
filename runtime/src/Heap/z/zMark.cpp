@@ -670,9 +670,9 @@ public:
     void do_thread(Mutator* thread) override { do_thread(thread->GetGCData()); }
     void do_thread(ThreadGCData& data)
     {
-        if (FlushTargetGCData(data, domain_)) { flushed_ = true; }
+        if (FlushTargetGCData(data, domain_)) { flushed_.store(true, std::memory_order_release); }
     }
-    bool flushed() const { return flushed_.load(std::memory_order_relaxed); }
+    bool flushed() const { return flushed_.load(std::memory_order_acquire); }
 private:
     ZMark* const domain_;
     std::atomic<bool> flushed_;
@@ -693,19 +693,28 @@ private:
     ZMarkFlushStacksHandshakeClosure* const cl_;
 };
 
+bool ZMark::FlushNativeOwners(ZMark* domain)
+{
+    // OpenJDK zMark.cpp:960-966: pause-time mark end flushes only non-Java
+    // (native) threads; managed mutators were flushed by the preceding
+    // concurrent handshake and watermark protocol.
+    ZMarkFlushStacksHandshakeClosure cl(domain);
+    ThreadGCData::VisitNativeOwners([&](ThreadGCData& data, ThreadLocalData*) {
+        cl.do_thread(data);
+    });
+    return cl.flushed();
+}
+
 bool ZMark::HandshakeFlush(ZMark* domain)
 {
-    auto& manager = MutatorManager::Instance();
-    bool flushed = false;
-    if (manager.WorldStopped()) {
-        // OpenJDK zMark.cpp:960-966. Managed buffers are consumed by
-        // watermark processing and the concurrent handshake.
-        ThreadGCData::VisitNativeOwners([&](ThreadGCData& data, ThreadLocalData*) {
-            flushed = FlushTargetGCData(data, domain) || flushed;
-        });
-        return flushed;
-    }
-
+    // OpenJDK zMark.cpp:587-595: ZMark::flush unconditionally runs a global
+    // handshake and VM-thread flush through VMThread. Never short-circuit on
+    // global WorldStopped(): a concurrent young pause stops the world on
+    // VMThread while the major driver or worker 0 calls Flush(), and
+    // VMThread::execute serializes behind that pause instead of skipping
+    // managed mutators.
+    CHECK_DETAIL(!MutatorManager::Instance().WorldStoppedByCurrentThread(),
+                 "HandshakeFlush must not run on the thread holding StopTheWorld");
     ZMarkFlushStacksHandshakeClosure cl(domain);
     VM_ZMarkFlushOperation vmCl(&cl);
     Handshake::execute(&cl);
@@ -742,6 +751,9 @@ bool ZMark::FlushThread(ThreadLocalData* tls)
 
 bool ZMark::FlushAllGenerations()
 {
+    if (MutatorManager::Instance().WorldStoppedByCurrentThread()) {
+        return FlushNativeOwners(nullptr);
+    }
     return HandshakeFlush(nullptr);
 }
 
@@ -772,10 +784,10 @@ bool ZMark::TryEnd()
     if (terminate.Resurrected()) {
         return false;
     }
-    (void)Flush(ThreadLocal::GetThreadLocalData());
-    // zMark.cpp:954-970: resurrected, then non-Java flush; empty stripes => complete.
-    const bool published = HandshakeFlush(this);
-    if (FlushStacks() || published || !stripes.IsEmpty()) {
+    // OpenJDK zMark.cpp:954-971: resurrected, then non-Java flush; empty stripes => complete.
+    const bool flushedSelf = Flush(ThreadLocal::GetThreadLocalData());
+    const bool published = FlushNativeOwners(this);
+    if (flushedSelf || FlushStacks() || published || !stripes.IsEmpty()) {
         return false;
     }
     return true;

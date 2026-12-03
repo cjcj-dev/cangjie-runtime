@@ -17,8 +17,8 @@ class MarkStripeSet;
 class MarkTerminate {
     friend class ZMark;
 public:
-    void SetResurrected(bool value) { resurrected.store(value, std::memory_order_relaxed); }
-    bool Resurrected() const { return resurrected.load(std::memory_order_relaxed); }
+    void SetResurrected(bool value) { resurrected.store(value, std::memory_order_release); }
+    bool Resurrected() const { return resurrected.load(std::memory_order_acquire); }
     void Reset(uint32_t workers);
     void Leave();
     bool TryTerminate(MarkStripeSet& stripes, size_t usedNStripes);
