@@ -4,6 +4,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -2010,6 +2011,35 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
 // a safepoint pause (WorldStopped() == true). Short-circuiting on global
 // WorldStopped() skips managed mutators and strands old mark stack entries
 // across VM_ZMarkEndOld.
+// Start MarkPublicationFixture at a VMThread safepoint so ZMark::Start()'s
+// ZVerifyMarking check (zMark.cpp:524,834; OpenJDK zMark.cpp:118) holds under
+// default Debug builds where ZVerifyMarking defaults to true.
+class SafepointMarkPublicationScope {
+public:
+    SafepointMarkPublicationScope()
+    {
+        if ((*ZGeneration::young()).Workers() == nullptr) {
+            MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::young()), 1);
+        }
+        if ((*ZGeneration::old()).Workers() == nullptr) {
+            MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::old()), 1);
+        }
+        class StartOp final : public VMOperation {
+        public:
+            explicit StartOp(std::optional<MarkPublicationFixture>& slot) : slot_(slot) {}
+            const char* name() const override { return "StartMarkPublicationFixtureOp"; }
+            bool evaluate_at_safepoint() const override { return true; }
+            bool skip_thread_oop_barriers() const override { return true; }
+            void doit() override { slot_.emplace(); }
+        private:
+            std::optional<MarkPublicationFixture>& slot_;
+        } op(fixture_);
+        VMThread::execute(&op);
+    }
+private:
+    std::optional<MarkPublicationFixture> fixture_;
+};
+
 #if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
 GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepointPause)
 {
@@ -2017,7 +2047,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::old);
     heap.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    SafepointMarkPublicationScope marking;
 
     struct ScopedFlagSetter {
         std::atomic<bool>& flag;
@@ -2142,7 +2172,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, GetAndTryTagObjPreservesYoungMarkBarrier)
     // Advance young relocate + mark phases so field is both load-bad and store-bad.
     ZGlobalsPointers::flip_young_relocate_start();
     ZGlobalsPointers::flip_young_mark_start();
-    MarkPublicationFixture marking;
+    SafepointMarkPublicationScope marking;
     ZPageTest::MakeRelocatable(*heap.region0());
     ZPageTest::MakeRelocatable(*heap.region1());
 
