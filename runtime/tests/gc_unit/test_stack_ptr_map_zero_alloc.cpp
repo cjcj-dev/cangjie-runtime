@@ -262,6 +262,14 @@ GC_TEST(FixedLoadShift16ABI, ProductSymbolsAndAllFourRemapPhases)
     GC_EXPECT_EQ(g_cjLoadShift, 16u);
 
     GcHeapFixture fixture;
+    // Satisfy z_verify_safepoints_are_blocked() (zVerify.cpp:37-43) in Debug
+    // builds when invoking MCC_WriteRefField / CJ_MCC_ReadRefField without a
+    // registered mutator.
+    struct ScopedGCThreadType {
+        ThreadType saved;
+        ScopedGCThreadType() : saved(ThreadLocal::GetThreadType()) { ThreadLocal::SetThreadType(ThreadType::GC_THREAD); }
+        ~ScopedGCThreadType() { ThreadLocal::SetThreadType(saved); }
+    } gcThreadScope;
     auto* heapField = &fixture.obj1->GetRefField(sizeof(BaseObject));
     GC_EXPECT_TRUE(Heap::IsHeapAddress(heapField));
     new (heapField) RefField<false>(color_null());
