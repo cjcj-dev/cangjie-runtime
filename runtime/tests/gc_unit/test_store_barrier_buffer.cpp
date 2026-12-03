@@ -2013,7 +2013,9 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
 // across VM_ZMarkEndOld.
 // Start MarkPublicationFixture at a VMThread safepoint so ZMark::Start()'s
 // ZVerifyMarking check (zMark.cpp:524,834; OpenJDK zMark.cpp:118) holds under
-// default Debug builds where ZVerifyMarking defaults to true.
+// default Debug builds where ZVerifyMarking defaults to true. Defer the
+// throwing GC_EXPECT_TRUE check until VMThread::execute returns so VMThread
+// (compiled -fno-exceptions) never unwinds through AssertFailure.
 class SafepointMarkPublicationScope {
 public:
     SafepointMarkPublicationScope()
@@ -2024,17 +2026,24 @@ public:
         if ((*ZGeneration::old()).Workers() == nullptr) {
             MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::old()), 1);
         }
+        bool youngStripesEmpty = false;
         class StartOp final : public VMOperation {
         public:
-            explicit StartOp(std::optional<MarkPublicationFixture>& slot) : slot_(slot) {}
+            StartOp(std::optional<MarkPublicationFixture>& slot, bool& youngStripesEmptyOut)
+                : slot_(slot), youngStripesEmpty_(youngStripesEmptyOut) {}
             const char* name() const override { return "StartMarkPublicationFixtureOp"; }
             bool evaluate_at_safepoint() const override { return true; }
             bool skip_thread_oop_barriers() const override { return true; }
-            void doit() override { slot_.emplace(); }
+            void doit() override
+            {
+                slot_.emplace(MarkPublicationFixture::DeferEmptyStripeCheck{}, youngStripesEmpty_);
+            }
         private:
             std::optional<MarkPublicationFixture>& slot_;
-        } op(fixture_);
+            bool& youngStripesEmpty_;
+        } op(fixture_, youngStripesEmpty);
         VMThread::execute(&op);
+        GC_EXPECT_TRUE(youngStripesEmpty);
     }
 private:
     std::optional<MarkPublicationFixture> fixture_;

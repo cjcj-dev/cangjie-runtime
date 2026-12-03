@@ -13,7 +13,8 @@ struct MarkPublicationFixture {
     MarkPublicationFixture* previousFixture = current;
     static MarkPublicationFixture& Current() { CHECK(current != nullptr); return *current; }
     Heap& collector = Heap::GetHeap();
-    MarkPublicationFixture()
+    struct DeferEmptyStripeCheck {};
+    void Init(bool& youngStripesEmptyOut)
     {
         current = this;
         if ((*ZGeneration::young()).Workers() == nullptr) {
@@ -29,12 +30,22 @@ struct MarkPublicationFixture {
         GenerationSequenceFixture::AdvanceYoung(young);
         Heap::GetHeap().young().Mark().BindWorkers(Heap::GetHeap().young().Workers());
         Heap::GetHeap().young().Mark().Start();
-        GC_EXPECT_TRUE(Heap::GetHeap().young().Mark().Stripes().IsEmpty());
+        youngStripesEmptyOut = Heap::GetHeap().young().Mark().Stripes().IsEmpty();
         young.set_phase(ZGenerationPhase::Mark);
         GenerationSequenceFixture::Advance(old);
         Heap::GetHeap().old().Mark().BindWorkers(Heap::GetHeap().old().Workers());
         Heap::GetHeap().old().Mark().Start();
         old.set_phase(ZGenerationPhase::Mark);
+    }
+    MarkPublicationFixture(DeferEmptyStripeCheck, bool& youngStripesEmptyOut)
+    {
+        Init(youngStripesEmptyOut);
+    }
+    MarkPublicationFixture()
+    {
+        bool youngStripesEmpty = false;
+        Init(youngStripesEmpty);
+        GC_EXPECT_TRUE(youngStripesEmpty);
     }
     ~MarkPublicationFixture()
     {
