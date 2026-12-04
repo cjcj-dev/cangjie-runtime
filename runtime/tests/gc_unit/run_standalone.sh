@@ -436,6 +436,7 @@ MAIN_SOURCES=(
   "$SRC/test_thread_smr_reclaim.cpp"
   "$SRC/test_typeinfo_arena.cpp"
   "$SRC/test_numa_mempolicy.cpp"
+  "$SRC/test_macho_funcdesc_lookup.cpp"
 )
 
 PUBLICATION_COMPILE_FLAGS=(

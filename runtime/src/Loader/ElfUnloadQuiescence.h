@@ -49,6 +49,11 @@ public:
 #endif
     struct ImageAddressMap {
         struct Range { Uptr start; size_t size; bool executable; };
+        // LLVM __CJ_METADATA,__cjfuncmap: relocated address pairs, sorted on load.
+        struct Function { Uptr startPC; Uptr descriptor; };
+        static void SortFunctionDescriptors(std::vector<Function>& entries);
+        static Uptr LookupFunctionDescriptor(const std::vector<Function>& entries,
+                                             Uptr startPC, Uptr hintDescriptor = 0);
         Uptr metadata { 0 };
         Uptr identity { 0 };
         U64 generation { 0 };
@@ -58,10 +63,8 @@ public:
         void* nativeReference { nullptr };
         std::vector<Range> ranges;
 #ifdef __APPLE__
-        // LLVM __CJ_METADATA,__cjfuncmap: relocated address pairs, sorted on load.
-        struct Function { Uptr startPC; Uptr descriptor; };
         std::vector<Function> functions;
-        Uptr FindFunctionDescriptor(Uptr startPC) const;
+        Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0) const;
 #endif
         bool Contains(Uptr address, bool codeOnly = false) const;
     };
@@ -224,7 +227,7 @@ public:
     static void UnlinkImage(Uptr imageAddress);
     static bool IsLinkedAddress(Uptr address);
 #ifdef __APPLE__
-    static Uptr FindFunctionDescriptor(Uptr startPC);
+    static Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0);
 #endif
     static bool IsAddressInImage(Uptr address, Uptr imageAddress);
     static bool IsPurgeAuthorized(Uptr imageAddress);

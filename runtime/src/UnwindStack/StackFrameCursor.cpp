@@ -103,9 +103,15 @@ void StackFrameCursor::CollectReturnRegisterRoots(const FrameInfo& frame, std::v
 #if defined(__x86_64__)
     constexpr RegisterNum startRegister = R10;
     constexpr RegisterNum siteRegister = R11;
+#ifdef __APPLE__
+    constexpr RegisterNum descRegister = R9;
+#endif
 #else
     constexpr RegisterNum startRegister = X17;
     constexpr RegisterNum siteRegister = X16;
+#ifdef __APPLE__
+    constexpr RegisterNum descRegister = X10;
+#endif
 #endif
     if (saved.addrMap[startRegister] == nullptr || saved.addrMap[siteRegister] == nullptr) {
         return;
@@ -118,14 +124,25 @@ void StackFrameCursor::CollectReturnRegisterRoots(const FrameInfo& frame, std::v
     ElfUnloadQuiescence::ReadScope metadataReader;
     // safepoint.cpp:818-839 / codeCache.cpp:750-759: the returned frame
     // is gone; resolve its map by PC before protecting the saved return oop.
+#ifdef __APPLE__
+    // Mach-O lacks COMDAT groups, so ld64 can retain multiple __cjfuncmap
+    // descriptors for a coalesced startPC; the return-poll stub carries the
+    // surviving function's descriptor address in descRegister to disambiguate.
+    const uintptr_t hintDescriptor = saved.addrMap[descRegister] != nullptr
+        ? *reinterpret_cast<uintptr_t*>(saved.addrMap[descRegister])
+        : 0;
+    const auto descriptor = MFuncDesc::GetFuncDesc(startPC, hintDescriptor);
+#else
     const auto descriptor = MFuncDesc::GetFuncDesc(startPC);
+#endif
     CHECK_DETAIL(descriptor != nullptr, "return frame missing funcdesc startPC=%p ip=%p",
                  reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(sitePC));
     StackMapBuilder builder(startPC, sitePC, 0, reinterpret_cast<uint64_t*>(descriptor));
     HeapReferenceMap map = builder.Build<HeapReferenceMap>();
     CHECK_DETAIL(map.IsValid() || builder.GetInvalidReason() == StackMapInvalidReason::ZERO_ROOT_INDICES,
-                 "return frame missing stackmap entry startPC=%p ip=%p",
-                 reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(sitePC));
+                 "return frame missing stackmap entry startPC=%p ip=%p desc=%p reason=%u",
+                 reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(sitePC),
+                 reinterpret_cast<const void*>(descriptor), static_cast<unsigned>(builder.GetInvalidReason()));
     if (!map.IsValid()) { return; }
     RootVisitor capture = [&roots](RootSlot& slot) {
         BaseObject* object = to_object(safe(slot.LoadPlain()));

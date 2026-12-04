@@ -25,7 +25,7 @@ public:
     CString GetStringFromDict(U32 offset) const;
 
     static FuncDescRef GetFuncDesc(FrameAddress *fa);
-    static FuncDescRef GetFuncDesc(Uptr startPC);
+    static FuncDescRef GetFuncDesc(Uptr startPC, Uptr hintDescriptor = 0);
 
 private:
     DataRefOffset32<Uptr> stackMap;

@@ -57,15 +57,16 @@ inline FuncDescRef MFuncDesc::GetFuncDesc(FrameAddress* fa)
     return ElfUnloadQuiescence::IsLinkedAddress(reinterpret_cast<Uptr>(desc)) ? desc : nullptr;
 }
 
-inline FuncDescRef MFuncDesc::GetFuncDesc(Uptr startPC)
+inline FuncDescRef MFuncDesc::GetFuncDesc(Uptr startPC, Uptr hintDescriptor)
 {
     ElfUnloadQuiescence::ReadScope reader;
     if (!ElfUnloadQuiescence::IsLinkedAddress(startPC)) {
         return nullptr;
     }
 #ifdef __APPLE__
-    return reinterpret_cast<FuncDescRef>(ElfUnloadQuiescence::FindFunctionDescriptor(startPC));
+    return reinterpret_cast<FuncDescRef>(ElfUnloadQuiescence::FindFunctionDescriptor(startPC, hintDescriptor));
 #else
+    (void)hintDescriptor;
     DataRefOffset32<MFuncDesc>* offset =
         reinterpret_cast<DataRefOffset32<MFuncDesc>*>(startPC - START_PC_OFFSET);
     return offset->GetDataRef();

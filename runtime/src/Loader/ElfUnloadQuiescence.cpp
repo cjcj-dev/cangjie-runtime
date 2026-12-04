@@ -478,22 +478,47 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     return nullptr;
 }
 
-#ifdef __APPLE__
-Uptr ElfUnloadQuiescence::ImageAddressMap::FindFunctionDescriptor(Uptr startPC) const
+void ElfUnloadQuiescence::ImageAddressMap::SortFunctionDescriptors(std::vector<Function>& entries)
 {
-    const auto found = std::lower_bound(functions.begin(), functions.end(), startPC,
-        [](const Function& function, Uptr pc) { return function.startPC < pc; });
-    return found != functions.end() && found->startPC == startPC ? found->descriptor : 0;
+    std::sort(entries.begin(), entries.end(),
+              [](const Function& a, const Function& b) {
+                  return a.startPC != b.startPC ? a.startPC < b.startPC : a.descriptor < b.descriptor;
+              });
 }
 
-Uptr ElfUnloadQuiescence::FindFunctionDescriptor(Uptr startPC)
+Uptr ElfUnloadQuiescence::ImageAddressMap::LookupFunctionDescriptor(
+    const std::vector<Function>& entries, Uptr startPC, Uptr hintDescriptor)
+{
+    const auto range = std::equal_range(
+        entries.begin(), entries.end(), Function { startPC, 0 },
+        [](const Function& a, const Function& b) { return a.startPC < b.startPC; });
+    if (range.first == range.second) {
+        return 0;
+    }
+    if (hintDescriptor != 0) {
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->descriptor == hintDescriptor) {
+                return hintDescriptor;
+            }
+        }
+    }
+    return range.first->descriptor;
+}
+
+#ifdef __APPLE__
+Uptr ElfUnloadQuiescence::ImageAddressMap::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor) const
+{
+    return LookupFunctionDescriptor(functions, startPC, hintDescriptor);
+}
+
+Uptr ElfUnloadQuiescence::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor)
 {
     // CodeCache::find_blob selects the owning heap, then delegates its lookup.
     if constexpr (!RetainsNativeImages()) {
         AssertReaderActive();
     }
     const auto image = RegisteredImageForAddress(startPC);
-    return image != nullptr ? image->FindFunctionDescriptor(startPC) : 0;
+    return image != nullptr ? image->FindFunctionDescriptor(startPC, hintDescriptor) : 0;
 }
 #endif
 
@@ -927,10 +952,7 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
         }
         // CodeCache::find_blob (codeCache.cpp:750-759): publish a PC index,
         // never recover return-site metadata from an already removed frame.
-        std::sort(image->functions.begin(), image->functions.end(),
-                  [](const ImageAddressMap::Function& a, const ImageAddressMap::Function& b) {
-                      return a.startPC < b.startPC;
-                  });
+        ImageAddressMap::SortFunctionDescriptors(image->functions);
         break;
     }
 #else
