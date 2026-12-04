@@ -310,6 +310,19 @@ GC_RUNTIME_OTHER_VM_TEST(StackObjectTypeInfoMembership, TypeKindValidationAndRes
     GC_EXPECT_FALSE(manager.IsResidentTypeInfoAddress(baseB + sizeof(TypeInfo) + 8));
     GC_EXPECT_FALSE(manager.IsResidentTypeInfoAddress(baseB + sizeof(TypeInfo) * 2));
 
+    // Adjacent registrations [baseA, baseA + 2*sizeof(TypeInfo)) and
+    // [baseA + 2*sizeof(TypeInfo), baseA + 4*sizeof(TypeInfo)) are kept separate
+    // so an address straddling the boundary is rejected while the exact start
+    // of the second range is accepted.
+    const uintptr_t baseAdj = baseA + sizeof(TypeInfo) * 2;
+    manager.NoteTypeInfoImage(baseAdj, sizeof(TypeInfo) * 2);
+    GC_EXPECT_FALSE(manager.IsResidentTypeInfoAddress(baseAdj - 8));
+    GC_EXPECT_TRUE(manager.IsResidentTypeInfoAddress(baseAdj));
+    GC_EXPECT_TRUE(manager.IsResidentTypeInfoAddress(baseAdj + sizeof(TypeInfo)));
+    GC_EXPECT_FALSE(manager.IsResidentTypeInfoAddress(baseAdj + sizeof(TypeInfo) + 8));
+    manager.ForgetTypeInfoImage(baseAdj, sizeof(TypeInfo) * 2);
+    GC_EXPECT_FALSE(manager.IsResidentTypeInfoAddress(baseAdj));
+
     // Overlapping registration stays sound across binary search and removal.
     manager.NoteTypeInfoImage(baseA + 16, sizeof(TypeInfo));
     GC_EXPECT_TRUE(manager.IsResidentTypeInfoAddress(baseA));

@@ -29,6 +29,7 @@
 #include "ObjectModel/MClass.h"
 #include "ObjectModel/RefField.h"
 #include "StackMap/StackMap.h"
+#include "TypeInfoManager.h"
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
 
@@ -179,6 +180,8 @@ struct GcRegOnlyWatermarkChain {
         scalarType->SetFlag(0);
         scalarType->SetInstanceSize(sizeof(uintptr_t));
         scalarType->SetGCTib(GCTib { 0 });
+        TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
+            reinterpret_cast<uintptr_t>(scalarTypeStorage), sizeof(scalarTypeStorage));
         frames[8][54] = reinterpret_cast<uintptr_t>(scalarType);
         target = reinterpret_cast<uintptr_t>(&frames[8][54]);
 
@@ -210,11 +213,20 @@ struct GcRegOnlyWatermarkChain {
         owner.SetManagedContext(true);
         owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
         owner.SetStackSize(sizeof(frames));
+        // Verify precondition: target is classified as a headered 0-ref stack object so
+        // VisitHeapRootSlots emits 0 slots and leaves pendingFields empty.
+        RootSlot probeRoot;
+        std::memcpy(&probeRoot, &target, sizeof(target));
+        size_t expandedSlots = 0;
+        owner.VisitHeapRootSlots(probeRoot, [&](ObjectRef&) { ++expandedSlots; });
+        GC_EXPECT_EQ(expandedSlots, size_t(0));
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
     }
 
     ~GcRegOnlyWatermarkChain()
     {
+        TypeInfoManager::GetTypeInfoManager().ForgetTypeInfoImage(
+            reinterpret_cast<uintptr_t>(scalarTypeStorage), sizeof(scalarTypeStorage));
         ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
         CangjieRuntime::stackGrowConfig = savedGrow;
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
