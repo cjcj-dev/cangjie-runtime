@@ -140,6 +140,7 @@ set(GC_UNIT_SOURCES
     test_local_object_allocator_race.cpp
     test_stack_ptr_map_zero_alloc.cpp
     test_wave2_rt_tail_scale.cpp
+    test_macho_funcdesc_lookup.cpp
 )
 
 add_executable(cj_gc_unit ${GC_UNIT_SOURCES})
