@@ -37,6 +37,7 @@
 #include "Loader/ElfUnloadQuiescence.h"
 #include "Heap/z/zRootsIterator.hpp"
 #include "Common/Handle.h"
+#include "TypeInfoManager.h"
 
 namespace MapleRuntime {
 extern "C" uintptr_t MRT_GetThreadLocalData()
@@ -876,10 +877,14 @@ static bool IsHeaderedStackObject(BaseObject* obj)
     TypeInfo* tip = obj->GetTypeInfo();
     uintptr_t tipAddr = reinterpret_cast<uintptr_t>(tip);
     // zVerify.cpp:169 / zHeapIterator.cpp:145 consume oop slots. The Cangjie
-    // ABI also supplies headerless records whose first word is a heap oop,
-    // never a TypeInfo. Classify that form before interpreting its payload.
+    // ABI also supplies headerless records whose first word is a heap oop or
+    // non-heap pointer (e.g. String { .rodata_ptr, start, len }), never a
+    // TypeInfo. Verify wait-free TypeInfo residency before dereferencing tip.
     if (tip == nullptr || tipAddr < 4096 || (tipAddr & StateWord::ADDRESS_ALIGN_MASK) != 0 ||
         Heap::IsHeapAddress(tipAddr)) {
+        return false;
+    }
+    if (!TypeInfoManager::GetTypeInfoManager().IsResidentTypeInfoAddress(tipAddr)) {
         return false;
     }
     return tip->IsVaildType();

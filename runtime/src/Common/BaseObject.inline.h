@@ -15,6 +15,9 @@ template<typename Visitor>
 static void ForEachRefFieldInNonArrayObject(ObjectPtr obj, TypeInfo* klass, const Visitor& visitor)
 {
     GCTib gcTib = klass->GetGCTib();
+    CHECK_DETAIL(gcTib.tag != 0,
+                 "ForEachRefFieldInNonArrayObject: null gctib for TypeInfo %p (%s) on object %p",
+                 klass, klass->GetName() != nullptr ? klass->GetName() : "<unnamed>", obj);
     // gcTib record payload data, skip the TypeInfo
     MAddress objAddr = reinterpret_cast<MAddress>(obj) + TYPEINFO_PTR_SIZE;
     gcTib.ForEachBitmapWord(objAddr, visitor);
@@ -30,6 +33,11 @@ static void ForEachElementInArray(ObjectPtr obj, TypeInfo* klass, const Visitor&
     TypeInfo* componentTypeInfo = klass->GetComponentTypeInfo();
     if (componentTypeInfo->IsStructType()) {
         GCTib gcTib = componentTypeInfo->GetGCTib();
+        CHECK_DETAIL(gcTib.tag != 0,
+                     "ForEachElementInArray: null gctib for component TypeInfo %p (%s) on array %p",
+                     componentTypeInfo,
+                     componentTypeInfo->GetName() != nullptr ? componentTypeInfo->GetName() : "<unnamed>",
+                     mArray);
         MAddress contentAddr = reinterpret_cast<Uptr>(mArray) + MArray::GetContentOffset();
         for (MIndex i = 0; i < arrayLengthVal; ++i) {
             gcTib.ForEachBitmapWord(contentAddr, visitor);

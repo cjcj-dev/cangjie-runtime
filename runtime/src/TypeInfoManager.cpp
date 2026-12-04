@@ -141,10 +141,14 @@ void TypeInfoManager::Fini()
     if (ElfUnloadQuiescence::RetainsNativeImages()) {
         return;
     }
+    std::lock_guard<std::recursive_mutex> tiLock(tiMutex);
     std::lock_guard<std::mutex> lock(allocationMutex);
     // release resources
+    activeMmapRanges.store(nullptr, std::memory_order_release);
+    activeImageRanges.store(nullptr, std::memory_order_release);
     registeredTypeInfos.clear();
     imageList.clear();
+    retiredImageSnapshots.clear();
     for (const auto& mTable : mTableList) {
         mTable.second->~MTableDesc();
     }
@@ -153,6 +157,51 @@ void TypeInfoManager::Fini()
         FreeMMap(m.first, m.second);
     }
     mmapList.clear();
+    retiredMmapSnapshots.clear();
+}
+
+TypeInfoManager::AddressRangeSnapshot* TypeInfoManager::BuildRangeSnapshot(
+    const std::vector<std::pair<uintptr_t, size_t>>& list)
+{
+    auto* snap = new (std::nothrow) AddressRangeSnapshot();
+    CHECK_DETAIL(snap != nullptr, "fail to allocate TypeInfo range snapshot");
+    snap->ranges.reserve(list.size());
+    for (const auto& m : list) {
+        if (m.second == 0 || m.first > UINTPTR_MAX - m.second) {
+            continue;
+        }
+        snap->ranges.push_back(AddressRange { m.first, m.first + m.second });
+    }
+    std::sort(snap->ranges.begin(), snap->ranges.end(),
+              [](const AddressRange& a, const AddressRange& b) {
+                  return a.start < b.start || (a.start == b.start && a.end < b.end);
+              });
+    size_t out = 0;
+    for (size_t i = 0; i < snap->ranges.size(); ++i) {
+        if (out > 0 && snap->ranges[i].start < snap->ranges[out - 1].end) {
+            if (snap->ranges[i].end > snap->ranges[out - 1].end) {
+                snap->ranges[out - 1].end = snap->ranges[i].end;
+            }
+        } else {
+            snap->ranges[out++] = snap->ranges[i];
+        }
+    }
+    snap->ranges.resize(out);
+    return snap;
+}
+
+void TypeInfoManager::PublishMmapRangesLocked()
+{
+    AddressRangeSnapshot* snap = BuildRangeSnapshot(mmapList);
+    retiredMmapSnapshots.emplace_back(snap);
+    activeMmapRanges.store(snap, std::memory_order_release);
+}
+
+void TypeInfoManager::PublishImageRangesLocked()
+{
+    AddressRangeSnapshot* snap = BuildRangeSnapshot(imageList);
+    retiredImageSnapshots.emplace_back(snap);
+    activeImageRanges.store(snap, std::memory_order_release);
 }
 
 void TypeInfoManager::NewMMap(size_t size)
@@ -184,6 +233,7 @@ void TypeInfoManager::NewMMap(size_t size)
     endAddress = startAddress + size;
     position = startAddress;
     mmapList.push_back(std::make_pair(startAddress, size));
+    PublishMmapRangesLocked();
 }
 
 void TypeInfoManager::FreeMMap(uintptr_t address, size_t size)
@@ -405,6 +455,7 @@ void TypeInfoManager::NoteTypeInfoImage(uintptr_t base, size_t size)
         }
     }
     imageList.push_back(std::make_pair(base, size));
+    PublishImageRangesLocked();
 }
 
 void TypeInfoManager::ForgetTypeInfoImage(uintptr_t base, size_t size)
@@ -416,6 +467,7 @@ void TypeInfoManager::ForgetTypeInfoImage(uintptr_t base, size_t size)
     for (auto it = imageList.begin(); it != imageList.end(); ++it) {
         if (it->first == base && it->second == size) {
             imageList.erase(it);
+            PublishImageRangesLocked();
             return;
         }
     }
@@ -475,13 +527,18 @@ void TypeInfoManager::RemoveTypeInfosForImage(uintptr_t begin, size_t size, uint
             ++it;
         }
     }
+    bool imageListChanged = false;
     for (auto it = imageList.begin(); it != imageList.end();) {
         if (imageAddress != 0 ? inRange(reinterpret_cast<const void*>(it->first)) :
             (it->first == begin && it->second == size)) {
             it = imageList.erase(it);
+            imageListChanged = true;
         } else {
             ++it;
         }
+    }
+    if (imageListChanged) {
+        PublishImageRangesLocked();
     }
     for (auto it = nonGenericTypeInfos.begin(); it != nonGenericTypeInfos.end();) {
         if (inRange(it->first) || removed.count(it->second) != 0) {

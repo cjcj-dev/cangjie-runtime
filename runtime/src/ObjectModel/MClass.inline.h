@@ -218,7 +218,10 @@ inline bool TypeInfo::IsPrimitiveType() const
 
 inline bool TypeInfo::IsVaildType() const
 {
-    return type < TypeKind::TYPE_KIND_MAX;
+    return (type >= TypeKind::TYPE_KIND_CLASS && type <= TypeKind::TYPE_KIND_FINALREF_CLASS) ||
+           type == TypeKind::TYPE_KIND_GENERIC_CUSTOM ||
+           type == TypeKind::TYPE_KIND_GENERIC_TI ||
+           (type >= TypeKind::TYPE_KIND_NOTHING && type < TypeKind::TYPE_KIND_MAX);
 }
 
 inline TypeInfo* TypeInfo::GetFieldType(U16 idx) const

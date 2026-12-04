@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -79,40 +80,26 @@ public:
     TypeInfo* GetObjectTypeInfo() { return objectTi; }
     void FillOffsets(TypeInfo* newTypeInfo, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void CalculateGCTib(TypeInfo* typeInfo);
-    // Online range test for TypeInfo pointers allocated by this manager (generic TI mmap).
+    // Wait-free range test for TypeInfo pointers allocated by this manager (generic TI mmap).
     // Static TypeInfos live in load modules and are outside these ranges — callers must
     // also accept non-heap addresses (see VerifyHeap / VerifyRoots).
     bool ContainsAddress(uintptr_t addr) const
     {
-        ElfUnloadQuiescence::ReadScope reader;
-        std::lock_guard<std::mutex> lock(allocationMutex);
-        for (const auto& m : mmapList) {
-            if (addr >= m.first && addr < m.first + m.second) {
-                return true;
-            }
-        }
-        return false;
+        return ContainsAddressInSnapshot(activeMmapRanges.load(std::memory_order_acquire), addr, 1);
     }
-    // Product-path TypeInfo residence: TIM mmap or a loaded file's TypeInfo table.
-    // ASCII / leftover payload tips are outside both. Does not dereference tip.
+    // Wait-free product-path TypeInfo residence: TIM mmap arena or a loaded
+    // file's TYPE_INFO_TABLE section (plus registered runtime/test TypeInfo
+    // images). Arbitrary .rodata / payload pointers are outside both. Safe to
+    // call during ZStackWatermark, STW verification, and concurrent metadata
+    // loading without taking locks or dereferencing addr.
     bool IsResidentTypeInfoAddress(uintptr_t addr) const
     {
-        ElfUnloadQuiescence::ReadScope reader;
-        {
-            std::lock_guard<std::mutex> allocationLock(allocationMutex);
-            for (const auto& m : mmapList) {
-                if (addr >= m.first && addr < m.first + m.second) {
-                    return true;
-                }
-            }
+        const AddressRangeSnapshot* mmapSnap = activeMmapRanges.load(std::memory_order_acquire);
+        if (ContainsAddressInSnapshot(mmapSnap, addr, sizeof(TypeInfo))) {
+            return true;
         }
-        std::lock_guard<std::recursive_mutex> lock(tiMutex);
-        for (const auto& m : imageList) {
-            if (addr >= m.first && addr < m.first + m.second) {
-                return true;
-            }
-        }
-        return false;
+        const AddressRangeSnapshot* imageSnap = activeImageRanges.load(std::memory_order_acquire);
+        return ContainsAddressInSnapshot(imageSnap, addr, sizeof(TypeInfo));
     }
     void NoteTypeInfoImage(uintptr_t base, size_t size);
     void ForgetTypeInfoImage(uintptr_t base, size_t size);
@@ -306,8 +293,45 @@ private:
     std::atomic<U32> tiMaxUUID { 1 };
     std::atomic<U16> ttMaxUUID { 1 };
     TypeGCInfo typeGCInfo;
+    struct AddressRange {
+        uintptr_t start;
+        uintptr_t end;
+    };
+    struct AddressRangeSnapshot {
+        std::vector<AddressRange> ranges;
+    };
+    static AddressRangeSnapshot* BuildRangeSnapshot(const std::vector<std::pair<uintptr_t, size_t>>& list);
+    static bool ContainsAddressInSnapshot(const AddressRangeSnapshot* snap, uintptr_t addr, size_t width)
+    {
+        if (snap == nullptr || snap->ranges.empty() || width == 0) {
+            return false;
+        }
+        const auto& ranges = snap->ranges;
+        size_t lo = 0;
+        size_t hi = ranges.size();
+        while (lo < hi) {
+            size_t mid = lo + ((hi - lo) >> 1);
+            if (ranges[mid].start <= addr) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo == 0) {
+            return false;
+        }
+        const AddressRange& r = ranges[lo - 1];
+        return addr >= r.start && addr < r.end && (r.end - addr) >= width;
+    }
+    void PublishMmapRangesLocked();
+    void PublishImageRangesLocked();
+
     std::vector<std::pair<uintptr_t, size_t>> mmapList;
     std::vector<std::pair<uintptr_t, size_t>> imageList;
+    std::atomic<const AddressRangeSnapshot*> activeMmapRanges { nullptr };
+    std::atomic<const AddressRangeSnapshot*> activeImageRanges { nullptr };
+    std::vector<std::unique_ptr<AddressRangeSnapshot>> retiredMmapSnapshots;
+    std::vector<std::unique_ptr<AddressRangeSnapshot>> retiredImageSnapshots;
     std::unordered_map<U32, MTableDesc*> mTableList;
     // Record two special TypeInfo, Any is the subclass of all types,
     // and Object is the superclass of all classes.

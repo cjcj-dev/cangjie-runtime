@@ -812,6 +812,8 @@ union GCTib {
         if (IsGCTibWord()) {
             bitmap.ForEachBitmapWord(contentAddr, visitor);
         } else {
+            CHECK_DETAIL(gctib != nullptr, "GCTib::ForEachBitmapWord: null StdGCTib for contentAddr %#zx",
+                         static_cast<size_t>(contentAddr));
             gctib->ForEachBitmapWord(contentAddr, visitor);
         }
     }
@@ -847,6 +849,8 @@ union GCTib {
         if (IsGCTibWord()) {
             bitmap.ForEachBitmapWordInRange(contentAddr, visitor, rangeStart, rangeEnd);
         } else {
+            CHECK_DETAIL(gctib != nullptr, "GCTib::ForEachBitmapWordInRange: null StdGCTib for contentAddr %#zx",
+                         static_cast<size_t>(contentAddr));
             gctib->ForEachBitmapWordInRange(contentAddr, visitor, rangeStart, rangeEnd);
         }
     }

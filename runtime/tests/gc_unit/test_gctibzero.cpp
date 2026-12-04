@@ -65,10 +65,10 @@ void WalkHasRefObject(TypeInfo* ti, BaseObject* obj)
 
 } // namespace
 
-// B defect signature: HasRefField + gctib.tag==0 walks the pointer arm (this=0).
-// Child must die SIGSEGV. Product consumer is unchanged — this is the crash we refuse
-// to swallow with a null check. The publisher fix (INITED after CalculateGCTib) is
-// what stops this TypeInfo from being published.
+// B defect signature: HasRefField + gctib.tag==0 must fail fast rather than
+// being swallowed by a silent null guard. ForEachRefFieldInNonArrayObject /
+// GCTib::ForEachBitmapWord enforce CHECK_DETAIL(gctib != nullptr), terminating
+// the child with SIGABRT and a diagnostic naming the offending TypeInfo.
 GC_TEST(GctibZero, B_NullGctibSegvIsPointerArm)
 {
     GcHeapFixture fx;
@@ -88,7 +88,7 @@ GC_TEST(GctibZero, B_NullGctibSegvIsPointerArm)
         _exit(0);
     }
     int term = WaitChild(pid);
-    GC_EXPECT_EQ(term, SIGSEGV);
+    GC_EXPECT_EQ(term, SIGABRT);
 }
 
 // B after CalculateGCTib: short-word gctib (bit63=1) walks without SEGV.
