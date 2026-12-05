@@ -214,8 +214,6 @@ BaseObject* ZRelocate::relocate_object_inner(ZForwarding* forwarding, BaseObject
 
     ZUtils::object_copy_disjoint(to_zaddress(reinterpret_cast<uintptr_t>(obj)),
                                  to_zaddress(reinterpret_cast<uintptr_t>(toObj)), size);
-    // Cangjie has no return statepoint; the new copy needs a normal header.
-    toObj->SetStateCode(ObjectState::NORMAL);
     BaseObject* result = reinterpret_cast<BaseObject*>(forwarding->insert(
         reinterpret_cast<MAddress>(obj), reinterpret_cast<MAddress>(toObj), cursor));
     if (result != toObj) {
@@ -484,7 +482,6 @@ private:
         } else {
             ZUtils::object_copy_disjoint(to_zaddress(from), to_zaddress(addr), size);
         }
-        reinterpret_cast<BaseObject*>(addr)->SetStateCode(ObjectState::NORMAL);
         const uintptr_t result = forwarding->insert(from, addr, &cursor);
         if (result != addr) {
             allocator->undo_alloc_object(target, addr, size);

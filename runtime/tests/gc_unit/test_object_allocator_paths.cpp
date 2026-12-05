@@ -166,7 +166,7 @@ void* InitializeDirtyObjectHeaders(void*)
     const uintptr_t address = sizeof(uintptr_t) == 8 ? UINT64_C(0x123456789ab8) : UINT64_C(0x12349ab8);
     auto* replacement = reinterpret_cast<TypeInfo*>(address);
     size_t cases = 0;
-    for (uint16_t oldCode = ObjectState::NORMAL; oldCode <= ObjectState::FORWARDED; ++oldCode) {
+    for (uint16_t oldCode = ObjectState::NORMAL; oldCode < ObjectState::INVISIBLE_OBJECT_BIT; ++oldCode) {
         for (unsigned oldInvisible = 0; oldInvisible != 2; ++oldInvisible) {
             for (unsigned invisible = 0; invisible != 2; ++invisible) {
                 StateWord header = object->GetStateWord();

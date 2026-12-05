@@ -24,7 +24,6 @@ using namespace MapleRuntime::GcUnit;
 GC_TEST(I2ReadRef, LoadBadForwardedFromResolvesAndHealsTo)
 {
     GcHeapFixture fx;
-    fx.obj0->SetStateCode(ObjectState::FORWARDED);
 
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
@@ -46,7 +45,6 @@ GC_TEST(I2ReadRef, LoadBadForwardedFromResolvesAndHealsTo)
 GC_TEST(I2ReadRef, LoadGoodColourSelectsFastPath)
 {
     GcHeapFixture fx;
-    fx.obj0->SetStateCode(ObjectState::FORWARDED);
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     auto& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj1) + TYPEINFO_PTR_SIZE);

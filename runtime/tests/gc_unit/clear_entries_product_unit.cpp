@@ -577,7 +577,6 @@ LateBackfillState PrepareLateBackfill(GcHeapFixture& fx, Heap& collector,
                                                    reinterpret_cast<MAddress>(to), &cursor), reinterpret_cast<MAddress>(to));
     }
     ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->mark_done();
-    from->SetStateCode(ObjectState::FORWARDED);
     ZForwarding* table = (*ZGeneration::generation(static_cast<ZGenerationId>(generation))).forwarding_table().get(reinterpret_cast<MAddress>(from));
     GC_EXPECT_TRUE(table != nullptr);
     return LateBackfillState{ region, destination, from, to, live,
@@ -586,9 +585,6 @@ LateBackfillState PrepareLateBackfill(GcHeapFixture& fx, Heap& collector,
 
 void CleanupLateBackfill(GcHeapFixture& fx, LateBackfillState& state)
 {
-    // The scenario has consumed its receipt. Normalize the planted header
-    // before asking product retirement to prove no source still needs it.
-    state.from->SetStateCode(ObjectState::NORMAL);
     (*ZGeneration::generation(static_cast<ZGenerationId>(state.region->GetOwnerGeneration()))).reset_relocation_set();
     (void)fx;
 }
@@ -746,7 +742,7 @@ void ExerciseMutatorCopy(bool runtimeEntry)
     // ZGC keeps no FORWARDED header state (zRelocate.cpp:382-415): the
     // forwarding entry asserted above is the whole receipt. The header must
     // stay clear; a resurrection of the deleted SetStateCode turns this red.
-    GC_EXPECT_FALSE(from->IsForwarded());
+    GC_EXPECT_EQ(from->GetObjectState().GetStateBits(), ObjectState::NORMAL);
     (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
     RelocationReceiptTest::BindCollector(nullptr);
     (*ZGeneration::old()).reset_relocation_set();
@@ -988,7 +984,6 @@ void RunDerivedBaseProducer(bool tagged, bool moving = false, bool expectFailClo
     LateBackfillState state {};
     if (unresolvedGhost) {
         state = PrepareLateBackfill(fx, collector);
-        state.from->SetStateCode(ObjectState::NORMAL);
         ZGeneration::generation(state.region->generation_id())->forwarding(state.region->GetRegionStart())->mark_done();
         (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
         auto& manager = Heap::GetHeap().page_allocator();

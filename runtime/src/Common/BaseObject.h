@@ -69,21 +69,11 @@ public:
     StateWord GetStateWord() const { return stateWord.GetStateWord(); }
     ObjectState GetObjectState() const { return stateWord.GetObjectState(); }
 
-    bool IsForwarded() const { return GetObjectState().IsForwardedState(); }
-    bool IsInvisibleObject() const { return GetObjectState().IsInvisibleObject(); }
+    bool IsInvisibleObject() const { return stateWord.IsInvisibleObject(); }
 
     void SetClassInfo(TypeInfo* klassRef) { stateWord.SetTypeInfo(klassRef); }
-    void SetStateCode(ObjectState::ObjectStateCode state) { stateWord.SetStateCode(state); }
     void SetInvisibleObject(bool invisible) { stateWord.SetInvisibleObject(invisible); }
 
-
-    // when forwarding failed, we need to clear forwarding state,
-    // because forwaring object can only be executed by only one thread,
-    // so we don't need to worry aboout concurrent competetion
-
-    bool TryLockObject(const StateWord curWord) { return stateWord.TryLockStateWord(curWord.GetObjectState()); }
-
-    void UnlockObject(const ObjectState newState) { stateWord.UnlockStateWord(newState); }
 
     BaseObject* OnFinalizerCreated();
 
@@ -113,8 +103,7 @@ protected:
     {
         static_assert(offsetof(BaseObject, stateWord) == 0, "compiler layout ObjectStateWordOffset");
         auto ref = from_alloc_addr(address);
-        // Whole word, not just the address halves: this memory may have been a from-version, and
-        // SetTypeInfo would leave its stateCode behind (StateWord::InitTypeInfoAndState).
+        // Publish the class and visibility together when reusing memory.
         ref->stateWord.InitTypeInfoAndState(klass, invisible);
         return ref;
     }

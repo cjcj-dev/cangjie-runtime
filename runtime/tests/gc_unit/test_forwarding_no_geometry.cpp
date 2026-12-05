@@ -58,7 +58,7 @@ GC_TEST(ForwardingNoGeometry, RelocateObjectFindHitSkipsCopy)
     InstallReceipt(heap, reinterpret_cast<MAddress>(heap.obj0), reinterpret_cast<MAddress>(heap.obj1));
     Heap& collector = Heap::GetHeap();
     GC_EXPECT_TRUE(MutatorPublishTestAccess::RelocateInner(collector, heap.obj0, heap.region0()) == heap.obj1);
-    GC_EXPECT_FALSE(heap.obj0->IsForwarded());
+    GC_EXPECT_EQ(heap.obj0->GetObjectState().GetStateBits(), ObjectState::NORMAL);
 }
 
 GC_TEST(ForwardingNoGeometry, ForwardImplFindHitSkipsCopy)
@@ -67,7 +67,7 @@ GC_TEST(ForwardingNoGeometry, ForwardImplFindHitSkipsCopy)
     InstallReceipt(heap, reinterpret_cast<MAddress>(heap.obj0), reinterpret_cast<MAddress>(heap.obj1));
     Heap& collector = Heap::GetHeap();
     GC_EXPECT_TRUE(MutatorPublishTestAccess::ForwardImpl(collector, heap.obj0, heap.region0()) == heap.obj1);
-    GC_EXPECT_FALSE(heap.obj0->IsForwarded());
+    GC_EXPECT_EQ(heap.obj0->GetObjectState().GetStateBits(), ObjectState::NORMAL);
 }
 
 GC_TEST(ForwardingNoGeometry, GenerationLookupFindHitSkipsCopy)
@@ -76,6 +76,6 @@ GC_TEST(ForwardingNoGeometry, GenerationLookupFindHitSkipsCopy)
     InstallReceipt(heap, reinterpret_cast<MAddress>(heap.obj0), reinterpret_cast<MAddress>(heap.obj1));
     Heap& collector = Heap::GetHeap();
     GC_EXPECT_TRUE(ZGeneration::old()->relocate_or_remap_object(heap.obj0) == heap.obj1);
-    GC_EXPECT_FALSE(heap.obj0->IsForwarded());
+    GC_EXPECT_EQ(heap.obj0->GetObjectState().GetStateBits(), ObjectState::NORMAL);
 }
 #endif // MRT_TESTABLE_INTERNALS

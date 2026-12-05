@@ -37,19 +37,6 @@
 namespace MapleRuntime {
 class BaseObject;
 
-// loadfc (zBarrier.inline.hpp:327-343): best-effort detection verdict for slow/runtime hand-outs.
-// The single relaxed header read classifies the observed word but establishes no lifetime
-// guarantee. ZGC structurally cannot hand a from-address back after a slow-path miss
-// (zGeneration.inline.hpp:131-140 has no "lookup miss ⇒ return from" exit); detected shapes are:
-//   Forwarded   header stateCode=3, a to-version exists and must be found
-//   ZeroHeader  object header not yet initialized -- nothing to resolve
-
-// Provenance is captured by the runtime entry that owns the slot.  Resolution
-// carries it down to the fail-closed exit instead of trying to reconstruct a
-// holder from an address after the forwarding lookup has failed.
-// Central garbage identification algorithm.
-
-
 class ZLiveMap;
 class ZRelocateQueue;
 

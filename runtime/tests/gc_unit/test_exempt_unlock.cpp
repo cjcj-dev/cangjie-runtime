@@ -4,10 +4,6 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-// After-copy Exempt must not publish done while a copier still holds LOCKED.
-// insert-before-unlock.
-// ZGC: zRelocate.cpp:1041-1047; zRelocationSet.cpp:91-96.
-
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -22,25 +18,6 @@
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
-
-GC_TEST(ExemptLife, InPlaceCopyMustNotPaintNormalBeforeUnlock)
-{
-    // Exclusive CopyObject(from, from) then SetStateCode(NORMAL) clears LOCKED
-    // and UnlockObject CHECK-fails (StateWord.h:183). Skip the paint when to==from.
-    GcHeapFixture fx;
-    BaseObject* obj = fx.PlaceObject(fx.region0()->GetRegionStart());
-    fx.region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(obj) + obj->GetSize());
-    StateWord word = obj->GetStateWord();
-    GC_EXPECT_TRUE(obj->TryLockObject(word));
-    GC_EXPECT_TRUE(obj->GetStateWord().IsLockedWord());
-    BaseObject* toObj = obj;
-    if (toObj != obj) {
-        toObj->SetStateCode(ObjectState::NORMAL);
-    }
-    obj->UnlockObject(ObjectState::FORWARDED);
-    GC_EXPECT_TRUE(obj->IsForwarded());
-    GC_EXPECT_FALSE(obj->GetStateWord().IsLockedWord());
-}
 
 namespace {
 
@@ -75,6 +52,11 @@ void ExerciseOverlappingCopy(intptr_t destinationDelta)
 GC_OTHER_VM_TEST(ExemptLife, PartialOverlapCopyLandsSourceImage)
 {
     ExerciseOverlappingCopy(-0x10);
+}
+
+GC_OTHER_VM_TEST(ExemptLife, InPlaceCopyPreservesHeader)
+{
+    ExerciseOverlappingCopy(0);
 }
 
 // A copy to `from - 0x18` touches no source byte: the disjoint branch.
