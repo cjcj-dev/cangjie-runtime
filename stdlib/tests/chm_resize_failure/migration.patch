@@ -1,0 +1,35 @@
+--- a/stdlib/libs/std/collection/concurrent/concurrent_hash_map.cj
++++ b/stdlib/libs/std/collection/concurrent/concurrent_hash_map.cj
+@@ -10,6 +10,11 @@
+
+ import std.sync.*
+ import std.collection.MapEntryView
++
++public let migrationStarted = SyncCounter(1)
++private let publisherWaiting = SyncCounter(1)
++private let migrationFault = AtomicBool(true)
++
+
+ /**
+  * The type of key-value. It is a tuple including:
+@@ -513,6 +518,12 @@
+                     }
+                     let preIndex = index & (preHT.buckets.size - 1) // Index of bucket remains to be migrated
+                     preHT.freeze(preIndex)
++                    if (migrationFault.compareAndSwap(true, false)) {
++                        migrationStarted.dec()
++                        publisherWaiting.waitUntilZero(timeout: Duration.second * 5)
++                        if (publisherWaiting.count != 0) { throw Exception("publisher missed migration") }
++                        throw IllegalStateException("migration interrupted")
++                    }
+                     buckets[index].migrate(preHT.buckets[preIndex].refList(), buckets.size - 1, index)
+                 }
+             } finally {
+@@ -1186,6 +1197,7 @@
+             return // There exists a thread allocating new hashtable, returns
+         }
+         while (curHT.migratedIndex.load() < concurrencyLevel) {
++            publisherWaiting.dec()
+             /* A stripe migration failed mid-transfer and its claim was
+              * consumed: migratedIndex can never reach concurrencyLevel.
+              * The negative sentinel marks that round as dead; give up
