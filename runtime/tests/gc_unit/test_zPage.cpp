@@ -1137,7 +1137,12 @@ GC_RUNTIME_OTHER_VM_TEST(NativeArgumentHandle, CallbackRetainsReceiverAndArgumen
 
 namespace {
 struct ReturnResult {
-    uintptr_t before = 0; uintptr_t after = 0; uintptr_t encoded = 0; U64 marker = 0; U64 tail = 0;
+    uintptr_t before = 0;
+    uintptr_t after = 0;
+    uintptr_t encoded = 0;
+    uintptr_t expected = 0;
+    U64 marker = 0;
+    U64 tail = 0;
 };
 // Use a real indirect aggregate return on each native ABI. In particular,
 // AAPCS64 passes the result address in x8, not the ordinary first argument x0.
@@ -1180,6 +1185,8 @@ void* RunReturn(void* context)
     set(8, U32(MODIFIER_STATIC | MODIFIER_HAS_SRET0));
     set(16, reinterpret_cast<Uptr>(&ReturnReflectedStruct)); set(24, type);
     auto* result = static_cast<MObject*>(MCC_ApplyCJStaticMethod(&method, nullptr, nullptr));
+    // Observe the expected color while the mutator still owns this safepoint epoch.
+    r.expected = raw(ZAddress::store_good(to_zaddress(r.after)));
     r.encoded = raw(result->GetRefField(TYPEINFO_PTR_SIZE).GetFieldValue());
     r.marker = result->Load<U64>(TYPEINFO_PTR_SIZE + sizeof(Uptr));
     r.tail = result->Load<U64>(TYPEINFO_PTR_SIZE + 2 * sizeof(Uptr));
@@ -1193,11 +1200,10 @@ GC_RUNTIME_OTHER_VM_TEST(NativeReturnHandle, HeaderlessResultAfterCollection)
     ReturnResult result;
     auto task = RunCJTask(RunReturn, &result);
     void* value = nullptr; GC_EXPECT_EQ(GetTaskRet(task, &value), E_OK); ReleaseHandle(task);
-    const uintptr_t expected = raw(ZAddress::store_good(to_zaddress(result.after)));
     std::fprintf(stderr, "RETURN_HANDLE_TARGET before=%zx after=%zx encoded=%zx expected=%zx marker=%llu tail=%llu\n",
-        result.before, result.after, result.encoded, expected,
+        result.before, result.after, result.encoded, result.expected,
         (unsigned long long)result.marker, (unsigned long long)result.tail);
-    GC_EXPECT_TRUE(result.before != 0 && result.before != result.after && result.encoded == expected &&
+    GC_EXPECT_TRUE(result.before != 0 && result.before != result.after && result.encoded == result.expected &&
         result.marker == 584 && result.tail == 585);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
@@ -1238,6 +1244,8 @@ void* RunCJReturn16(void* context)
     set(8, U32(MODIFIER_STATIC | MODIFIER_HAS_SRET0));
     set(16, reinterpret_cast<Uptr>(&GcUnitCJSRet16Entry)); set(24, type);
     auto* result = static_cast<MObject*>(MCC_ApplyCJStaticMethod(&method, nullptr, nullptr));
+    // Observe the expected color while the mutator still owns this safepoint epoch.
+    r.expected = raw(ZAddress::store_good(to_zaddress(r.after)));
     r.encoded = raw(result->GetRefField(TYPEINFO_PTR_SIZE).GetFieldValue());
     r.marker = result->Load<U64>(TYPEINFO_PTR_SIZE + sizeof(Uptr));
     return nullptr;
@@ -1251,11 +1259,10 @@ GC_RUNTIME_OTHER_VM_TEST(NativeReturnHandle, Cangjie16ByteResultAfterCollection)
     ReturnResult result;
     auto task = RunCJTask(RunCJReturn16, &result);
     void* value = nullptr; GC_EXPECT_EQ(GetTaskRet(task, &value), E_OK); ReleaseHandle(task);
-    const uintptr_t expected = raw(ZAddress::store_good(to_zaddress(result.after)));
     std::fprintf(stderr, "RETURN_CJ16_TARGET before=%zx after=%zx encoded=%zx expected=%zx marker=%llu\n",
-        result.before, result.after, result.encoded, expected, (unsigned long long)result.marker);
+        result.before, result.after, result.encoded, result.expected, (unsigned long long)result.marker);
     GC_EXPECT_TRUE(result.before != 0 && result.before != result.after &&
-        result.encoded == expected && result.marker == 584);
+        result.encoded == result.expected && result.marker == 584);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
