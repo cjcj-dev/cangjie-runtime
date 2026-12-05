@@ -1284,19 +1284,16 @@ add_cangjie_library(
     DEPENDS ${RUNTIME_DEPENDENCIES})
 
 if(NOT CANGJIE_WASM)
-    set(flatbuffers_install_option NO_INSTALL)
-endif()
-add_cangjie_library(
-    cangjie${BACKEND_TYPE}Flatbuffers
-    NO_SUB_PKG
-    IS_STDLIB
-    IS_PACKAGE
-    IS_CJNATIVE_BACKEND
-    ${flatbuffers_install_option}
-    PACKAGE_NAME "flatbuffers"
-    SOURCE_DIR $ENV{CANGJIE_HOME}/third_party/flatbuffers/cangjie
-    DEPENDS ${FLATBUFFERS_DEPENDENCIES})
-if(NOT CANGJIE_WASM)
+    add_cangjie_library(
+        cangjie${BACKEND_TYPE}Flatbuffers
+        NO_SUB_PKG
+        IS_STDLIB
+        IS_PACKAGE
+        IS_CJNATIVE_BACKEND
+        NO_INSTALL
+        PACKAGE_NAME "flatbuffers"
+        SOURCE_DIR $ENV{CANGJIE_HOME}/third_party/flatbuffers/cangjie
+        DEPENDS ${FLATBUFFERS_DEPENDENCIES})
     add_dependencies(cangjie-flatbuffers cangjie${BACKEND_TYPE}Flatbuffers)
 endif()
 # flatbuffers.cjo is a third-party module artifact; install next to the compiler SDK's

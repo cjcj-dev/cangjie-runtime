@@ -7,8 +7,7 @@
 if(CANGJIE_WASM)
     include(WasmStdPackages)
     foreach(package IN LISTS CANGJIE_WASM_STD_PACKAGES)
-        if(NOT package STREQUAL "std" AND NOT package STREQUAL "flatbuffers"
-           AND NOT package MATCHES "^crypto\\.")
+        if(NOT package STREQUAL "std" AND NOT package MATCHES "^crypto\\.")
             string(REPLACE "." "/" package_dir "${package}")
             add_subdirectory(${package_dir})
         endif()

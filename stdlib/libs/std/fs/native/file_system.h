@@ -90,6 +90,12 @@ static int8_t Chmod(const char* cPath, mode_t mask)
 {
 #if defined(_WIN32) && defined(__MINGW64__)
     int res = _chmod(cPath, mask);
+#elif defined(__wasi__)
+    // Preview 1 has no file permission mutation operation.
+    (void)cPath;
+    (void)mask;
+    errno = ENOTSUP;
+    int res = -1;
 #else
     int res = chmod(cPath, mask);
 #endif

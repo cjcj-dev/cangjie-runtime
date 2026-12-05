@@ -36,16 +36,21 @@
 
 __attribute__((unused)) static _Bool MemCmp0(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)a;
+    (void)b;
+    (void)l;
     return 1;
 }
 
 __attribute__((unused)) static _Bool MemCmp1(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     return a[0] == b[0];
 }
 
 __attribute__((unused)) static _Bool MemCmp2(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint16_t x = *(const uint16_t*)a;
     const uint16_t y = *(const uint16_t*)b;
     return x == y;
@@ -53,6 +58,7 @@ __attribute__((unused)) static _Bool MemCmp2(const uint8_t* a, const uint8_t* b,
 
 __attribute__((unused)) static _Bool MemCmp4(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint32_t x = *(const uint32_t*)a;
     const uint32_t y = *(const uint32_t*)b;
     return x == y;
@@ -70,6 +76,7 @@ __attribute__((unused)) static _Bool MemCmp6(const uint8_t* a, const uint8_t* b,
 
 __attribute__((unused)) static _Bool MemCmp8(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint64_t x = *(const uint64_t*)a;
     const uint64_t y = *(const uint64_t*)b;
     return x == y;
@@ -77,6 +84,7 @@ __attribute__((unused)) static _Bool MemCmp8(const uint8_t* a, const uint8_t* b,
 
 __attribute__((unused)) static _Bool MemCmp9(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint64_t x = *(const uint64_t*)a;
     const uint64_t y = *(const uint64_t*)b;
     return (x == y) && (a[OFFSET_8] == b[OFFSET_8]);
@@ -84,6 +92,7 @@ __attribute__((unused)) static _Bool MemCmp9(const uint8_t* a, const uint8_t* b,
 
 __attribute__((unused)) static _Bool MemCmp10(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint64_t aq = *(const uint64_t*)a;
     const uint64_t bq = *(const uint64_t*)b;
     const uint16_t aw = *(const uint16_t*)(a + OFFSET_8);
@@ -93,6 +102,7 @@ __attribute__((unused)) static _Bool MemCmp10(const uint8_t* a, const uint8_t* b
 
 __attribute__((unused)) static _Bool MemCmp12(const uint8_t* a, const uint8_t* b, int64_t l)
 {
+    (void)l;
     const uint64_t aq = *(const uint64_t*)a;
     const uint64_t bq = *(const uint64_t*)b;
     const uint32_t ad = *(const uint32_t*)(a + OFFSET_8);

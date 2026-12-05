@@ -279,6 +279,8 @@ extern uint8_t* CJ_TIME_GetTzDataById(const char* id, int64_t* len)
     *len = (int64_t)length;
     return tzData;
 #else
+    (void)id;
+    (void)len;
     return NULL;
 #endif
 }

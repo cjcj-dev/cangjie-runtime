@@ -78,6 +78,10 @@ endif()
 # Build shared library.
 add_library(boundscheck-static STATIC ${SRC_FILE})
 target_include_directories(boundscheck-static PRIVATE ./include)
+if(CANGJIE_WASM)
+    set_source_files_properties(./src/secureinput_w.c PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/../boundscheck/wasi_weof.h")
+endif()
 if(NOT CANGJIE_WASM)
     add_library(boundscheck SHARED ${SRC_FILE})
     target_include_directories(boundscheck PRIVATE ./include)

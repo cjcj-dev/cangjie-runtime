@@ -557,10 +557,44 @@ static FsError* DeleteTree(const char* dirPath)
     return GetDefaultResult();
 }
 
+#ifdef __wasi__
+static int CreateWasiTemp(char* path, bool directory)
+{
+    static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz234567";
+    static const char templateSuffix[] = "XXXXXX";
+    const size_t suffixLength = sizeof(templateSuffix) - 1;
+    size_t length = path == NULL ? 0 : strlen(path);
+    if (length < suffixLength || strcmp(path + length - suffixLength, templateSuffix) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    char* suffix = path + length - suffixLength;
+    for (unsigned int attempt = 0; attempt < 256; ++attempt) {
+        unsigned char randomBytes[sizeof(templateSuffix) - 1];
+        if (getentropy(randomBytes, sizeof(randomBytes)) != 0) {
+            return -1;
+        }
+        for (size_t i = 0; i < suffixLength; ++i) {
+            suffix[i] = alphabet[randomBytes[i] % (sizeof(alphabet) - 1)];
+        }
+        int result = directory ? mkdir(path, 0700) : open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (result >= 0 || errno != EEXIST) {
+            return result;
+        }
+    }
+    return -1;
+}
+#endif
+
 extern bool CJ_FS_CreateTempDir(char* path)
 {
     // The input path is in a format of "<parent-path>/tmpDirXXXXXX"
+#ifdef __wasi__
+    return CreateWasiTemp(path, true) == 0;
+#else
     return mkdtemp(path) != NULL;
+#endif
 }
 
 /* Copy symbolic link */
@@ -632,6 +666,10 @@ extern int8_t CJ_FS_CopyREF(char* dir1, char* dir2)
         return -1;
     }
 
+#ifdef __wasi__
+    // Preview 1 copies file contents but cannot preserve Unix permission bits.
+    (void)close(fd1);
+#else
     struct stat info;
     if (fstat(fd1, &info) != 0) {
         (void)close(fd1);
@@ -644,6 +682,7 @@ extern int8_t CJ_FS_CopyREF(char* dir1, char* dir2)
         (void)close(fd2);
         return -1;
     }
+#endif
     (void)close(fd2);
     return 0;
 }
@@ -826,7 +865,11 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
 
 extern intptr_t CJ_FS_CreateTempFile(char* path)
 {
+#ifdef __wasi__
+    return CreateWasiTemp(path, false);
+#else
     return mkstemp(path);
+#endif
 }
 
 /*
