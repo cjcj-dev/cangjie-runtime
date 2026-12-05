@@ -366,3 +366,26 @@ GC_COMPONENT_OTHER_VM_TEST(ZVirtualMemoryManagerTest, CompilerTableRejectsOversi
     GC_EXPECT_TRUE(WIFSIGNALED(status));
     GC_EXPECT_EQ(WTERMSIG(status), SIGABRT);
 }
+
+#if defined(__linux__)
+GC_OTHER_VM_TEST(HeapPhysicalMemory, CountsResidentPagesAcrossReservations)
+{
+    const size_t page = MRT_PAGE_SIZE;
+    auto* mapping = static_cast<unsigned char*>(mmap(nullptr, 5 * page, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    GC_EXPECT_TRUE(mapping != MAP_FAILED);
+    auto saved = ZPage::reservedSegments;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(mapping);
+    ZPage::reservedSegments = {{base, 2 * page}, {base + 3 * page, 2 * page}};
+    auto& heap = Heap::GetHeap();
+    mapping[2 * page] = 1; // Resident page in the gap.
+    const ssize_t empty = heap.GetHeapPhysicalMemorySize();
+    mapping[0] = 1;
+    mapping[4 * page] = 1;
+    const ssize_t both = heap.GetHeapPhysicalMemorySize();
+    ZPage::reservedSegments.swap(saved);
+    GC_EXPECT_EQ(munmap(mapping, 5 * page), 0);
+    GC_EXPECT_EQ(empty, ssize_t{0});
+    GC_EXPECT_EQ(both, static_cast<ssize_t>(2 * page));
+}
+#endif

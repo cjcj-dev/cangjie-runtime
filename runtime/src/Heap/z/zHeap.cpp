@@ -26,6 +26,8 @@
 #if defined(_WIN64)
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <sys/mman.h>
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -260,49 +262,25 @@ ssize_t Heap::GetHeapPhysicalMemorySize() const
 #else
 ssize_t Heap::GetHeapPhysicalMemorySize() const
 {
-    CString smapsFile = CString("/proc/") + CString(MapleRuntime::GetPid()) + "/smaps";
-    ScopedFileHandler fileHandler(smapsFile.Str(), "r");
-    FILE* file = fileHandler.GetFile();
-    if (file == nullptr) {
-        LOG(RTLOG_ERROR, "GetHeapPhysicalMemorySize(): fail to open the file");
-        return -1;
-    }
-    const int bufSize = 256;
-    char buf[bufSize] = { '\0' };
-    while (fgets(buf, bufSize, file) != nullptr) {
-        uint64_t startAddr = 0;
-        uint64_t endAddr = 0;
-        // expect 2 parameters are both written.
-        constexpr int expectResult = 2;
-        int ret = sscanf_s(buf, "%lx-%lx rw-p", &startAddr, &endAddr);
-        if (ret == expectResult && startAddr <= GetHeap().GetStartAddress() && endAddr >= GetHeap().GetStartAddress()) {
-            ssize_t physicalMemorySize = 0;
-            uint64_t tmpStartAddr = endAddr;
-            do {
-                bool getPss = false;
-                if (tmpStartAddr != endAddr) {
-                    LOG(RTLOG_ERROR, "GetHeapPhysicalMemorySize(): fail to read the file");
-                    return -2; // -2: Return value of exception.
-                }
-                do {
-                    (void)fgets(buf, bufSize, file);
-                    ssize_t size = 0;
-                    if (sscanf_s(buf, "Pss:%zuKB", &size) == 1) {
-                        physicalMemorySize += size;
-                        getPss = true;
-                    }
-                } while (sscanf_s(buf, "%lx-%lx", &startAddr, &endAddr) != 2); // expect 2 parameters are both written.
-                if (!getPss) {
-                    LOG(RTLOG_ERROR, "GetHeapPhysicalMemorySize(): fail to read pss value");
-                    return -2; // -2: Return value of exception.
-                }
-                tmpStartAddr = endAddr;
-            } while (endAddr <= GetHeap().GetSpaceEndAddress());
-            return physicalMemorySize * KB;
+    // mincore reports residency of the backing pages without faulting them in.
+    // Reservations are immutable after heap initialization. Query each one in
+    // bounded batches so neither holes nor adjacent native mappings contribute.
+    unsigned char resident[4096];
+    size_t pages = 0;
+    for (const auto& segment : ZPage::reservedSegments) {
+        for (uintptr_t start = segment.start; start < segment.End();) {
+            const size_t bytes = std::min(segment.End() - start, sizeof(resident) * MRT_PAGE_SIZE);
+            if (mincore(reinterpret_cast<void*>(start), bytes, resident) != 0) {
+                LOG(RTLOG_ERROR, "mincore failed for heap reservation: %d", errno);
+                return -1;
+            }
+            for (size_t i = 0; i < bytes / MRT_PAGE_SIZE; ++i) {
+                pages += resident[i] & 1;
+            }
+            start += bytes;
         }
     }
-    LOG(RTLOG_ERROR, "GetHeapPhysicalMemorySize fail");
-    return -2; // -2: Return value of exception.
+    return static_cast<ssize_t>(pages * MRT_PAGE_SIZE);
 }
 #endif
 
