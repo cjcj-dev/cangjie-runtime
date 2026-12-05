@@ -1,6 +1,6 @@
 // Cangjie runtime entry points for wasm32-wasi (M0 subset). See CjWasmRuntime.h.
 #define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
-#include "CjWasmRuntime.h"
+#include "CjWasmObjectModel.h"
 #include "CjWasmSync.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +87,21 @@ void CJ_MCC_WriteRefField(void* ref, void* obj, void** field) { (void)obj; *fiel
 void CJ_MCC_WriteRefField_Strong(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
 void* CJ_MCC_AtomicReadReference(void* obj, void** field, int32_t order) { (void)obj; (void)order; return __atomic_load_n(field, __ATOMIC_SEQ_CST); }
 void CJ_MCC_AtomicWriteReference(void* ref, void* obj, void** field, int32_t order) { (void)obj; (void)order; __atomic_store_n(field, ref, __ATOMIC_SEQ_CST); }
+void* CJ_MCC_AtomicSwapReference(void* ref, void* obj, void** field, int32_t order)
+{
+    (void)obj;
+    (void)order;
+    return __atomic_exchange_n(field, ref, __ATOMIC_SEQ_CST);
+}
+
+bool CJ_MCC_AtomicCompareAndSwapReference(void* oldRef, void* newRef, void* obj, void** field,
+                                         int32_t successOrder, int32_t failureOrder)
+{
+    (void)obj;
+    (void)successOrder;
+    (void)failureOrder;
+    return __atomic_compare_exchange_n(field, &oldRef, newRef, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
 void CJ_MCC_WriteStructField(void* obj, void* dst, size_t dstLen, const void* src, size_t srcLen, const void* gctib)
 {
     (void)obj; (void)gctib;
@@ -108,6 +123,46 @@ void CJ_MCC_ReadGeneric(void* dst, void* obj, const void* fieldPtr, size_t size)
     (void)obj;
     if (size != 0) { memmove((uint8_t*)dst + CJW_OBJECT_HEADER_SIZE, fieldPtr, size); }
 }
+// Unlike ReadGeneric/WriteGeneric, one operand here is a native payload
+// address. The STW collector scans the resulting slots at the next safepoint.
+static void CheckPayloadSize(const void* obj, size_t size)
+{
+    const uint8_t* ti = cjw_obj_ti(obj);
+    size_t limit = TiSize(ti);
+    if (TiKind(ti) == CJW_KIND_RAWARRAY) {
+        int64_t count = *(const int64_t*)((const uint8_t*)obj + CJW_ARRAY_LENGTH_OFFSET);
+        size_t width = ArrayElemBytes(ti);
+        if (count < 0 || (width && (uint64_t)count > (SIZE_MAX - CJW_ARRAY_HEADER_SIZE) / width)) {
+            cjw_unsupported("invalid array payload length", CJW_RC_UNSUPPORTED);
+        }
+        limit = CJW_ARRAY_HEADER_SIZE - CJW_OBJECT_HEADER_SIZE + (size_t)count * width;
+    }
+    if (size > limit) { cjw_unsupported("generic payload exceeds instance size", CJW_RC_UNSUPPORTED); }
+}
+
+void CJ_MCC_WriteGenericPayload(void* dst, const void* src, size_t size)
+{
+    if (!size) { return; }
+    CheckPayloadSize(dst, size);
+    memmove((uint8_t*)dst + CJW_OBJECT_HEADER_SIZE, src, size);
+}
+
+void CJ_MCC_ReadGenericPayload(void* dst, const void* obj, size_t size)
+{
+    if (!obj || !size) { return; }
+    CheckPayloadSize(obj, size);
+    memmove(dst, (const uint8_t*)obj + CJW_OBJECT_HEADER_SIZE, size);
+}
+
+void* CJ_MCC_StringDedupCanonical(const void* arrayInfo, void* candidate)
+{
+    (void)arrayInfo;
+    return candidate; // No backing-array deduplication table in this collector.
+}
+
+// LLVM may retain this zero-argument source-location marker after lowering.
+void SetDebugLocation(void) {}
+
 void CJ_MCC_AssignGeneric(void* dst, const void* src, const void* typeInfo)
 {
     if (typeInfo == NULL) { return; }
@@ -166,6 +221,19 @@ struct CjwTI {
     const void* sourceGeneric; CjwTI** typeArgs; CjwTI** fields; CjwTI* super; void** extensionDefPtr;
     void* mtable; void* reflection;
 };
+const void* CJ_MCC_GetTypeForAny(const void* obj) { return obj ? cjw_obj_ti(obj) : NULL; }
+
+const void* CJ_MCC_GetObjClass(const void* obj) { return CJ_MCC_GetTypeForAny(obj); }
+
+const char* CJ_MCC_GetTypeName(const void* ti) { return ti ? ((const CjwTI*)ti)->name : NULL; }
+
+bool CJ_MCC_IsWrapperClassForAutoEnv(const void* ti)
+{
+    const char* name = CJ_MCC_GetTypeName(ti);
+    const char* suffix = name ? strchr(name, ':') : NULL;
+    return suffix && strncmp(suffix, ":$Cw$", 5) == 0;
+}
+
 _Static_assert(sizeof(void*) == 4, "wasm32 layout");
 _Static_assert(offsetof(CjwTI, size) == CJW_TI_SIZE_OFFSET, "TypeInfo.size offset");
 _Static_assert(offsetof(CjwTI, super) == CJW_TI_SUPER_OFFSET, "TypeInfo.super offset");

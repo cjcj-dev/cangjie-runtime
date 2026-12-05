@@ -16,10 +16,27 @@ typedef struct CjwExecContext {
     void* taskRoot;
     struct CjwInitSlot* waitingForInit;
     uint32_t id;
+    char name[32]; // CJTHREAD_NAME_SIZE, including the terminator
     unsigned activeDepth;
+    unsigned exclusiveDepth;
     void* tlab;
     unsigned tlabClass;
 } CjwExecContext;
+
+// std.core.ThreadSnapshotInfo returned indirectly on wasm32.
+typedef struct {
+    void* name;
+    int64_t id;
+    void* stackTrace;
+    int64_t state;
+} CjwThreadSnapshot;
+
+void* CJ_MRT_GetCurrentCJThread(void);
+void CJ_MRT_SetCJThreadName(void* handle, const uint8_t* name, size_t len);
+int64_t CJ_MRT_GetCJThreadState(void* handle);
+CjwThreadSnapshot CJ_MCC_GetCurrentThreadSnapshot(const void* stackArray, const void* charArray);
+void* CJ_MCC_GetAllThreadSnapshot(const void* snapshotArray, const void* stackArray, const void* charArray);
+void CJ_MCC_ExclusiveScope(void* execute, void* closure);
 
 CjwExecContext* cjw_context(void);
 CjwExecContext* cjw_host_context(void);
@@ -59,6 +76,10 @@ void cjw_trace_suspended(CjwVisitChain chain, CjwVisitRoot root);
 uint32_t cjw_handle_acquire(void* object, uint32_t kind);
 void* cjw_handle_deref(uint32_t handle, uint32_t kind);
 void cjw_handle_release(uint32_t handle, uint32_t kind);
+uint64_t CJ_MCC_CreateExportHandle(void* obj);
+void* CJ_MCC_GetExportedRef(uint64_t handle);
+void CJ_MCC_RemoveExportedRef(uint64_t handle);
+void CJ_MCC_CrossAccessBarrier(uint64_t handle);
 void cjw_handles_dispose(void);
 void cjw_trace_handles(CjwVisitRoot root);
 
@@ -76,6 +97,10 @@ int32_t CJ_MCC_WaitQueueForMonitorInit(void* monitor);
 uint8_t CJ_MCC_MonitorWait(void* monitor, int64_t ns);
 void CJ_MCC_MonitorNotify(void* monitor);
 void CJ_MCC_MonitorNotifyAll(void* monitor);
+int32_t CJ_MCC_WaitQueueInit(void* queue);
+uint8_t CJ_MCC_MultiConditionMonitorWait(void* monitor, void* queue, int64_t ns);
+void CJ_MCC_MultiConditionMonitorNotify(void* monitor, void* queue);
+void CJ_MCC_MultiConditionMonitorNotifyAll(void* monitor, void* queue);
 void CJ_MCC_FutureInit(void* future);
 void CJ_MCC_FutureNotifyAll(void* future);
 uint8_t CJ_MCC_FutureIsComplete(const void* future);

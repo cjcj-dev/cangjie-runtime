@@ -3,6 +3,7 @@
 #include "CjWasmRuntime.h"
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #ifdef __wasm_atomics__
 #include <pthread.h>
@@ -35,27 +36,42 @@ static uint32_t NewId(void)
     return id;
 }
 
-static void Attach(CjwExecContext* ctx, uint32_t id, unsigned depth)
+// All issued handles stay visible from scheduling until detach, including
+// tasks that have not yet acquired a worker. Registry operations never poll.
+static void RegisterContext(CjwExecContext* ctx)
+{
+    ctx->id = NewId();
+    ctx->next = contexts;
+    contexts = ctx;
+}
+
+static void UnregisterContext(CjwExecContext* ctx)
+{
+    CjwExecContext** link = &contexts;
+    while (*link != ctx) { link = &(*link)->next; }
+    *link = ctx->next;
+}
+
+static void Attach(CjwExecContext* ctx, unsigned depth)
 {
     LockRegistry();
-    ctx->id = id;
+    if (!ctx->id) { RegisterContext(ctx); }
     ctx->activeDepth = depth;
     ctx->rootTop = &__cj_root_top;
-    ctx->next = contexts;
-    contexts = current = ctx;
+    current = ctx;
     UnlockRegistry();
     cjw_safepoint();
 }
 
 CjwExecContext* cjw_context(void)
 {
-    if (!current) { Attach(&local, NewId(), 1); }
+    if (!current) { Attach(&local, 1); }
     return current;
 }
 
 CjwExecContext* cjw_host_context(void)
 {
-    if (!current) { Attach(&local, NewId(), 0); }
+    if (!current) { Attach(&local, 0); }
     return current;
 }
 
@@ -148,7 +164,7 @@ void cjw_world_resume(void)
 void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root)
 {
     for (CjwExecContext* c = contexts; c; c = c->next) {
-        chain(*c->rootTop);
+        if (c->rootTop) { chain(*c->rootTop); }
         root(c->inFlightException, &c->inFlightException);
         root(c->currentThreadObj, &c->currentThreadObj);
         root(c->taskRoot, &c->taskRoot);
@@ -163,9 +179,7 @@ void cjw_thread_detach(void)
     cjw_heap_lock();
     cjw_tlab_return(current);
     LockRegistry();
-    CjwExecContext** link = &contexts;
-    while (*link != current) { link = &(*link)->next; }
-    *link = current->next;
+    UnregisterContext(current);
     *current = (CjwExecContext){0};
     current = NULL;
     __cj_root_top = NULL;
@@ -179,6 +193,139 @@ void* CJ_MCC_GetCurrentCJThreadObject(void) { return cjw_context()->currentThrea
 void* CJ_MRT_GetCurrentCJThreadObject(void) { return CJ_MCC_GetCurrentCJThreadObject(); }
 void* CJ_MRT_GetCurrentCJThread(void) { return (void*)(uintptr_t)cjw_context()->id; }
 int64_t CJ_MRT_GetCJThreadId(void* handle) { return (uintptr_t)handle; }
+
+static CjwExecContext* FindThread(void* handle)
+{
+    for (CjwExecContext* c = contexts; c; c = c->next) {
+        if (c->id == (uintptr_t)handle) { return c; }
+    }
+    return NULL;
+}
+
+static int ThreadState(const CjwExecContext* ctx)
+{
+    if (!ctx->rootTop) { return 1; } // ready
+    return ctx->activeDepth ? 2 : 3; // running or pending
+}
+
+int64_t CJ_MRT_GetCJThreadState(void* handle)
+{
+    LockRegistry();
+    CjwExecContext* ctx = FindThread(handle);
+    int state = ctx ? ThreadState(ctx) : -1; // native idle/invalid handle
+    UnlockRegistry();
+    return state;
+}
+
+void CJ_MRT_SetCJThreadName(void* handle, const uint8_t* name, size_t len)
+{
+    if (!name) { return; }
+    LockRegistry();
+    CjwExecContext* ctx = FindThread(handle);
+    if (ctx) {
+        if (len >= sizeof(ctx->name)) { len = sizeof(ctx->name) - 1; }
+        memcpy(ctx->name, name, len);
+        ctx->name[len] = 0;
+    }
+    UnlockRegistry();
+}
+
+typedef struct {
+    uint32_t id;
+    int state;
+    char name[sizeof(local.name)];
+} ThreadRecord;
+
+static ThreadRecord CopyRecord(const CjwExecContext* ctx)
+{
+    ThreadRecord r = { .id = ctx->id, .state = ThreadState(ctx) };
+    memcpy(r.name, ctx->name, sizeof(r.name));
+    return r;
+}
+
+_Static_assert(offsetof(CjwThreadSnapshot, id) == 8 && offsetof(CjwThreadSnapshot, stackTrace) == 16 &&
+    offsetof(CjwThreadSnapshot, state) == 24 && sizeof(CjwThreadSnapshot) == 32, "ThreadSnapshotInfo layout");
+
+static CjwThreadSnapshot MakeSnapshot(const ThreadRecord* r, void* trace, const void* charArray)
+{
+    size_t len = strlen(r->name);
+    void* name = CJ_MCC_NewArray8(charArray, len, 0);
+    memcpy((uint8_t*)name + CJW_ARRAY_HEADER_SIZE, r->name, len);
+    return (CjwThreadSnapshot){ name, r->id, trace, r->state };
+}
+
+CjwThreadSnapshot CJ_MCC_GetCurrentThreadSnapshot(const void* stackArray, const void* charArray)
+{
+    CjwExecContext* ctx = cjw_context();
+    LockRegistry();
+    ThreadRecord record = CopyRecord(ctx);
+    UnlockRegistry();
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* trace; } frame =
+        { __cj_root_top, NULL, 1, NULL };
+    __cj_root_top = (CjwRootFrame*)&frame;
+    frame.trace = CJ_MCC_NewArrayGeneric(stackArray, 0);
+    CjwThreadSnapshot result = MakeSnapshot(&record, frame.trace, charArray);
+    __cj_root_top = frame.prev;
+    return result;
+}
+
+void* CJ_MCC_GetAllThreadSnapshot(const void* snapshotArray, const void* stackArray, const void* charArray)
+{
+    (void)cjw_context();
+    LockRegistry();
+    size_t count = 0;
+    for (CjwExecContext* c = contexts; c; c = c->next) { ++count; }
+    ThreadRecord* records = calloc(count, sizeof(*records));
+    if (!records) { cjw_unsupported("allocating thread snapshot records", CJW_RC_UNSUPPORTED); }
+    size_t i = 0;
+    for (CjwExecContext* c = contexts; c; c = c->next) { records[i++] = CopyRecord(c); }
+    UnlockRegistry();
+
+    void* array = NULL;
+    void* trace = NULL;
+    cjw_add_root(&array);
+    cjw_add_root(&trace);
+    array = CJ_MCC_NewArrayGeneric(snapshotArray, count);
+    trace = CJ_MCC_NewArrayGeneric(stackArray, 0);
+    CjwThreadSnapshot* entries = (CjwThreadSnapshot*)((uint8_t*)array + CJW_ARRAY_HEADER_SIZE);
+    for (i = 0; i < count; ++i) { entries[i] = MakeSnapshot(&records[i], trace, charArray); }
+    free(records);
+    cjw_remove_root(&trace);
+    cjw_remove_root(&array);
+    return array;
+}
+
+typedef struct {
+    CjwRootFrame* parentTop;
+    void* execute;
+    void* closure;
+} ExclusiveCall;
+
+static void InvokeExclusive(void* data)
+{
+    ExclusiveCall* call = data;
+    // The two AutoEnv payload slots hold the generic and concrete wrappers.
+    // std.core.ExclusiveScope.run uses the concrete Unit wrapper. Its ABI is
+    // (sret, environment, closure argument, environment TypeInfo).
+    typedef void (*ExecuteUnit)(void*, void*, void*, const void*);
+    ExecuteUnit execute;
+    memcpy(&execute, (uint8_t*)call->execute + CJW_OBJECT_HEADER_SIZE + sizeof(void*), sizeof(execute));
+    _Alignas(8) uint8_t unit = 0;
+    execute(&unit, call->execute, call->closure, CJ_MCC_GetTypeForAny(call->execute));
+}
+
+static void LeaveExclusive(void* data, bool unwinding)
+{
+    if (unwinding) { __cj_root_top = ((ExclusiveCall*)data)->parentTop; }
+    --current->exclusiveDepth;
+}
+
+void CJ_MCC_ExclusiveScope(void* execute, void* closure)
+{
+    ExclusiveCall call = { __cj_root_top, execute, closure };
+    ++cjw_context()->exclusiveDepth;
+    cjw_call_with_cleanup(InvokeExclusive, &call, LeaveExclusive);
+}
 
 // Managed fields precede the runtime-owned state in each 168-byte sync object.
 typedef struct {
@@ -197,6 +344,10 @@ typedef struct {
     Mutex* mutex;
     Waiter* waiters;
 } Monitor;
+typedef struct {
+    _Alignas(8) char header[CJW_OBJECT_HEADER_SIZE];
+    Waiter* waiters;
+} WaitQueue;
 typedef struct {
     _Alignas(8) char header[CJW_OBJECT_HEADER_SIZE];
     void* managed[4];
@@ -321,30 +472,26 @@ int32_t CJ_MCC_WaitQueueForMonitorInit(void* ptr)
 
 // Monitor callers own the associated recursive Mutex. A private futex per
 // waiter makes notify-one distinct from notify-all even during unlock-to-wait.
-static void MonitorNotify(Monitor* m, bool all)
+static void MonitorNotify(Mutex* mutex, Waiter** waiters, bool all)
 {
-    if (!CJ_MCC_MutexCheckStatus(m->mutex)) { __builtin_trap(); }
-    while (m->waiters) {
-        Waiter* w = m->waiters;
-        m->waiters = w->next;
+    if (!CJ_MCC_MutexCheckStatus(mutex)) { __builtin_trap(); }
+    while (*waiters) {
+        Waiter* w = *waiters;
+        *waiters = w->next;
         atomic_store(&w->signaled, 1);
         cjw_notify_word(&w->signaled, 1);
         if (!all) { break; }
     }
 }
-void CJ_MCC_MonitorNotify(void* ptr) { MonitorNotify(ptr, false); }
-void CJ_MCC_MonitorNotifyAll(void* ptr) { MonitorNotify(ptr, true); }
-uint8_t CJ_MCC_MonitorWait(void* ptr, int64_t ns)
+static uint8_t MonitorWait(Mutex* mutex, Waiter** waiters, int64_t ns)
 {
-    Monitor* m = ptr;
-    Mutex* mutex = m->mutex;
     if (!CJ_MCC_MutexCheckStatus(mutex)) { __builtin_trap(); }
     if (ns <= 0) { return false; }
 #if defined(__wasm_atomics__) && defined(CJW_JS)
     if (cjw_js_is_main_thread()) { __builtin_trap(); }
 #endif
-    Waiter w = { .next = m->waiters };
-    m->waiters = &w;
+    Waiter w = { .next = *waiters };
+    *waiters = &w;
     uint64_t depth = mutex->depth;
     mutex->depth = 1;
     CJ_MCC_MutexUnlock(mutex);
@@ -352,10 +499,49 @@ uint8_t CJ_MCC_MonitorWait(void* ptr, int64_t ns)
     CJ_MCC_MutexLock(mutex);
     mutex->depth = depth;
     if (atomic_load(&w.signaled)) { return true; }
-    Waiter** link = &m->waiters;
+    Waiter** link = waiters;
     while (*link != &w) { link = &(*link)->next; }
     *link = w.next;
     return false;
+}
+
+void CJ_MCC_MonitorNotify(void* ptr)
+{
+    Monitor* m = ptr;
+    MonitorNotify(m->mutex, &m->waiters, false);
+}
+
+void CJ_MCC_MonitorNotifyAll(void* ptr)
+{
+    Monitor* m = ptr;
+    MonitorNotify(m->mutex, &m->waiters, true);
+}
+
+uint8_t CJ_MCC_MonitorWait(void* ptr, int64_t ns)
+{
+    Monitor* m = ptr;
+    return MonitorWait(m->mutex, &m->waiters, ns);
+}
+
+int32_t CJ_MCC_WaitQueueInit(void* ptr)
+{
+    ((WaitQueue*)ptr)->waiters = NULL;
+    return 0;
+}
+
+uint8_t CJ_MCC_MultiConditionMonitorWait(void* monitor, void* queue, int64_t ns)
+{
+    return MonitorWait(((Monitor*)monitor)->mutex, &((WaitQueue*)queue)->waiters, ns);
+}
+
+void CJ_MCC_MultiConditionMonitorNotify(void* monitor, void* queue)
+{
+    MonitorNotify(((Monitor*)monitor)->mutex, &((WaitQueue*)queue)->waiters, false);
+}
+
+void CJ_MCC_MultiConditionMonitorNotifyAll(void* monitor, void* queue)
+{
+    MonitorNotify(((Monitor*)monitor)->mutex, &((WaitQueue*)queue)->waiters, true);
 }
 
 void CJ_MCC_FutureInit(void* ptr) { atomic_init(&((Future*)ptr)->done, 0); }
@@ -377,9 +563,8 @@ void CJ_MRT_FutureWait(void* ptr, int64_t ns) { CJ_MCC_FutureWait(ptr, ns); }
 typedef struct Task {
     struct Task* next;
     void (*execute)(void*, void*, void*);
-    void* arg;
     void* typeInfo;
-    uint32_t id;
+    CjwExecContext ctx;
 } Task;
 
 #ifndef __wasm_atomics__
@@ -389,7 +574,7 @@ static CjwReadyQueue ready;
 
 typedef struct {
     Task* task;
-    CjwExecContext ctx;
+    unsigned parentDepth;
     CjwExecContext* parent;
     CjwRootFrame* parentTop;
 } TaskScope;
@@ -398,7 +583,7 @@ static void ExecuteTask(void* data)
 {
     TaskScope* scope = data;
     unsigned char unit = 0;
-    scope->task->execute(&unit, scope->ctx.taskRoot, scope->task->typeInfo);
+    scope->task->execute(&unit, scope->task->ctx.taskRoot, scope->task->typeInfo);
 }
 
 static void FinishTask(void* data, bool unwinding)
@@ -406,8 +591,8 @@ static void FinishTask(void* data, bool unwinding)
     TaskScope* scope = data;
     // Frames of the task body have unwound. Detaching can itself safepoint.
     __cj_root_top = NULL;
-    if (unwinding && scope->parent && scope->ctx.inFlightException) {
-        scope->parent->inFlightException = scope->ctx.inFlightException;
+    if (unwinding && scope->parent && scope->task->ctx.inFlightException) {
+        scope->parent->inFlightException = scope->task->ctx.inFlightException;
     }
     cjw_thread_detach();
     free(scope->task);
@@ -415,6 +600,7 @@ static void FinishTask(void* data, bool unwinding)
         current = scope->parent;
         __cj_root_top = scope->parentTop;
         current->rootTop = &__cj_root_top;
+        cjw_restore_activity(scope->parentDepth);
     }
 }
 
@@ -422,11 +608,12 @@ static void* RunTask(void* arg)
 {
     Task* task = arg;
     TaskScope scope = { .task = task, .parent = current, .parentTop = __cj_root_top };
-    if (current) { current->rootTop = &scope.parentTop; }
+    if (current) {
+        scope.parentDepth = cjw_park_activity();
+        current->rootTop = &scope.parentTop;
+    }
     __cj_root_top = NULL;
-    Attach(&scope.ctx, task->id, 1);
-    scope.ctx.taskRoot = task->arg;
-    cjw_remove_root(&task->arg);
+    Attach(&task->ctx, 1);
     cjw_call_with_cleanup(ExecuteTask, &scope, FinishTask);
     return NULL;
 }
@@ -437,7 +624,7 @@ bool cjw_sched_drain_one(void)
     return false;
 #else
     Task* task = ready.head;
-    if (!task) { return false; }
+    if (!task || (current && current->exclusiveDepth)) { return false; }
     ready.head = task->next;
     if (!ready.head) { ready.tail = NULL; }
     (void)cjw_context();
@@ -451,12 +638,14 @@ static void* Spawn(void* fn, void* arg, void* typeInfo)
     (void)cjw_context();
     Task* task = calloc(1, sizeof(*task));
     if (!task) { return NULL; }
-    uint32_t id = NewId();
-    task->id = id;
+
     task->execute = fn;
-    task->arg = arg;
+    task->ctx.taskRoot = arg;
     task->typeInfo = typeInfo;
-    cjw_add_root(&task->arg);
+    LockRegistry();
+    RegisterContext(&task->ctx);
+    uint32_t id = task->ctx.id;
+    UnlockRegistry();
 #ifdef __wasm_atomics__
     // wasi-libc builds the worker stack and TLS block and calls wasi_thread_spawn.
     pthread_attr_t attr;
@@ -468,7 +657,9 @@ static void* Spawn(void* fn, void* arg, void* typeInfo)
     cjw_restore_activity(depth);
     pthread_attr_destroy(&attr);
     if (error) {
-        cjw_remove_root(&task->arg);
+        LockRegistry();
+        UnregisterContext(&task->ctx);
+        UnlockRegistry();
         free(task);
         return NULL;
     }

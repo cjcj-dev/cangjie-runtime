@@ -23,6 +23,20 @@ void* cjw_alloc(size_t size, size_t align);
 void cjw_collect(void);
 size_t cjw_arena_bytes(void);
 
+void* CJ_MCC_NewArrayGeneric(const void* arrayInfo, int64_t nElems);
+void* CJ_MCC_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused);
+const void* CJ_MCC_GetTypeForAny(const void* obj);
+const void* CJ_MCC_GetObjClass(const void* obj);
+bool CJ_MCC_IsWrapperClassForAutoEnv(const void* typeInfo);
+const char* CJ_MCC_GetTypeName(const void* typeInfo);
+void CJ_MCC_WriteGenericPayload(void* dst, const void* src, size_t size);
+void CJ_MCC_ReadGenericPayload(void* dst, const void* obj, size_t size);
+void* CJ_MCC_StringDedupCanonical(const void* arrayInfo, void* candidate);
+void* CJ_MCC_AtomicSwapReference(void* ref, void* obj, void** field, int32_t order);
+bool CJ_MCC_AtomicCompareAndSwapReference(void* oldRef, void* newRef, void* obj, void** field,
+                                         int32_t successOrder, int32_t failureOrder);
+void SetDebugLocation(void);
+
 // ---- process arguments (recorded by CJ_MRT_SetCommandLineArgs) -----------
 int cjw_argc(void);
 const char** cjw_argv(void);

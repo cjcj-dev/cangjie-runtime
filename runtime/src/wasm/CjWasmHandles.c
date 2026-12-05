@@ -6,7 +6,7 @@
 enum { INDEX_BITS = 20, SLAB_SIZE = 256, MAX_SLOTS = 1u << INDEX_BITS, MAX_GEN = 4095 };
 typedef struct {
     void* object;
-    uint32_t kind;
+    uint64_t kind;
     uint32_t next;
     uint16_t gen;
 } Slot;
@@ -23,29 +23,33 @@ static _Noreturn void InvalidHandle(void)
     __builtin_trap();
 }
 
-static Slot* Resolve(uint32_t handle, uint32_t kind)
+static Slot* FindSlot(uint32_t index, uint32_t generation, uint64_t kind)
 {
-    uint32_t index = handle & (MAX_SLOTS - 1);
-    if (index >= used) { InvalidHandle(); }
+    if (index >= used) { return NULL; }
     Slot* s = At(index);
-    if (!s->object || s->gen != handle >> INDEX_BITS || s->kind != kind) { InvalidHandle(); }
-    return s;
+    return s->object && s->gen == generation && s->kind == kind ? s : NULL;
 }
 
-uint32_t cjw_handle_acquire(void* object, uint32_t kind)
+static Slot* Resolve(uint32_t handle, uint32_t kind)
 {
-    (void)cjw_host_context();
-    cjw_heap_lock();
-    if (disposed || !cjw_heap_is_object(object)) { InvalidHandle(); }
+    Slot* slot = FindSlot(handle & (MAX_SLOTS - 1), handle >> INDEX_BITS, kind);
+    if (!slot) { InvalidHandle(); }
+    return slot;
+}
+
+// The caller holds the heap lock through publication.
+static uint32_t AcquireSlot(void* object, uint64_t kind)
+{
+    if (disposed || !cjw_heap_is_object(object)) { return MAX_SLOTS; }
     uint32_t index = freeHead;
     if (index != MAX_SLOTS) {
         freeHead = At(index)->next;
     } else {
-        if (used == MAX_SLOTS) { InvalidHandle(); }
+        if (used == MAX_SLOTS) { return MAX_SLOTS; }
         index = used;
         if (!(index % SLAB_SIZE)) {
             slabs[index / SLAB_SIZE] = calloc(SLAB_SIZE, sizeof(Slot));
-            if (!slabs[index / SLAB_SIZE]) { InvalidHandle(); }
+            if (!slabs[index / SLAB_SIZE]) { return MAX_SLOTS; }
         }
         At(index)->gen = 1;
         ++used;
@@ -53,7 +57,16 @@ uint32_t cjw_handle_acquire(void* object, uint32_t kind)
     Slot* s = At(index);
     s->kind = kind;
     s->object = object;
-    uint32_t handle = ((uint32_t)s->gen << INDEX_BITS) | index;
+    return index;
+}
+
+uint32_t cjw_handle_acquire(void* object, uint32_t kind)
+{
+    (void)cjw_host_context();
+    cjw_heap_lock();
+    uint32_t index = AcquireSlot(object, kind);
+    if (index == MAX_SLOTS) { InvalidHandle(); }
+    uint32_t handle = ((uint32_t)At(index)->gen << INDEX_BITS) | index;
     cjw_heap_unlock();
     return handle;
 }
@@ -83,6 +96,38 @@ void cjw_handle_release(uint32_t handle, uint32_t kind)
     cjw_heap_lock();
     ReleaseSlot(Resolve(handle, kind), handle & (MAX_SLOTS - 1));
     cjw_heap_unlock();
+}
+
+// std.interop uses a UInt64 (generation, index) pair. Keep these roots
+// distinct from all client-supplied 32-bit host handle kinds.
+#define EXPORT_KIND (UINT64_C(1) << 32)
+
+uint64_t CJ_MCC_CreateExportHandle(void* obj)
+{
+    CJW_HEAP_GUARD();
+    uint32_t index = AcquireSlot(obj, EXPORT_KIND);
+    return index == MAX_SLOTS ? UINT64_MAX : ((uint64_t)At(index)->gen << 32) | index;
+}
+
+void* CJ_MCC_GetExportedRef(uint64_t handle)
+{
+    CJW_HEAP_GUARD();
+    Slot* s = FindSlot((uint32_t)handle, handle >> 32, EXPORT_KIND);
+    return s ? s->object : NULL;
+}
+
+void CJ_MCC_RemoveExportedRef(uint64_t handle)
+{
+    CJW_HEAP_GUARD();
+    uint32_t index = (uint32_t)handle;
+    Slot* s = FindSlot(index, handle >> 32, EXPORT_KIND);
+    if (s) { ReleaseSlot(s, index); }
+}
+
+void CJ_MCC_CrossAccessBarrier(uint64_t handle)
+{
+    // Every live export is already a strong root in this STW heap.
+    (void)handle;
 }
 
 void cjw_handles_dispose(void)
