@@ -31,10 +31,6 @@ class ZBarrier : public AllStatic {
 public:
     enum class RefSlotKind : U8 { STRONG, WEAK_REFERENT };
     static BaseObject* GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefField<>& field);
-    template<bool forward>
-    static bool TryUpdateRefFieldImpl(BaseObject* obj, RefField<>& field, BaseObject*& fromObj,
-                                      BaseObject*& toObj);
-
     static RefField<> GetAndTryTagRefField(BaseObject* target);
 
 

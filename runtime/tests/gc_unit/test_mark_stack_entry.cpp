@@ -4,16 +4,8 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include <cerrno>
-#include <cstdio>
 #include <type_traits>
-#if defined(__linux__)
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
-
-#include "Common/MarkWorkStack.h"
-#include "Heap/z/zMarkStackEntry.hpp"
+#include "Heap/z/zMarkStack.hpp"
 #include "gc_unittest.hpp"
 
 namespace MapleRuntime {
@@ -73,135 +65,17 @@ GC_TEST(MarkStackEntry, PartialArrayIsASeparateKind)
     GC_EXPECT_EQ(entry.partial_array_length(), length);
 }
 
-GC_TEST(MarkStackEntry, StackSplitPreservesPolicy)
+GC_TEST(MarkStackEntry, TransferredStackPreservesPolicy)
 {
-    const uintptr_t first = 0x1000;
-    const uintptr_t second = 0x2000;
-    MarkStack<MarkStackEntry> stack;
-    stack.push_back(MarkStackEntry(first, true, true, false, false));
-    // Fill a second buffer so split(1) transfers one complete ownership node.
-    for (size_t i = 0; i < 64; ++i) {
-        stack.push_back(MarkStackEntry(second, false, false, true, false));
-    }
-
-    MarkStack<MarkStackEntry> split(stack.split(1));
-    GC_EXPECT_FALSE(split.empty());
-    const MarkStackEntry transferred = split.back();
+    MarkStripeSet stripes(1);
+    MarkThreadLocalStacks producer(1);
+    producer.Push(stripes, stripes.At(0), MarkStackEntry(0x2000, false, false, true, false), false);
+    auto* stack = producer.StealLocal(stripes, stripes.At(0));
+    GC_EXPECT_TRUE(producer.IsEmpty());
+    GC_EXPECT_TRUE(stack != nullptr);
+    const MarkStackEntry transferred = stack->Pop();
     GC_EXPECT_TRUE(transferred.follow());
     GC_EXPECT_FALSE(transferred.mark());
-    GC_EXPECT_EQ(transferred.object_address(), second);
-
-    // Production marking tasks drain their owned stack before destruction.
-    // Keep that ownership protocol here; MarkStack::clear() is not a substitute
-    // for draining a non-empty tail buffer.
-    while (!split.empty()) {
-        split.pop_back();
-    }
-    while (!stack.empty()) {
-        stack.pop_back();
-    }
-}
-
-namespace {
-#if defined(__linux__)
-int WaitChild(pid_t child)
-{
-    int childStatus = 0;
-    pid_t waited;
-    do {
-        waited = waitpid(child, &childStatus, 0);
-    } while (waited < 0 && errno == EINTR);
-    GC_EXPECT_EQ(waited, child);
-    return childStatus;
-}
-#endif
-
-void ExpectClearCompletes(size_t entries, size_t buffers)
-{
-#if defined(__linux__)
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    GC_EXPECT_TRUE(child >= 0);
-    if (child == 0) {
-        MarkStack<MarkStackEntry> stack;
-        for (size_t i = 0; i < entries; ++i) {
-            stack.push_back(MarkStackEntry(size_t(i), size_t(1), false));
-        }
-        if (stack.size() != buffers) {
-            std::fprintf(stderr, "MARK_STACK_CLEAR_SETUP_FAILED entries=%zu buffers=%zu\n", entries, stack.size());
-            _exit(2);
-        }
-        std::fprintf(stderr, "MARK_STACK_CLEAR_ENTER entries=%zu buffers=%zu\n", entries, stack.size());
-        stack.clear();
-        const bool cleared = stack.empty() && stack.size() == 0 &&
-            stack.head() == nullptr && stack.tail() == nullptr;
-        std::fprintf(stderr, "MARK_STACK_CLEAR_RESULT empty=%d\n", cleared);
-        _exit(cleared ? 0 : 3);
-    }
-    const int childStatus = WaitChild(child);
-    std::fprintf(stderr, "MARK_STACK_CLEAR_STATUS entries=%zu status=%d\n", entries, childStatus);
-    const bool clearCompletedAndEmpty = WIFEXITED(childStatus) && WEXITSTATUS(childStatus) == 0;
-    GC_EXPECT_TRUE(clearCompletedAndEmpty);
-#else
-    MarkStack<MarkStackEntry> stack;
-    for (size_t i = 0; i < entries; ++i) {
-        stack.push_back(MarkStackEntry(size_t(i), size_t(1), false));
-    }
-    GC_EXPECT_EQ(stack.size(), buffers);
-    stack.clear();
-    GC_EXPECT_TRUE(stack.empty());
-    GC_EXPECT_EQ(stack.size(), 0U);
-    GC_EXPECT_TRUE(stack.head() == nullptr && stack.tail() == nullptr);
-#endif
-}
-} // namespace
-
-GC_TEST(MarkStackClear, Empty)
-{
-    ExpectClearCompletes(0, 0);
-}
-
-GC_TEST(MarkStackClear, SingleBuffer)
-{
-    ExpectClearCompletes(1, 1);
-}
-
-GC_TEST(MarkStackClear, MultipleBuffers)
-{
-    ExpectClearCompletes(129, 3);
-}
-
-GC_TEST(MarkStackClear, DestructorAfterMultipleBuffers)
-{
-#if defined(__linux__)
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    GC_EXPECT_TRUE(child >= 0);
-    if (child == 0) {
-        {
-            MarkStack<MarkStackEntry> stack;
-            for (size_t i = 0; i < 129; ++i) {
-                stack.push_back(MarkStackEntry(size_t(i), size_t(1), false));
-            }
-            if (stack.size() != 3) {
-                _exit(2);
-            }
-            std::fprintf(stderr, "MARK_STACK_DTOR_ENTER buffers=3\n");
-        }
-        std::fprintf(stderr, "MARK_STACK_DTOR_RESULT empty=1\n");
-        _exit(0);
-    }
-    const int childStatus = WaitChild(child);
-    std::fprintf(stderr, "MARK_STACK_DTOR_STATUS status=%d\n", childStatus);
-    const bool destructorCompleted = WIFEXITED(childStatus) && WEXITSTATUS(childStatus) == 0;
-    GC_EXPECT_TRUE(destructorCompleted);
-#else
-    {
-        MarkStack<MarkStackEntry> stack;
-        for (size_t i = 0; i < 129; ++i) {
-            stack.push_back(MarkStackEntry(size_t(i), size_t(1), false));
-        }
-        GC_EXPECT_EQ(stack.size(), 3U);
-    }
-#endif
+    GC_EXPECT_EQ(transferred.object_address(), uintptr_t(0x2000));
+    MarkStripeStack::Destroy(stack);
 }

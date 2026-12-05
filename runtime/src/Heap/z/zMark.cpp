@@ -267,36 +267,6 @@ void ZMark::ProcessFinalizers()
     fp.ProcessReferences();
 }
 
-bool ZMark::PublishHandshakeMarkWork(WorkStack& work, ZMark* domain)
-{
-    if (domain == nullptr || work.empty()) {
-        return false;
-    }
-    MarkThreadLocalStacks& seed = domain->Stacks();
-    bool published = false;
-    while (!work.empty()) {
-        const MarkStackEntry entry = work.back();
-        work.pop_back();
-        MAddress address = 0;
-        if (entry.partial_array()) {
-            size_t length = 0;
-            MarkPartialArray::Decode(entry, address, length);
-        } else {
-            address = reinterpret_cast<MAddress>(to_object(ZOffset::address(to_zoffset(entry.object_address()))));
-        }
-        if (address == 0) {
-            continue;
-        }
-        seed.Push(domain->Stripes(), domain->Stripes().StripeForAddress(address), entry, true);
-        published = true;
-    }
-    if (published) {
-        (void)seed.Flush(domain->Stripes());
-        domain->Terminate().Wake();
-    }
-    return published;
-}
-
 bool ZMark::FlushGCDataMarkProducers(ThreadGCData& data, ZMark* domain)
 {
     return domain != nullptr && data.FlushMarkStacks(*domain);

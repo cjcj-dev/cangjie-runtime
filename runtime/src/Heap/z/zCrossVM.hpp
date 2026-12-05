@@ -11,7 +11,6 @@
 #include <unordered_set>
 #include <vector>
 #include "Common/TypeDef.h"
-#include "Common/MarkWorkStack.h"
 #include "Heap/z/zGenerationId.hpp"
 namespace MapleRuntime {
 class BaseObject;

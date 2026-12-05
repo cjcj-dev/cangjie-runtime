@@ -37,50 +37,6 @@
 
 namespace MapleRuntime {
 
-template<bool forward>
-bool ZBarrier::TryUpdateRefFieldImpl(BaseObject* obj, RefField<>& field, BaseObject*& fromObj,
-                                       BaseObject*& toObj)
-{
-    RefField<> oldRef(field);
-    if (ZPointer::is_load_bad(oldRef.GetFieldValue())) {
-        fromObj = to_object(oldRef.GetTargetObject());
-        if (forward) {
-            toObj = ZBarrier::remap_generation(oldRef.GetFieldValue())->relocate_or_remap_object(fromObj);
-        } else {
-            toObj = ZBarrier::remap_generation(oldRef.GetFieldValue())->remap_object(fromObj);
-        }
-        if (toObj == nullptr) {
-            return false;
-        }
-        // ZGC zBarrier.inline.hpp:456-466: heal only load-good bits so
-        // relocation/remap updates never forge mark or store-good bits.
-        RefField<> tmpField(ZAddress::load_good(from_object(toObj), oldRef.GetFieldValue()));
-        if (field.CompareExchange(oldRef.GetFieldValue(), tmpField.GetFieldValue())) {
-            if (obj != nullptr) {
-                DLOG(TRACE, "update obj %p<%p>(%zu)+%zu ref-field@%p: %#zx -> %#zx", obj, obj->GetTypeInfo(),
-                     obj->GetSize(), BaseObject::FieldOffset(obj, &field), &field, raw(oldRef.GetFieldValue()),
-                     raw(tmpField.GetFieldValue()));
-            } else {
-                DLOG(TRACE, "update ref@%p: 0x%zx -> %p", &field, raw(oldRef.GetFieldValue()), toObj);
-            }
-            return true;
-        } else {
-            if (obj != nullptr) {
-                DLOG(TRACE,
-                     "update obj %p<%p>(%zu)+%zu but cas failed ref-field@%p: %#zx(%#zx) -> %#zx but cas failed ", obj,
-                     obj->GetTypeInfo(), obj->GetSize(), BaseObject::FieldOffset(obj, &field), &field,
-                     raw(oldRef.GetFieldValue()), raw(field.GetFieldValue()), raw(tmpField.GetFieldValue()));
-            } else {
-                DLOG(TRACE, "update but cas failed ref@%p: 0x%zx(%zx) -> %p", &field, raw(oldRef.GetFieldValue()),
-                     field.GetFieldValue(), toObj);
-            }
-            return true;
-        }
-    }
-
-    return false;
-}
-
 BaseObject* ZBarrier::GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefField<>& field)
 {
     const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);

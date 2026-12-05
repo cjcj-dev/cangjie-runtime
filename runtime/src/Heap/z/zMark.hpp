@@ -39,7 +39,6 @@ enum class MarkingGeneration : uint8_t { MAJOR, YOUNG };
 
 #include "Heap/z/zMarkStack.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
-#include "Common/MarkWorkStack.h"
 #include "Heap/z/zCrossVM.hpp"
 #include "Heap/z/zAbort.hpp"
 #include "Heap/z/zBarrier.hpp"
@@ -69,7 +68,6 @@ public:
     static void VisitStaticRoots(const NativeSlotVisitor& visitor);
     static void ProcessFinalizers();
     static void VisitMinorRoots();
-    static bool PublishHandshakeMarkWork(WorkStack& work, ZMark* domain);
     static bool FlushThreadMarkProducers(ThreadLocalData* tls, ZMark* domain);
     static bool FlushThreadMarkProducers(ThreadLocalData* tls);
     static bool FlushGCDataMarkProducers(ThreadGCData& data, ZMark* domain);
@@ -175,7 +173,6 @@ private:
 #include "Heap/z/zCollectedHeap.hpp"
 
 #include "Heap/z/zDriver.hpp"
-#include "Common/MarkWorkStack.h"
 #include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zMarkStackEntry.hpp"
 #include "Mutator/MutatorManager.h"

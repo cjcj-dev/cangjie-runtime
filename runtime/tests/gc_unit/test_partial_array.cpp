@@ -65,7 +65,7 @@ struct PartialArrayTestAccess {
         old.set_phase(ZGenerationPhase::Mark);
     }
 
-    static void ReadPublished(Heap& collector, WorkStack& result)
+    static void ReadPublished(Heap& collector, std::vector<MarkStackEntry>& result)
     {
         auto& domain = *Heap::GetHeap().old().MarkPtr();
         for (size_t stripe = 0; stripe < domain.Stripes().NStripes(); ++stripe) {
@@ -286,7 +286,7 @@ GC_OTHER_VM_TEST(PartialArray, ProductPushFollowRoundtrips)
     ZAddress::OnHeapExtended(fx.heapStart + GcHeapFixture::kUnits * ZGranuleSize);
     SlotBuf buf(MarkPartialArray::MIN_LENGTH, fx.heapStart + 2 * ZGranuleSize);
     Heap& collector = Heap::GetHeap();
-    WorkStack workStack;
+    std::vector<MarkStackEntry> workStack;
     RefField<>* const chunk = reinterpret_cast<RefField<>*>(buf.slots);
     for (size_t i = 0; i < MarkPartialArray::MIN_LENGTH; ++i) {
         chunk[i].StoreColoured(zpointer::null);

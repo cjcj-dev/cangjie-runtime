@@ -264,7 +264,6 @@ struct LoadHealDeliveryTestAccess {
         GC_EXPECT_TRUE(Heap::GetHeap().young().Mark().Stripes().IsEmpty());
         young.set_phase(ZGenerationPhase::Mark);
         ZGlobalsPointers::flip_young_mark_start();
-        WorkStack workStack = WorkStack{};
         std::unordered_set<MAddress> reachableSlots;
         std::unordered_set<MAddress> weakSlots;
         std::unordered_set<BaseObject*> currentMinorRoots;
