@@ -411,8 +411,6 @@ public:
     void VisitPageOwners(const std::function<void(ZPage*)>& visitor) const;
     void free_page(ZPage* page);
     void free_pages(ZGenerationId id, const ZArray<ZPage*>* pages);
-    void StampCensusBoundaries();
-    void PromoteAllRegions();
 
     // ZGeneration::select_relocation_set iterates only pages owned by that
     // generation (zGeneration.cpp:195-221).  An old relocation pass may

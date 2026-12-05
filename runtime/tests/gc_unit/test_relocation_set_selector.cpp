@@ -112,7 +112,7 @@ GC_TEST(RelocationSetSelector, FragmentationLimitStopsPrefix)
     GC_EXPECT_TRUE(loose.selected_small()->length() >= 1);
 }
 
-// Unlinked relocatable pages remain IsLoneFromRegion; allocating pages do not.
+// Allocating pages are excluded from relocation.
 // Selection rejects allocating pages before installing relocation work
 // (ZGC zGeneration.cpp:1471).
 GC_TEST(RelocationSetSelector, AllocatingUnlinkedIsNotLoneFrom)
@@ -122,7 +122,7 @@ GC_TEST(RelocationSetSelector, AllocatingUnlinkedIsNotLoneFrom)
     GC_EXPECT_TRUE(page != nullptr);
     GC_EXPECT_TRUE(page->is_allocating());
     GC_EXPECT_FALSE(page->is_relocatable());
-    GC_EXPECT_FALSE(page->IsLoneFromRegion());
+    GC_EXPECT_FALSE(page->is_relocatable());
 }
 
 

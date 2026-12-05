@@ -21,7 +21,6 @@
 #include <sched.h>
 #include <list>
 #include <map>
-#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -54,71 +53,6 @@
 #include "Heap/z/zLiveMap.hpp"
 #include "Heap/z/zRememberedSet.hpp"
 namespace MapleRuntime {
-
-// Page lifecycle role. ZGC keeps this identity in the page table plus the
-// relocation set (zPageTable.hpp:57-77, zGeneration.cpp:205-221). The
-// intrusive page lists are retired in favour of this field (#710).
-enum class ZPageRole : uint8_t {
-    None = 0, // free, or a from-page claimed off its list ("lone")
-    RecentFull,
-    Garbage,
-    OldLarge,
-    RecentLarge,
-};
-
-inline const char* RegionRoleName(ZPageRole role)
-{
-    switch (role) {
-        case ZPageRole::None: return "none";
-        case ZPageRole::RecentFull: return "recent full regions";
-        case ZPageRole::Garbage: return "garbage regions";
-        case ZPageRole::OldLarge: return "old large regions";
-        case ZPageRole::RecentLarge: return "recent large regions";
-    }
-    return "unknown";
-}
-
-// Descriptor incarnation id used by the forwarding carrier / ghost walk
-// (page-descriptor package retires it with the reused slot).
-
-
-// Atomic accessor for C++ bit fields packed in ZPageRelocationScratch.
-template<typename T>
-class AtomicBitField {
-public:
-    // pos: the position where the bit locates. It starts from 0.
-    // bitLen: the length that is to be read.
-    T GetAtomicValue(size_t pos, size_t bitLen) const
-    {
-        T value = __atomic_load_n(&fieldVal, __ATOMIC_ACQUIRE);
-        T bitMask = FieldMask(pos, bitLen);
-        return value & bitMask;
-    }
-    void SetAtomicValue(size_t pos, size_t bitLen, T newValue)
-    {
-        do {
-            T oldValue = fieldVal;
-            T bitMask = FieldMask(pos, bitLen);
-            T unchangedBitMask = ~bitMask;
-            T newFieldValue = (static_cast<T>(newValue << pos) & bitMask) | (oldValue & unchangedBitMask);
-            if (__atomic_compare_exchange_n(&fieldVal, &oldValue, newFieldValue, false, __ATOMIC_ACQ_REL,
-                                            __ATOMIC_ACQUIRE)) {
-                return;
-            }
-        } while (true);
-    }
-
-private:
-    static constexpr T FieldMask(size_t pos, size_t bitLen)
-    {
-        constexpr size_t width = std::numeric_limits<T>::digits;
-        const T lowMask = bitLen >= width ? static_cast<T>(~T(0))
-                                          : static_cast<T>((T(1) << bitLen) - T(1));
-        return static_cast<T>(lowMask << pos);
-    }
-
-    T fieldVal;
-};
 
 class ZPage {
     friend class ForwardingTable;
@@ -218,14 +152,6 @@ public:
     ZLiveMap& livemap();
     const ZLiveMap& livemap() const;
 
-
-    MAddress GetCensusBoundary() const
-    {
-        return GetRegionStart() + _scratch.censusBoundaryOffset;
-    }
-
-    void StampCensusBoundary();
-    void ResetCensusBoundary() { _scratch.censusBoundaryOffset = 0; }
 
     Generation GetOwnerGeneration() const;
 
@@ -341,59 +267,15 @@ public:
     size_t GetRegionSize() const;
     const ZVirtualMemory& virtual_memory() const { return _virtual; }
 
-    // Read-only, defensive extent for the phase-1 detach census. InitZPage
-    // calls the census before _scratch.regionEnd is installed on a never-used
-    // unit, so that case is one unit rather than an underflowed stale extent.
-    size_t GetRegionSizeForDetachCheck() const;
-
-
     size_t GetAvailableSize() const;
 
     size_t GetRegionAllocatedSize() const { return GetRegionAllocPtr() - GetRegionStart(); }
 
 
-    // reset so that this region can be reused for allocation
-
-
     ZGenerationId generation_id() const;
 
 
-    // T-D guardian (MINOR_CONCURRENCY_0805 §八): parallel windows assert this is frozen.
-    // Public for reffix parallel window assert + positive-control inject.
-    static std::atomic<size_t> tdWindowCount;
-
-    static size_t GetTdWindowCount()
-    {
-        return tdWindowCount.load(std::memory_order_relaxed);
-    }
-
-
-    // ZForwarding::retain_page (zForwarding.cpp:86-108). Three-state: 0 refuses,
-    // <0 waits for done then refuses, >0 CAS +1.
-
-
-    // ZForwarding::retain_page: the three-state count is the gate, not the list
-    // type. Mutator relocation retains the page until forwarding completes.
-
-
-    void LockWriteRegion() { _scratch.rwLock.LockWrite(); }
-
-    void UnlockWriteRegion() { _scratch.rwLock.UnlockWrite(); }
-
-    // These interfaces are used to make sure the writing operations of value in C++ Bit Field will be atomic.
-
-    bool IsNotRelocatableThisCycle() const { return is_allocating(); }
-    void SetInGhostRegion(uint8_t flag);
-
     bool IsYoungRegion() const;
-
-    static size_t GetYoungRegionCount();
-
-    static bool HasYoungRegions();
-
-    // Promotion installs a new descriptor; the relocation set retains the
-    // old Young descriptor and its livemap until reset.
-    void PromoteYoungRegion();
 
     uint8_t GetYoungAge() const;
 
@@ -409,78 +291,17 @@ public:
     MAddress GetRegionAllocPtr() const;
 
 
-    // for regions shared by multithreads
-
-    // zHeap.cpp:298-311 undo_alloc_object_for_relocation / zPage undo_alloc_object_atomic:
-    // rewind allocPtr only if this object is still the bump tip. Failure is allowed.
-
-    bool IsTraceRegion() const { return false; }
-
-    // copyable during concurrent copying gc.
     bool IsSmallRegion() const;
 
     bool IsLargeRegion() const;
 
 
-    ZPageRole GetRegionRole() const { return _scratch.regionRole.load(std::memory_order_acquire); }
-
-    void SetRegionRole(ZPageRole role) { _scratch.regionRole.store(role, std::memory_order_release); }
-
-    bool CASRegionRole(ZPageRole& expect, ZPageRole target)
-    {
-        return _scratch.regionRole.compare_exchange_strong(expect, target, std::memory_order_acq_rel,
-                                                           std::memory_order_acquire);
-    }
-
-    bool IsLoneFromRegion() const { return GetRegionRole() == ZPageRole::None && is_relocatable(); }
-
-    bool IsToRegion() const { return false; }
-
-    bool IsGarbageRegion() const { return GetRegionRole() == ZPageRole::Garbage; }
-    bool IsFreeRegion() const { return GetRegionRole() == ZPageRole::None && !is_relocatable(); }
-
-    bool IsValidRegion() const;
     // zRelocationSetSelector.cpp / zGeneration.cpp:216-221: a relocatable page
-    // marked this cycle with no live bytes. Four names are kept for the
-    // page-descriptor package to converge on is_relocatable && !is_marked.
+    // marked this cycle with no live bytes.
     bool IsKnownEmpty() const;
 
     bool IsKnownYoungEmpty() const;
 
-    bool IsSafeKnownEmpty();
-
-    bool IsSafeKnownYoungEmpty();
-
-private:
-
-    static std::atomic<size_t> youngRegionCount;
-    static std::mutex youngRegionFlagMutex;
-    static constexpr int32_t BIT_LENGTH = 4;
-    static constexpr uint8_t YOUNG_AGE_BIT_LENGTH = 6;
-    static constexpr uint8_t YOUNG_STATE_BIT_LENGTH = 1 + YOUNG_AGE_BIT_LENGTH;
-    static constexpr uint8_t MAX_YOUNG_AGE = (1U << YOUNG_AGE_BIT_LENGTH) - 1;
-    enum RegionStateBitPos : uint8_t {
-        UNUSED_REGION_STATE_BIT = 0
-    };
-
-    // P11/P05 scratch. ZGC has no analogue; not part of the ZPage ten-field set.
-    struct ZPageRelocationScratch {
-        struct {
-
-            uint32_t censusBoundaryOffset;
-        };
-
-        std::atomic<ZPageRole> regionRole{ ZPageRole::None };
-        alignas(8) char routeInfoPad[24]{};
-        union {
-            uint8_t unusedRegionStatePad;
-            AtomicBitField<uint16_t> regionStateBitField;
-        };
-        std::atomic<uint64_t> routeStateSnapshot{ 0 };
-        RwLock rwLock;
-    };
-
-public:
     static uintptr_t heapStartAddress;
     constexpr static uint32_t INVALID_IDX = std::numeric_limits<uint32_t>::max();
 
@@ -501,7 +322,6 @@ public:
     void InitRegion(size_t pageSize, ZPageType uClass, PageAge age = PageAge::old);
 
     static constexpr uint32_t NULLPTR_IDX = INVALID_IDX;
-    ZPageRelocationScratch _scratch;
 };
 } // namespace MapleRuntime
 

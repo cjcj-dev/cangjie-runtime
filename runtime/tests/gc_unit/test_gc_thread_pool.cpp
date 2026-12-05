@@ -105,7 +105,6 @@ bool InstallOwnerReceipt(GcHeapFixture& fx, MAddress& from, MAddress& to)
     companion->mark_done();
     // The mapping is ready, but page completion belongs to the worker.
     // ZRelocateTask marks done after processing the claimed forwarding.
-    region->SetInGhostRegion(1);
     return true;
 }
 

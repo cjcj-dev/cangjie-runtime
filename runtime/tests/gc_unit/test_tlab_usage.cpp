@@ -130,7 +130,7 @@ GC_OTHER_VM_TEST(TLABUsage, NativeFrameDerivedScan)
 #endif
 
 // zPageAllocator.cpp:1375-1393: occupancy is increase/decrease_used_generation
-// and promote_used, not ZPage::reset()'s youngRegionBytes side counter.
+// and promote_used.
 GC_OTHER_VM_TEST(TLABUsage, YoungOccupancyUsesActualExtent)
 {
     auto& manager = Heap::GetHeap().page_allocator();

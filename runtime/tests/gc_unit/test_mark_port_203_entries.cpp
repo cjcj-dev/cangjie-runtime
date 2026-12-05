@@ -330,7 +330,6 @@ void RunArrayCollection(const char* variant, size_t helpers, bool markOnly = fal
     }
     (*ZGeneration::generation(static_cast<ZGenerationId>(major ? ZGenerationId::old : ZGenerationId::young))).set_phase(major ? ZGenerationPhase::Relocate : ZGenerationPhase::MarkComplete);
     auto& space = Heap::GetHeap().page_allocator();
-    fx.region1()->SetRegionRole(ZPageRole::RecentFull);
     const size_t rootCount = commonRoot && helpers != 0 ? 17 * 64 : 1;
     std::vector<NativeSlot> rootSlots(rootCount, NativeSlot(zpointer::null));
     std::vector<NativeSlot*> roots(rootCount);
@@ -499,7 +498,6 @@ void RunCombinedYoungFollow(size_t workers, bool continuation)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    fx.region1()->SetRegionRole(ZPageRole::RecentFull);
     auto& heap = Heap::GetHeap();
     auto& young = heap.young();
     MarkPort203TestAccess::Bind(&heap, static_cast<int32_t>(workers));

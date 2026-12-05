@@ -514,10 +514,9 @@ void* SelectRealLivePages(void* context)
                 const bool slotEmpty = now == nullptr;
                 const bool samePage = now != nullptr && now == sourcePages[i];
                 const bool startMatches = now != nullptr && now->GetRegionStart() == sourceStarts[i];
-                const int role = slotEmpty ? -1 : static_cast<int>(now->GetRegionRole());
                 std::fprintf(stderr,
-                             "SOURCE_PAGE index=%zu in_place=%d slot_empty=%d same_page=%d start_matches=%d role=%d\n",
-                             i, inPlace ? 1 : 0, slotEmpty ? 1 : 0, samePage ? 1 : 0, startMatches ? 1 : 0, role);
+                             "SOURCE_PAGE index=%zu in_place=%d slot_empty=%d same_page=%d start_matches=%d\n",
+                             i, inPlace ? 1 : 0, slotEmpty ? 1 : 0, samePage ? 1 : 0, startMatches ? 1 : 0);
                 if (inPlace) {
                     ++result.inPlaceCount;
                     result.inPlaceRetained += startMatches ? 1 : 0;

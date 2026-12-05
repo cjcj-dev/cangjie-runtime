@@ -100,11 +100,4 @@ BaseObject* BaseObject::OnFinalizerCreated()
     return heap.GetFinalizerProcessor().RegisterFinalizer(this);
 }
 
-bool BaseObject::IsInTraceRegion() const
-{
-    ZPage* region = Heap::page(reinterpret_cast<Uptr>(this));
-    MRT_ASSERT(region != nullptr, "region is nullptr");
-    return region->IsTraceRegion();
-}
-
 } // namespace MapleRuntime

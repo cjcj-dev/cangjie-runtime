@@ -118,15 +118,6 @@ ZPage* RegionManager::AllocateSharedPage(size_t size, ZPageType role,
     ZPage* page = Heap::alloc_page(size, role, age, flags);
     if (page == nullptr) { return nullptr; }
     page->reset(age);
-    // zObjectAllocator.cpp:40-45: the shared page is a per-CPU/per-age
-    // pointer; the lifecycle role word records the page as recent
-    // (zPageAllocator.cpp:1518 accounting follows the role).
-    if (role == ZPageType::large) {
-        page->SetRegionRole(ZPageRole::RecentLarge);
-    } else {
-        page->SetRegionRole(ZPageRole::RecentFull);
-
-    }
     return page;
 }
 

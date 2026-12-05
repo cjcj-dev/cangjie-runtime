@@ -76,7 +76,6 @@ public:
     void SetStateCode(ObjectState::ObjectStateCode state) { stateWord.SetStateCode(state); }
     void SetInvisibleObject(bool invisible) { stateWord.SetInvisibleObject(invisible); }
 
-    bool IsInTraceRegion() const;
 
     // when forwarding failed, we need to clear forwarding state,
     // because forwaring object can only be executed by only one thread,

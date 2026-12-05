@@ -313,18 +313,6 @@ void Heap::StopGCWork() { ZCollectedHeap::stop(); }
 } // namespace MapleRuntime
 
 namespace MapleRuntime {
-void RegionManager::StampCensusBoundaries()
-{
-    VisitPageOwners([&](ZPage* region) {
-        if (region->IsValidRegion() && !region->IsGarbageRegion()) {
-            region->StampCensusBoundary();
-        }
-    });
-}
-
-} // namespace MapleRuntime
-
-namespace MapleRuntime {
 ZPage* Heap::page(MAddress addr) { return page_table().get(addr); }
 
 ZPageTable& Heap::page_table() { return GetHeap()._page_table; }
@@ -411,8 +399,6 @@ size_t Heap::free_empty_pages(ZGenerationId id, const ZArray<ZPage*>* pages)
     // the whole batch to the allocator.
     for (int i = 0; i < pages->length(); ++i) {
         ZPage* page = pages->at(i);
-        // #710: select_relocation_set owns candidacy; freeing clears the role.
-        page->SetRegionRole(ZPageRole::None);
         page_table().remove(page);
         freed += page->size();
     }

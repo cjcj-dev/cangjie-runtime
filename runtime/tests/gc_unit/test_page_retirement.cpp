@@ -32,16 +32,6 @@
 namespace MapleRuntime {
 namespace {
 
-size_t CountGarbagePages()
-{
-    size_t count = 0;
-    ZPageTableIterator iterator(&Heap::page_table());
-    for (ZPage* page; iterator.next(&page);) {
-        count += page->IsGarbageRegion();
-    }
-    return count;
-}
-
 // zPageAllocator.cpp:1401-1407,1467-1478: allocation consumes allocator
 // capacity; only the owner returning a page makes that page available.
 void CheckAllocationPreservesOwnedPage(bool nonBlocking)
@@ -53,10 +43,6 @@ void CheckAllocationPreservesOwnedPage(bool nonBlocking)
     ZPage* owned = Heap::alloc_page(ZGranuleSize, ZPageType::large, PageAge::eden, MapleRuntime::GcUnit::NonBlockingAllocationFlags());
     GC_EXPECT_TRUE(owned != nullptr);
     const uintptr_t address = owned->GetRegionStart();
-    // Model a page awaiting GC reclamation. Allocation must not claim it
-    // merely because its role is Garbage; the GC owner still owns the page.
-    owned->SetRegionRole(ZPageRole::Garbage);
-    const size_t garbageBefore = CountGarbagePages();
     const size_t used = manager.GetAllocatedSize();
     ZAllocationFlags flags;
     if (nonBlocking) {
@@ -64,13 +50,12 @@ void CheckAllocationPreservesOwnedPage(bool nonBlocking)
     }
     ZPage* allocated = Heap::alloc_page(ZGranuleSize, ZPageType::large, PageAge::eden, flags);
     ZPage* current = Heap::page(address);
-    const bool retained = current == owned && current->IsGarbageRegion();
+    const bool retained = current == owned;
     const size_t usedAfter = manager.GetAllocatedSize();
     std::printf("AllocationOwnership retained=%d used_before=%zu used_after=%zu\n",
                 retained, used, usedAfter);
     // This is the target assertion, before checks of the new allocation.
     GC_EXPECT_TRUE(retained);
-    GC_EXPECT_TRUE(garbageBefore != 0);
     GC_EXPECT_EQ(usedAfter, used + ZGranuleSize);
     GC_EXPECT_TRUE(allocated != nullptr);
     GC_EXPECT_NE(allocated->GetRegionStart(), address);
@@ -89,7 +74,6 @@ struct EmptyPageCycles {
     size_t ownedBytes = 0;
     size_t usedBefore = 0;
     size_t usedAfter[2]{};
-    size_t garbage[2]{};
     bool withdrawn[2]{};
     uint32_t sequenceBefore = 0;
     uint32_t sequenceAfter = 0;
@@ -136,12 +120,11 @@ void* RunEmptyPageCycles(void* context)
         ZPage* observed = Heap::page(address);
         result.withdrawn[cycle] = observed == nullptr;
         if (observed != nullptr) {
-            std::fprintf(stderr, "EMPTY_STATE_904 cycle=%u gen=%u seq=%u current=%u marked=%d allocating=%d role=%u\n",
+            std::fprintf(stderr, "EMPTY_STATE_904 cycle=%u gen=%u seq=%u current=%u marked=%d allocating=%d\n",
                 cycle, unsigned(observed->generation_id()), observed->seqnum(), observed->generation()->seqnum(),
-                observed->is_marked(), observed->is_allocating(), unsigned(observed->GetRegionRole()));
+                observed->is_marked(), observed->is_allocating());
         }
         result.usedAfter[cycle] = heap.page_allocator().GetAllocatedSize();
-        result.garbage[cycle] = CountGarbagePages();
     }
     result.sequenceAfter = generation->seqnum();
     mutator->SetManagedContext(true);
@@ -165,15 +148,14 @@ void CheckEmptyPageCycles(size_t objectSize, bool promote)
     for (unsigned cycle = 0; cycle < 2; ++cycle) {
         std::fprintf(stderr,
             "EMPTY_PAGE_904_TARGET old=%d size=%zu cycle=%u rooted=%d bytes=%zu "
-            "withdrawn=%d garbage=%zu used_before=%zu used_after=%zu seq_before=%u seq_after=%u\n",
+            "withdrawn=%d used_before=%zu used_after=%zu seq_before=%u seq_after=%u\n",
             promote, objectSize, cycle + 1, result.rootedPagePresent, result.ownedBytes,
-            result.withdrawn[cycle], result.garbage[cycle], result.usedBefore,
+            result.withdrawn[cycle], result.usedBefore,
             result.usedAfter[cycle], result.sequenceBefore, result.sequenceAfter);
     }
     GC_EXPECT_TRUE(result.withdrawn[0] && result.withdrawn[1]);
     GC_EXPECT_TRUE(result.usedAfter[0] + result.ownedBytes <= result.usedBefore &&
                    result.usedAfter[1] + result.ownedBytes <= result.usedBefore);
-    GC_EXPECT_EQ(result.garbage[0] + result.garbage[1], size_t{0});
     GC_EXPECT_TRUE(result.rootedPagePresent && result.ownedBytes != 0);
     GC_EXPECT_TRUE(result.expectedGeneration && result.rootsReleased);
     GC_EXPECT_TRUE(result.sequenceAfter >= result.sequenceBefore + 2);
@@ -206,7 +188,6 @@ int ExercisePageRetirement(RetirementPath path, bool concurrent)
         const uintptr_t start = first->GetRegionStart();
         const uintptr_t end = first->GetRegionEnd();
         const auto generation = first->generation_id();
-        const ZPageRole roleBefore = first->GetRegionRole();
         const size_t capacity = manager.GetCommittedCapacity();
         size_t retired = 0;
         auto retire = [&] {
@@ -233,7 +214,6 @@ int ExercisePageRetirement(RetirementPath path, bool concurrent)
             if (first->GetRegionEnd() != end || first->generation_id() != generation) {
                 result = 24;
             }
-            (void)roleBefore;
             // Memory is already cached while the descriptor remains readable.
             if ((manager.GetCachedBytes() / ZGranuleSize) != 2 || manager.GetCommittedCapacity() != capacity) {
                 result = 25;
@@ -340,7 +320,6 @@ GC_RUNTIME_OTHER_VM_TEST(AllocationOwnership904, ExplicitFreeWithdrawsOwnedPage)
     ZPage* owned = Heap::alloc_page(ZGranuleSize, ZPageType::large, PageAge::eden, MapleRuntime::GcUnit::NonBlockingAllocationFlags());
     GC_EXPECT_TRUE(owned != nullptr);
     const uintptr_t address = owned->GetRegionStart();
-    owned->SetRegionRole(ZPageRole::Garbage);
     Heap::free_page(owned);
     const bool withdrawn = Heap::page(address) == nullptr;
     std::printf("AllocationOwnership explicit_free_withdrawn=%d used=%zu\n",

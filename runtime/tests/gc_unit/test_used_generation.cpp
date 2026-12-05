@@ -18,7 +18,7 @@ static size_t PageTableUsed(ZGenerationId id)
     size_t sum = 0;
     ZPageTableIterator iter(&Heap::page_table());
     for (ZPage* page; iter.next(&page);) {
-        if (page == nullptr || page->GetRegionRole() == ZPageRole::None) {
+        if (page == nullptr) {
             continue;
         }
         if (page->generation_id() == id) {
@@ -32,7 +32,6 @@ GC_TEST(UsedGeneration, CounterMatchesPageTableNonFreeSum)
 {
     GcHeapFixture fx;
     RegionManager& manager = Heap::GetHeap().page_allocator();
-    fx.region0()->SetRegionRole(ZPageRole::RecentFull);
     const size_t young = manager.used_generation(ZGenerationId::young);
     const size_t table = PageTableUsed(ZGenerationId::young);
     std::printf("USED_GENERATION young_counter=%zu page_table=%zu region0_size=%zu\n",

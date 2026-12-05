@@ -1077,20 +1077,6 @@ bool RegionManager::ClaimAllocationLocked(AllocationStallRequest& request)
 
 
 
-void RegionManager::PromoteAllRegions()
-{
-    VisitPageOwners([&](ZPage* region) {
-        if (region->IsValidRegion() && !region->IsGarbageRegion()) {
-            if (region->IsYoungRegion()) {
-                region->PromoteYoungRegion();
-            } else {
-                // Preserve the pre-genface cleanup for already-old regions.
-                region->reset(PageAge::old);
-            }
-        }
-    });
-}
-
 // ZGC zPageAllocator.cpp:1401-1424: construct once, preserve seqnums across retry.
 ZPage* RegionManager::TakeRegion(size_t num, ZPageType type, PageAge age, ZAllocationFlags flags)
 {
@@ -1145,8 +1131,7 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
 
 void RegionManager::DumpRegionStats(const char* msg) const
 {
-    // zPageAllocator.cpp:1363-1366 stats(): census is the allocator counters,
-    // not a page-table walk over ZPageRole buckets.
+    // zPageAllocator.cpp:1363-1366: report allocator counters.
     VLOG(REPORT, "%s", msg);
     VLOG(REPORT, "heap max_capacity %zu capacity %zu used %zu young %zu old %zu",
          GetHeapCapacity(), GetCommittedCapacity(), GetAllocatedSize(),

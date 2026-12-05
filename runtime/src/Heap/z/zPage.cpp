@@ -80,29 +80,9 @@ uintptr_t ZPage::heapStartAddress = 0;
 std::vector<ZPage::ReservedSegment> ZPage::reservedSegments;
 
 
-std::atomic<size_t> ZPage::youngRegionCount { 0 };
-namespace {
-// ZPageAllocator::used_generation (zPageAllocator.cpp:1311). TLAB extents
-// vary, so region counts cannot stand in for young-generation byte occupancy.
-std::atomic<size_t> youngRegionBytes{ 0 };
-}
-std::atomic<size_t> ZPage::tdWindowCount { 0 };
-
-std::mutex ZPage::youngRegionFlagMutex;
-
-size_t ZPage::GetYoungRegionCount()
-{
-    return youngRegionCount.load(std::memory_order_acquire);
-}
-
 size_t RegionManager::GetYoungAllocatedSize() const
 {
     return used_generation(ZGenerationId::young);
-}
-
-bool ZPage::HasYoungRegions()
-{
-    return GetYoungRegionCount() != 0;
 }
 
 static size_t GetPageSize() noexcept
@@ -259,22 +239,8 @@ const char* ZPage::type_to_string() const
 
 ZPage* ZPage::reset(PageAge age)
 {
-    std::lock_guard<std::mutex> lock(youngRegionFlagMutex);
-    const bool wasYoung = _generation_id == ZGenerationId::young;
     _age = age;
     _generation_id = age == PageAge::old ? ZGenerationId::old : ZGenerationId::young;
-    const bool makeYoung = _generation_id == ZGenerationId::young;
-    if (!wasYoung && makeYoung) {
-        youngRegionBytes.fetch_add(GetRegionSize(), std::memory_order_release);
-        youngRegionCount.fetch_add(1, std::memory_order_release);
-    }
-    if (wasYoung && !makeYoung) {
-        size_t count = youngRegionCount.load(std::memory_order_relaxed);
-        if (count > 0) {
-            youngRegionCount.fetch_sub(1, std::memory_order_release);
-            youngRegionBytes.fetch_sub(GetRegionSize(), std::memory_order_release);
-        }
-    }
     ResetPageSequence();
     return this;
 }

@@ -261,28 +261,8 @@ struct GcHeapFixture {
         // Destroying this synthetic heap is its explicit remap-coverage
         // boundary. Do not carry forwarding authority into a later fixture
         // whose mmap may reuse the same virtual range.
-        // Some life-clock tests intentionally keep several fixtures alive.
-        // ZPage's unit map is process-global, so only the most recently
-        // installed fixture may translate its metadata pointer here.
-        {
-            (*ZGeneration::young()).reset_relocation_set();
-            (*ZGeneration::old()).reset_relocation_set();
-        }
-        // Relocation frees from-pages (ZGC zRelocate.cpp:1047; Heap::free_page
-        // drops the page-table entry before destroy, zHeap.cpp:498-502). The
-        // cached region0/region1 pointers do not survive that boundary.
-        // ZGC zHeap.inline.hpp:60 re-reads the current descriptor by address.
-        ZPage* const current0 = Heap::page(heapStart);
-        ZPage* const current1 = Heap::page(heapStart + ZGranuleSize);
-        // SetYoungRegionFlag owns the process-wide youngRegionCount. Fixtures
-        // are mapped per test, so leaving their flags set before munmap makes
-        // later tests observe young regions that no longer exist.
-        if (current0 != nullptr && current0->IsYoungRegion()) {
-            current0->reset(PageAge::old);
-        }
-        if (current1 != nullptr && current1->IsYoungRegion()) {
-            current1->reset(PageAge::old);
-        }
+        ZGeneration::young()->reset_relocation_set();
+        ZGeneration::old()->reset_relocation_set();
     }
 
     BaseObject* PlaceObject(MAddress addr)

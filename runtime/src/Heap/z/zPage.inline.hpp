@@ -31,13 +31,6 @@ inline const ZLiveMap& ZPage::livemap() const
 }
 
 
-inline void ZPage::StampCensusBoundary()
-    {
-        uintptr_t offset = GetRegionAllocPtr() - GetRegionStart();
-        _scratch.censusBoundaryOffset =
-            static_cast<uint32_t>(std::min<uintptr_t>(offset, std::numeric_limits<uint32_t>::max()));
-    }
-
 // ---- ZPage livemap surface ----
 
 // ZGC zPage.inline.hpp:428-451: page-local allocation is visible to callers.
@@ -435,31 +428,12 @@ inline bool ZPage::IsEmpty() const
 
 inline size_t ZPage::GetRegionSize() const { return size(); }
 
-inline size_t ZPage::GetRegionSizeForDetachCheck() const { return size(); }
-
-
 inline size_t ZPage::GetAvailableSize() const
     {
         MRT_ASSERT(IsSmallRegion(), "wrong region type");
         return GetRegionEnd() - GetRegionAllocPtr();
     }
 
-
-inline void ZPage::SetInGhostRegion(uint8_t flag)
-    {
-        (void)flag;
-    }
-
-// ZPage::clone_for_promotion + ZPage::reset(age) (zPage.cpp:64-72, 103-113)
-// on the reused slot: the young livemap is parked for the carrier's readers
-// and the slot continues with a fresh map; readers see one or the other,
-// never a missing map.
-inline void ZPage::PromoteYoungRegion()
-    {
-        CHECK_DETAIL(IsYoungRegion(), "cannot promote an old region %p", this);
-        reset(PageAge::old);
-        reset_livemap();
-    }
 
 inline uint8_t ZPage::GetYoungAge() const
     {
@@ -477,11 +451,6 @@ inline bool ZPage::IsRelocatable() const
 {
     return _seqnum < generation()->seqnum();
 }
-
-inline bool ZPage::IsValidRegion() const
-    {
-        return is_small() || is_medium() || is_large();
-    }
 
 // zRelocationSetSelector.cpp:114-196 / zGeneration.cpp:216-221: a relocatable
 // page that was marked this cycle and has no live bytes is garbage. A page not
@@ -503,22 +472,10 @@ inline bool ZPage::IsKnownYoungEmpty() const
         return is_marked() && live_bytes() == 0;
     }
 
-inline bool ZPage::IsSafeKnownEmpty()
-    {
-        return IsKnownEmpty();
-    }
-
-inline bool ZPage::IsSafeKnownYoungEmpty()
-    {
-        return IsKnownYoungEmpty();
-    }
-
-
 inline void ZPage::InitZPage(size_t pageSize, ZPageType uClass, PageAge age, bool live)
     {
         CHECK(ContainsReservedRange(GetRegionStart(), pageSize));
         CHECK(ZPageTable::heap_table().get(GetRegionStart()) == nullptr);
-        CHECK_DETAIL(GetRegionRole() == ZPageRole::None, "reinitializing a region still carrying a role");
 
         _top = to_zoffset_end(start());
         reset(age);
@@ -528,13 +485,6 @@ inline void ZPage::InitZPage(size_t pageSize, ZPageType uClass, PageAge age, boo
         if (live) {
             reset_livemap();
         }
-        _scratch.regionRole.store(ZPageRole::None, std::memory_order_relaxed);
-        _scratch.censusBoundaryOffset = 0;
-
-        // This is the page reuse edge. A published route must not still name
-        // memory that can now be initialized for a different object. The hold
-        // remains set so an invalid reclamation cannot silently lose its evidence.
-        SetInGhostRegion(0);
         (void)uClass;
         (void)live;
     }

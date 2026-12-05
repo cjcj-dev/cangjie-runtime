@@ -52,8 +52,6 @@ void RunMarkDiscovery1036(bool finalizable, bool strong, bool young = false, siz
     GcHeapFixture fx;
     fx.region0()->reset(young ? PageAge::eden : PageAge::old);
     fx.region1()->reset(young && !oldReferent ? PageAge::eden : PageAge::old);
-    fx.region0()->SetRegionRole(ZPageRole::RecentFull);
-    fx.region1()->SetRegionRole(ZPageRole::RecentFull);
     alignas(TypeInfo) unsigned char targetTypeStorage[sizeof(TypeInfo)];
     std::memcpy(targetTypeStorage, fx.typeInfo, sizeof(TypeInfo));
     auto* targetType = reinterpret_cast<TypeInfo*>(targetTypeStorage);

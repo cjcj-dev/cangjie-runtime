@@ -446,7 +446,6 @@ public:
             clear_remset_before_in_place_reuse(source);
             const uint32_t partition = source->partition_id();
             ZPage* target = targets->get(partition, owner->to_age());
-            target->ResetCensusBoundary();
             allocator->share_target_page(target, partition);
         } else {
             ZPage* source = owner->detach_page();
@@ -785,20 +784,6 @@ void ZRelocate::flip_age_pages(ZWorkers& workers, const ZArray<ZPage*>* pages)
                     : prev->reset(toAge);
                 newPage->reset_livemap();
                 if (promotion) {
-                    // After the flip the from_page is referenced only by the
-                    // relocation set's _flip_promoted_pages (zRelocate.cpp:1355-1363
-                    // pushes prev_page; zRelocationSet.cpp:208 asserts no
-                    // duplicates). Its lifecycle role is handed to
-                    // newPage here, at the single promotion fork, before
-                    // flip_promote; the role transfer retains the same byte
-                    // charge, so the used/census readers see no
-                    // change. flip_promote itself does no list work
-                    // (zGeneration.cpp:941-948).
-                    // #710: the page lifecycle role (not a list slot) is handed
-                    // to newPage at the single promotion fork, before flip_promote.
-                    const ZPageRole role = prev->GetRegionRole();
-                    prev->SetRegionRole(ZPageRole::None);
-                    newPage->SetRegionRole(role);
                     ZGeneration::young()->flip_promote(prev, newPage);
                     promoted.append(prev);
                 }

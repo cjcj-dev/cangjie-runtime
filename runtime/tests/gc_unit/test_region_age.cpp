@@ -5,7 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 // Eth: region young-age / generation face (JDK test_zPageAge spirit, no GPL).
-// Product: ZPage::SetYoungAge / GetYoungAge / IsYoungRegion / MAX_YOUNG_AGE.
+// Product: ZPage::reset / GetYoungAge / IsYoungRegion.
 // We are a generational GC; age bits had zero unit coverage before this file.
 
 #include <cstdint>
@@ -35,7 +35,7 @@ GC_TEST(RegionAge, YoungAgeRoundTrip)
 GC_TEST(RegionAge, MaxYoungAgeBound)
 {
     GcHeapFixture fx;
-    GC_EXPECT_TRUE(ZPage::MAX_YOUNG_AGE >= 14u);
+    GC_EXPECT_TRUE(kPageAgeRangeYoung.last() == PageAge::survivor14);
     fx.region0()->reset(PageAge::survivor14);
     GC_EXPECT_EQ(fx.region0()->GetYoungAge(), 14u);
 }

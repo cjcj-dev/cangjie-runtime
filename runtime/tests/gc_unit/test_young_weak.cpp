@@ -373,7 +373,6 @@ void RunYoungWeakVariant(size_t helpers)
     (*ZGeneration::young()).set_phase(ZGenerationPhase::MarkComplete);
     RelocationReceiptTest::BindWorkerBudget();
     RegionManager& space = Heap::GetHeap().page_allocator();
-    fx.region1()->SetRegionRole(ZPageRole::RecentFull);
     const U64 rootHandle = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(graph.strongRoot);
 
 
@@ -433,7 +432,6 @@ void RunYoungWeakRemsetFlow()
 
     RelocationReceiptTest::BindWorkerBudget();
     RegionManager& space = Heap::GetHeap().page_allocator();
-    fx.region1()->SetRegionRole(ZPageRole::RecentFull);
     const U64 rootHandle = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(graph.strongRoot);
 
     RelocationReceiptTest::RunYoungCollection(collector);
@@ -486,7 +484,6 @@ void RunMajorWeakGraph(MajorRootFamily family, bool runtimeEntry = false, size_t
     (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
     RelocationReceiptTest::BindWorkerBudget(static_cast<int32_t>(helpers + 1));
     RegionManager& space = Heap::GetHeap().page_allocator();
-    fx.region0()->SetRegionRole(ZPageRole::RecentFull);
     if (runtimeEntry) {
     }
 
@@ -689,7 +686,6 @@ GC_OTHER_VM_TEST(YoungWeakClosure, ExportOnlyMajorRootOwnsItsClosure)
     (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
     RelocationReceiptTest::BindWorkerBudget();
     RegionManager& space = Heap::GetHeap().page_allocator();
-    fx.region0()->SetRegionRole(ZPageRole::RecentFull);
     const U64 handle = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(graph.strongRoot);
 
     RelocationReceiptTest::RunMajorMark(collector);
