@@ -348,8 +348,7 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
     }
     // A non-creator must not bind fields of an in-progress instance. Release
     // tiMutex while waiting so the creator can finish and publish INITED.
-    if (tiDesc->IsIniting() &&
-        (tiDesc->owner != OwnerToken() || tiDesc->fillDone.load(std::memory_order_acquire))) {
+    if (tiDesc->IsIniting()) {
         lock.unlock();
         WaitOrBreakCycle(tiDesc, WaitKind::UUID);
         lock.lock();
@@ -363,6 +362,8 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         TypeInfo* canonical = tiDesc->typeInfo;
         CHECK(canonical != nullptr);
         if (canonical == ti) {
+            // TryInitMTable may be running in another member's AddMTable callback.
+            // Initialize the canonical under tiMutex before returning its private identity.
             canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
             return tiDesc->pendingUuid;
         }
@@ -474,67 +475,42 @@ bool TypeInfoManager::InCohort(const WaitEdge& edge)
     return false;
 }
 
-U64 TypeInfoManager::BlockingOwner(const WaitEdge& edge)
+bool TypeInfoManager::ReleaseCycle(std::vector<WaitEdge*>::iterator first, std::vector<WaitEdge*>::iterator end)
 {
-    auto* target = edge.target;
-    if (edge.released || target->IsInited()) {
-        return 0;
-    }
-    if (!target->fillDone.load(std::memory_order_acquire)) {
-        return target->owner;
-    }
-    Cohort* cohort = target->cohort.load(std::memory_order_relaxed);
-    if (cohort != nullptr && !InCohort(edge)) {
-        // A finished member no longer depends on its original thread. Its
-        // publication still depends on every unfinished member. Following one
-        // suffices: finishing it wakes waiters to select the next blocker.
-        for (auto* member : *cohort) {
-            if (!member->fillDone.load(std::memory_order_relaxed)) {
-                return member->owner;
+    WaitEdge* safe = nullptr;
+    for (auto it = first; it != end; ++it) {
+        WaitEdge* edge = *it;
+        auto* target = edge->target;
+        if (target->fillDone.load(std::memory_order_acquire)) {
+            safe = edge;
+            break;
+        }
+        if (target->typeInfo->IsRef() || target->layoutDone.load(std::memory_order_acquire)) {
+            // Let ParseEnumInfo install the constructor before the constructor
+            // uses its superclass in AddMTable. Only the template is immutable here.
+            if (target->tt->IsEnumCtor()) {
+                safe = edge;
+                break;
+            }
+            if (safe == nullptr) {
+                safe = edge;
             }
         }
     }
-    return 0;
-}
-
-void TypeInfoManager::BreakWaitCycle(U64 caller)
-{
-    U64 owner = caller;
-    std::vector<WaitEdge*> path;
-    WaitEdge* safe = nullptr;
-    do {
-        auto it = waitingOn.find(owner);
-        if (it == waitingOn.end() || path.size() == waitingOn.size()) {
-            return;
-        }
-        WaitEdge* edge = it->second;
-        owner = BlockingOwner(*edge);
-        if (owner == 0) {
-            return;
-        }
-        path.push_back(edge);
-        auto* target = edge->target;
-        if (safe == nullptr && (target->fillDone.load(std::memory_order_acquire) ||
-            (edge->kind == WaitKind::POINTER_ONLY &&
-             (target->typeInfo->IsRef() || target->layoutDone.load(std::memory_order_acquire))))) {
-            safe = edge;
-        }
-    } while (owner != caller);
-
-    // Preserve recursive owner lookups of an ancestor, including value types
-    // whose compiler callback historically receives the owner's own header.
-    if (path.size() == 1 && path.front()->target->owner == caller &&
-        !path.front()->target->fillDone.load(std::memory_order_acquire)) {
-        safe = path.front();
+    // A compiler callback can recursively request its own unfinished ancestor.
+    if (end - first == 1 && (*first)->target->owner == (*first)->stack->desc->owner &&
+        !(*first)->target->fillDone.load(std::memory_order_acquire)) {
+        safe = *first;
     }
     if (safe == nullptr) {
-        return;
+        return false;
     }
     auto* cohort = safe->target->cohort.load(std::memory_order_relaxed);
     if (cohort == nullptr) {
         cohort = new Cohort;
     }
-    for (WaitEdge* edge : path) {
+    for (auto it = first; it != end; ++it) {
+        WaitEdge* edge = *it;
         JoinCohort(*cohort, edge->target);
         // Include suspended outer creations. A nested fill can then return
         // to its caller while an outside observer still waits for the cohort.
@@ -544,6 +520,74 @@ void TypeInfoManager::BreakWaitCycle(U64 caller)
     }
     safe->released = true;
     waitGraphCv.notify_all();
+    return true;
+}
+
+bool TypeInfoManager::BreakWaitCycle(U64 caller)
+{
+    // Tarjan DFS. A back edge can first close a value-only path while
+    // another branch of the same component contains the layout-safe edge.
+    // Only owners in a mutually blocked component can borrow from it.
+    struct Visit {
+        size_t index;
+        size_t low;
+        bool active;
+    };
+    std::unordered_map<U64, Visit> visited;
+    std::vector<WaitEdge*> active;
+    auto visit = [&](auto& self, U64 owner, WaitEdge* edge) -> bool {
+        const size_t index = visited.size();
+        auto& node = visited.emplace(owner, Visit{index, index, true}).first->second;
+        size_t start = active.size();
+        active.push_back(edge);
+        bool selfLoop = false;
+        auto follow = [&](GenericTiDesc* member) {
+            if (member->fillDone.load(std::memory_order_acquire)) {
+                return false;
+            }
+            U64 blocker = member->owner;
+            auto wait = waitingOn.find(blocker);
+            if (wait == waitingOn.end() || wait->second->released || wait->second->target->IsInited()) {
+                return false;
+            }
+            selfLoop |= blocker == owner;
+            auto seen = visited.find(blocker);
+            if (seen == visited.end()) {
+                if (self(self, blocker, wait->second)) {
+                    return true;
+                }
+                node.low = std::min(node.low, visited.at(blocker).low);
+            } else if (seen->second.active) {
+                node.low = std::min(node.low, seen->second.index);
+            }
+            return false;
+        };
+
+        auto* cohort = edge->target->cohort.load(std::memory_order_relaxed);
+        if (cohort != nullptr && !InCohort(*edge)) {
+            // An outsider needs publication of every unfinished member.
+            for (auto* member : *cohort) {
+                if (follow(member)) {
+                    return true;
+                }
+            }
+        } else if ((cohort == nullptr || edge->kind != WaitKind::UUID) && follow(edge->target)) {
+            return true;
+        }
+
+        if (node.low == index) {
+            auto first = active.begin() + start;
+            if ((selfLoop || active.size() - start > 1) && ReleaseCycle(first, active.end())) {
+                return true;
+            }
+            for (auto it = first; it != active.end(); ++it) {
+                visited.at((*it)->stack->desc->owner).active = false;
+            }
+            active.resize(start);
+        }
+        return false;
+    };
+    return visit(visit, caller, waitingOn.at(caller));
 }
 
 TypeInfoManager::WaitResult TypeInfoManager::WaitOrBreakCycle(GenericTiDesc* target, WaitKind kind)
@@ -558,45 +602,37 @@ TypeInfoManager::WaitResult TypeInfoManager::WaitOrBreakCycle(GenericTiDesc* tar
     }
 
     std::unique_lock<std::mutex> lock(waitGraphMutex);
-    // Pair with the post-publication RMW. Either the publisher takes this
-    // mutex before notifying, or our recheck observes its INITED store.
-    waiterCount.fetch_add(1, std::memory_order_acq_rel);
     WaitEdge edge {target, stack, kind};
     if (stack != nullptr) {
         waitingOn.emplace(caller, &edge);
     }
-    // A new UUID request from an existing participant can use the reserved
-    // identity. The public UUID and any alias binding still await publication.
-    const bool reservedUuid = kind == WaitKind::UUID && InCohort(edge);
     while (!target->IsInited() && !edge.released) {
-        if (reservedUuid || (target->fillDone.load(std::memory_order_acquire) && InCohort(edge))) {
+        // A merge while asleep can make the reserved identity available.
+        // Only pointer lookups within that cohort still require a finished fill.
+        if (InCohort(edge) && (kind == WaitKind::UUID || target->fillDone.load(std::memory_order_acquire))) {
             auto* cohort = target->cohort.load(std::memory_order_relaxed);
             for (auto* frame = stack; frame != nullptr; frame = frame->parent) {
                 JoinCohort(*cohort, frame->desc);
             }
             edge.released = true;
+            waitGraphCv.notify_all();
             break;
         }
-        if (stack != nullptr) {
-            BreakWaitCycle(caller);
+        if (stack != nullptr && BreakWaitCycle(caller)) {
+            continue; // The merge may also have satisfied our own edge.
         }
-        if (!edge.released) {
-            waitGraphCv.wait(lock);
-        }
+        waitGraphCv.wait(lock);
     }
     if (stack != nullptr) {
         waitingOn.erase(caller);
     }
-    waiterCount.fetch_sub(1, std::memory_order_acq_rel);
     return edge.released ? WaitResult::CYCLE_BROKEN : WaitResult::PUBLISHED;
 }
 
 void TypeInfoManager::WakePublicationWaiters()
 {
-    if (waiterCount.fetch_add(0, std::memory_order_release) != 0) {
-        std::lock_guard<std::mutex> lock(waitGraphMutex);
-        waitGraphCv.notify_all();
-    }
+    std::lock_guard<std::mutex> lock(waitGraphMutex);
+    waitGraphCv.notify_all();
 }
 
 void TypeInfoManager::FinishCreation(GenericTiDesc* desc)

@@ -14,6 +14,8 @@
 #include "Loader/BinaryFile/CjFile/CjFile.h"
 #include "Loader/CjFileLoader/CjFileLoader.h"
 #include "LoaderManager.h"
+#include "Mutator/Mutator.inline.h"
+#include "Mutator/MutatorManager.h"
 #include "ObjectModel/Flags.h"
 #include "ObjectModel/MClass.inline.h"
 #include "TypeInfoManager.h"
@@ -53,7 +55,18 @@ public:
         }
     }
     static void Finish(TypeInfoManager& manager, Desc& desc) { manager.FinishCreation(&desc); }
-    static bool HasWaiter(TypeInfoManager& manager) { return manager.waiterCount.load() != 0; }
+    static bool WaitingFor(TypeTemplate* source, TypeTemplate* target, Kind kind)
+    {
+        auto& manager = TypeInfoManager::GetTypeInfoManager();
+        std::lock_guard<std::mutex> lock(manager.waitGraphMutex);
+        for (auto entry : manager.waitingOn) {
+            auto* edge = entry.second;
+            if (edge->stack->desc->tt == source && edge->target->tt == target && edge->kind == kind) {
+                return true;
+            }
+        }
+        return false;
+    }
     static bool WaitPublished(TypeInfoManager& manager, Desc& desc)
     {
         return manager.WaitOrBreakCycle(&desc, Kind::POINTER_ONLY) == TypeInfoManager::WaitResult::PUBLISHED &&
@@ -139,13 +152,10 @@ GC_TEST(TypeInfoLookupCache, WaitGraphSelectsOnlySafePointerEdges)
     ref.frame.parent = &outer.frame;
     Access::Edge toValue {&value.desc, &ref.frame, Access::Kind::POINTER_ONLY};
     Access::Edge toNext {&next.desc, &value.frame, Access::Kind::POINTER_ONLY};
-    Access::Edge toRef {&ref.desc, &next.frame, Access::Kind::UUID};
+    Access::Edge toRef {&ref.desc, &next.frame, Access::Kind::POINTER_ONLY};
 
     Access::Detect(manager, ref.desc.owner, {&toValue, &toNext});
     GC_EXPECT_FALSE(toValue.released || toNext.released);
-    Access::Detect(manager, ref.desc.owner, {&toValue, &toNext, &toRef});
-    GC_EXPECT_FALSE(toValue.released || toNext.released || toRef.released);
-    toRef.kind = Access::Kind::POINTER_ONLY;
     Access::Detect(manager, ref.desc.owner, {&toValue, &toNext, &toRef});
     std::unique_ptr<Access::Cohort> cohort(ref.desc.cohort.load());
     GC_EXPECT_TRUE(cohort && cohort->size() == 4 && outer.desc.cohort.load() == cohort.get());
@@ -161,14 +171,70 @@ GC_TEST(TypeInfoLookupCache, WaitGraphAcceptsReadyValueLayout)
     auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
     GraphType a(tt, "graph:A", TypeKind::TYPE_KIND_STRUCT, 1);
     GraphType b(tt, "graph:B", TypeKind::TYPE_KIND_STRUCT, 2);
-    Access::Edge ab {&b.desc, &a.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge ab {&b.desc, &a.frame, Access::Kind::UUID};
     Access::Edge ba {&a.desc, &b.frame, Access::Kind::POINTER_ONLY};
+    Access::Detect(manager, a.desc.owner, {&ab, &ba});
+    GC_EXPECT_FALSE(ab.released || ba.released);
     b.desc.layoutDone.store(true, std::memory_order_release);
     Access::Detect(manager, a.desc.owner, {&ab, &ba});
     std::unique_ptr<Access::Cohort> cohort(b.desc.cohort.load());
     GC_EXPECT_TRUE(ab.released && !ba.released);
     GC_EXPECT_FALSE(b.desc.fillDone.load() || b.desc.IsInited());
     GC_EXPECT_TRUE(cohort && cohort.get() == a.desc.cohort.load());
+}
+
+GC_TEST(TypeInfoLookupCache, WaitGraphFindsCycleBeyondFirstUnfinishedOwner)
+{
+    using Access = GenericPublicationTestAccess;
+    TypeInfoManager manager;
+    TemplateLayout layout {};
+    layout.uuid.store(1);
+    auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
+    GraphType finished(tt, "graph:Finished", TypeKind::TYPE_KIND_CLASS, 1);
+    GraphType running(tt, "graph:Running", TypeKind::TYPE_KIND_CLASS, 2);
+    GraphType blocked(tt, "graph:Blocked", TypeKind::TYPE_KIND_CLASS, 3);
+    GraphType partner(tt, "graph:Partner", TypeKind::TYPE_KIND_CLASS, 4);
+    GraphType outsider(tt, "graph:Outsider", TypeKind::TYPE_KIND_CLASS, 5);
+    std::unique_ptr<Access::Cohort> cohort(new Access::Cohort{&finished.desc, &running.desc, &blocked.desc});
+    for (auto* member : *cohort) {
+        member->cohort.store(cohort.get());
+    }
+    finished.desc.fillDone.store(true);
+    Access::Edge prefix {&partner.desc, &outsider.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge waiting {&finished.desc, &partner.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge back {&partner.desc, &blocked.frame, Access::Kind::UUID};
+    Access::Detect(manager, outsider.desc.owner, {&prefix, &waiting, &back});
+    GC_EXPECT_TRUE(waiting.released && !prefix.released && !back.released);
+    GC_EXPECT_TRUE(cohort->size() == 4 && partner.desc.cohort.load() == cohort.get());
+    GC_EXPECT_TRUE(outsider.desc.cohort.load() == nullptr);
+}
+
+GC_TEST(TypeInfoLookupCache, WaitGraphFindsSafeEdgeAcrossOverlappingCycles)
+{
+    using Access = GenericPublicationTestAccess;
+    TypeInfoManager manager;
+    TemplateLayout layout {};
+    layout.uuid.store(1);
+    auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
+    GraphType a(tt, "graph:A", TypeKind::TYPE_KIND_STRUCT, 1);
+    GraphType value(tt, "graph:Value", TypeKind::TYPE_KIND_STRUCT, 2);
+    GraphType ref(tt, "graph:Ref", TypeKind::TYPE_KIND_CLASS, 2);
+    GraphType c(tt, "graph:C", TypeKind::TYPE_KIND_STRUCT, 3);
+    ref.frame.parent = &value.frame;
+    auto* group = new Access::Cohort{&value.desc, &ref.desc, &c.desc};
+    for (auto* member : *group) {
+        member->cohort.store(group);
+    }
+    // A first reaches Ref's owner through Value. Neither side of this
+    // two-owner cycle can lend a layout. The other branch runs through C,
+    // whose request for the reference header can release all three owners.
+    Access::Edge av {&value.desc, &a.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge ra {&a.desc, &ref.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge cr {&ref.desc, &c.frame, Access::Kind::POINTER_ONLY};
+    Access::Detect(manager, a.desc.owner, {&av, &ra, &cr});
+    std::unique_ptr<Access::Cohort> cohort(ref.desc.cohort.load());
+    GC_EXPECT_TRUE(cr.released && !av.released && !ra.released);
+    GC_EXPECT_TRUE(cohort->size() == 4 && a.desc.cohort.load() == cohort.get());
 }
 
 GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, WaitGraphMergedCohortPublishesAfterLastFill)
@@ -206,15 +272,14 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, WaitGraphMergedCohortPublishesAfte
     GC_EXPECT_TRUE(a.image.uuid == 0 && b.image.uuid == 0 && c.image.uuid == 0 && alias.uuid == 0);
     GC_EXPECT_FALSE(a.desc.IsInited() || b.desc.IsInited() || c.desc.IsInited());
 
+    std::promise<void> started;
     auto observer = std::async(std::launch::async, [&] {
+        started.set_value();
         return Access::WaitPublished(manager, a.desc) &&
             a.image.uuid == 901 && b.image.uuid == 902 && c.image.uuid == 903;
     });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!Access::HasWaiter(manager) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::yield();
-    }
-    const bool waiting = Access::HasWaiter(manager);
+    started.get_future().wait();
+    const bool waiting = observer.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
     Access::Finish(manager, b.desc);
     GC_EXPECT_TRUE(waiting && observer.get());
     GC_EXPECT_EQ(alias.uuid, a.image.uuid);
@@ -1226,6 +1291,388 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OuterExtensionResolutionDoesNotHol
     GC_EXPECT_TRUE(waiting == std::future_status::timeout);
     GC_EXPECT_TRUE(window.acquired);
     outerWindow = nullptr;
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
+using WaitKind = GenericPublicationTestAccess::Kind;
+
+// The compiler calls these functions to resolve a field, superclass or enum
+// constructor. Both owners have claimed their real descriptors before the
+// driver permits the first callback to perform its dependent lookup.
+struct CreationRace {
+    struct Slot {
+        TemplateLayout layout {};
+        GenericFunc field {};
+        std::function<TypeInfo*()> dependency;
+        std::promise<void> entered;
+        std::promise<void> proceed;
+        TypeInfo* header = nullptr;
+        Mutator* mutator = nullptr;
+        TypeTemplate* Template() { return reinterpret_cast<TypeTemplate*>(&layout); }
+    };
+    Slot slots[3];
+    DYN_TypeInfo argument {};
+    TypeInfo* args[1] {reinterpret_cast<TypeInfo*>(&argument)};
+    TypeInfoManager& manager = TypeInfoManager::GetTypeInfoManager();
+    bool enumKindReady = false;
+    static CreationRace* current;
+
+    CreationRace()
+    {
+        RuntimeParam param {};
+        param.coParam.processorNum = 1;
+        param.heapParam.heapSize = 32 * 1024;
+        GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+        InitScalar(argument, "race:Argument", 801);
+        const char* names[] = {"race:A", "race:B", "race:C"};
+        for (size_t i = 0; i < 3; ++i) {
+            slots[i].layout.name = names[i];
+            slots[i].layout.type = TypeKind::TYPE_KIND_CLASS;
+            slots[i].layout.typeArgsNum = 1;
+        }
+        current = this;
+    }
+
+    TypeInfo* Lookup(size_t i) { return manager.GetOrCreateTypeInfo(slots[i].Template(), 1, args); }
+
+    template<size_t I>
+    static TypeInfo* Callback(U32, TypeInfo**)
+    {
+        auto& slot = current->slots[I];
+        slot.header = current->Lookup(I);
+        slot.entered.set_value();
+        slot.proceed.get_future().wait();
+        return slot.dependency();
+    }
+
+    template<size_t I>
+    void SetField(std::function<TypeInfo*()> dependency)
+    {
+        auto& slot = slots[I];
+        slot.field = reinterpret_cast<GenericFunc>(&Callback<I>);
+        slot.layout.fieldFns = &slot.field;
+        slot.layout.fieldNum = 1;
+        slot.dependency = std::move(dependency);
+    }
+
+    std::future<TypeInfo*> Start(size_t i, bool mutator = false)
+    {
+        return std::async(std::launch::async, [=] {
+            if (!mutator) {
+                return Lookup(i);
+            }
+            auto& mm = MutatorManager::Instance();
+            auto* self = mm.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+            self->LeaveSaferegion();
+            slots[i].mutator = self;
+            auto* ti = Lookup(i);
+            self->EnterSaferegion(false);
+            mm.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+            return ti;
+        });
+    }
+
+    void Arrived(size_t i) { slots[i].entered.get_future().wait(); }
+    void Release(size_t i) { slots[i].proceed.set_value(); }
+    void WaitOn(size_t i, size_t j, WaitKind kind = WaitKind::POINTER_ONLY)
+    {
+        Release(i);
+        while (!GenericPublicationTestAccess::WaitingFor(slots[i].Template(), slots[j].Template(), kind)) {
+            std::this_thread::yield();
+        }
+    }
+};
+CreationRace* CreationRace::current = nullptr;
+
+// Mirror the outer-extension table emitted by the compiler. Registering it
+// makes FillRemainingField visit these callbacks inside the product AddMTable.
+template<size_t N>
+struct ExtensionImage {
+    CJFileHeader header {};
+    CJGCFlagsTable flags {1, 1, 0};
+    I32 offsets[N] {};
+    DYN_ExtensionData extensions[N] {};
+
+    void Register()
+    {
+        header.cJFileSize = sizeof(*this);
+        header.tables[GC_FLAGS_TABLE] = {offsetof(ExtensionImage, flags), sizeof(flags)};
+        header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {offsetof(ExtensionImage, offsets), sizeof(offsets)};
+        for (size_t i = 0; i < N; ++i) {
+            offsets[i] = reinterpret_cast<Uptr>(&extensions[i]) - reinterpret_cast<Uptr>(&offsets[i]);
+            extensions[i].argNum = 1;
+        }
+        auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
+        auto address = reinterpret_cast<Uptr>(this);
+        loader->AddLoadedFiles(new CJFile(CString("race:extensions"), address));
+        loader->RegisterLoadFile(address);
+    }
+};
+
+// The 32-bit ARM runtime omits ParseEnumInfo.
+#ifndef __arm__
+void* InspectEnumKind(U32, TypeInfo**)
+{
+    auto& race = *CreationRace::current;
+    auto* ctor = race.slots[1].header;
+    auto* super = ctor->GetSuperTypeInfo();
+    race.enumKindReady = super != nullptr && super->GetEnumInfo() != nullptr && ctor->IsEnumKind0();
+    return nullptr; // where-condition rejects this extension after inspecting the kind
+}
+
+void RunEnumCycle(size_t first, bool stopWorld)
+{
+    CreationRace race;
+    auto& e = race.slots[0];
+    auto& c = race.slots[1];
+    EnumInfo meta {};
+    EnumCtorInfo ctor {};
+    ctor.SetName("Only");
+    // Compiler metadata overlays the generic callback and the resolved TypeInfo.
+    ctor.SetTypeInfo(reinterpret_cast<TypeInfo*>(&CreationRace::Callback<0>));
+    meta.GetEnumDebugInfo()->modifier = MODIFIER_ENUM_KIND0;
+    meta.SetCtorInfoNum(1);
+    meta.GetEnumDebugInfo()->SetEnumCtors(&ctor);
+    e.layout.type = c.layout.type = TypeKind::TYPE_KIND_ENUM;
+    e.layout.flag = c.layout.flag = FLAG_REFLECTION;
+    e.layout.reflectInfo = reinterpret_cast<ReflectInfo*>(&meta);
+    c.layout.superFn = reinterpret_cast<GenericFunc>(&CreationRace::Callback<1>);
+    e.dependency = [&] { return race.Lookup(1); };
+    c.dependency = [&] { return race.Lookup(0); };
+    static ExtensionImage<1> imageTable;
+    imageTable.extensions[0].tt = c.Template();
+    imageTable.extensions[0].whereCondFn = reinterpret_cast<void*>(&InspectEnumKind);
+    imageTable.Register();
+    auto enumOwner = race.Start(0, stopWorld);
+    auto ctorOwner = race.Start(1, stopWorld);
+    race.Arrived(0);
+    race.Arrived(1);
+    race.WaitOn(first, 1 - first);
+
+    DYN_TypeInfo image {};
+    auto* alias = reinterpret_cast<TypeInfo*>(&image);
+    alias->SetName(e.header->GetName());
+    alias->SetType(e.layout.type);
+    alias->SetTypeArgNum(1);
+    alias->SetGenericArgs(race.args);
+    alias->SetSourceGeneric(e.Template());
+    auto observer = std::async(std::launch::async, [&] {
+        U32 id = race.manager.ResolveTypeInfoUUID(alias);
+        auto* published = race.Lookup(0);
+        auto* child = race.Lookup(1);
+        return id == published->GetUUID() && alias->GetEnumInfo() == published->GetEnumInfo() &&
+            published->GetEnumInfo() != nullptr && published->IsEnumKind0() && child->IsEnumKind0() &&
+            published->GetEnumInfo()->GetCtorTypeInfo(0) == child && child->GetSuperTypeInfo() == published;
+    });
+    while (!race.manager.ContainsTypeInfo(alias)) {
+        std::this_thread::yield();
+    }
+    const bool privateBeforeCycle = alias->IsInitialUUID() && e.header->IsInitialUUID() && c.header->IsInitialUUID();
+
+    std::future<void> pause;
+    if (stopWorld) {
+        pause = std::async(std::launch::async, [] {
+            ThreadLocal::SetThreadType(ThreadType::GC_THREAD);
+            ScopedStopTheWorld stw("generic enum construction", false);
+        });
+        // STW is waiting for both active mutators. They can reach their next
+        // safepoint only after the pending type lookups return.
+        while (!e.mutator->HasAnySuspensionRequest() || !c.mutator->HasAnySuspensionRequest()) {
+            std::this_thread::yield();
+        }
+    }
+    race.Release(1 - first);
+    auto* enumTi = enumOwner.get();
+    auto* ctorTi = ctorOwner.get();
+    if (stopWorld) {
+        pause.get();
+    }
+    GC_EXPECT_TRUE(observer.get() && privateBeforeCycle && race.enumKindReady);
+    GC_EXPECT_TRUE(enumTi == e.header && ctorTi == c.header);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+#endif
+
+TypeInfo* ScalarField(U32, TypeInfo** args) { return args[0]; }
+
+bool HasEmbeddedLayout(TypeInfo* ti)
+{
+    // Int64 followed by one managed reference. Check its exact bitmap in
+    // either of the two encodings produced by CalculateGCTib.
+    if (ti->GetInstanceSize() != 2 * sizeof(U64) || ti->GetAlign() != sizeof(U64) || !ti->HasRefField()) {
+        return false;
+    }
+    GCTib gc = ti->GetGCTib();
+    constexpr U32 refBit = 1U << (sizeof(U64) / sizeof(void*));
+    if (gc.IsGCTibWord()) {
+        return gc.tag == (SIGN_BIT | refBit);
+    }
+    return gc.gctib != nullptr && gc.gctib->nBitmapWords == 1 && gc.gctib->bitmapWords[0] == refBit;
+}
+
+void RunLayoutCycle(size_t first, bool arrayKey)
+{
+    CreationRace race;
+    auto& c = race.slots[0];
+    auto& s = race.slots[1];
+    s.layout.type = TypeKind::TYPE_KIND_STRUCT;
+    race.slots[2].layout.type = TypeKind::TYPE_KIND_RAWARRAY;
+    bool sawLayout = false;
+    race.SetField<0>([&] {
+        auto* value = race.Lookup(1);
+        sawLayout = HasEmbeddedLayout(value);
+        return value;
+    });
+    race.SetField<1>([&] {
+        if (arrayKey) {
+            // ResolveKey for RawArray<Class> needs the other owner's reserved UUID.
+            return race.manager.GetOrCreateTypeInfo(race.slots[2].Template(), 1, &c.header);
+        }
+        return race.Lookup(0);
+    });
+    GenericFunc fields[] = {reinterpret_cast<GenericFunc>(&ScalarField), s.field};
+    s.layout.fieldNum = 2;
+    s.layout.fieldFns = fields;
+    auto classOwner = race.Start(0);
+    auto structOwner = race.Start(1);
+    race.Arrived(0);
+    race.Arrived(1);
+    race.WaitOn(first, 1 - first, arrayKey && first == 1 ? WaitKind::UUID : WaitKind::POINTER_ONLY);
+    race.Release(1 - first);
+    auto* cls = classOwner.get();
+    auto* value = structOwner.get();
+    auto* ref = value->GetFieldType(1);
+    GC_EXPECT_TRUE(sawLayout && HasEmbeddedLayout(cls) && cls->GetFieldType(0) == value);
+    GC_EXPECT_EQ(value->GetFieldOffsets()[1], sizeof(U64));
+    GC_EXPECT_TRUE(arrayKey ? ref->IsRawArray() && ref->GetComponentTypeInfo() == cls : ref == cls);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+} // namespace
+
+#ifndef __arm__
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleEnumWaitsForCtorFirst) { RunEnumCycle(0, false); }
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleCtorWaitsForEnumFirst) { RunEnumCycle(1, false); }
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleEnumMutatorsUnderSTW) { RunEnumCycle(0, true); }
+#endif
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleClassWaitsForStructFirst) { RunLayoutCycle(0, false); }
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleStructWaitsForClassFirst) { RunLayoutCycle(1, false); }
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleStructResolvesArrayKey) { RunLayoutCycle(1, true); }
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleStaticRefreshResolvesPeerUUID)
+{
+    CreationRace race;
+    DYN_TypeInfo images[2] {}, aliasImage {};
+    TypeInfo* statics[] = {reinterpret_cast<TypeInfo*>(&images[0]), reinterpret_cast<TypeInfo*>(&images[1])};
+    auto* alias = reinterpret_cast<TypeInfo*>(&aliasImage);
+    U32 reserved[2] {};
+    bool pending[2] {};
+    std::promise<void> borrowed[2];
+    auto resolve = [&](size_t i) {
+        auto* peer = statics[1 - i];
+        reserved[i] = race.manager.ResolveTypeInfoUUID(peer);
+        peer->TryInitMTable();
+        pending[i] = peer->IsInitialUUID() && peer->GetMTableDesc() != nullptr &&
+            peer->GetMTableDesc() == race.manager.GetMTableDesc(reserved[i]);
+        if (i == 0) {
+            pending[i] &= alias->GetUUID() == reserved[i] && alias->IsInitialUUID();
+        }
+        // Neither fill can complete until the sleeping UUID waiter has
+        // noticed the merge and obtained the other reserved identity.
+        borrowed[i].set_value();
+        borrowed[1 - i].get_future().wait();
+        return peer;
+    };
+    race.SetField<0>([&] { return resolve(0); });
+    race.SetField<1>([&] { return resolve(1); });
+    InitStaticClass(alias, race.slots[1].layout, race.args);
+    std::future<U32> owners[2];
+    for (size_t i = 0; i < 2; ++i) {
+        InitStaticClass(statics[i], race.slots[i].layout, race.args);
+        GC_EXPECT_TRUE(statics[i]->NeedRefresh());
+        owners[i] = std::async(std::launch::async, [&, i] { return race.manager.ResolveTypeInfoUUID(statics[i]); });
+    }
+    race.Arrived(0);
+    race.Arrived(1);
+    race.WaitOn(0, 1, WaitKind::UUID);
+    race.Release(1);
+    auto a = owners[0].get();
+    auto b = owners[1].get();
+    GC_EXPECT_TRUE(a != b && a != 0 && b != 0 && pending[0] && pending[1]);
+    GC_EXPECT_TRUE(reserved[0] == b && reserved[1] == a && alias->GetUUID() == b);
+    GC_EXPECT_TRUE(race.Lookup(0) == statics[0] && race.Lookup(1) == statics[1]);
+    GC_EXPECT_TRUE(statics[0]->GetFieldType(0) == statics[1] && alias->GetFieldType(0) == statics[0]);
+    GC_EXPECT_TRUE(alias->GetMTableDesc() == statics[1]->GetMTableDesc());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleAddMTableResolvesPeerUUID)
+{
+    CreationRace race;
+    static ExtensionImage<2> image;
+    for (size_t i = 0; i < 2; ++i) {
+        race.slots[i].layout.type = TypeKind::TYPE_KIND_INTERFACE;
+        race.slots[i].dependency = [&, i] { return race.slots[1 - i].header; };
+        image.extensions[i].tt = race.slots[i].Template();
+    }
+    image.extensions[0].interfaceFn = reinterpret_cast<void*>(&CreationRace::Callback<0>);
+    image.extensions[1].interfaceFn = reinterpret_cast<void*>(&CreationRace::Callback<1>);
+    image.Register();
+    auto a = race.Start(0);
+    auto b = race.Start(1);
+    race.Arrived(0);
+    race.Arrived(1);
+    race.WaitOn(0, 1, WaitKind::UUID);
+    race.Release(1);
+    TypeInfo* types[] = {a.get(), b.get()};
+    for (size_t i = 0; i < 2; ++i) {
+        auto* peer = types[1 - i];
+        auto* table = types[i]->GetMTableDesc();
+        GC_EXPECT_TRUE(table != nullptr && !peer->IsInitialUUID());
+        std::lock_guard<std::recursive_mutex> lock(table->mTableMutex);
+        auto it = table->mTable.find(peer->GetUUID());
+        GC_EXPECT_TRUE(it != table->mTable.end() && it->second.GetSuperTi() == peer);
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleThreeOwners)
+{
+    CreationRace race;
+    race.SetField<0>([&] { return race.Lookup(1); });
+    race.SetField<1>([&] { return race.Lookup(2); });
+    race.SetField<2>([&] { return race.Lookup(0); });
+    std::future<TypeInfo*> owners[] = {race.Start(0), race.Start(1), race.Start(2)};
+    for (size_t i = 0; i < 3; ++i) { race.Arrived(i); }
+    race.WaitOn(0, 1);
+    race.WaitOn(1, 2);
+    race.Release(2);
+    TypeInfo* types[] = {owners[0].get(), owners[1].get(), owners[2].get()};
+    for (size_t i = 0; i < 3; ++i) {
+        GC_EXPECT_TRUE(!types[i]->IsInitialUUID() && types[i]->GetFieldType(0) == types[(i + 1) % 3]);
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, CycleRecursiveOwner)
+{
+    CreationRace race;
+    bool nestedPending = false;
+    race.SetField<0>([&] {
+        auto* nested = race.Lookup(1);
+        nestedPending = nested->IsInitialUUID() && nested->GetFieldType(0) == race.slots[0].header;
+        return nested;
+    });
+    race.SetField<1>([&] { return race.Lookup(0); });
+    auto owner = race.Start(0);
+    race.Arrived(0);
+    race.Release(0);
+    race.Arrived(1);
+    race.Release(1);
+    auto* root = owner.get();
+    GC_EXPECT_TRUE(nestedPending && root->GetFieldType(0) == race.Lookup(1));
+    GC_EXPECT_FALSE(race.Lookup(1)->IsInitialUUID());
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 #endif // MRT_HAS_TYPEINFO_LOOKUP_CACHE

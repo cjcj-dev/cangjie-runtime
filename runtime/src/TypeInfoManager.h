@@ -209,8 +209,8 @@ private:
     static U64 OwnerToken();
     static void JoinCohort(Cohort& cohort, GenericTiDesc* desc);
     static bool InCohort(const WaitEdge& edge);
-    static U64 BlockingOwner(const WaitEdge& edge);
-    void BreakWaitCycle(U64 caller);
+    bool ReleaseCycle(std::vector<WaitEdge*>::iterator first, std::vector<WaitEdge*>::iterator end);
+    bool BreakWaitCycle(U64 caller);
     WaitResult WaitOrBreakCycle(GenericTiDesc* target, WaitKind kind);
     void FinishCreation(GenericTiDesc* desc);
     void WakePublicationWaiters();
@@ -219,7 +219,6 @@ private:
     // has installed a wait edge and cannot unwind its stack.
     std::mutex waitGraphMutex;
     std::condition_variable waitGraphCv;
-    std::atomic<unsigned> waiterCount { 0 };
     std::unordered_map<U64, WaitEdge*> waitingOn;
     class GenericTiDescHashMap {
     public:
