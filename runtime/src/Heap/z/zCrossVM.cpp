@@ -14,6 +14,7 @@
 #include "Heap/z/zIterator.inline.hpp"
 #include "Heap/z/zGeneration.inline.hpp"
 #include "Common/ScopedObjectAccess.h"
+#include "Common/SuspendibleThreadSet.h"
 
 #include <array>
 #include <atomic>
@@ -127,10 +128,13 @@ void ZCrossVM::ResolveCycleRef()
                 continue;
             }
             auto& heap = Heap::GetHeap();
-            if (!heap.cross_vm().export_roots().CheckActiveState(candidateId, candidate) ||
-                resurrectedExportObjectes.find(candidate) != resurrectedExportObjectes.end() ||
-                resurrectedExportObjectesForwardPhase.find(candidate) !=
-                    resurrectedExportObjectesForwardPhase.end()) {
+            bool resurrected;
+            {
+                std::lock_guard<std::mutex> lock(resurrectExportMtx);
+                resurrected = resurrectedExportObjectes.count(candidate) != 0 ||
+                    resurrectedExportObjectesForwardPhase.count(candidate) != 0;
+            }
+            if (resurrected || !heap.cross_vm().export_roots().CheckActiveState(candidateId, candidate)) {
                 cycleRefProgress.erase(candidateId);
                 it = cycleRefWorkStack.erase(it);
                 continue;
@@ -200,6 +204,7 @@ void ZCrossVM::ResolveCycleRef()
         ++i;
     }
     cycleLock.unlock();
+    std::lock_guard<std::mutex> lock(resurrectExportMtx);
     resurrectedExportObjectes.clear();
     resurrectedExportObjectesForwardPhase.clear();
 #endif
@@ -207,8 +212,9 @@ void ZCrossVM::ResolveCycleRef()
 void ZCrossVM::PostResolveCycleTask()
 {
 #if defined (__OHOS__)
-    if (cycleRefWorkStack.empty()) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(cycleWorkStackMtx);
+        if (cycleRefWorkStack.empty()) { return; }
     }
     CJ_MRT_RolveCycleRef();
 #endif
@@ -236,17 +242,18 @@ void ZCrossVM::ResurrectExportObject(BaseObject* obj)
         }
     }
 
-void ZCrossVM::PrepareCycleRef(ValueRootMap& discoveredExternObjects)
-    {
-        std::lock_guard<std::mutex> lg(cycleWorkStackMtx);
-        CurrentizeValueRootMap(cycleRefWorkStack);
-        CurrentizeValueRootMap(discoveredExternObjects);
-        for (auto& entry : discoveredExternObjects) {
-            ValueRootList& destination = cycleRefWorkStack[entry.first];
-            destination.splice(destination.end(), entry.second);
-        }
-        discoveredExternObjects.clear();
+void ZCrossVM::PrepareCycleRef()
+{
+    SuspendibleThreadSetJoiner joiner;
+    std::lock_guard<std::mutex> lg(cycleWorkStackMtx);
+    CurrentizeValueRootMap(cycleRefWorkStack);
+    CurrentizeValueRootMap(discoveredExternObjects);
+    for (auto& entry : discoveredExternObjects) {
+        ValueRootList& destination = cycleRefWorkStack[entry.first];
+        destination.splice(destination.end(), entry.second);
     }
+    discoveredExternObjects.clear();
+}
 
 void ZCrossVM::MergeResurrectExportObjects(Generation generation)
     {
@@ -272,19 +279,15 @@ void ZCrossVM::VisitMinorValueRoots(const std::function<void(BaseObject*)>& visi
         }
     }
     std::lock_guard<std::mutex> lock(cycleWorkStackMtx);
-    CurrentizeValueRootMap(cycleRefWorkStack);
-    for (const auto& entry : cycleRefWorkStack) {
-        visitor(entry.first);
-        for (BaseObject* object : entry.second) {
-            visitor(object);
+    for (auto* roots : {&discoveredExternObjects, &cycleRefWorkStack}) {
+        CurrentizeValueRootMap(*roots);
+        for (const auto& entry : *roots) {
+            visitor(entry.first);
+            for (BaseObject* object : entry.second) {
+                visitor(object);
+            }
         }
     }
-}
-
-void ZCrossVM::FindUselessExternObjects(ValueRootMap& discoveredExternObjects)
-{
-    std::lock_guard<std::mutex> lock(externMtx);
-    CurrentizeValueRootMap(discoveredExternObjects);
 }
 
 namespace {
@@ -292,25 +295,25 @@ namespace {
 // at the iterator closure, not in the VM's physical field-layout enumerator.
 class ExportOwnershipOopClosure final : public OopIterateClosure {
 public:
-    ExportOwnershipOopClosure(BaseObject* object, std::vector<BaseObject*>& pending)
-        : object(object), pending(pending) {}
+    explicit ExportOwnershipOopClosure(std::vector<BaseObject*>& pending) : pending(pending) {}
     ReferenceIterationMode reference_iteration_mode() override { return DO_FIELDS_EXCEPT_REFERENT; }
     void do_oop(RefField<>* field) override
     {
-        BaseObject* target = ZBarrier::GetAndTryTagObj(ZBarrier::RefSlotKind::STRONG, object, *field);
-        if (target != nullptr) { pending.push_back(target); }
+        BaseObject* target = to_object(ZBarrier::load_barrier_on_oop_field(
+            reinterpret_cast<volatile zpointer*>(field)));
+        if (Heap::IsHeapAddress(target)) { pending.push_back(target); }
     }
 private:
-    BaseObject* const object;
     std::vector<BaseObject*>& pending;
 };
 }
 
-void ZCrossVM::ProcessExportRoots(ValueRootMap& discoveredExternObjects)
+void ZCrossVM::ProcessExportRoots()
 {
     // Cross-VM ownership inventory is separate from the strong GC root walk.
     // The root barrier already produced a current identity; do not mark twice.
-    ValueRootList exportOwners;
+    ValueRootMap discovered;
+    std::vector<BaseObject*> exportOwners;
     Heap::GetHeap().cross_vm().export_roots().VisitGCRoots([&](NativeSlot& slot) {
         BaseObject* object = to_object(ZBarrier::load_barrier_on_oop_field(
             reinterpret_cast<volatile zpointer*>(&slot)));
@@ -320,22 +323,10 @@ void ZCrossVM::ProcessExportRoots(ValueRootMap& discoveredExternObjects)
         if (ZAbort::should_abort()) {
             return;
         }
-        const ValueRoot owner = exportOwners.back();
-        BaseObject* exportObj = ResolveCurrentValueRoot(owner);
+        BaseObject* exportObj = exportOwners.back();
         exportOwners.pop_back();
-        if (exportObj == nullptr) {
-            continue;
-        }
-        {
-            std::lock_guard<std::mutex> lock(externMtx);
-            // Multiple export handles may name the same owner.
-            // ZUncoloredRoot::make_load_good (zUncoloredRoot.inline.hpp:62-69):
-            // preserve the load-good identity just produced by the root barrier.
-            if (!discoveredExternObjects.emplace(
-                    ValueRoot(exportObj), ValueRootList{}).second) {
-                continue;
-            }
-        }
+        auto owner = discovered.try_emplace(ValueRoot(exportObj));
+        if (!owner.second) { continue; }
         // GC liveness was published by the original root slot barrier and
         // completed by the generation's normal mark termination. This walk
         // records foreign ownership only; GC deduplication cannot replace it.
@@ -348,16 +339,17 @@ void ZCrossVM::ProcessExportRoots(ValueRootMap& discoveredExternObjects)
                 continue;
             }
             if (object->GetTypeInfo()->IsForeignType()) {
-                std::lock_guard<std::mutex> lock(externMtx);
-                discoveredExternObjects[ValueRoot(exportObj)].emplace_back(
-                    object);
+                owner.first->second.emplace_back(object);
             }
             // Discovery is not keep-alive (zReferenceProcessor.cpp:175-203):
             // do not turn a weak referent into an export ownership edge.
-            ExportOwnershipOopClosure closure(object, pending);
+            ExportOwnershipOopClosure closure(pending);
             ZIterator::oop_iterate_safe(object, &closure);
         }
     }
+    std::lock_guard<std::mutex> lock(cycleWorkStackMtx);
+    CHECK(discoveredExternObjects.empty());
+    discoveredExternObjects.swap(discovered);
 }
 
 BaseObject* ZCrossVM::ResolveCurrentValueRoot(const ValueRoot& root) const

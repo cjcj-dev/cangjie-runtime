@@ -29,8 +29,6 @@ using ZBarrierColor = zpointer (*)(zaddress, zpointer);
 
 class ZBarrier : public AllStatic {
 public:
-    enum class RefSlotKind : U8 { STRONG, WEAK_REFERENT };
-    static BaseObject* GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefField<>& field);
     static RefField<> GetAndTryTagRefField(BaseObject* target);
 
 

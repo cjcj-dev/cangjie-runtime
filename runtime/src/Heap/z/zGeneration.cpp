@@ -573,14 +573,44 @@ public:
     void do_thread(Mutator*) override {}
 };
 
+// Publish deterministic wait state under _driver_handoff_mutex before acquiring
+// DriverLocker so ZDirector and direct allocation-stall dispatchers serialize
+// minor admission against old-generation DriverLocker acquisitions
+// (ZGC zGeneration.cpp:999,1055,1165; zDirector.cpp:607; zPageAllocator.cpp:1443,2334).
+class ZMajorDriverLockWaitScope {
+public:
+    explicit ZMajorDriverLockWaitScope(ZGenerationOld& old_gen) : _old_gen(old_gen), _active(true)
+    {
+        _old_gen.begin_driver_lock_wait();
+    }
+    void acquired()
+    {
+        if (_active) {
+            _old_gen.end_driver_lock_wait();
+            _active = false;
+        }
+    }
+    ~ZMajorDriverLockWaitScope() { acquired(); }
+
+private:
+    ZGenerationOld& _old_gen;
+    bool _active;
+};
+
 void ZGenerationOld::process_non_strong_references()
 {
-    ZBreakpoint::AtAfterReferenceProcessingStarted();
     CHECK_DETAIL(Heap::GetHeap().old().is_phase_mark_complete(),
                  "non-strong references require completed old marking");
-    {
-        Heap::GetHeap().cross_vm().FindUselessExternObjects(discoveredExternObjects);
+    if (Heap::GetHeap().cross_vm().export_roots().RootStorage().AllocationCount() != 0) {
+        // A minor collection may run during old reference processing. Keep the
+        // raw traversal stack in one relocation epoch until its results become
+        // minor roots. Mutators continue to run throughout the walk.
+        ZMajorDriverLockWaitScope wait(*this);
+        DriverLocker locker;
+        wait.acquired();
+        Heap::GetHeap().cross_vm().ProcessExportRoots();
     }
+    ZBreakpoint::AtAfterReferenceProcessingStarted();
     // Finalizable graphs were followed during mark discovery. This phase
     // only classifies the final strong/live state (zReferenceProcessor.cpp:285).
     ZMark::ProcessFinalizers();
@@ -804,7 +834,6 @@ void ZGenerationOld::mark_start()
     _seqnum++;
     set_phase(Phase::Mark);
     // zReferenceProcessor.cpp:347-359, zGeneration.cpp:1228: owner-cycle reset.
-    CHECK(discoveredExternObjects.empty());
     Heap::GetHeap().GetFinalizerProcessor().GetReferenceProcessor().reset_statistics();
     Mark().BindWorkers(Workers());
     Mark().Start();
@@ -823,10 +852,6 @@ bool ZGenerationOld::mark_end()
 
         return false;
     }
-    // Preserve export ownership discovery after the ordinary root closure,
-    // while the mark-end pause excludes new mutator publication.
-    Heap::GetHeap().cross_vm().ProcessExportRoots(discoveredExternObjects);
-
     set_phase(ZGeneration::Phase::MarkComplete);
     // zGeneration.cpp:1275-1278: old mark-end sample.
     statHeap.AtMarkEnd(
@@ -888,30 +913,6 @@ bool ZGenerationOld::dispatch_minor_unless_major_waiting(const ZDriverRequest& r
     ZDriver::minor()->collect(request);
     return true;
 }
-
-// Publish deterministic wait state under _driver_handoff_mutex before acquiring
-// DriverLocker so ZDirector and direct allocation-stall dispatchers serialize
-// minor admission against all three old-generation DriverLocker re-acquisitions
-// (ZGC zGeneration.cpp:999,1055,1165; zDirector.cpp:607; zPageAllocator.cpp:1443,2334).
-class ZMajorDriverLockWaitScope {
-public:
-    explicit ZMajorDriverLockWaitScope(ZGenerationOld& old_gen) : _old_gen(old_gen), _active(true)
-    {
-        _old_gen.begin_driver_lock_wait();
-    }
-    void acquired()
-    {
-        if (_active) {
-            _old_gen.end_driver_lock_wait();
-            _active = false;
-        }
-    }
-    ~ZMajorDriverLockWaitScope() { acquired(); }
-
-private:
-    ZGenerationOld& _old_gen;
-    bool _active;
-};
 
 // Declared immediately before DriverUnlocker in ZGenerationCollectionScopeOld
 // so begin_wait() publishes waiting state before ~DriverUnlocker() calls
@@ -1351,7 +1352,6 @@ namespace MapleRuntime {
 
 
 #include "Heap/z/zMark.hpp"
-#include "Common/PagePool.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1462,7 +1462,7 @@ void ZGenerationOld::PostTrace()
     // Value-only cycle roots still depend on the preceding relocation receipts.
     // Complete their owner handoff while that authority is queryable.
     // zGeneration.cpp:1261 mark_end does not reset forwarding.
-    Heap::GetHeap().cross_vm().PrepareCycleRef(discoveredExternObjects);
+    Heap::GetHeap().cross_vm().PrepareCycleRef();
 }
 
 }

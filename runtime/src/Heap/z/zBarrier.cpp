@@ -36,43 +36,6 @@
 
 namespace MapleRuntime {
 
-BaseObject* ZBarrier::GetAndTryTagObj(RefSlotKind kind, BaseObject* obj, RefField<>& field)
-{
-    const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
-    const char* sourceKind = kind == RefSlotKind::WEAK_REFERENT ? "weak" : "strong";
-    if (ZPointer::is_load_good_or_null(observed)) {
-        BaseObject* targetObj = to_object(RefField<>(observed).GetTargetObject());
-        if (!Heap::IsHeapAddress(targetObj)) {
-            return nullptr;
-        }
-        // Anchor main ced6b14fe41380fd2dfb94c91b7fe6973786a80e
-        CHECK_DETAIL(targetObj->IsValidObject(),
-                     "Invalid object %p is referenced by %s object %p: %s and offset %zd", targetObj, sourceKind, obj,
-                     obj->GetTypeInfo()->GetName(), BaseObject::FieldOffset(obj, &field));
-        return targetObj;
-    }
-    BaseObject* latest = to_object(ZBarrier::make_load_good(observed));
-    // target object could be null or non-heap for some static variable.
-    if (!Heap::IsHeapAddress(latest)) {
-        return nullptr;
-    }
-    CHECK_DETAIL(latest->IsValidObject(), "Invalid object %p is referenced by %s object %p: %s and offset %zd",
-                 latest, sourceKind, obj, obj->GetTypeInfo()->GetName(), BaseObject::FieldOffset(obj, &field));
-    // ZGC zHeapIterator.cpp:209, zBarrier.inline.hpp:456-466: a read-only
-    // graph walk must only heal load-good bits; stamping store-good/marked
-    // bits without marking bypasses an active young/old mark barrier.
-    const zpointer healed = ZAddress::load_good(from_object(latest), observed);
-    if (observed == healed) {
-        DLOG(TRACE, "trace obj %p ref@%p: %p<%p>(%zu)", obj, &field, latest, latest->GetTypeInfo(), latest->GetSize());
-    } else {
-        ZBarrier::self_heal(ZBarrier::is_load_good_or_null_fast_path,
-                            reinterpret_cast<volatile zpointer*>(&field), observed, healed, false);
-        DLOG(TRACE, "trace obj %p ref@%p: %#zx => %#zx->%p<%p>(%zu)", obj, &field, raw(observed),
-            raw(healed), latest, latest->GetTypeInfo(), latest->GetSize());
-    }
-    return latest;
-}
-
 static_assert(!std::is_polymorphic<ZBarrier>::value, "ZBarrier must not regain virtual dispatch");
 
 // ZZBarrier::assert_transition_monotonicity, zBarrier.inline.hpp:40-70.

@@ -2170,10 +2170,10 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
 #endif
 
 // ZGC zHeapIterator.cpp:209, zBarrier.inline.hpp:456-466: read-only cross-VM
-// export-root traversal at Old Mark End (ZBarrier::GetAndTryTagObj) must only
+// export-root traversal during reference processing must only
 // heal load-good bits and never forge store-good/marked-young bits during a
 // concurrent young mark phase.
-GC_OTHER_VM_TEST(StoreBarrierBuffer, GetAndTryTagObjPreservesYoungMarkBarrier)
+GC_OTHER_VM_TEST(StoreBarrierBuffer, ExportLoadPreservesYoungMarkBarrier)
 {
     B09RuntimeFixture runtime;
     GcHeapFixture heap;
@@ -2194,7 +2194,8 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, GetAndTryTagObjPreservesYoungMarkBarrier)
     GC_EXPECT_TRUE(ZPointer::is_store_bad(beforeTag));
     GC_EXPECT_FALSE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
 
-    BaseObject* seen = ZBarrier::GetAndTryTagObj(ZBarrier::RefSlotKind::STRONG, heap.obj0, field);
+    BaseObject* seen = to_object(ZBarrier::load_barrier_on_oop_field(
+        reinterpret_cast<volatile zpointer*>(&field)));
     GC_EXPECT_TRUE(seen == heap.obj1);
 
     const zpointer afterTag = field.GetFieldValue(std::memory_order_relaxed);

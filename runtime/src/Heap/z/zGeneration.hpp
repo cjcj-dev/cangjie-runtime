@@ -278,7 +278,6 @@ private:
     std::atomic<bool> _waiting_for_driver_lock{ false };
     // zGeneration.hpp:274: discovered references belong to their generation.
     // Foreign ownership discovery is performed only by the old cycle.
-    ValueRootMap discoveredExternObjects;
 };
 
 #if defined(MRT_TESTABLE_INTERNALS)

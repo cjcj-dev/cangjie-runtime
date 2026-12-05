@@ -33,8 +33,8 @@ public:
     static bool DiscoveredIdentity(BaseObject* expected)
     {
         auto& cross = Heap::GetHeap().cross_vm();
-        std::lock_guard<std::mutex> lock(cross.externMtx);
-        for (const auto& entry : Heap::GetHeap().old().discoveredExternObjects) {
+        std::lock_guard<std::mutex> lock(cross.cycleWorkStackMtx);
+        for (const auto& entry : Heap::GetHeap().cross_vm().discoveredExternObjects) {
             if (entry.first.object != expected) continue;
             const bool keyGood = ZPointer::is_load_good(ZAddress::color(zaddress::null, entry.first.color));
             const bool valueGood = entry.second.size() == 1 &&
@@ -49,7 +49,7 @@ public:
     }
     static bool DiscoveredOwnership(BaseObject* expected)
     {
-        const auto& discovered = Heap::GetHeap().old().discoveredExternObjects;
+        const auto& discovered = Heap::GetHeap().cross_vm().discoveredExternObjects;
         auto entry = discovered.find(expected);
         return entry != discovered.end() && entry->second.size() == 1 &&
             entry->second.front().object == expected;
@@ -59,7 +59,7 @@ public:
     {
         auto& cross = Heap::GetHeap().cross_vm();
         std::lock_guard<std::mutex> lock(cross.cycleWorkStackMtx);
-        const auto& discovered = Heap::GetHeap().old().discoveredExternObjects;
+        const auto& discovered = Heap::GetHeap().cross_vm().discoveredExternObjects;
         auto entry = cross.cycleRefWorkStack.find(expected);
         const bool handedOff = entry != cross.cycleRefWorkStack.end() &&
             entry->second.size() == 1 && entry->second.front().object == expected;

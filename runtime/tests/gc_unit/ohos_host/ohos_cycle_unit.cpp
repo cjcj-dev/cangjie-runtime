@@ -301,7 +301,10 @@ GC_RUNTIME_TEST(OHOSCycle, HandlerChainThroughMajorEntry)
 GC_RUNTIME_TEST(OHOSCycle, HandlerReceivesCurrentRootsAfterRelocate)
 {
     RuntimeParam param {};
-    param.heapParam.heapSize = 32 * 1024;
+    // Keep the sparse relocation input below the director's first warmup
+    // threshold. Each expected discovery must belong to an explicit major.
+    param.heapParam.heapSize = 256 * 1024;
+    param.heapParam.softHeapSize = param.heapParam.heapSize;
     param.coParam.processorNum = 1;
     GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
     RegisterEventHandlerCallbacks(&RecordPost, &NoHigherPriorityTask);
@@ -329,7 +332,10 @@ GC_RUNTIME_TEST(OHOSCycle, HandlerReceivesCurrentRootsAfterRelocate)
 GC_RUNTIME_TEST(OHOSCycle, HandlerRefreshesRootsAfterCallbackRelocate)
 {
     RuntimeParam param {};
-    param.heapParam.heapSize = 32 * 1024;
+    // Keep the sparse relocation input below the director's first warmup
+    // threshold. Each expected discovery must belong to an explicit major.
+    param.heapParam.heapSize = 256 * 1024;
+    param.heapParam.softHeapSize = param.heapParam.heapSize;
     param.coParam.processorNum = 1;
     GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
     RegisterEventHandlerCallbacks(&RecordPost, &NoHigherPriorityTask);

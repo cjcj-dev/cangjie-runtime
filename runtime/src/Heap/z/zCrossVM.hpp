@@ -39,24 +39,23 @@ public:
     ExportRootTable& export_roots();
     void CrossAccessBarrier(I64 id);
     void ResurrectExportObject(BaseObject* obj);
-    void PrepareCycleRef(ValueRootMap& discoveredExternObjects);
+    void PrepareCycleRef();
     void MergeResurrectExportObjects(Generation generation);
     void ResolveCycleRef();
     void PostResolveCycleTask();
-    void ProcessExportRoots(ValueRootMap& discoveredExternObjects);
-    void FindUselessExternObjects(ValueRootMap& discoveredExternObjects);
+    void ProcessExportRoots();
     void VisitMinorValueRoots(const std::function<void(BaseObject*)>& visitor);
     void VisitSurrectedExportRoots(const std::function<void(BaseObject*)>& visitor);
     void PreforwardAllResurrectExportFromObjects(Generation generation);
 private:
     std::unique_ptr<ExportRootTable> _export_roots;
     CrossRefHandler GetCrossRefHandler(BaseObject* foreignProxy);
-    std::mutex externMtx;
     // Resolver callbacks may enter managed code and therefore must not own the
     // root-carrier mutex.  Keep resolver serialization separate from the mutex
     // used by GC root and preforward consumers.
     std::mutex cycleResolverMtx;
     std::mutex cycleWorkStackMtx;
+    ValueRootMap discoveredExternObjects;
     ValueRootMap cycleRefWorkStack;
     // Number of callbacks already delivered for each stable export id. A
     // resolver can be reposted when PREFORWARD is published while a managed

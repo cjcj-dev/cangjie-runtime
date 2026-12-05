@@ -154,7 +154,7 @@ public:
         }
         std::lock_guard<std::mutex> lock(Heap::GetHeap().cross_vm().cycleWorkStackMtx);
         Heap::GetHeap().cross_vm().cycleRefWorkStack.clear();
-        Heap::GetHeap().old().discoveredExternObjects.clear();
+        Heap::GetHeap().cross_vm().discoveredExternObjects.clear();
         Heap::GetHeap().cross_vm().cycleRefWorkStack[value].push_back(value);
     }
 
@@ -179,16 +179,16 @@ public:
     {
         std::lock_guard<std::mutex> lock(Heap::GetHeap().cross_vm().cycleWorkStackMtx);
         auto it = Heap::GetHeap().cross_vm().cycleRefWorkStack.find(key);
-        return Heap::GetHeap().old().discoveredExternObjects.empty() && Heap::GetHeap().cross_vm().cycleRefWorkStack.size() == owners &&
+        return Heap::GetHeap().cross_vm().discoveredExternObjects.empty() && Heap::GetHeap().cross_vm().cycleRefWorkStack.size() == owners &&
             it != Heap::GetHeap().cross_vm().cycleRefWorkStack.end() && it->second.size() == 1 && it->second.front() == value;
     }
 
     static bool DiscoveredCarrierEquals(Heap& collector, BaseObject* key, BaseObject* value, size_t owners = 1)
     {
-        std::lock_guard<std::mutex> lock(Heap::GetHeap().cross_vm().externMtx);
-        auto it = Heap::GetHeap().old().discoveredExternObjects.find(key);
-        return Heap::GetHeap().old().discoveredExternObjects.size() == owners &&
-            it != Heap::GetHeap().old().discoveredExternObjects.end() && it->second.size() == 1 &&
+        std::lock_guard<std::mutex> lock(Heap::GetHeap().cross_vm().cycleWorkStackMtx);
+        auto it = Heap::GetHeap().cross_vm().discoveredExternObjects.find(key);
+        return Heap::GetHeap().cross_vm().discoveredExternObjects.size() == owners &&
+            it != Heap::GetHeap().cross_vm().discoveredExternObjects.end() && it->second.size() == 1 &&
             it->second.front() == value;
     }
 
@@ -664,6 +664,33 @@ GC_OTHER_VM_TEST(MarkingStacksProduct, MajorParallelEntersFromDoGarbageCollectio
 GC_OTHER_VM_TEST(MarkingStacksProduct, MajorForeignEntersFromDoGarbageCollection)
 {
     RunMajorWeakGraph<SelectionCycleFixture>(MajorRootFamily::EXPORT, true, 0);
+}
+
+GC_OTHER_VM_TEST(YoungWeakClosure, ExportOwnershipIsDiscoveredAfterMarkEnd)
+{
+    GC_EXPECT_EQ(CJ_ScheduleManagerInit(), 0);
+    MutatorManager manager;
+    WeakClosureTestRuntime runtime(manager);
+    GcHeapFixture fx;
+    fx.region0()->reset(PageAge::old);
+    ExportForeignGraph graph(fx);
+    auto& heap = Heap::GetHeap();
+    RelocationReceiptTest::BindCollector(&heap);
+    RelocationReceiptTest::BindWorkerBudget();
+    auto& roots = heap.cross_vm().export_roots();
+    const U64 handle = roots.RegisterExportRoot(graph.root);
+    auto& old = heap.old();
+    {
+        ScopedStopTheWorld stw("export owner mark start", false);
+        old.mark_start();
+    }
+    old.concurrent_mark();
+    while (!old.pause_mark_end()) { old.concurrent_mark_continue(); }
+    GC_EXPECT_TRUE(graph.IsMarked(graph.foreign));
+    GC_EXPECT_FALSE(RelocationReceiptTest::DiscoveredCarrierEquals(heap, graph.root, graph.foreign));
+    old.process_non_strong_references();
+    GC_EXPECT_TRUE(RelocationReceiptTest::CycleHandoffEquals(heap, graph.root, graph.foreign));
+    roots.RemoveExportRoot(handle);
 }
 
 GC_OTHER_VM_TEST(YoungWeakClosure, ExportOnlyMajorRootOwnsItsClosure)
