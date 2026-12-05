@@ -57,16 +57,20 @@ struct TLABStatistics {
 
 
 class Mutator;
+class AllocBuffer;
 // ZGC zThreadLocalAllocBuffer.hpp:31-46: worker statistics are distinct
 // from the active thread's ThreadLocalAllocBuffer and its watermark snapshot.
 class ZThreadLocalAllocBuffer {
 public:
     static void initialize();
+    static void resize(AllocBuffer& buffer);
     static void reset_statistics();
     static void publish_statistics();
     static void retire(Mutator& thread, TLABStatistics& stats);
     static void update_stats(Mutator& thread);
 private:
+    static TLABAllocationAverage allocatingThreads;
+    static TLABAllocationAverage requestedFraction;
     static ZPerWorker<TLABStatistics>* statistics;
 };
 

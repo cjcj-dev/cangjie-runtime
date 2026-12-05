@@ -50,43 +50,6 @@
 #include "Sync/Sync.h"
 
 namespace MapleRuntime {
-// ThreadLocalAllocBuffer::initial_desired_size (cpp:265): a new thread
-// starts with the published allocation fraction instead of a fixed extent.
-void RegionManager::InitializeTLAB(AllocBuffer& buffer)
-{
-    const size_t threads = std::max(static_cast<size_t>(tlabAllocatingThreads.Average() + 0.5), size_t{1});
-    buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), tlabRequestedFraction.Average() / threads,
-                      ZObjectSizeLimitSmall);
-}
-
-// ZThreadLocalAllocBuffer::publish_statistics (zThreadLocalAllocBuffer.cpp:52).
-// Thread retirement statistics consume the already published backing history.
-void RegionManager::PublishTLABStatistics(const TLABStatistics& total)
-{
-    const size_t capacity = Heap::GetHeap().tlab_capacity();
-    if (total.Used() != 0) {
-        tlabAllocatingThreads.Sample(total.allocatingThreads);
-        if (Heap::GetHeap().tlab_used() > 0.5 * capacity) {
-            tlabRequestedFraction.Sample(std::min(static_cast<double>(total.Used()) /
-                                                 std::max(capacity, size_t{1}), 1.0));
-        }
-    }
-    VLOG(REPORT, "TLAB totals: used=%zu capacity=%zu allocated=%zu refills=%zu refill-waste=%zu gc-waste=%zu threads=%zu slow-allocations=%zu",
-         Heap::GetHeap().tlab_used(), capacity, total.allocatedSize, total.refills, total.refillWaste, total.gcWaste,
-         total.allocatingThreads, total.slowAllocations);
-}
-
-// ZThreadLocalAllocBuffer::retire, zThreadLocalAllocBuffer.cpp:65-73.
-// The caller owns the mutator (watermark processing or thread exit).
-void RegionManager::RetireTLAB(AllocBuffer& buffer, TLABStatistics& statistics)
-{
-    statistics = TLABStatistics{};
-    buffer.RetireTLAB(true);
-    buffer.AccumulateTLABStatistics(statistics, Heap::GetHeap().tlab_used(), Heap::GetHeap().tlab_capacity());
-    const size_t threads = std::max(static_cast<size_t>(tlabAllocatingThreads.Average() + 0.5), size_t{1});
-    buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), tlabRequestedFraction.Average() / threads, ZObjectSizeLimitSmall);
-}
-
 void ZObjectAllocator::PerAge::update_small_page_sharding(size_t soft_capacity)
 {
     const uint32_t shards = ZHeuristics::small_page_shard_count(soft_capacity);
@@ -295,8 +258,6 @@ RegionManager::RegionManager()
 #if defined(MRT_TESTABLE_INTERNALS)
         ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
 #endif
-        tlabAllocatingThreads.Sample(1);
-        tlabRequestedFraction.Sample(0.1);
     }
 
 ZObjectAllocator::ZObjectAllocator()

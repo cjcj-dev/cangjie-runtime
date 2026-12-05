@@ -2,6 +2,7 @@
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
 #include <cmath>
+#include <mutex>
 #include "Heap/z/zPageAllocator.hpp"
 #include "Base/TimeUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
@@ -11,11 +12,26 @@
 namespace MapleRuntime {
 ZPerWorker<TLABStatistics>* ZThreadLocalAllocBuffer::statistics = nullptr;
 
+static std::mutex sizingHistoryLock;
+TLABAllocationAverage ZThreadLocalAllocBuffer::allocatingThreads;
+TLABAllocationAverage ZThreadLocalAllocBuffer::requestedFraction;
+
 void ZThreadLocalAllocBuffer::initialize()
 {
+    allocatingThreads = {};
+    requestedFraction = {};
+    allocatingThreads.Sample(1);
+    requestedFraction.Sample(0.1);
     delete statistics;
     statistics = new ZPerWorker<TLABStatistics>();
     reset_statistics();
+}
+
+void ZThreadLocalAllocBuffer::resize(AllocBuffer& buffer)
+{
+    std::lock_guard<std::mutex> lock(sizingHistoryLock);
+    const size_t threads = std::max(static_cast<size_t>(allocatingThreads.Average() + 0.5), size_t{1});
+    buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), requestedFraction.Average() / threads, ZObjectSizeLimitSmall);
 }
 
 void ZThreadLocalAllocBuffer::reset_statistics()
@@ -28,13 +44,27 @@ void ZThreadLocalAllocBuffer::publish_statistics()
     TLABStatistics total;
     ZPerWorkerIterator<TLABStatistics> iter(statistics);
     for (TLABStatistics* stats; iter.next(&stats);) { total.Update(*stats); }
-    Heap::GetHeap().page_allocator().PublishTLABStatistics(total);
+    const size_t capacity = Heap::GetHeap().tlab_capacity();
+    if (total.Used() != 0) {
+        std::lock_guard<std::mutex> lock(sizingHistoryLock);
+        allocatingThreads.Sample(total.allocatingThreads);
+        if (Heap::GetHeap().tlab_used() > 0.5 * capacity) {
+            requestedFraction.Sample(std::min(static_cast<double>(total.Used()) /
+                                                 std::max(capacity, size_t{1}), 1.0));
+        }
+    }
+    VLOG(REPORT, "TLAB totals: used=%zu capacity=%zu allocated=%zu refills=%zu refill-waste=%zu gc-waste=%zu threads=%zu slow-allocations=%zu",
+         Heap::GetHeap().tlab_used(), capacity, total.allocatedSize, total.refills, total.refillWaste, total.gcWaste,
+         total.allocatingThreads, total.slowAllocations);
 }
 
 void ZThreadLocalAllocBuffer::retire(Mutator& thread, TLABStatistics& stats)
 {
     stats = TLABStatistics{};
-    Heap::GetHeap().page_allocator().RetireTLAB(*thread.tlab(), stats);
+    AllocBuffer& buffer = *thread.tlab();
+    buffer.RetireTLAB(true);
+    buffer.AccumulateTLABStatistics(stats, Heap::GetHeap().tlab_used(), Heap::GetHeap().tlab_capacity());
+    resize(buffer);
 }
 
 void ZThreadLocalAllocBuffer::update_stats(Mutator& thread)
@@ -80,8 +110,7 @@ void AllocBuffer::Init()
     static_assert(offsetof(TLAB, end) == 8, "compiler TLAB end ABI");
     tlab = TLAB{};
     ThreadLocal::InitializeCleaner();
-    auto& manager = Heap::GetHeap().page_allocator();
-    manager.InitializeTLAB(*this);
+    ZThreadLocalAllocBuffer::resize(*this);
 }
 
 void AllocBuffer::Fini()

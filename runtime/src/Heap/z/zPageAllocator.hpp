@@ -391,9 +391,6 @@ public:
 
     // Stable cycle history: read under the statistics lock, at a safepoint,
     // or with managed access preventing the next young pause.
-    void InitializeTLAB(AllocBuffer& buffer);
-    void PublishTLABStatistics(const TLABStatistics& statistics);
-    void RetireTLAB(AllocBuffer& buffer, TLABStatistics& statistics);
 
     bool StallAllocation(AllocationStallRequest& request);
     bool ClaimCapacityOrStall(AllocationStallRequest& request);
@@ -608,8 +605,6 @@ private:
     uintptr_t regionHeapEnd = 0;
 
     size_t heapCapacity = 0;
-    TLABAllocationAverage tlabAllocatingThreads;
-    TLABAllocationAverage tlabRequestedFraction;
 
     double fromSpaceGarbageThreshold = 0.5; // 0.5: default garbage ratio.
     double exemptedRegionThreshold;
