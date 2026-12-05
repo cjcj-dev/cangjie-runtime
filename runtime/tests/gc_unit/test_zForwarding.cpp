@@ -52,7 +52,7 @@ static void find_full(ForwardingEntries* forwarding)
         ForwardingCursor cursor = 0;
         const ForwardingEntry entry = forwarding->find_index(from_index, &cursor);
         GC_EXPECT_FALSE(entry.populated());
-        forwarding->insert_index(from_index, from_index, &cursor);
+        forwarding->insert_index(from_index, to_zoffset(from_index), &cursor);
     }
     for (size_t i = 0; i < entries_to_populate; i++) {
         const uintptr_t from_index = SequenceToFromIndex::one_to_one(i);
@@ -73,7 +73,7 @@ static void find_every_other(ForwardingEntries* forwarding)
         ForwardingCursor cursor = 0;
         const ForwardingEntry entry = forwarding->find_index(from_index, &cursor);
         GC_EXPECT_FALSE(entry.populated());
-        forwarding->insert_index(from_index, from_index, &cursor);
+        forwarding->insert_index(from_index, to_zoffset(from_index), &cursor);
     }
     for (size_t i = 0; i < entries_to_populate; i++) {
         const uintptr_t from_index = SequenceToFromIndex::even(i);
@@ -143,10 +143,10 @@ GC_TEST(ZForwardingEntries, survives_without_geometry)
     const MAddress from = (ZAddressHeapBase + ZGranuleSize) + 16;
     const MAddress to = (ZAddressHeapBase + 0x2000) + 32;
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(tab->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(tab->insert(from, to, &cursor), to);
-    GC_EXPECT_EQ(tab->find(from), to);
-    GC_EXPECT_EQ(tab->find((ZAddressHeapBase + ZGranuleSize) + 24), static_cast<MAddress>(0));
+    GC_EXPECT_EQ(untype(tab->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(tab->insert(to_zaddress(from), to_zaddress(to), &cursor)), to);
+    GC_EXPECT_EQ(untype(tab->find(to_zaddress_unsafe(from))), to);
+    GC_EXPECT_EQ(untype(tab->find(to_zaddress_unsafe((ZAddressHeapBase + ZGranuleSize) + 24))), static_cast<MAddress>(0));
 
 }
 
@@ -206,14 +206,14 @@ GC_TEST(ZForwardingEntries, TableKnowsWhichRegionItWasBuiltFor)
 
     // Ownership is a comparison against a recorded address, not a convention about which slot the
     // pointer was read out of.
-    GC_EXPECT_EQ(a->start(), kRegionA);
-    GC_EXPECT_EQ(b->start(), kRegionB);
+    GC_EXPECT_EQ(a->start(), ZAddress::offset(to_zaddress_unsafe(kRegionA)));
+    GC_EXPECT_EQ(b->start(), ZAddress::offset(to_zaddress_unsafe(kRegionB)));
     GC_EXPECT_TRUE(a->start() != b->start());
 
     // The predicate ClearEntries applies: clearing region B must not free a table built for A, no
     // matter which slot handed it over.
-    GC_EXPECT_TRUE(!(a->start() == kRegionB));
-    GC_EXPECT_TRUE(b->start() == kRegionB);
+    GC_EXPECT_TRUE(!(a->start() == ZAddress::offset(to_zaddress_unsafe(kRegionB))));
+    GC_EXPECT_TRUE(b->start() == ZAddress::offset(to_zaddress_unsafe(kRegionB)));
 
 
 }
@@ -227,10 +227,10 @@ GC_TEST(ZForwardingEntries, CoversRecordsRegionSpan)
     ZTestForwarding tabStorage(4, kStart, kSize);
     ForwardingEntries* tab = tabStorage.get();
     GC_EXPECT_TRUE(tab != nullptr);
-    GC_EXPECT_TRUE(tab->covers(kStart));
-    GC_EXPECT_TRUE(tab->covers(kStart + kSize - 8));
-    GC_EXPECT_FALSE(tab->covers(kStart + kSize));
-    GC_EXPECT_FALSE(tab->covers(kStart - 8));
+    GC_EXPECT_TRUE(tab->covers(ZAddress::offset(to_zaddress_unsafe(kStart))));
+    GC_EXPECT_TRUE(tab->covers(ZAddress::offset(to_zaddress_unsafe(kStart + kSize - 8))));
+    GC_EXPECT_FALSE(tab->covers(ZAddress::offset(to_zaddress_unsafe(kStart + kSize))));
+    GC_EXPECT_FALSE(tab->covers(ZAddress::offset(to_zaddress_unsafe(kStart - 8))));
 
 }
 
@@ -267,8 +267,8 @@ GC_TEST(ZForwardingEntries, ConcurrentSameKeyReturnsInitializedWinner)
         // value available to the competing reader. No forced first-CAS schedule.
         targets[i] = 0x12340000 + i;
         ForwardingCursor cursor;
-        const MAddress existing = table->find(from, &cursor);
-        returned[i] = existing != 0 ? existing : table->insert(from, reinterpret_cast<MAddress>(&targets[i]), &cursor);
+        const MAddress existing = untype(table->find(to_zaddress_unsafe(from), &cursor));
+        returned[i] = existing != 0 ? existing : untype(table->insert(to_zaddress(from), to_zaddress(reinterpret_cast<MAddress>(&targets[i])), &cursor));
         observed[i] = *reinterpret_cast<const uint64_t*>(returned[i]);
     };
     std::thread a(publish, 0);
@@ -281,7 +281,7 @@ GC_TEST(ZForwardingEntries, ConcurrentSameKeyReturnsInitializedWinner)
     GC_EXPECT_TRUE(sameWinner);
     GC_EXPECT_EQ(observed[0], observed[1]);
     GC_EXPECT_EQ(observed[0], returned[0] == heapBase ? uint64_t(0x12340000) : uint64_t(0x12340001));
-    GC_EXPECT_EQ(table->find(from), returned[0]);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(from))), returned[0]);
 
 }
 
@@ -298,12 +298,12 @@ GC_TEST(ZForwardingEntries, CollisionPreservesIdentityAndOtherKey)
     }
     const MAddress other = (ZAddressHeapBase + ZGranuleSize) + (collision << ZForwarding::kAlignShift);
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(table->find(ZAddressHeapBase + ZGranuleSize, &cursor), MAddress(0));
-    GC_EXPECT_EQ(table->insert(ZAddressHeapBase + ZGranuleSize, ZAddressHeapBase + ZGranuleSize, &cursor), ZAddressHeapBase + ZGranuleSize);
-    GC_EXPECT_EQ(table->find(other, &cursor), MAddress(0));
-    GC_EXPECT_EQ(table->insert(other, ZAddressHeapBase + 0x3000, &cursor), ZAddressHeapBase + 0x3000);
-    GC_EXPECT_EQ(table->find(MAddress((ZAddressHeapBase + ZGranuleSize))), MAddress((ZAddressHeapBase + ZGranuleSize)));
-    GC_EXPECT_EQ(table->find(other), MAddress((ZAddressHeapBase + 0x3000)));
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(ZAddressHeapBase + ZGranuleSize), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(table->insert(to_zaddress(ZAddressHeapBase + ZGranuleSize), to_zaddress(ZAddressHeapBase + ZGranuleSize), &cursor)), ZAddressHeapBase + ZGranuleSize);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(other), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(table->insert(to_zaddress(other), to_zaddress(ZAddressHeapBase + 0x3000), &cursor)), ZAddressHeapBase + 0x3000);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(MAddress((ZAddressHeapBase + ZGranuleSize))))), MAddress((ZAddressHeapBase + ZGranuleSize)));
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(other))), MAddress((ZAddressHeapBase + 0x3000)));
 
 }
 
@@ -320,15 +320,15 @@ GC_TEST(ZForwardingEntries, WidthBoundaryRoundTrip)
     ZTestForwarding tableStorage(2, (ZAddressHeapBase + ZGranuleSize), ZGranuleSize);
     auto* table = tableStorage.get();
     GC_EXPECT_TRUE(table != nullptr);
-    const MAddress lastAligned = ZAddressHeapBase + (ForwardingEntry::kMaxToOffset & ~MAddress(7));
+    const MAddress lastAligned = ZAddressHeapBase + (std::min(ForwardingEntry::kMaxToOffset, ZAddressOffsetMax - 1) & ~MAddress(7));
     const MAddress previousAligned = lastAligned - 8;
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(table->find(ZAddressHeapBase + ZGranuleSize, &cursor), MAddress(0));
-    GC_EXPECT_EQ(table->insert(ZAddressHeapBase + ZGranuleSize, lastAligned, &cursor), lastAligned);
-    GC_EXPECT_EQ(table->find(ZAddressHeapBase + ZGranuleSize + 8, &cursor), MAddress(0));
-    GC_EXPECT_EQ(table->insert(ZAddressHeapBase + ZGranuleSize + 8, previousAligned, &cursor), previousAligned);
-    GC_EXPECT_EQ(table->find(MAddress((ZAddressHeapBase + ZGranuleSize))), lastAligned);
-    GC_EXPECT_EQ(table->find(MAddress((ZAddressHeapBase + ZGranuleSize + 8))), previousAligned);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(ZAddressHeapBase + ZGranuleSize), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(table->insert(to_zaddress(ZAddressHeapBase + ZGranuleSize), to_zaddress(lastAligned), &cursor)), lastAligned);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(ZAddressHeapBase + ZGranuleSize + 8), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(table->insert(to_zaddress(ZAddressHeapBase + ZGranuleSize + 8), to_zaddress(previousAligned), &cursor)), previousAligned);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(MAddress((ZAddressHeapBase + ZGranuleSize))))), lastAligned);
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(MAddress((ZAddressHeapBase + ZGranuleSize + 8))))), previousAligned);
 
 }
 
@@ -345,21 +345,21 @@ GC_TEST(ZForwardingEntries, CursorContinuesAfterCollision)
     }
     const MAddress other = start + (collidingIndex << forwarding->object_alignment_shift());
     ForwardingCursor occupied;
-    GC_EXPECT_EQ(forwarding->find(start, &occupied), MAddress(0));
-    GC_EXPECT_EQ(forwarding->insert(start, start, &occupied), start);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(start), &occupied)), MAddress(0));
+    GC_EXPECT_EQ(untype(forwarding->insert(to_zaddress(start), to_zaddress(start), &occupied)), start);
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(forwarding->find(other, &cursor), MAddress(0));
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(other), &cursor)), MAddress(0));
     const ForwardingCursor empty = cursor;
     GC_EXPECT_TRUE(empty != occupied);
     const MAddress destination = ZAddressHeapBase + 0x9000;
     MAddress winner = 0;
     std::thread contender([&] {
         ForwardingCursor concurrentCursor;
-        GC_EXPECT_EQ(forwarding->find(other, &concurrentCursor), MAddress(0));
-        winner = forwarding->insert(other, destination, &concurrentCursor);
+        GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(other), &concurrentCursor)), MAddress(0));
+        winner = untype(forwarding->insert(to_zaddress(other), to_zaddress(destination), &concurrentCursor));
     });
     contender.join();
-    const MAddress result = forwarding->insert(other, destination + 8, &cursor);
+    const MAddress result = untype(forwarding->insert(to_zaddress(other), to_zaddress(destination + 8), &cursor));
     const ForwardingEntry entry = forwarding->at(&cursor);
     const bool continued = cursor == empty && entry.populated() && entry.from_index() == collidingIndex;
     std::fprintf(stderr, "CURSOR_CONTINUE target_assertion executed=1 matched=%d find_slot=%zu insert_slot=%zu\n",
@@ -379,11 +379,11 @@ GC_TEST(ZForwardingEntries, ZgcFindFull)
     GC_EXPECT_TRUE(table != nullptr);
     for (size_t i = 0; i < table->length(); ++i) {
         ForwardingCursor cursor;
-        GC_EXPECT_EQ(table->find(start + i * 8, &cursor), MAddress(0));
-        GC_EXPECT_EQ(table->insert(start + i * 8, (ZAddressHeapBase + 0x9000) + i * 8, &cursor), (ZAddressHeapBase + 0x9000) + i * 8);
+        GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start + i * 8), &cursor)), MAddress(0));
+        GC_EXPECT_EQ(untype(table->insert(to_zaddress(start + i * 8), to_zaddress((ZAddressHeapBase + 0x9000) + i * 8), &cursor)), (ZAddressHeapBase + 0x9000) + i * 8);
     }
     for (size_t i = 0; i < table->length(); ++i) {
-        GC_EXPECT_EQ(table->find(start + i * 8), (ZAddressHeapBase + 0x9000) + i * 8);
+        GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start + i * 8))), (ZAddressHeapBase + 0x9000) + i * 8);
     }
 
 }
@@ -398,12 +398,12 @@ GC_TEST(ZForwardingEntries, ZgcFindEveryOther)
     const size_t count = table->length() / 2;
     for (size_t i = 0; i < count; ++i) {
         ForwardingCursor cursor;
-        GC_EXPECT_EQ(table->find(start + i * 16, &cursor), MAddress(0));
-        GC_EXPECT_EQ(table->insert(start + i * 16, (ZAddressHeapBase + 0x9000) + i * 8, &cursor), (ZAddressHeapBase + 0x9000) + i * 8);
+        GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start + i * 16), &cursor)), MAddress(0));
+        GC_EXPECT_EQ(untype(table->insert(to_zaddress(start + i * 16), to_zaddress((ZAddressHeapBase + 0x9000) + i * 8), &cursor)), (ZAddressHeapBase + 0x9000) + i * 8);
     }
     for (size_t i = 0; i < count; ++i) {
-        GC_EXPECT_EQ(table->find(start + i * 16), (ZAddressHeapBase + 0x9000) + i * 8);
-        GC_EXPECT_EQ(table->find(start + i * 16 + 8), MAddress(0));
+        GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start + i * 16))), (ZAddressHeapBase + 0x9000) + i * 8);
+        GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start + i * 16 + 8))), MAddress(0));
     }
 
 }
@@ -416,10 +416,10 @@ GC_TEST(ZForwardingEntries, MaximumRepresentableIndexRoundTrip)
     GC_EXPECT_TRUE(table != nullptr);
     const MAddress from = start + ForwardingEntry::kMaxFromIndex * 8;
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(table->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(table->insert(from, (ZAddressHeapBase + 0x9000), &cursor), MAddress((ZAddressHeapBase + 0x9000)));
-    GC_EXPECT_EQ(table->find(from), MAddress((ZAddressHeapBase + 0x9000)));
-    GC_EXPECT_EQ(table->find(start), MAddress(0));
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(table->insert(to_zaddress(from), to_zaddress((ZAddressHeapBase + 0x9000)), &cursor)), MAddress((ZAddressHeapBase + 0x9000)));
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(from))), MAddress((ZAddressHeapBase + 0x9000)));
+    GC_EXPECT_EQ(untype(table->find(to_zaddress_unsafe(start))), MAddress(0));
 
 }
 
@@ -443,15 +443,15 @@ GC_TEST(ZForwardingEntries, MediumPageFromAddressRoundTrip)
     const MAddress first = page.GetRegionStart() + page.object_alignment();
     const MAddress second = first + page.object_alignment();
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(forwarding->find(first, &cursor), MAddress(0));
-    forwarding->insert(first, first, &cursor);
-    GC_EXPECT_EQ(forwarding->find(second, &cursor), MAddress(0));
-    forwarding->insert(second, second, &cursor);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(first), &cursor)), MAddress(0));
+    untype(forwarding->insert(to_zaddress(first), to_zaddress(first), &cursor));
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(second), &cursor)), MAddress(0));
+    untype(forwarding->insert(to_zaddress(second), to_zaddress(second), &cursor));
     size_t count = 0;
     bool addresses = true;
-    forwarding->for_each_from([&](MAddress from) {
+    forwarding->for_each_from([&](zaddress_unsafe from) {
         ++count;
-        addresses = addresses && (from == first || from == second);
+        addresses = addresses && (untype(from) == first || untype(from) == second);
     });
     std::fprintf(stderr, "MEDIUM_FROM_ADDRESS_ASSERT count=%zu addresses=%d shift=%zu\n",
                  count, addresses, forwarding->object_alignment_shift());

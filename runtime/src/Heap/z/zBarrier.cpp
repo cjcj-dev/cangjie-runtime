@@ -96,7 +96,7 @@ void ZBarrier::Mark(zaddress addr)
     if (!Heap::IsHeapAddress(object)) {
         return;
     }
-    if (!Heap::page(reinterpret_cast<MAddress>(object))->IsYoungRegion()) {
+    if (!Heap::page(from_object(object))->IsYoungRegion()) {
         Heap::GetHeap().old().MarkObjectIfActive<resurrect, gcThread, follow, finalizable>(addr);
     } else {
         Heap::GetHeap().young().MarkObjectIfActive<resurrect, gcThread, follow, false>(addr);
@@ -125,7 +125,7 @@ zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address)
     auto& young = (*ZGeneration::young());
     ASSERT(young.IsPhaseMark());
     if (is_null(address)) return address;
-    if (Heap::page(raw(address))->IsYoungRegion()) {
+    if (Heap::page(address)->IsYoungRegion()) {
         young.MarkObject<false, true, true, false>(address);
         return address;
     }
@@ -141,7 +141,7 @@ zaddress ZBarrier::MarkFromOldSlowPath(zaddress address)
 {
     auto& old = (*ZGeneration::old());
     if (is_null(address)) return address;
-    if (!Heap::page(raw(address))->IsYoungRegion()) {
+    if (!Heap::page(address)->IsYoungRegion()) {
         old.MarkObject<false, true, true, false>(address);
         return address;
     }
@@ -155,7 +155,7 @@ zaddress ZBarrier::MarkFinalizableSlowPath(zaddress address)
     auto& young = (*ZGeneration::young());
     ASSERT(old.IsPhaseMark() || young.IsPhaseMark());
     if (is_null(address)) return address;
-    if (!Heap::page(raw(address))->IsYoungRegion()) {
+    if (!Heap::page(address)->IsYoungRegion()) {
         old.MarkObject<false, true, true, true>(address);
         return address;
     }
@@ -169,7 +169,7 @@ zaddress ZBarrier::MarkFinalizableFromOldSlowPath(zaddress address)
     auto& old = (*ZGeneration::old());
     CHECK(old.IsPhaseMark() || ZGeneration::young()->IsPhaseMark());
     if (is_null(address)) return address;
-    if (!Heap::page(raw(address))->IsYoungRegion()) {
+    if (!Heap::page(address)->IsYoungRegion()) {
         old.MarkObject<false, true, true, true>(address);
         return address;
     }
@@ -213,7 +213,7 @@ zaddress ZBarrier::blocking_keep_alive_on_weak_slow_path(volatile zpointer* p, z
     if (!Heap::IsHeapAddress(to_object(addr))) {
         return addr;
     }
-    ZPage* page = Heap::page(raw(addr));
+    ZPage* page = Heap::page(addr);
     if (!page->IsYoungRegion()) {
         if (!page->is_object_strongly_live(addr)) {
             return zaddress::null;
@@ -233,7 +233,7 @@ zaddress ZBarrier::blocking_keep_alive_on_phantom_slow_path(volatile zpointer* p
     if (!Heap::IsHeapAddress(to_object(addr))) {
         return addr;
     }
-    ZPage* page = Heap::page(raw(addr));
+    ZPage* page = Heap::page(addr);
     if (!page->IsYoungRegion()) {
         if (!page->is_object_live(addr)) {
             return zaddress::null;
@@ -253,7 +253,7 @@ zaddress ZBarrier::blocking_load_barrier_on_weak_slow_path(volatile zpointer* p,
     if (!Heap::IsHeapAddress(to_object(addr))) {
         return addr;
     }
-    ZPage* page = Heap::page(raw(addr));
+    ZPage* page = Heap::page(addr);
     if (!page->IsYoungRegion()) {
         if (!page->is_object_strongly_live(addr)) {
             return zaddress::null;
@@ -273,7 +273,7 @@ zaddress ZBarrier::blocking_load_barrier_on_phantom_slow_path(volatile zpointer*
     if (!Heap::IsHeapAddress(to_object(addr))) {
         return addr;
     }
-    ZPage* page = Heap::page(raw(addr));
+    ZPage* page = Heap::page(addr);
     if (!page->IsYoungRegion()) {
         if (!page->is_object_live(addr)) {
             return zaddress::null;

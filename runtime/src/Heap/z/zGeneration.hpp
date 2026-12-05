@@ -125,9 +125,9 @@ public:
     const ZForwardingTable& forwarding_table() const { return _forwarding_table; }
     ZRelocationSet& relocation_set() { return _relocation_set; }
     ZRelocate& relocate() { return *_relocate; }
-    ZForwarding* forwarding(MAddress addr) const { return addr == 0 ? nullptr : _forwarding_table.get(addr); }
-    BaseObject* relocate_or_remap_object(BaseObject* object);
-    BaseObject* remap_object(BaseObject* object);
+    ZForwarding* forwarding(zaddress_unsafe addr) const { return _forwarding_table.get(addr); }
+    zaddress relocate_or_remap_object(zaddress_unsafe addr);
+    zaddress remap_object(zaddress_unsafe addr);
     void mark_free();
     void reset_relocation_set();
     void synchronize_relocation();

@@ -199,7 +199,7 @@ void* Exercise(void*)
                    "old_body_keeps_prelude_color");
             ZGenerationRootTest::Install(tracing, witnesses, rootInputs);
             for (auto* object : witnesses) {
-                auto* page = Heap::page(reinterpret_cast<MAddress>(object));
+                auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)));
                 std::printf("ROOT_INPUT object=%p generation=%u allocating=%u marked_before=%u\n",
                             object, static_cast<unsigned>(page->generation_id()), page->IsAllocating(),
                             page->is_object_strongly_live(from_object(object)));
@@ -213,7 +213,7 @@ void* Exercise(void*)
     auto checkOldMarkResult = [&]() {
         std::set<BaseObject*> observed;
         auto isLive = [&](BaseObject* object) {
-            const bool live = Heap::page(reinterpret_cast<MAddress>(object))->is_object_strongly_live(from_object(object));
+            const bool live = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)))->is_object_strongly_live(from_object(object));
             if (live) observed.insert(object);
             return live;
         };

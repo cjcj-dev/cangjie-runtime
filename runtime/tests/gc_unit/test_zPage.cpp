@@ -34,8 +34,14 @@ GC_TEST(ZPage, AllocPagePublishedInTable)
     GcHeapFixture fx;
     ZPage* page = fx.region0();
     GC_EXPECT_TRUE(page != nullptr);
-    GC_EXPECT_TRUE(ZPageTable::heap_table().get(page->GetRegionStart()) == page);
-    GC_EXPECT_TRUE(Heap::page(page->GetRegionStart()) == page);
+    const zaddress_unsafe start = ZOffset::address_unsafe(page->start());
+    const zaddress_unsafe outside = to_zaddress_unsafe(untype(start) + ZAddressOffsetMax);
+    const auto& table = ZPageTable::heap_table();
+    GC_EXPECT_TRUE(table.get(start) == page);
+    GC_EXPECT_TRUE(Heap::page(start) == page);
+    GC_EXPECT_TRUE(table.get(zaddress_unsafe::null) == nullptr);
+    GC_EXPECT_TRUE(table.get(outside) == nullptr);
+    GC_EXPECT_FALSE(table.is_in(outside));
     page->reset_seqnum();
     GC_EXPECT_TRUE(page->is_allocating());
     GC_EXPECT_TRUE(!page->is_relocatable());
@@ -178,17 +184,17 @@ void* AllocateGranulePages(void* context)
         TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(types[i]), sizeof(types[i]));
         const ObjRef object = MCC_NewObject(type, result.requested[i]);
         result.allocated[i] = object != nullptr;
-        ZPage* page = object == nullptr ? nullptr : Heap::page(reinterpret_cast<uintptr_t>(object));
+        ZPage* page = object == nullptr ? nullptr : Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)));
         result.firstMapped[i] = page != nullptr;
         if (page != nullptr) {
             result.actual[i] = page->size();
             result.type[i] = static_cast<unsigned>(page->type());
-            result.lastMapped[i] = Heap::page(page->GetRegionEnd() - 1) == page;
+            result.lastMapped[i] = Heap::page(to_zaddress_unsafe(page->GetRegionEnd() - 1)) == page;
         }
         if (i == 0) { first = page; }
     }
     const ObjRef smallAgain = MCC_NewObject(reinterpret_cast<TypeInfo*>(types[0]), result.requested[0]);
-    result.sameSmallPage = first != nullptr && Heap::page(reinterpret_cast<uintptr_t>(smallAgain)) == first;
+    result.sameSmallPage = first != nullptr && Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(smallAgain))) == first;
     result.tableSize = Heap::page_table().map().size();
     if (initialCache != nullptr) { Heap::free_page(initialCache); }
     return nullptr;
@@ -309,7 +315,7 @@ void* SelectRealLivePages(void* context)
         BaseObject* object = (result.verifyPin || result.verifyCritical) ? static_cast<BaseObject*>(MCC_NewArray8(type, 4096))
                                              : static_cast<BaseObject*>(MCC_NewObject(type, 4096));
         if (object == nullptr) { return nullptr; }
-        ZPage* page = Heap::page(reinterpret_cast<uintptr_t>(object));
+        ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)));
         if (page != previous) {
             starts[result.roots] = reinterpret_cast<uintptr_t>(object);
             if (result.verifyPin || result.verifyCritical) {
@@ -425,7 +431,7 @@ void* SelectRealLivePages(void* context)
                      result.registered, result.registeredDistinct);
         for (size_t i = 0; i < result.roots; ++i) {
             BaseObject* root = Heap::GetHeap().cross_vm().export_roots().GetExportRoot(roots[i]);
-            ZPage* page = root == nullptr ? nullptr : Heap::page(reinterpret_cast<MAddress>(root));
+            ZPage* page = root == nullptr ? nullptr : Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(root)));
             result.promotedRoots += page != nullptr && page->generation_id() == ZGenerationId::old;
             Heap::GetHeap().cross_vm().export_roots().RemoveExportRoot(roots[i]);
         }
@@ -440,7 +446,7 @@ void* SelectRealLivePages(void* context)
         ZRelocationSetIterator previous(&generation.relocation_set());
         for (ZForwarding* forwarding; previous.next(&forwarding);) {
             for (size_t i = 0; i < result.roots; ++i) {
-                result.previousMembers += forwarding->covers(starts[i]) && forwarding->find(starts[i]) != 0;
+                result.previousMembers += forwarding->covers(ZAddress::offset(to_zaddress_unsafe(starts[i]))) && untype(forwarding->find(to_zaddress_unsafe(starts[i]))) != 0;
             }
         }
         // Resolve the exported roots through the product load barrier before
@@ -482,8 +488,8 @@ void* SelectRealLivePages(void* context)
         // mark-end must rendezvous with it before reset can consume this set.
         result.observedMark = generation.is_phase_mark();
         for (size_t i = 0; i < result.roots; ++i) {
-            ZForwarding* forwarding = generation.forwarding(starts[i]);
-            result.markReceipts += forwarding != nullptr && forwarding->find(starts[i]) != 0;
+            ZForwarding* forwarding = generation.forwarding(to_zaddress_unsafe(starts[i]));
+            result.markReceipts += forwarding != nullptr && untype(forwarding->find(to_zaddress_unsafe(starts[i]))) != 0;
         }
         std::fprintf(stderr, "MARK1315_PRECONDITION previous_members=%zu roots=%zu phase_mark=%d\n",
                      result.previousMembers, result.roots, result.observedMark);
@@ -502,12 +508,12 @@ void* SelectRealLivePages(void* context)
         return nullptr;
     }
     for (size_t i = 0; i < result.roots; ++i) {
-        ZForwarding* forwarding = Heap::GetHeap().young().forwarding_table().get(starts[i]);
+        ZForwarding* forwarding = Heap::GetHeap().young().forwarding_table().get(to_zaddress_unsafe(starts[i]));
         if (forwarding != nullptr) {
             ++result.published;
             result.completed += forwarding->is_done() && forwarding->_ref_count.load() == 0 &&
-                forwarding->find(starts[i]) != 0;
-            ZPage* now = Heap::page(starts[i]);
+                untype(forwarding->find(to_zaddress_unsafe(starts[i]))) != 0;
+            ZPage* now = Heap::page(to_zaddress_unsafe(starts[i]));
             result.retired += now == nullptr;
             if (result.verifyRetirement) {
                 const bool inPlace = forwarding->in_place();
@@ -527,16 +533,14 @@ void* SelectRealLivePages(void* context)
                 // Observe the remap result before a second barrier consumes it.
                 // Otherwise a disconnected lookup fails in that barrier before
                 // the test can assert which product result was wrong.
-                BaseObject* resolved = ZGeneration::young()->relocate_or_remap_object(
-                    reinterpret_cast<BaseObject*>(starts[i]));
+                BaseObject* resolved = to_object(ZGeneration::young()->relocate_or_remap_object(to_zaddress_unsafe(starts[i])));
                 const MAddress target = reinterpret_cast<MAddress>(resolved);
-                result.receipts += target != starts[i] && Heap::page(target) != nullptr &&
+                result.receipts += target != starts[i] && Heap::page(to_zaddress_unsafe(target)) != nullptr &&
                     (result.verifyPin ? static_cast<MArray*>(resolved)->ConvertToCArray()[0] == i + 1 :
                      *reinterpret_cast<uint64_t*>(target + TYPEINFO_PTR_SIZE) == i + 1);
-                BaseObject* const remapped = ZGeneration::young()->remap_object(
-                    reinterpret_cast<BaseObject*>(starts[i]));
+                BaseObject* const remapped = to_object(ZGeneration::young()->remap_object(to_zaddress_unsafe(starts[i])));
                 const MAddress remapTarget = reinterpret_cast<MAddress>(remapped);
-                result.remapReceipts += remapTarget != starts[i] && Heap::page(remapTarget) != nullptr &&
+                result.remapReceipts += remapTarget != starts[i] && Heap::page(to_zaddress_unsafe(remapTarget)) != nullptr &&
                     (result.verifyPin ? static_cast<MArray*>(remapped)->ConvertToCArray()[0] == i + 1 :
                      *reinterpret_cast<uint64_t*>(remapTarget + TYPEINFO_PTR_SIZE) == i + 1);
             }
@@ -732,7 +736,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, AcquireOnOpenSelectionWaitsInSaferegion)
         std::this_thread::yield();
     }
     GC_EXPECT_TRUE(result.ready.load(std::memory_order_acquire));
-    ZPage* selected = Heap::page(static_cast<MAddress>(result.array.load(std::memory_order_acquire)));
+    ZPage* selected = Heap::page(to_zaddress_unsafe(static_cast<MAddress>(result.array.load(std::memory_order_acquire))));
     const uint64_t retreatsBefore = ZJNICritical::retreats();
     GC_EXPECT_EQ(ZJNICritical::open_selection_for_test(ZGenerationId::young, &selected, 1), static_cast<size_t>(0));
     // An acquirer waits only once the final scan of the selection has run.
@@ -892,10 +896,10 @@ extern "C" void AnnotationCollect(uintptr_t* result)
             reinterpret_cast<uintptr_t>(garbageStorage), sizeof(garbageStorage));
         U64 roots[3]{};
         size_t count = 0;
-        ZPage* previous = Heap::page(r.before);
+        ZPage* previous = Heap::page(to_zaddress_unsafe(r.before));
         for (size_t i = 0; i < 4 * ZPageSizeSmall / 4096 && count < 3; ++i) {
             auto* object = MCC_NewObject(garbage, 4096);
-            auto* page = Heap::page(reinterpret_cast<uintptr_t>(object));
+            auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)));
             if (page != previous) {
                 roots[count++] = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(object);
                 previous = page;
@@ -903,9 +907,9 @@ extern "C" void AnnotationCollect(uintptr_t* result)
         }
         Heap::GetHeap().RequestGC(GC_REASON_YOUNG);
         r.after = registeredSlot == nullptr ? 0 : raw(registeredSlot->LoadPlain());
-        auto* forwarding = Heap::GetHeap().young().forwarding_table().get(r.before);
+        auto* forwarding = Heap::GetHeap().young().forwarding_table().get(to_zaddress_unsafe(r.before));
         std::fprintf(stderr, "ANNOTATION_FORWARDING from=%zx winner=%zx root=%zx\n", r.before,
-            forwarding == nullptr ? 0 : forwarding->find(r.before), r.after);
+            forwarding == nullptr ? 0 : untype(forwarding->find(to_zaddress_unsafe(r.before))), r.after);
         for (size_t i = 0; i < count; ++i) { Heap::GetHeap().cross_vm().export_roots().RemoveExportRoot(roots[i]); }
     }
     result[0] = 0;
@@ -1006,7 +1010,7 @@ void CollectSparsePages()
     ZPage* previous = nullptr;
     for (size_t i = 0; i < 4 * ZPageSizeSmall / 4096 && count < 3; ++i) {
         auto* object = MCC_NewObject(type, 4096);
-        auto* page = Heap::page(reinterpret_cast<uintptr_t>(object));
+        auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)));
         if (page != previous) {
             roots[count++] = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(object);
             previous = page;
@@ -1351,7 +1355,7 @@ void CheckLiveQueryWithGenerationSequence(bool collected)
     GC_EXPECT_EQ(GetTaskRet(handle, &taskResult), E_OK);
     ReleaseHandle(handle);
     GC_EXPECT_TRUE(result.object != nullptr);
-    ZPage* page = Heap::page(reinterpret_cast<uintptr_t>(result.object));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(result.object)));
     ZGeneration& generation = *page->generation();
     const auto expected = generation.seqnum();
     const bool live = Heap::GetHeap().IsSurvivedObject(result.object);
@@ -1659,7 +1663,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, NestedRawAcquireOnOpenSelection)
     result.block = true;
     CJThreadHandle task = RunCJTask(NestedRawTask, &result);
     while (!result.entered.load(std::memory_order_acquire)) { std::this_thread::yield(); }
-    ZPage* selected = Heap::page(static_cast<MAddress>(result.outerArray.load(std::memory_order_acquire)));
+    ZPage* selected = Heap::page(to_zaddress_unsafe(static_cast<MAddress>(result.outerArray.load(std::memory_order_acquire))));
     const uint64_t retreatsBefore = ZJNICritical::retreats();
     const size_t kept = ZJNICritical::open_selection_for_test(ZGenerationId::young, &selected, 1);
     result.proceed.store(true, std::memory_order_release);
@@ -1732,7 +1736,7 @@ void* RawScanTask(void* context)
     }
     Heap::GetHeap().RequestGC(GC_REASON_USER);
     auto at = [&arrays](size_t i) { return static_cast<MArray*>(arrays[i]()); };
-    auto pageOf = [](MArray* a) { return Heap::page(reinterpret_cast<MAddress>(a)); };
+    auto pageOf = [](MArray* a) { return Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(a))); };
     std::vector<ZPage*> pages;
     std::vector<size_t> first;
     for (size_t i = 0; i < arrays.size() && pages.size() < 3; ++i) {
@@ -1880,7 +1884,7 @@ bool PrepareRawPagePair(Mutator* mutator, RawPagePair& out)
     }
     Heap::GetHeap().RequestGC(GC_REASON_USER);
     auto at = [&out](size_t i) { return static_cast<MArray*>(out.arrays[i]()); };
-    auto pageOf = [](MArray* array) { return Heap::page(reinterpret_cast<MAddress>(array)); };
+    auto pageOf = [](MArray* array) { return Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(array))); };
     for (size_t i = 0; i < out.arrays.size() && !out.ok; ++i) {
         ZPage* page = pageOf(at(i));
         if (page == nullptr) {

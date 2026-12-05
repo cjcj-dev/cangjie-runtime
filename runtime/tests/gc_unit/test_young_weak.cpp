@@ -298,7 +298,7 @@ struct WeakGraph {
 
     bool IsMarked(BaseObject* object) const
     {
-        ZPage* region = Heap::page(reinterpret_cast<MAddress>(object));
+        ZPage* region = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)));
         return region->is_object_strongly_live(from_object(object));
     }
 

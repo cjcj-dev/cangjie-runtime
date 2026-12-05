@@ -93,20 +93,18 @@ template<typename Function>
 void ZRemembered::oops_do_forwarded_via_containing(const std::vector<ZRememberedSetContaining>* array,
                                                    Function function) const
 {
-    MAddress from_addr = 0;
-    MAddress to_addr = 0;
+    zaddress_unsafe from_addr = zaddress_unsafe::null;
+    zaddress to_addr = zaddress::null;
     size_t object_size = 0;
     for (const ZRememberedSetContaining containing : *array) {
         if (from_addr != containing._addr) {
             from_addr = containing._addr;
-            BaseObject* to = ZGeneration::old()->relocate_or_remap_object(
-                reinterpret_cast<BaseObject*>(from_addr));
-            to_addr = reinterpret_cast<MAddress>(to);
-            object_size = ZUtils::object_size(from_object(to));
+            to_addr = ZGeneration::old()->relocate_or_remap_object(from_addr);
+            object_size = ZUtils::object_size(to_addr);
         }
-        const uintptr_t field_offset = containing._field_addr - from_addr;
+        const uintptr_t field_offset = untype(to_zaddress_unsafe(containing._field_addr)) - untype(from_addr);
         if (field_offset < object_size) {
-            function(reinterpret_cast<volatile zpointer*>(to_addr + field_offset));
+            function(reinterpret_cast<volatile zpointer*>(untype(to_addr + field_offset)));
         }
     }
 }
@@ -117,7 +115,7 @@ bool ZRemembered::should_scan_page(ZPage* page) const
         return true;
     }
     ZForwarding* forwarding = (*ZGeneration::old()).forwarding(
-        untype(ZOffset::address_unsafe(page->start())));
+        ZOffset::address_unsafe(page->start()));
     if (forwarding == nullptr) {
         return true;
     }
@@ -183,8 +181,8 @@ bool ZRemembered::scan_forwarding(ZForwarding* forwarding, void* context_void) c
             result |= scan_field(p);
         });
     } else {
-        forwarding->relocated_remembered_fields_apply_to_published([&](MAddress field) {
-            result |= scan_field(reinterpret_cast<volatile zpointer*>(field));
+        forwarding->relocated_remembered_fields_apply_to_published([&](volatile zpointer* field) {
+            result |= scan_field(field);
         });
     }
     return result;
@@ -246,9 +244,9 @@ void ZRemembered::remap_current(ZRemsetTableIterator* iter)
 
 bool ZRemembered::scan_field(volatile zpointer* p) const
 {
-    RefField<>& field = *reinterpret_cast<RefField<>*>(const_cast<zpointer*>(p));
+    RefField<>& field = HeapSlotAt(p);
     const zaddress addr = ZBarrier::RemsetBarrierOnOopField(field);
-    if (!is_null(addr) && Heap::is_young(untype(addr))) {
+    if (!is_null(addr) && Heap::is_young(addr)) {
         remember(p);
         return true;
     }

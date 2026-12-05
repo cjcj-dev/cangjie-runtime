@@ -47,7 +47,7 @@ struct SelectionCycleFixture {
         ZGeneration::old()->reset_relocation_set();
         for (const MAddress start : starts) {
             // The cycle may already have destroyed an empty page descriptor.
-            if (ZPage* page = Heap::page(start)) {
+            if (ZPage* page = Heap::page(to_zaddress_unsafe(start))) {
                 Heap::free_page(page);
             }
         }
@@ -62,8 +62,8 @@ struct SelectionCycleFixture {
 
     // Same split as GcHeapFixture: alloc_page already inserted the descriptor
     // (zHeap.cpp:253-257). Later reads go through Heap::page (zHeap.inline.hpp:60).
-    ZPage* region0() const { return Heap::page(starts[0]); }
-    ZPage* region1() const { return Heap::page(starts[1]); }
+    ZPage* region0() const { return Heap::page(to_zaddress_unsafe(starts[0])); }
+    ZPage* region1() const { return Heap::page(to_zaddress_unsafe(starts[1])); }
     BaseObject* obj0 = nullptr;
     BaseObject* obj1 = nullptr;
     TypeInfo* typeInfo = nullptr;

@@ -106,13 +106,13 @@ void* RunMajorCycle(void*)
     ConcurrentGCBreakpoints::AcquireControl();
     const bool started = ConcurrentGCBreakpoints::RunTo("AFTER MARKING STARTED");
     ZGenerationRootTest::Seed(collector, object);
-    auto* page = Heap::page(reinterpret_cast<MAddress>(object));
+    auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)));
     std::printf("OHOS_HOST_ROOT_INPUT generation=%u allocating=%u marked_before=%u\n",
                 static_cast<unsigned>(page->generation_id()), page->IsAllocating(),
                 page->is_object_strongly_live(from_object(object)));
     const bool reached = ConcurrentGCBreakpoints::RunTo("BEFORE MARKING COMPLETED") && started;
     BaseObject* current = object;
-    const bool found = reached && Heap::page(reinterpret_cast<MAddress>(current))->is_object_strongly_live(from_object(current));
+    const bool found = reached && Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(current)))->is_object_strongly_live(from_object(current));
     gMajorRootObserved.store(found, std::memory_order_relaxed);
     std::printf("OHOS_HOST_ROOT_RESULT current=%p found=%u\n",
                 static_cast<void*>(current), static_cast<unsigned>(found));
@@ -251,8 +251,8 @@ void* RunHandlerChain(void* argument)
             HeapAccess<>::oop_load(&(currentOwner->GetRefField<>(kPayload + sizeof(uint64_t))));
         gRelocatedOwner = reinterpret_cast<uintptr_t>(currentOwner) != ownerBefore;
         gRelocatedProxy = reinterpret_cast<uintptr_t>(currentProxy) != proxyBefore;
-        auto* forwarding = heap.old().forwarding_table().get(ownerBefore);
-        gFromPageReleased = forwarding != nullptr && !forwarding->in_place() && Heap::page(ownerBefore) == nullptr;
+        auto* forwarding = heap.old().forwarding_table().get(to_zaddress_unsafe(ownerBefore));
+        gFromPageReleased = forwarding != nullptr && !forwarding->in_place() && Heap::page(to_zaddress_unsafe(ownerBefore)) == nullptr;
         std::printf("OHOS_RELOCATE_INPUT owner_moved=%u proxy_moved=%u from_released=%u\n",
                     gRelocatedOwner, gRelocatedProxy, gFromPageReleased);
     }

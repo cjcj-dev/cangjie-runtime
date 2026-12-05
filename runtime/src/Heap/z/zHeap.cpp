@@ -160,7 +160,7 @@ void Heap::RequestGC(GCReason reason) { ZCollectedHeap::heap()->collect(reason);
 
 Generation Heap::ObjectGeneration(BaseObject* object) const
 {
-    const MAddress address = reinterpret_cast<MAddress>(object);
+    const zaddress address = from_object(object);
     // ZHeap::is_young uses the current page, including after promotion.
     return Heap::page(address)->GetOwnerGeneration();
 }
@@ -185,7 +185,7 @@ bool Heap::FlushThreadMarkProducers(ThreadLocalData* tls)
 
 bool Heap::IsSurvivedObject(const BaseObject* obj) const
 {
-    return Heap::page(reinterpret_cast<MAddress>(obj))->is_object_live(from_object(obj));
+    return Heap::page(from_object(obj))->is_object_live(from_object(obj));
 }
 
 // Standard-library ABI query. ZGC zDriver.cpp:43-57 scopes collection
@@ -291,7 +291,7 @@ void Heap::StopGCWork() { ZCollectedHeap::stop(); }
 } // namespace MapleRuntime
 
 namespace MapleRuntime {
-ZPage* Heap::page(MAddress addr) { return page_table().get(addr); }
+ZPage* Heap::page(zaddress_unsafe addr) { return page_table().get(addr); }
 
 ZPageTable& Heap::page_table() { return GetHeap()._page_table; }
 
@@ -384,20 +384,24 @@ size_t Heap::free_empty_pages(ZGenerationId id, const ZArray<ZPage*>* pages)
     return freed;
 }
 
-bool Heap::is_in(MAddress addr)
+bool Heap::is_in(zaddress_unsafe addr)
 {
-    ZPage* p = page(addr);
-    return p != nullptr && p->is_in(to_zaddress(addr));
+    return page_table().is_in(addr);
 }
 
-bool Heap::is_young(MAddress addr)
+bool Heap::is_young(zaddress addr)
 {
     return page(addr)->IsYoungRegion();
 }
 
-bool Heap::is_old(MAddress addr)
+bool Heap::is_old(zaddress addr)
 {
     return !is_young(addr);
+}
+
+bool Heap::is_old(const volatile zpointer* p)
+{
+    return !page(p)->IsYoungRegion();
 }
 
 // heapDumper.cpp:2882-2883: the requesting thread submits a synchronous
@@ -462,8 +466,8 @@ void Heap::DumpRoots(LogType logType)
         // DumpRoots is called while the root owner retains the target for inspection.
         auto obj = to_object(safe(value));
         DLOG(logType, "%p Fast Check %d Accurate Check %d", obj,
-              Heap::IsHeapAddress(reinterpret_cast<MAddress>(obj)),
-              Heap::IsHeapAddress(reinterpret_cast<MAddress>(obj)));
+              Heap::IsHeapAddress(obj),
+              Heap::IsHeapAddress(obj));
     };
 
     DLOG(logType, "stack roots");
@@ -483,8 +487,8 @@ void Heap::DumpRoots(LogType logType)
             return;
         }
         DLOG(logType, "%p Fast Check %d Accurate Check %d", obj,
-              Heap::IsHeapAddress(reinterpret_cast<MAddress>(obj)),
-              Heap::IsHeapAddress(reinterpret_cast<MAddress>(obj)));
+              Heap::IsHeapAddress(obj),
+              Heap::IsHeapAddress(obj));
     };
 
     DLOG(logType, "static fields");
@@ -501,13 +505,13 @@ void Heap::DumpRoots(LogType logType)
 namespace MapleRuntime {
 // ZGC zHeap.cpp:298-311: large allocations release the page; other sizes
 // attempt to roll back the shared page top.
-void Heap::undo_alloc_object_for_relocation(MAddress addr, size_t size)
+void Heap::undo_alloc_object_for_relocation(zaddress addr, size_t size)
 {
     ZPage* const target = page(addr);
     if (target->type() == ZPageType::large) {
         object_allocator().allocator(target->age())->undo_alloc_page(target);
     } else {
-        (void)target->undo_alloc_object_atomic(addr, size);
+        (void)target->undo_alloc_object_atomic(untype(addr), size);
     }
 }
 } // namespace MapleRuntime

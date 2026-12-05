@@ -98,7 +98,7 @@ int main()
         native1286_data = &ThreadLocal::GetGCData();
         ready.store(true, std::memory_order_release);
         while (!native1286_start_producer.load(std::memory_order_acquire)) { std::this_thread::yield(); }
-        native1286_before = Heap::page(reinterpret_cast<uintptr_t>(native1286_object))->is_object_marked(from_object(native1286_object), false);
+        native1286_before = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(native1286_object)))->is_object_marked(from_object(native1286_object), false);
         ZBarrier::native_store_slow_path(from_object(native1286_object));
         native1286_private = native1286_data->markStacks[0].Population();
         native1286_produced();
@@ -109,7 +109,7 @@ int main()
     std::thread collector([] { Heap::GetHeap().RequestGC(GC_REASON_YOUNG); });
     while (!native1286_check_now.load(std::memory_order_acquire)) { std::this_thread::yield(); }
     producer.join();
-    auto* page = Heap::page(reinterpret_cast<uintptr_t>(native1286_object));
+    auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(native1286_object)));
     native1286_marked = page != nullptr && page->is_object_marked(from_object(native1286_object), false);
     native1286_removed = true;
     for (CleanThreadLocalData::Iterator it; !it.End(); it.Step()) {

@@ -28,12 +28,18 @@ static size_t get_max_offset_for_map()
 
 ZPageTable::ZPageTable() : _map(get_max_offset_for_map()) {}
 
-ZPage* ZPageTable::get(MAddress addr) const
+ZPage* ZPageTable::get(zaddress_unsafe addr) const
 {
-    if (addr < ZAddressHeapBase || addr - ZAddressHeapBase >= ZAddressOffsetMax) {
+    if (is_null(addr) || untype(addr) - ZAddressHeapBase >= ZAddressOffsetMax) {
         return nullptr;
     }
-    return _map.get(ZAddress::offset(to_zaddress_unsafe(addr)));
+    return _map.get(ZAddress::offset(addr));
+}
+
+bool ZPageTable::is_in(zaddress_unsafe addr) const
+{
+    ZPage* const page = get(addr);
+    return page != nullptr && page->is_in(ZAddress::offset(addr));
 }
 
 void ZPageTable::insert(ZPage* page)

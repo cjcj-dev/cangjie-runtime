@@ -100,7 +100,7 @@ static void CheckInPlaceTargets(bool medium, bool promote, uint32_t workers, boo
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owners[2] = {ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart()), ZGeneration::generation((pages[1])->generation_id())->forwarding((pages[1])->GetRegionStart())};
+    ZForwarding* owners[2] = {ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart())), ZGeneration::generation((pages[1])->generation_id())->forwarding(to_zaddress_unsafe((pages[1])->GetRegionStart()))};
     GC_EXPECT_TRUE(owners[0] != nullptr && owners[1] != nullptr);
     generation.set_phase(ZGenerationPhase::Relocate);
     if (retain) {
@@ -115,8 +115,8 @@ static void CheckInPlaceTargets(bool medium, bool promote, uint32_t workers, boo
         do {
             counts[0] = owners[0]->_ref_count.load(std::memory_order_acquire);
             counts[1] = owners[1]->_ref_count.load(std::memory_order_acquire);
-            published[0] = owners[0]->find(objects[0]);
-            published[1] = owners[1]->find(objects[1]);
+            published[0] = untype(owners[0]->find(to_zaddress_unsafe(objects[0])));
+            published[1] = untype(owners[1]->find(to_zaddress_unsafe(objects[1])));
             claimedBeforeCopy = (counts[0] < 0 || counts[1] < 0) && published[0] == 0 && published[1] == 0;
             if (claimedBeforeCopy || published[0] != 0 || published[1] != 0) { break; }
             std::this_thread::yield();
@@ -131,11 +131,11 @@ static void CheckInPlaceTargets(bool medium, bool promote, uint32_t workers, boo
         ZRelocate::StartRelocationTasks(generation.id());
         generation.relocate().relocate(&generation.relocation_set());
     }
-    const MAddress destinations[2] = {owners[0]->find(objects[0]), owners[1]->find(objects[1])};
+    const MAddress destinations[2] = {untype(owners[0]->find(to_zaddress_unsafe(objects[0]))), untype(owners[1]->find(to_zaddress_unsafe(objects[1])))};
     GC_EXPECT_TRUE(destinations[0] != 0 && destinations[1] != 0);
-    ZPage* target0 = Heap::page(destinations[0]);
-    ZPage* target1 = Heap::page(destinations[1]);
-    const size_t retired = (Heap::page(starts[0]) == nullptr) + (Heap::page(starts[1]) == nullptr);
+    ZPage* target0 = Heap::page(to_zaddress_unsafe(destinations[0]));
+    ZPage* target1 = Heap::page(to_zaddress_unsafe(destinations[1]));
+    const size_t retired = (Heap::page(to_zaddress_unsafe(starts[0])) == nullptr) + (Heap::page(to_zaddress_unsafe(starts[1])) == nullptr);
     std::fprintf(stderr,
         "INPLACE_TARGET_RESULT target0=%p target1=%p top_bytes=%zu retired=%zu used=%zu payload0=%llu payload1=%llu\n",
         target0, target1, target0->GetRegionAllocatedSize(), retired, manager.GetUsedBytes(),
@@ -262,7 +262,7 @@ static void CheckInPlaceRemset()
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owners[2] = {ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart()), ZGeneration::generation((pages[1])->generation_id())->forwarding((pages[1])->GetRegionStart())};
+    ZForwarding* owners[2] = {ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart())), ZGeneration::generation((pages[1])->generation_id())->forwarding(to_zaddress_unsafe((pages[1])->GetRegionStart()))};
     GC_EXPECT_TRUE(owners[0] != nullptr && owners[1] != nullptr);
     generation.set_phase(ZGenerationPhase::Relocate);
     generation.relocate().relocate(&generation.relocation_set());
@@ -271,7 +271,7 @@ static void CheckInPlaceRemset()
     GC_EXPECT_TRUE(pages[0]->is_remset_cleared_previous());
     GC_EXPECT_FALSE(pages[0]->is_remset_cleared_current());
     GC_EXPECT_TRUE(owners[0]->is_done());
-    const MAddress destination = owners[0]->find(objects[0]);
+    const MAddress destination = untype(owners[0]->find(to_zaddress_unsafe(objects[0])));
     GC_EXPECT_EQ(destination, starts[0]);
     GC_EXPECT_EQ(*reinterpret_cast<uint64_t*>(destination + 8), 0u);
 }
@@ -323,12 +323,12 @@ static void CheckMutatorRelocation(bool stopped)
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart());
+    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
     generation.set_phase(ZGenerationPhase::Relocate);
     auto relocate = [&] {
-        BaseObject* result = generation.relocate().relocate_object(owner, objects[0][0]);
-        const MAddress other = owner->find(reinterpret_cast<MAddress>(objects[0][1]));
+        BaseObject* result = to_object(generation.relocate().relocate_object(owner, unsafe(from_object(objects[0][0]))));
+        const MAddress other = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][1]))));
         // Print the product results before the target assertion, including the
         // positive control that distinguishes a skipped call from a real copy.
         std::fprintf(stderr, "MUTATOR_RELOCATE_RESULT stopped=%d world_stopped=%d source=%p result=%p "
@@ -337,7 +337,7 @@ static void CheckMutatorRelocation(bool stopped)
             owner->_ref_count.load(std::memory_order_acquire));
         GC_EXPECT_FALSE(owner->in_place());
         GC_EXPECT_TRUE(result != nullptr && result != objects[0][0]);
-        GC_EXPECT_EQ(owner->find(reinterpret_cast<MAddress>(objects[0][0])), reinterpret_cast<MAddress>(result));
+        GC_EXPECT_EQ(untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0])))), reinterpret_cast<MAddress>(result));
         GC_EXPECT_EQ(other, 0u);
         GC_EXPECT_FALSE(owner->is_done());
         GC_EXPECT_EQ(owner->_ref_count.load(std::memory_order_acquire), 1);
@@ -521,7 +521,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart());
+    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
     const auto savedGrow = CangjieRuntime::stackGrowConfig;
@@ -588,7 +588,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     }
     const uintptr_t before = sret ? frames[6][2] : younger[2];
     GC_EXPECT_EQ(before, reinterpret_cast<uintptr_t>(objects[0][0]));
-    GC_EXPECT_EQ(owner->find(reinterpret_cast<MAddress>(objects[0][0])), static_cast<MAddress>(0));
+    GC_EXPECT_EQ(untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0])))), static_cast<MAddress>(0));
     ZGlobalsPointers::flip_old_relocate_start();
     generation.set_phase(ZGenerationPhase::Relocate);
     // The phase has already installed the new thread masks. Frame roots still
@@ -635,7 +635,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         } else {
             HandleSafepoint(tls);
         }
-        const uintptr_t forwarding = owner->find(reinterpret_cast<MAddress>(objects[0][0]));
+        const uintptr_t forwarding = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0]))));
         const uintptr_t original = reinterpret_cast<uintptr_t>(objects[0][0]);
         const bool result = unexposed == original && ((requestEntry == 7 || requestEntry == 9)
             ? closure.observed == original && frames[3][2] == original && forwarding == 0
@@ -650,7 +650,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         // Exercise the real VM_ZMarkStartYoung operation, whose policy is
         // inherited from VM_ZOperation. It must not process this old root.
         heap.young().pause_mark_start();
-        const uintptr_t forwarding = owner->find(reinterpret_cast<MAddress>(objects[0][0]));
+        const uintptr_t forwarding = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0]))));
         std::fprintf(stderr, "K3_ZOP_SKIP_ASSERT old=%#zx observed=%#zx forwarding=%#zx\n",
                      before, younger[2], forwarding);
         GC_EXPECT_TRUE(younger[2] == before && forwarding == 0);
@@ -658,7 +658,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     }
     if (requestEntry == 3) {
         ScopedStopTheWorld operation("K3-non-Z-operation");
-        const uintptr_t forwarding = owner->find(reinterpret_cast<MAddress>(objects[0][0]));
+        const uintptr_t forwarding = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0]))));
         std::fprintf(stderr, "K3_NON_ZOP_ASSERT old=%#zx observed=%#zx forwarding=%#zx\n",
                      before, younger[2], forwarding);
         GC_EXPECT_TRUE(younger[2] != before && younger[2] == forwarding);
@@ -703,7 +703,7 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
             parked->GetHandshakeState().add_operation(&operation);
             HandleSafepoint(ThreadLocal::GetThreadLocalData());
         }
-        const uintptr_t forwarding = owner->find(reinterpret_cast<MAddress>(objects[0][0]));
+        const uintptr_t forwarding = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0]))));
         std::fprintf(stderr,
             "K3_CLOSURE_ROOT_ASSERT entry=%d old=%#zx observed=%#zx forwarding=%#zx started=%d\n",
             requestEntry, before, closure.observed, forwarding, closure.started);
@@ -717,12 +717,12 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         parked->DoLeaveSaferegion();
     }
     const uintptr_t after = sret ? frames[6][2] : younger[2];
-    const MAddress relocated = owner->find(reinterpret_cast<MAddress>(objects[0][0]));
+    const MAddress relocated = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][0]))));
     std::fprintf(stderr,
         "FRAME_ROOT_REMAP_ASSERT_EXECUTED startIP=%#zx before=%#zx after=%#zx relocated=%#zx root=frame-slot\n",
         startIP, before, after, relocated);
     if (sret) {
-        const uintptr_t transitive = owner->find(reinterpret_cast<MAddress>(objects[0][1]));
+        const uintptr_t transitive = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[0][1]))));
         const bool covered = after == relocated && relocated != 0 && frames[8][2] == transitive && transitive != 0;
         const bool untouched = after == before && relocated == 0;
         const bool bounded = !parked->GetStackWatermark().IsDone();
@@ -1195,7 +1195,7 @@ static void CheckGrowCopiesHealedFrameRoot(bool checkPublishedAnchor = false, bo
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart());
+    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
     Mutator* parked = MutatorManager::Instance().CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     ScopedOwnerMutator ownerScope(parked);
@@ -1231,7 +1231,7 @@ static void CheckGrowCopiesHealedFrameRoot(bool checkPublishedAnchor = false, bo
     stackContext.uc_stack.ss_size = reinterpret_cast<uintptr_t>(high) - reinterpret_cast<uintptr_t>(low);
     stackContext.uc_link = &g_growBack;
     makecontext(&stackContext, GrowCopyEntry, 0);
-    BaseObject* relocatedObject = generation.relocate().relocate_object(owner, objects[0][0]);
+    BaseObject* relocatedObject = to_object(generation.relocate().relocate_object(owner, unsafe(from_object(objects[0][0]))));
     GC_EXPECT_TRUE(relocatedObject != nullptr && relocatedObject != objects[0][0]);
     GC_EXPECT_EQ(swapcontext(&g_growBack, &stackContext), 0);
     const MAddress relocated = reinterpret_cast<MAddress>(relocatedObject);
@@ -1375,7 +1375,7 @@ void RunRelocateLiveness(bool worker, bool marked)
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart());
+    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
     generation.set_phase(ZGenerationPhase::Relocate);
     BaseObject* source = marked ? live[0] : dead[0];
@@ -1383,16 +1383,16 @@ void RunRelocateLiveness(bool worker, bool marked)
     if (worker) {
         ZRelocate::StartRelocationTasks(generation.id());
         generation.relocate().relocate(&generation.relocation_set());
-        result = reinterpret_cast<BaseObject*>(owner->find(reinterpret_cast<uintptr_t>(source)));
+        result = reinterpret_cast<BaseObject*>(untype(owner->find(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(source)))));
     } else {
-        result = generation.relocate().relocate_object(owner, source);
+        result = to_object(generation.relocate().relocate_object(owner, unsafe(from_object(source))));
     }
-    const MAddress published = owner->find(reinterpret_cast<MAddress>(source));
+    const MAddress published = untype(owner->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(source))));
     std::fprintf(stderr, "FORWARD_MAPPING_TARGET executed=1 worker=%d published=%#zx result=%p\n",
                  worker, published, result);
     GC_EXPECT_EQ(published, reinterpret_cast<MAddress>(result));
     GC_EXPECT_TRUE(result != nullptr && result != source);
-    const PageAge resultAge = Heap::page(reinterpret_cast<uintptr_t>(result))->age();
+    const PageAge resultAge = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(result)))->age();
     std::fprintf(stderr, "RELOCATION_AGE_TARGET worker=%d actual=%u expected=%u\n",
                  worker, unsigned(untype(resultAge)), unsigned(untype(PageAge::old)));
     GC_EXPECT_TRUE(resultAge == PageAge::old);
@@ -1496,7 +1496,7 @@ static void CheckRelocationRemsetOwnership(bool worker)
     young.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&young.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { young.forwarding_table().insert(owner); }
-    auto* forwarding = ZGeneration::generation((source)->generation_id())->forwarding((source)->GetRegionStart());
+    auto* forwarding = ZGeneration::generation((source)->generation_id())->forwarding(to_zaddress_unsafe((source)->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr && forwarding->to_age() == PageAge::old);
     zpointer root = StoreGoodPointer(object);
     ZGlobalsPointers::flip_young_relocate_start();
@@ -1507,16 +1507,16 @@ static void CheckRelocationRemsetOwnership(bool worker)
         ZRelocate::StartRelocationTasks(young.id());
         young.relocate().relocate(&young.relocation_set());
         young.Workers()->set_inactive();
-        result = reinterpret_cast<BaseObject*>(forwarding->find(reinterpret_cast<MAddress>(object)));
+        result = reinterpret_cast<BaseObject*>(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)))));
     } else {
         result = to_object(ZBarrier::load_barrier_on_oop_field(&root));
     }
     GC_EXPECT_TRUE(result != nullptr && result != object);
-    auto* target = Heap::page(reinterpret_cast<MAddress>(result));
+    auto* target = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(result)));
     auto* field = reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(result) + 8);
     const bool remembered = target->is_remembered(field);
     const bool copied = to_object(RefField<>(*field).GetTargetObject()) == child;
-    const bool published = forwarding->find(reinterpret_cast<MAddress>(object)) == reinterpret_cast<MAddress>(result);
+    const bool published = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)))) == reinterpret_cast<MAddress>(result);
     std::fprintf(stderr, "RELOCATE958_RESULT worker=%d remembered=%d copied=%d published=%d old=%d target_assertion=executed\n",
                  worker, remembered, copied, published, target->age() == PageAge::old);
     GC_EXPECT_EQ(remembered, worker);
@@ -1574,7 +1574,7 @@ GC_COMPONENT_OTHER_VM_TEST(RelocateInner958, WorkerWinnerUndoesMutatorAllocation
     generation.relocation_set().install(&selector);
     ZRelocationSetIterator installed(&generation.relocation_set());
     for (ZForwarding* owner; installed.next(&owner);) { generation.forwarding_table().insert(owner); }
-    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding((pages[0])->GetRegionStart());
+    ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
     zpointer root = StoreGoodPointer(objects[0]);
     ZGlobalsPointers::flip_old_relocate_start();
@@ -1599,7 +1599,7 @@ GC_COMPONENT_OTHER_VM_TEST(RelocateInner958, WorkerWinnerUndoesMutatorAllocation
     const MAddress from = reinterpret_cast<MAddress>(objects[0]);
     const auto publishDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     MAddress winner = 0;
-    while ((winner = owner->find(from)) == 0 &&
+    while ((winner = untype(owner->find(to_zaddress_unsafe(from)))) == 0 &&
            std::chrono::steady_clock::now() < publishDeadline) { std::this_thread::yield(); }
     lock.unlock();
     mutator.join();
@@ -1674,7 +1674,7 @@ static void CheckPromotionRemset1313(bool flip, int referent, bool buffered = fa
         ZPageTest::MakeRelocatable(*peer);
     }
     young.select_relocation_set(true);
-    auto* forwarding = ZGeneration::generation((source)->generation_id())->forwarding((source)->GetRegionStart());
+    auto* forwarding = ZGeneration::generation((source)->generation_id())->forwarding(to_zaddress_unsafe((source)->GetRegionStart()));
     ZGlobalsPointers::flip_young_relocate_start();
     young.set_phase(ZGenerationPhase::Relocate);
     size_t expectedFreed = young.freed();
@@ -1691,18 +1691,18 @@ static void CheckPromotionRemset1313(bool flip, int referent, bool buffered = fa
         young.relocate().relocate(&young.relocation_set());
     }
     BaseObject* result = flip ? object : (forwarding == nullptr ? nullptr :
-        reinterpret_cast<BaseObject*>(forwarding->find(reinterpret_cast<MAddress>(object))));
+        reinterpret_cast<BaseObject*>(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(object))))));
     if (result == nullptr) {
         std::fprintf(stderr, "PROMOTION1313_PRECONDITION no relocation result flip=%d\n", flip);
         result = object;
     }
-    auto* target = Heap::page(reinterpret_cast<MAddress>(result));
+    auto* target = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(result)));
     auto* field = reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(result) + 8);
     if (buffered) {
         auto& buffer = *mutator->GetGCData().storeBarrierBuffer;
         const size_t pending = buffer.Pending();
         const bool installed = pending == 1 && untype(buffer.basePointers[buffer.Current()]) == reinterpret_cast<uintptr_t>(object);
-        const bool relocatedSlot = StoreBarrierBuffer::is_in(reinterpret_cast<MAddress>(field));
+        const bool relocatedSlot = StoreBarrierBuffer::is_in(field->AsZPointer());
         std::fprintf(stderr, "BUFFER_REMAP1313_TARGET pending=%zu installed=%d relocated_slot=%d target_assertion=executed\n",
             pending, installed, relocatedSlot);
         GC_EXPECT_TRUE(installed && relocatedSlot);

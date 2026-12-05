@@ -244,7 +244,7 @@ public:
     ~ZTestAllocatedMemory()
     {
         for (size_t offset = 0; offset < _size;) {
-            ZPage* page = Heap::page(_start + offset);
+            ZPage* page = Heap::page(to_zaddress_unsafe(_start + offset));
             if (page == nullptr) {
                 offset += ZGranuleSize;
                 continue;

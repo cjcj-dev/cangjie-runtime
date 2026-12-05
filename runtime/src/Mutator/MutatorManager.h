@@ -114,7 +114,7 @@ public:
     bool MarkFlushHandshakeActive() const { return Handshake::Current().has_operation(); }
     bool AcknowledgeMarkFlushForCurrentThread();
     void VisitMarkingThreads(const std::function<void(const ThreadGCData*)>& visitor);
-    void VisitStoreBarrierBuffers(const std::function<void(MAddress)>& visitor);
+    void VisitStoreBarrierBuffers(const std::function<void(volatile zpointer*)>& visitor);
     void RegisterMarkFlushThread(ThreadLocalData* tls);
     void UnregisterMarkFlushThread(ThreadLocalData* tls);
 

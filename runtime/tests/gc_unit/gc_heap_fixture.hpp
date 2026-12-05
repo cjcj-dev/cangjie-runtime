@@ -62,7 +62,7 @@ public:
 
 inline bool SlotPageRemembered(MapleRuntime::MAddress slot)
 {
-    MapleRuntime::ZPage* page = MapleRuntime::Heap::page(slot);
+    MapleRuntime::ZPage* page = MapleRuntime::Heap::page(to_zaddress_unsafe(slot));
     return page != nullptr && page->is_remembered(reinterpret_cast<volatile MapleRuntime::zpointer*>(slot));
 }
 
@@ -73,7 +73,7 @@ struct RememberedSet {
     bool Contains(MAddress slot) const { return SlotPageRemembered(slot); }
     void Record(MAddress slot)
     {
-        ZPage* page = Heap::page(slot);
+        ZPage* page = Heap::page(to_zaddress_unsafe(slot));
         if (page != nullptr) {
             page->remember(reinterpret_cast<volatile zpointer*>(slot));
         }
@@ -278,7 +278,7 @@ struct GcHeapFixture {
     // this is fixture setup, not evidence of a complete GC entry path.
     void InstallPageOwner(ZPage* region)
     {
-        if ((*ZGeneration::generation(static_cast<ZGenerationId>(region->GetOwnerGeneration()))).forwarding_table().get(region->GetRegionStart()) == nullptr) {
+        if ((*ZGeneration::generation(static_cast<ZGenerationId>(region->GetOwnerGeneration()))).forwarding_table().get(to_zaddress_unsafe(region->GetRegionStart())) == nullptr) {
             const Generation generation = region->GetOwnerGeneration();
             ZPage* const current0 = region0();
             ZPage* const current1 = region1();
@@ -286,7 +286,7 @@ struct GcHeapFixture {
             ZPage* second = current1->GetOwnerGeneration() == generation ? current1 : nullptr;
             CHECK(BeginForwardingArena(generation, { first, second }));
         }
-        ZForwarding* forwarding = ZGeneration::generation((region)->generation_id())->forwarding((region)->GetRegionStart());
+        ZForwarding* forwarding = ZGeneration::generation((region)->generation_id())->forwarding(to_zaddress_unsafe((region)->GetRegionStart()));
         CHECK(forwarding != nullptr);
 
     }
@@ -321,8 +321,8 @@ struct GcHeapFixture {
     MAddress heapStart = 0;
     // ZGC zHeap.inline.hpp:60: the current descriptor is the page-table entry.
     // A cached ZPage* does not survive Heap::free_page (zHeap.cpp:275-280).
-    ZPage* region0() const { return Heap::page(heapStart); }
-    ZPage* region1() const { return Heap::page(heapStart + ZGranuleSize); }
+    ZPage* region0() const { return Heap::page(to_zaddress_unsafe(heapStart)); }
+    ZPage* region1() const { return Heap::page(to_zaddress_unsafe(heapStart + ZGranuleSize)); }
     BaseObject* obj0 = nullptr;
     BaseObject* obj1 = nullptr;
     alignas(TypeInfo) unsigned char typeInfoStorage[sizeof(TypeInfo)];

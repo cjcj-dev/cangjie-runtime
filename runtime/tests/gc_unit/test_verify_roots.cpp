@@ -46,7 +46,7 @@ GC_OTHER_VM_TEST(ZVerify, StackRootExpandsToActualHeapSlot)
         ++visits;
         GC_EXPECT_TRUE(&slot == &record);
         GC_EXPECT_EQ(raw(slot.LoadPlain()), reinterpret_cast<uintptr_t>(fixture.obj0));
-        GC_EXPECT_TRUE(Heap::is_in(raw(slot.LoadPlain())));
+        GC_EXPECT_TRUE(Heap::is_in(to_zaddress_unsafe(raw(slot.LoadPlain()))));
     });
     GC_EXPECT_EQ(visits, size_t(1));
     std::fprintf(stderr, "STACK_HEAP_SLOT_ASSERT_EXECUTED visits=%zu\n", visits);

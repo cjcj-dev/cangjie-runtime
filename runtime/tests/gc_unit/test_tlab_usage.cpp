@@ -1250,7 +1250,7 @@ GC_RUNTIME_OTHER_VM_TEST(TLABRefill, FailureFallsBackOutsideTLAB)
             reinterpret_cast<BaseObject*>(address)->SetClassInfo(fillerType);
             return address;
         };
-        ZPage* page = Heap::page(fill());
+        ZPage* page = Heap::page(to_zaddress_unsafe(fill()));
         while (page->remaining() > tail) { (void)fill(); }
         const uintptr_t before = page->GetRegionAllocPtr();
         const size_t maximum = heap.unsafe_max_tlab_alloc();
@@ -1265,7 +1265,7 @@ GC_RUNTIME_OTHER_VM_TEST(TLABRefill, FailureFallsBackOutsideTLAB)
         // The request exceeds the actual shared-page tail, so the product
         // computes no refill; the successful object must be outside the TLAB.
         success = refill == 0 && maximum == tail && object != nullptr &&
-                  Heap::page(reinterpret_cast<MAddress>(object)) != page && after == before &&
+                  Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object))) != page && after == before &&
                   buffer->TLABSize() == 0;
         std::fprintf(stderr, "TLAB_REFILL_FALLBACK_TARGET executed=1 refill=%zu maximum=%zu request=%zu "
                      "object=%p before=%zx after=%zx tlab=%zu success=%d\n",

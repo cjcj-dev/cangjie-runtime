@@ -73,7 +73,7 @@ void PrepareOwnerRegion(GcHeapFixture& fx)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(region, fx.obj0));
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region1(), fx.obj1));
     GC_EXPECT_TRUE(BeginForwardingArena(Generation::Old, {region, fx.region1()}));
-        ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->mark_done();
+        ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->mark_done();
 }
 
 bool InstallOwnerReceipt(GcHeapFixture& fx, MAddress& from, MAddress& to)
@@ -89,18 +89,18 @@ bool InstallOwnerReceipt(GcHeapFixture& fx, MAddress& from, MAddress& to)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(region, fx.obj0));
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region1(), fx.obj1));
     GC_EXPECT_TRUE(BeginForwardingArena(Generation::Old, {region, fx.region1()}));
-        ForwardingEntries* entries = (*ZGeneration::generation(static_cast<ZGenerationId>(region->GetOwnerGeneration()))).forwarding_table().get(region->GetRegionStart());
+        ForwardingEntries* entries = (*ZGeneration::generation(static_cast<ZGenerationId>(region->GetOwnerGeneration()))).forwarding_table().get(to_zaddress_unsafe(region->GetRegionStart()));
     ForwardingCursor cursor;
-    if (entries == nullptr || entries->find(from, &cursor) != 0 || entries->insert(from, to, &cursor) != to) {
+    if (entries == nullptr || untype(entries->find(to_zaddress_unsafe(from), &cursor)) != 0 || untype(entries->insert(to_zaddress(from), to_zaddress(to), &cursor)) != to) {
         return false;
     }
     // Only the source is pending in this claimant fixture. The second sparse
     // page was needed for selection; publish its completed identity before
     // exercising a worker with an externally claimed source.
-    auto* companion = ZGeneration::generation((fx.region1())->generation_id())->forwarding((fx.region1())->GetRegionStart());
+    auto* companion = ZGeneration::generation((fx.region1())->generation_id())->forwarding(to_zaddress_unsafe((fx.region1())->GetRegionStart()));
     GC_EXPECT_TRUE(companion != nullptr && companion->claim());
-    GC_EXPECT_EQ(companion->find(to, &cursor), MAddress(0));
-    GC_EXPECT_EQ(companion->insert(to, to, &cursor), to);
+    GC_EXPECT_EQ(untype(companion->find(to_zaddress_unsafe(to), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(companion->insert(to_zaddress(to), to_zaddress(to), &cursor)), to);
     companion->release_page();
     companion->mark_done();
     // The mapping is ready, but page completion belongs to the worker.
@@ -250,7 +250,7 @@ GC_TEST(RelocateWorkers, RelocationRequestHasOneCompletionOwnerBeforeRunReturns)
     GcHeapFixture fx;
     MAddress from = 0, to = 0;
     GC_EXPECT_TRUE(InstallOwnerReceipt(fx, from, to));
-    auto* owner = ZGeneration::generation(fx.region0()->generation_id())->forwarding(fx.region0()->GetRegionStart());
+    auto* owner = ZGeneration::generation(fx.region0()->generation_id())->forwarding(to_zaddress_unsafe(fx.region0()->GetRegionStart()));
     ZRelocateQueue queue;
     queue.activate(3);
     std::thread requester([&] { queue.add_and_wait(owner); });
@@ -282,7 +282,7 @@ GC_TEST(RelocateWorkers, RelocationRequestHasOneCompletionOwnerBeforeRunReturns)
     workers.run(&task);
     requester.join();
     queue.deactivate();
-    GC_EXPECT_EQ(owner->find(from), to);
+    GC_EXPECT_EQ(untype(owner->find(to_zaddress_unsafe(from))), to);
     GC_EXPECT_EQ(completionOwners.load(), 1U);
     GC_EXPECT_TRUE(owner->is_done());
     GC_EXPECT_FALSE(queue.is_active());
@@ -294,7 +294,7 @@ GC_TEST(RelocateWorkers, ActualForwardTaskPreservesExternalClaimant)
     GcHeapFixture fx;
     MAddress from = 0, to = 0;
     GC_EXPECT_TRUE(InstallOwnerReceipt(fx, from, to));
-    auto owner = ZGeneration::generation((fx.region0())->generation_id())->forwarding((fx.region0())->GetRegionStart());
+    auto owner = ZGeneration::generation((fx.region0())->generation_id())->forwarding(to_zaddress_unsafe((fx.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(owner->claim());
     RegionManager manager;
     auto& queue = (*ZGeneration::old()->relocate().queue());
@@ -319,7 +319,7 @@ GC_TEST(RelocateWorkers, ClaimLoserWaitsForPageCompletionAndFindsEntry)
     GcHeapFixture fx;
     MAddress from = 0, to = 0;
     GC_EXPECT_TRUE(InstallOwnerReceipt(fx, from, to));
-    auto owner = ZGeneration::generation((fx.region0())->generation_id())->forwarding((fx.region0())->GetRegionStart());
+    auto owner = ZGeneration::generation((fx.region0())->generation_id())->forwarding(to_zaddress_unsafe((fx.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(owner->claim());
     RegionManager manager;
     auto& queue = (*ZGeneration::old()->relocate().queue());
@@ -329,7 +329,7 @@ GC_TEST(RelocateWorkers, ClaimLoserWaitsForPageCompletionAndFindsEntry)
     std::atomic<MAddress> answer{ 0 };
     std::thread waiter([&] {
         (void)queue.add_and_wait(owner);
-        answer.store(owner->find(from), std::memory_order_release);
+        answer.store(untype(owner->find(to_zaddress_unsafe(from))), std::memory_order_release);
     });
     bool pending = false;
     {
@@ -403,12 +403,12 @@ GC_OTHER_VM_TEST(RelocateWorkers, ProductEntryRestartsWithRequestedWorkers)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region0(), fx.obj0));
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region1(), fx.obj1));
     GC_EXPECT_TRUE(BeginForwardingArena(Generation::Old, {fx.region0(), fx.region1()}));
-    ZForwarding* const companion = ZGeneration::generation((fx.region1())->generation_id())->forwarding((fx.region1())->GetRegionStart());
+    ZForwarding* const companion = ZGeneration::generation((fx.region1())->generation_id())->forwarding(to_zaddress_unsafe((fx.region1())->GetRegionStart()));
     const MAddress companionTo = reinterpret_cast<MAddress>(fx.obj1);
     GC_EXPECT_TRUE(companion != nullptr && companion->claim());
     ForwardingCursor companionCursor;
-    GC_EXPECT_EQ(companion->find(companionTo, &companionCursor), MAddress(0));
-    GC_EXPECT_EQ(companion->insert(companionTo, companionTo, &companionCursor), companionTo);
+    GC_EXPECT_EQ(untype(companion->find(to_zaddress_unsafe(companionTo), &companionCursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(companion->insert(to_zaddress(companionTo), to_zaddress(companionTo), &companionCursor)), companionTo);
     companion->release_page();
     companion->mark_done();
     auto& old = Heap::GetHeap().old();
@@ -416,7 +416,7 @@ GC_OTHER_VM_TEST(RelocateWorkers, ProductEntryRestartsWithRequestedWorkers)
     if (old.Workers() == nullptr) MapleRuntime::GcUnit::InitializeGenerationWorkers(old, 3);
     old.Workers()->set_active_workers(1);
     old.Workers()->set_active();
-    ZForwarding* const forwarding = ZGeneration::generation((fx.region0())->generation_id())->forwarding((fx.region0())->GetRegionStart());
+    ZForwarding* const forwarding = ZGeneration::generation((fx.region0())->generation_id())->forwarding(to_zaddress_unsafe((fx.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr);
     ResizeRunningRelocation(old);
     const auto active = old.Workers()->active_workers();
@@ -783,7 +783,7 @@ void RunRelocationEndCounts(Generation id, ZPageType type, uint32_t workers, boo
     size_t completed = 0;
     for (ZForwarding* forwarding; iter.next(&forwarding);) {
         GC_EXPECT_TRUE(forwarding->is_done());
-        GC_EXPECT_TRUE(forwarding->find(forwarding->start()) != 0);
+        GC_EXPECT_TRUE(untype(forwarding->find(ZOffset::address_unsafe(forwarding->start()))) != 0);
         ++completed;
     }
     std::fprintf(stderr, "RELOCATION_END_RESULT completed=%zu occupied=%zu\n", completed, occupied.size());
@@ -855,7 +855,7 @@ GC_OTHER_VM_TEST(ForwardingRetain1316, YoungScanWaitsForInPlacePublication)
         GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(page, object));
     }
     GC_EXPECT_TRUE(BeginForwardingArena(Generation::Old, {fixture.region0(), fixture.region1()}));
-    auto* owner = ZGeneration::generation(fixture.region0()->generation_id())->forwarding(fixture.region0()->GetRegionStart());
+    auto* owner = ZGeneration::generation(fixture.region0()->generation_id())->forwarding(to_zaddress_unsafe(fixture.region0()->GetRegionStart()));
     auto* queue = old.relocate().queue();
     GC_EXPECT_TRUE(owner->retain_page(queue));
     std::vector<ZPage*> occupied;

@@ -478,6 +478,15 @@ inline zaddress to_zaddress(uintptr_t value) {
   return addr;
 }
 inline zaddress_unsafe to_zaddress_unsafe(uintptr_t value) { return static_cast<zaddress_unsafe>(value); }
+inline zaddress_unsafe unsafe(zaddress addr) { return to_zaddress_unsafe(untype(addr)); }
+
+inline zaddress_unsafe to_zaddress_unsafe(const volatile zpointer* p)
+{
+    return to_zaddress_unsafe(reinterpret_cast<uintptr_t>(p));
+}
+
+inline zaddress operator+(zaddress addr, size_t size) { return to_zaddress(untype(addr) + size); }
+
 inline bool is_null(zaddress_unsafe addr) { return addr == zaddress_unsafe::null; }
 // ZOffset functions
 

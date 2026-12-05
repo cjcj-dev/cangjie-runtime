@@ -39,7 +39,7 @@ inline void ZBarrier::MarkIfYoung(zaddress address)
 {
     BaseObject* object = to_object(address);
     if (Heap::IsHeapAddress(object) &&
-        Heap::page(reinterpret_cast<MAddress>(object))->IsYoungRegion()) {
+        Heap::page(from_object(object))->IsYoungRegion()) {
         MarkYoung<false, true, true>(address);
     }
 }
@@ -51,7 +51,7 @@ inline void ZBarrier::MarkYoung(zaddress address)
     auto& young = (*ZGeneration::young());
     ASSERT(young.IsPhaseMark());
     assert_is_oop(address);
-    ASSERT(Heap::page(raw(address))->IsYoungRegion());
+    ASSERT(Heap::page(address)->IsYoungRegion());
 
     young.MarkObject<resurrect, gcThread, follow, false>(address);
 }
@@ -110,7 +110,7 @@ inline zpointer ZBarrier::ColorStoreGood(zaddress address, zpointer)
 
 inline zpointer ZBarrier::ColorRemsetGood(zaddress address, zpointer previous)
 {
-    if (is_null(address) || Heap::page(raw(address))->IsYoungRegion()) {
+    if (is_null(address) || Heap::page(address)->IsYoungRegion()) {
         return ColorMarkGood(address, previous);
     }
     return ColorMarkYoungGood(address, previous);
@@ -227,7 +227,7 @@ inline ZGeneration* ZBarrier::remap_generation(zpointer ptr)
     if ((raw(ptr) & ZPointerRememberedMask) == ZPointerRememberedMask) {
         return &(*ZGeneration::old());
     }
-    const MAddress address = untype(RefField<>(ptr).GetTargetObject());
+    const zaddress_unsafe address = HeapSlot<>(ptr).GetAddressUnsafe();
     if ((*ZGeneration::young()).forwarding_table().get(address) != nullptr) {
         return &(*ZGeneration::young());
     }
@@ -236,12 +236,12 @@ inline ZGeneration* ZBarrier::remap_generation(zpointer ptr)
 
 inline zaddress ZBarrier::relocate_or_remap(zaddress_unsafe addr, ZGeneration* generation)
 {
-    return from_object(generation->relocate_or_remap_object(to_object(safe(addr))));
+    return generation->relocate_or_remap_object(addr);
 }
 
 inline zaddress ZBarrier::remap(zaddress_unsafe addr, ZGeneration* generation)
 {
-    return from_object(generation->remap_object(to_object(safe(addr))));
+    return generation->remap_object(addr);
 }
 
 // ZGC zBarrier.inline.hpp:695-727: strong, native and no-keep-alive entries.
@@ -366,7 +366,7 @@ inline void ZBarrier::remap_young_relocated(volatile zpointer* p, zpointer o)
 
 inline void ZBarrier::remember(volatile zpointer* p)
 {
-    if (Heap::is_old(reinterpret_cast<MAddress>(p))) {
+    if (Heap::is_old(p)) {
         ZGeneration::young()->remember(p);
     }
 }

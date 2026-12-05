@@ -6,7 +6,7 @@
 
 #pragma once
 #include <functional>
-#include "Heap/z/zAddress.hpp"
+#include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zGenerationId.hpp"
 #include "Heap/z/zGranuleMap.hpp"
 #include "Heap/z/zIndexDistributor.hpp"
@@ -27,7 +27,10 @@ public:
 
 
     int count() const;
-    ZPage* get(MAddress addr) const;
+    ZPage* get(zaddress_unsafe addr) const;
+    ZPage* get(zaddress addr) const { return get(unsafe(addr)); }
+    ZPage* get(const volatile zpointer* p) const { return get(to_zaddress_unsafe(p)); }
+    bool is_in(zaddress_unsafe addr) const;
     ZPage* at(size_t index) const { return _map.at(index); }
 
     void insert(ZPage* page);

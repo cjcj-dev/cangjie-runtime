@@ -175,7 +175,7 @@ namespace {
 bool IsOop(zaddress address)
 {
     const uintptr_t addr = raw(address);
-    return addr != 0 && is_valid(address) && Heap::is_in(addr);
+    return addr != 0 && is_valid(address) && Heap::is_in(unsafe(address));
 }
 void z_verify_oop_object(zaddress address, zpointer value, const void* slot)
 {
@@ -192,7 +192,7 @@ void z_verify_old_oop(RefField<>* field)
     if (value == zpointer::null) {
         CHECK_DETAIL(ZGeneration::young()->is_phase_mark_complete(),
                      "Raw null requires young mark complete at %p", field);
-        CHECK_DETAIL(Heap::page(reinterpret_cast<MAddress>(field))->IsAllocating(),
+        CHECK_DETAIL(Heap::page(field->AsZPointer())->IsAllocating(),
                      "Raw null requires allocating holder at %p", field);
     }
     if (!z_is_null_relaxed(value)) {
@@ -200,9 +200,9 @@ void z_verify_old_oop(RefField<>* field)
             z_verify_oop_object(ZPointer::uncolor(value), value, field);
         } else {
             const zaddress address = ZBarrier::load_barrier_on_oop_field_preloaded(nullptr, value);
-            if (Heap::is_old(raw(address)) || !ZGeneration::young()->is_phase_mark()) {
+            if (Heap::is_old(address) || !ZGeneration::young()->is_phase_mark()) {
                 CHECK_DETAIL(ZPointer::is_marked_old(value), "Unmarked old oop at %p", field);
-                CHECK_DETAIL(Heap::is_old(reinterpret_cast<MAddress>(field)),
+                CHECK_DETAIL(Heap::is_old(field->AsZPointer()),
                              "Old oop holder must be old at %p", field);
             }
         }
@@ -216,9 +216,9 @@ void z_verify_possibly_weak_oop(RefField<>* field)
     CHECK_DETAIL(ZPointer::is_marked_old(value) || ZPointer::is_marked_finalizable(value),
                  "Bad possibly weak oop at %p", field);
     const zaddress address = ZBarrier::load_barrier_on_oop_field_preloaded(nullptr, value);
-    CHECK_DETAIL(Heap::is_old(raw(address)) || ZPointer::is_marked_young(value),
+    CHECK_DETAIL(Heap::is_old(address) || ZPointer::is_marked_young(value),
                  "Unmarked young oop at %p", field);
-    CHECK_DETAIL(Heap::is_young(raw(address)) || Heap::GetHeap().IsSurvivedObject(to_object(address)),
+    CHECK_DETAIL(Heap::is_young(address) || Heap::GetHeap().IsSurvivedObject(to_object(address)),
                  "Non-live old oop at %p", field);
     z_verify_oop_object(address, value, field);
     const uintptr_t remset = raw(value) & ZPointerRememberedMask;
@@ -226,7 +226,7 @@ void z_verify_possibly_weak_oop(RefField<>* field)
     CHECK_DETAIL(remset != previous, "Previous remembered color at %p", field);
     CHECK_DETAIL(remset == ZPointerRememberedMask ||
                  ZGeneration::young()->is_remembered(reinterpret_cast<volatile zpointer*>(field)) ||
-                 StoreBarrierBuffer::is_in(reinterpret_cast<MAddress>(field)),
+                 StoreBarrierBuffer::is_in(field->AsZPointer()),
                  "Missing remembered field at %p", field);
 }
 }
@@ -294,7 +294,7 @@ public:
     void do_object(BaseObject* object) override
     {
         z_verify_root_oop_object(from_object(object), nullptr);
-        ZPage* page = Heap::page(reinterpret_cast<MAddress>(object));
+        ZPage* page = Heap::page(from_object(object));
         if (page->IsYoungRegion()) { return; }
         if (page->is_object_live(from_object(object))) { verify_live_object(object); }
         else { log_dead_object(object); }
@@ -324,7 +324,7 @@ void ZVerify::Objects(bool verifyWeaks)
 
 namespace {
 // zVerify.cpp:521-523. Replaced only at a color-flip safepoint.
-std::unordered_set<MAddress> bufferedStores;
+std::unordered_set<volatile zpointer*> bufferedStores;
 bool IntentionallyUnremembered(zpointer value)
 {
     // The upstream exemption is both remembered bits, not just the current bit.
@@ -335,64 +335,66 @@ void ZVerify::OnColorFlip()
 {
     if (!ZVerifyRemembered || !kBufferStoreBarriers) { return; }
     bufferedStores.clear();
-    MutatorManager::Instance().VisitStoreBarrierBuffers([](MAddress slot) { bufferedStores.insert(slot); });
+    MutatorManager::Instance().VisitStoreBarrierBuffers([](volatile zpointer* slot) { bufferedStores.insert(slot); });
 }
 
 namespace {
 // ZGC zVerify.cpp:531-609: keep field routing in the oop closure.
 class ZVerifyRemsetBeforeOopClosure : public BasicOopIterateClosure {
     ZForwarding* const forwarding;
-    MAddress from = 0;
+    zaddress_unsafe from = zaddress_unsafe::null;
 public:
     ReferenceIterationMode reference_iteration_mode() override { return DO_FIELDS; }
     explicit ZVerifyRemsetBeforeOopClosure(ZForwarding* value) : forwarding(value) {}
-    void set_from_addr(MAddress value) { from = value; }
+    void set_from_addr(zaddress_unsafe value) { from = value; }
     void do_oop(RefField<>* pointer) override
     {
         RefField<>& field = *pointer;
-        const MAddress slot = reinterpret_cast<MAddress>(pointer);
+        volatile zpointer* const slot = pointer->AsZPointer();
         ZPage* page = forwarding->page();
         if (IntentionallyUnremembered(field.GetFieldValue())) { return; }
         if (kBufferStoreBarriers && bufferedStores.count(slot) != 0) { return; }
-        if (forwarding->find(from) != 0) { return; }
+        if (!is_null(forwarding->find(from))) { return; }
         CHECK_DETAIL(ZGeneration::old()->active_remset_is_current()
-                         ? page->is_remembered(reinterpret_cast<volatile zpointer*>(slot))
-                         : page->was_remembered(reinterpret_cast<volatile zpointer*>(slot)),
-                     "Missing remembered field %p in source %p", &field, reinterpret_cast<BaseObject*>(from));
+                         ? page->is_remembered(slot)
+                         : page->was_remembered(slot),
+                     "Missing remembered field %p in source %p", &field, reinterpret_cast<void*>(untype(from)));
 
     }
 };
 // ZGC zVerify.cpp:636-722: from/to identity stays with the field closure.
 class ZVerifyRemsetAfterOopClosure : public BasicOopIterateClosure {
     ZForwarding* const forwarding;
-    MAddress from = 0;
-    MAddress to = 0;
+    zaddress_unsafe from = zaddress_unsafe::null;
+    zaddress to = zaddress::null;
 public:
     ReferenceIterationMode reference_iteration_mode() override { return DO_FIELDS; }
     explicit ZVerifyRemsetAfterOopClosure(ZForwarding* value) : forwarding(value) {}
-    void set_from_addr(MAddress value) { from = value; }
-    void set_to_addr(MAddress value) { to = value; }
+    void set_from_addr(zaddress_unsafe value) { from = value; }
+    void set_to_addr(zaddress value) { to = value; }
     void do_oop(RefField<>* pointer) override
     {
         RefField<>& field = *pointer;
-        const MAddress slot = reinterpret_cast<MAddress>(pointer);
+        volatile zpointer* const slot = pointer->AsZPointer();
         const zpointer value = field.GetFieldValue(std::memory_order_acquire);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (IntentionallyUnremembered(value)) { return; }
         if (ZPointer::is_store_good(value)) { return; }
         if (kBufferStoreBarriers && bufferedStores.count(slot) != 0) { return; }
-        if (kBufferStoreBarriers && bufferedStores.count(from + slot - to) != 0) { return; }
+        const size_t fieldOffset = untype(to_zaddress_unsafe(slot)) - untype(to);
+        auto* const oldSlot = reinterpret_cast<volatile zpointer*>(untype(from) + fieldOffset);
+        if (kBufferStoreBarriers && bufferedStores.count(oldSlot) != 0) { return; }
         ZPage* toPage = Heap::page(slot);
         if (toPage != nullptr &&
-            (toPage->is_remembered(reinterpret_cast<volatile zpointer*>(slot)) ||
-             toPage->was_remembered(reinterpret_cast<volatile zpointer*>(slot)))) {
+            (toPage->is_remembered(slot) ||
+             toPage->was_remembered(slot))) {
             return;
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         if (field.GetFieldValue(std::memory_order_acquire) != value) { return; }
         CHECK_DETAIL(ZGeneration::young()->is_phase_mark(), "Missing remembered field outside young marking: %p", &field);
         CHECK_DETAIL(forwarding->relocated_remembered_fields_published_contains(slot),
-                     "Missing published remembered field %p in destination %p", &field, reinterpret_cast<BaseObject*>(to));
+                     "Missing published remembered field %p in destination %p", &field, reinterpret_cast<void*>(untype(to)));
 
     }
 };
@@ -405,19 +407,20 @@ void ZVerify::BeforeRelocation(ZForwarding* forwarding)
     else { page->verify_remset_cleared_current(); }
     ZVerifyRemsetBeforeOopClosure closure(forwarding);
     page->object_iterate([&](BaseObject* object) {
-        closure.set_from_addr(reinterpret_cast<MAddress>(object));
+        closure.set_from_addr(unsafe(from_object(object)));
         OopIteratorClosureDispatch::oop_oop_iterate(&closure, object, object->GetTypeInfo());
     });
 }
 void ZVerify::AfterRelocationInternal(ZForwarding* forwarding)
 {
     ZVerifyRemsetAfterOopClosure closure(forwarding);
-    forwarding->for_each_from([&](MAddress from) {
+    forwarding->for_each_from([&](zaddress_unsafe from) {
         ZGeneration* generation = forwarding->from_age() == PageAge::old
             ? static_cast<ZGeneration*>(ZGeneration::old()) : static_cast<ZGeneration*>(ZGeneration::young());
-        BaseObject* object = generation->remap_object(reinterpret_cast<BaseObject*>(from));
+        const zaddress to = generation->remap_object(from);
+        BaseObject* object = to_object(to);
         closure.set_from_addr(from);
-        closure.set_to_addr(reinterpret_cast<MAddress>(object));
+        closure.set_to_addr(to);
         OopIteratorClosureDispatch::oop_oop_iterate(&closure, object, object->GetTypeInfo());
     });
 }

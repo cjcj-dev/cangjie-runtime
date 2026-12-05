@@ -50,7 +50,7 @@ std::atomic<uint64_t> lateDroppedCount{ 0 };
 // Acquirers that met an open selection wait here (in saferegion) for it to close.
 ZConditionLock* lock = nullptr;
 
-ZPage* PageOf(uintptr_t array) { return array == 0 ? nullptr : Heap::page(static_cast<MAddress>(array)); }
+ZPage* PageOf(uintptr_t array) { return array == 0 ? nullptr : Heap::page(to_zaddress_unsafe(array)); }
 
 // A hold in a strictly lower slot of the same mutator on `page`. ScanHolds reads
 // rawDataOverflow and then slots in ascending order, so only a slot it reads

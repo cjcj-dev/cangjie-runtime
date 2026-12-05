@@ -113,7 +113,7 @@ public:
         if (oldObj == nullptr || !Heap::IsHeapAddress(oldObj)) {
             return oldObj;
         }
-        BaseObject* mapped = Heap::GetHeap().old().relocate_or_remap_object(oldObj);
+        BaseObject* mapped = to_object(Heap::GetHeap().old().relocate_or_remap_object(unsafe(from_object(oldObj))));
         ZUncoloredRoot::process_no_keepalive(reinterpret_cast<zaddress_unsafe*>(&root), ZPointerLoadGoodMask);
         return mapped;
     }
@@ -122,31 +122,31 @@ public:
 
     static BaseObject* TryForward(Heap& collector, BaseObject* object)
     {
-        return Heap::GetHeap().old().relocate_or_remap_object(object);
+        return to_object(Heap::GetHeap().old().relocate_or_remap_object(unsafe(from_object(object))));
     }
 
     static BaseObject* WaitRoutedTipReady(
         Heap& collector, BaseObject* from, BaseObject* to, ZPage* forwarding)
     {
         (void)to;
-        return ZGeneration::generation(forwarding->generation_id())->relocate().relocate_object(ZGeneration::generation((forwarding)->generation_id())->forwarding((forwarding)->GetRegionStart()), from);
+        return to_object(ZGeneration::generation(forwarding->generation_id())->relocate().relocate_object(ZGeneration::generation((forwarding)->generation_id())->forwarding(to_zaddress_unsafe((forwarding)->GetRegionStart())), unsafe(from_object(from))));
     }
 
     static BaseObject* ProductRelocateOrRemap(
         Heap& collector, BaseObject* from, ZGenerationId generation)
     {
-        using ProductFn = BaseObject* (*)(ZGeneration*, BaseObject*);
+        using ProductFn = zaddress (*)(ZGeneration*, zaddress_unsafe);
         void* handle = dlopen("libcangjie-runtime.so", RTLD_NOW | RTLD_NOLOAD);
         GC_EXPECT_TRUE(handle != nullptr);
         void* symbol = handle == nullptr ? nullptr : dlsym(
             handle,
-            "_ZN12MapleRuntime11ZGeneration24relocate_or_remap_objectEPNS_10BaseObjectE");
+            "_ZN12MapleRuntime11ZGeneration24relocate_or_remap_objectENS_15zaddress_unsafeE");
         GC_EXPECT_TRUE(symbol != nullptr);
         Dl_info info {};
         GC_EXPECT_TRUE(symbol != nullptr && dladdr(symbol, &info) != 0 && info.dli_fname != nullptr &&
                        std::strstr(info.dli_fname, "libcangjie-runtime.so") != nullptr);
         BaseObject* result = symbol == nullptr ? nullptr :
-            reinterpret_cast<ProductFn>(symbol)(ZGeneration::generation(generation), from);
+            to_object(reinterpret_cast<ProductFn>(symbol)(ZGeneration::generation(generation), unsafe(from_object(from))));
         if (handle != nullptr) {
             (void)dlclose(handle);
         }
@@ -155,7 +155,7 @@ public:
 
     static BaseObject* ForwardImpl(Heap& collector, BaseObject* from, ZPage* copyPage)
     {
-        return ZGeneration::generation(copyPage->generation_id())->relocate().relocate_object(ZGeneration::generation((copyPage)->generation_id())->forwarding((copyPage)->GetRegionStart()), from);
+        return to_object(ZGeneration::generation(copyPage->generation_id())->relocate().relocate_object(ZGeneration::generation((copyPage)->generation_id())->forwarding(to_zaddress_unsafe((copyPage)->GetRegionStart())), unsafe(from_object(from))));
     }
 
     static void RemapYoungRoots(Heap& collector) { Heap::GetHeap().old().remap_young_roots(); }
@@ -448,13 +448,13 @@ void PublishGenerationMarkComplete(Generation gen)
 ZPage* ResetDeliveryUnit(GcHeapFixture& fx, size_t index)
 {
     index += ZPage::GranuleIndex(fx.heapStart);
-    ZPage* previous = Heap::page(ZPage::GranuleAddress(index));
+    ZPage* previous = Heap::page(to_zaddress_unsafe(ZPage::GranuleAddress(index)));
     if (previous != nullptr) {
         if (previous->IsYoungRegion()) {
             previous->reset(PageAge::old);
         }
     }
-    if (previous != nullptr && Heap::page(previous->GetRegionStart()) != nullptr) {
+    if (previous != nullptr && Heap::page(to_zaddress_unsafe(previous->GetRegionStart())) != nullptr) {
         Heap::page_table().remove(previous);
         Heap::GetHeap().page_allocator().safe_destroy_page(previous);
     }
@@ -509,7 +509,7 @@ ZLiveMap* PrepareForwardable(GcHeapFixture& fx, ZPage* region, MAddress liveObje
     GC_EXPECT_TRUE(live != nullptr);
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(region, reinterpret_cast<BaseObject*>(liveObject)));
     // The product freezes the selected set before publishing any page view.
-    if ((*ZGeneration::generation(static_cast<ZGenerationId>(generation))).forwarding_table().get(region->GetRegionStart()) == nullptr) {
+    if ((*ZGeneration::generation(static_cast<ZGenerationId>(generation))).forwarding_table().get(to_zaddress_unsafe(region->GetRegionStart())) == nullptr) {
         // This fixture reserves unit 0 for a second sparse source; units 1/4/5
         // hold the tested source and units 2/3 hold its allocation destination.
         // Both pages go through the normal selector (ZGC strict savings > limit).
@@ -566,17 +566,16 @@ LateBackfillState PrepareLateBackfill(GcHeapFixture& fx, Heap& collector,
     ZLiveMap* live = PrepareForwardable(fx, region, reinterpret_cast<MAddress>(from));
 
     if (publishMapping) {
-        const auto publication = ZGeneration::generation((region)->generation_id())->forwarding((region)->GetRegionStart());
+        const auto publication = ZGeneration::generation((region)->generation_id())->forwarding(to_zaddress_unsafe((region)->GetRegionStart()));
         // zRelocate.cpp:369: relocation to a fresh page is a disjoint copy.
         ZUtils::object_copy_disjoint(to_zaddress(reinterpret_cast<uintptr_t>(from)),
                                      to_zaddress(reinterpret_cast<uintptr_t>(to)), from->GetSize());
         ForwardingCursor cursor;
-        GC_EXPECT_EQ(publication->find(reinterpret_cast<MAddress>(from), &cursor), MAddress(0));
-        GC_EXPECT_EQ(publication->insert(reinterpret_cast<MAddress>(from),
-                                                   reinterpret_cast<MAddress>(to), &cursor), reinterpret_cast<MAddress>(to));
+        GC_EXPECT_EQ(untype(publication->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from)), &cursor)), MAddress(0));
+        GC_EXPECT_EQ(untype(publication->insert(to_zaddress(reinterpret_cast<MAddress>(from)), to_zaddress(reinterpret_cast<MAddress>(to)), &cursor)), reinterpret_cast<MAddress>(to));
     }
-    ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->mark_done();
-    ZForwarding* table = (*ZGeneration::generation(static_cast<ZGenerationId>(generation))).forwarding_table().get(reinterpret_cast<MAddress>(from));
+    ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->mark_done();
+    ZForwarding* table = (*ZGeneration::generation(static_cast<ZGenerationId>(generation))).forwarding_table().get(to_zaddress_unsafe(reinterpret_cast<MAddress>(from)));
     GC_EXPECT_TRUE(table != nullptr);
     return LateBackfillState{ region, destination, from, to, live,
                               region->GetOwnerGeneration() };
@@ -660,12 +659,11 @@ void EmptyBothRememberedFaces(RememberedSet& remembered)
 LateBackfillState PrepareValueRootForwarding(GcHeapFixture& fx, Heap& collector)
 {
     LateBackfillState state = PrepareLateBackfill(fx, collector);
-    ZForwarding* publication = ZGeneration::generation((state.region)->generation_id())->forwarding((state.region)->GetRegionStart());
+    ZForwarding* publication = ZGeneration::generation((state.region)->generation_id())->forwarding(to_zaddress_unsafe((state.region)->GetRegionStart()));
     GC_EXPECT_TRUE(static_cast<bool>(publication));
     ForwardingCursor cursor;
-    const MAddress existing = publication->find(reinterpret_cast<MAddress>(state.from), &cursor);
-    GC_EXPECT_EQ(existing != 0 ? existing : publication->insert(reinterpret_cast<MAddress>(state.from),
-                     reinterpret_cast<MAddress>(state.to), &cursor),
+    const MAddress existing = untype(publication->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(state.from)), &cursor));
+    GC_EXPECT_EQ(existing != 0 ? existing : untype(publication->insert(to_zaddress(reinterpret_cast<MAddress>(state.from)), to_zaddress(reinterpret_cast<MAddress>(state.to)), &cursor)),
                  reinterpret_cast<MAddress>(state.to));
     return state;
 }
@@ -732,7 +730,7 @@ void ExerciseMutatorCopy(bool runtimeEntry)
     BaseObject* result = runtimeEntry
         ? RelocationReceiptTest::ProductRelocateOrRemap(collector, from, region->generation_id())
         : RelocationReceiptTest::ForwardImpl(collector, from, region);
-    const MAddress mapping = ([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(reinterpret_cast<MAddress>(from)); return f != nullptr ? f->find(reinterpret_cast<MAddress>(from)) : 0; }());
+    const MAddress mapping = ([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))); return f != nullptr ? untype(f->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from)))) : 0; }());
     std::fprintf(stderr, "MUTATOR_COPY_ASSERT_EXECUTED runtime=%d result=%zx mapping=%zx expected=%zx\n",
                  runtimeEntry, reinterpret_cast<MAddress>(result), mapping, expected);
     GC_EXPECT_EQ(reinterpret_cast<MAddress>(result), expected);
@@ -877,7 +875,7 @@ AbortCapture CaptureAbort(Fn&& fn)
 // ZGC zGeneration.inline.hpp:131-140: no forwarding leaves the address unchanged.
 GC_OTHER_VM_TEST(FindToPublicState, NotManagedIsObservable)
 {
-    BaseObject* const result = Heap::GetHeap().old().relocate_or_remap_object(nullptr);
+    BaseObject* const result = to_object(Heap::GetHeap().old().relocate_or_remap_object(zaddress_unsafe::null));
     GC_EXPECT_TRUE(result == nullptr);
 }
 
@@ -983,7 +981,7 @@ void RunDerivedBaseProducer(bool tagged, bool moving = false, bool expectFailClo
     LateBackfillState state {};
     if (unresolvedGhost) {
         state = PrepareLateBackfill(fx, collector);
-        ZGeneration::generation(state.region->generation_id())->forwarding(state.region->GetRegionStart())->mark_done();
+        ZGeneration::generation(state.region->generation_id())->forwarding(to_zaddress_unsafe(state.region->GetRegionStart()))->mark_done();
         (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
         auto& manager = Heap::GetHeap().page_allocator();
         auto& old = Heap::GetHeap().old();
@@ -993,9 +991,9 @@ void RunDerivedBaseProducer(bool tagged, bool moving = false, bool expectFailClo
         ZRelocate::StartRelocationTasks(old.id());
         old.relocate().relocate(&old.relocation_set());
         old.Workers()->set_inactive();
-        auto owner = ZGeneration::generation((state.region)->generation_id())->forwarding((state.region)->GetRegionStart());
+        auto owner = ZGeneration::generation((state.region)->generation_id())->forwarding(to_zaddress_unsafe((state.region)->GetRegionStart()));
         const MAddress fromAddr = reinterpret_cast<MAddress>(state.from);
-        const MAddress produced = owner ? owner->find(fromAddr) : 0;
+        const MAddress produced = owner ? untype(owner->find(to_zaddress_unsafe(fromAddr))) : 0;
         const bool completed = owner && owner->is_done() && owner->_ref_count.load() == 0;
         std::fprintf(stderr, "DERIVED_PAGE_TASK produced=%zx expected=%zx done_released=%d\n",
                      produced, reinterpret_cast<MAddress>(state.to), completed);
@@ -1082,33 +1080,31 @@ static void CheckForwardingWinner(bool identity)
     (*ZGeneration::old()).set_phase(ZGenerationPhase::Relocate);
     RelocationReceiptTest::BindCollector(&collector);
     (void)PrepareForwardable(fx, region, fromAddr);
-    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(fromAddr); return f != nullptr ? f->find(fromAddr) : 0; }()), 0);
-    GC_EXPECT_FALSE(ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->is_done());
+    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(fromAddr)); return f != nullptr ? untype(f->find(to_zaddress_unsafe(fromAddr))) : 0; }()), 0);
+    GC_EXPECT_FALSE(ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->is_done());
     {
-        auto publication = ZGeneration::generation((region)->generation_id())->forwarding((region)->GetRegionStart());
+        auto publication = ZGeneration::generation((region)->generation_id())->forwarding(to_zaddress_unsafe((region)->GetRegionStart()));
         GC_EXPECT_TRUE(static_cast<bool>(publication));
         ForwardingCursor cursor;
-        GC_EXPECT_EQ(publication->find(fromAddr, &cursor), MAddress(0));
-        GC_EXPECT_EQ(publication->insert(fromAddr,
-                         reinterpret_cast<MAddress>(winner), &cursor), reinterpret_cast<MAddress>(winner));
-        GC_EXPECT_EQ(publication->find(fromAddr, &cursor), reinterpret_cast<MAddress>(winner));
-        GC_EXPECT_EQ(publication->insert(fromAddr,
-                         reinterpret_cast<MAddress>(loser), &cursor), reinterpret_cast<MAddress>(winner));
+        GC_EXPECT_EQ(untype(publication->find(to_zaddress_unsafe(fromAddr), &cursor)), MAddress(0));
+        GC_EXPECT_EQ(untype(publication->insert(to_zaddress(fromAddr), to_zaddress(reinterpret_cast<MAddress>(winner)), &cursor)), reinterpret_cast<MAddress>(winner));
+        GC_EXPECT_EQ(untype(publication->find(to_zaddress_unsafe(fromAddr), &cursor)), reinterpret_cast<MAddress>(winner));
+        GC_EXPECT_EQ(untype(publication->insert(to_zaddress(fromAddr), to_zaddress(reinterpret_cast<MAddress>(loser)), &cursor)), reinterpret_cast<MAddress>(winner));
     }
     {
-        ZForwarding* retained = ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart());
+        ZForwarding* retained = ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()));
         GC_EXPECT_TRUE(retained->retain_page(ZGeneration::generation(region->generation_id())->relocate().queue()));
         GC_EXPECT_TRUE(RelocationReceiptTest::WaitRoutedTipReady(
                            collector, from, nullptr, region) == winner);
-        GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(fromAddr); return f != nullptr ? f->find(fromAddr) : 0; }()), reinterpret_cast<MAddress>(winner));
+        GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(fromAddr)); return f != nullptr ? untype(f->find(to_zaddress_unsafe(fromAddr))) : 0; }()), reinterpret_cast<MAddress>(winner));
         retained->release_page();
     }
-    ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->mark_done();
-    GC_EXPECT_TRUE(ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->is_done());
-    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(fromAddr); return f != nullptr ? f->find(fromAddr) : 0; }()), reinterpret_cast<MAddress>(winner));
-    ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->release_page();
-    GC_EXPECT_FALSE(ZGeneration::generation(region->generation_id())->forwarding(region->GetRegionStart())->retain_page(ZGeneration::generation(region->generation_id())->relocate().queue()));
-    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(fromAddr); return f != nullptr ? f->find(fromAddr) : 0; }()), reinterpret_cast<MAddress>(winner));
+    ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->mark_done();
+    GC_EXPECT_TRUE(ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->is_done());
+    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(fromAddr)); return f != nullptr ? untype(f->find(to_zaddress_unsafe(fromAddr))) : 0; }()), reinterpret_cast<MAddress>(winner));
+    ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->release_page();
+    GC_EXPECT_FALSE(ZGeneration::generation(region->generation_id())->forwarding(to_zaddress_unsafe(region->GetRegionStart()))->retain_page(ZGeneration::generation(region->generation_id())->relocate().queue()));
+    GC_EXPECT_EQ(([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(fromAddr)); return f != nullptr ? untype(f->find(to_zaddress_unsafe(fromAddr))) : 0; }()), reinterpret_cast<MAddress>(winner));
 
         RelocationReceiptTest::BindCollector(nullptr);
 }
@@ -1299,7 +1295,7 @@ void RunMajorRawRemap(bool promoted, bool managed, bool oldPending = false, bool
         ZGeneration::old()->collect();
     }
     const uintptr_t expected = oldPending
-        ? ([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(reinterpret_cast<uintptr_t>(forwarding.from)); return f != nullptr ? f->find(reinterpret_cast<uintptr_t>(forwarding.from)) : 0; }())
+        ? ([&]() -> MAddress { auto* const f = (*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).forwarding(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(forwarding.from))); return f != nullptr ? untype(f->find(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(forwarding.from)))) : 0; }())
         : reinterpret_cast<uintptr_t>(forwarding.to);
     const uintptr_t before = reinterpret_cast<uintptr_t>(forwarding.from);
     if (oldPending) {
@@ -1389,7 +1385,7 @@ void CheckMajorCurrentRemset(unsigned workers)
     *field = StoreGoodPointer(from);
     heap.remembered().remember(field);
     const uintptr_t before = raw(*field);
-    ZForwarding* forwarding = ZGeneration::generation((source)->generation_id())->forwarding((source)->GetRegionStart());
+    ZForwarding* forwarding = ZGeneration::generation((source)->generation_id())->forwarding(to_zaddress_unsafe((source)->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr);
     young.set_phase(ZGenerationPhase::Relocate);
     ZGlobalsPointers::flip_young_relocate_start();
@@ -1397,7 +1393,7 @@ void CheckMajorCurrentRemset(unsigned workers)
     ZRelocate::StartRelocationTasks(young.id());
     young.relocate().relocate(&young.relocation_set());
     // Read the product's winning address; never plant a forwarding result.
-    const uintptr_t expected = forwarding->find(reinterpret_cast<MAddress>(from));
+    const uintptr_t expected = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     const uintptr_t pending = raw(*field);
     {
         DriverLocker driver;
@@ -1544,8 +1540,8 @@ void RunAliasLeaf(bool inPlace, unsigned shape)
         *reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(object) + sizeof(BaseObject)) =
             StoreGoodPointer(nullptr);
     }
-    ZForwarding* forwarding = ZGeneration::generation(source->generation_id())->forwarding(source->GetRegionStart());
-    ZForwarding* forwardingB = ZGeneration::generation(companion->generation_id())->forwarding(companion->GetRegionStart());
+    ZForwarding* forwarding = ZGeneration::generation(source->generation_id())->forwarding(to_zaddress_unsafe(source->GetRegionStart()));
+    ZForwarding* forwardingB = ZGeneration::generation(companion->generation_id())->forwarding(to_zaddress_unsafe(companion->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr && forwardingB != nullptr);
 
     // The mutator predates the relocate-start flip, so its frame colour is old.
@@ -1614,11 +1610,11 @@ void RunAliasLeaf(bool inPlace, unsigned shape)
     young.relocate().relocate(&young.relocation_set());
     AliasLeafStage(5);
     // Read the product's winning addresses; never plant a forwarding result.
-    const uintptr_t q = forwarding->find(reinterpret_cast<MAddress>(from));
-    const uintptr_t fb = forwardingB->find(reinterpret_cast<MAddress>(other));
+    const uintptr_t q = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
+    const uintptr_t fb = untype(forwardingB->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(other))));
     const bool inPlaceObserved = forwarding->in_place();
-    ZForwarding* const qOwner = q == 0 ? nullptr : ZGeneration::young()->forwarding(q);
-    const uintptr_t fq = qOwner == nullptr ? 0 : qOwner->find(q);
+    ZForwarding* const qOwner = q == 0 ? nullptr : ZGeneration::young()->forwarding(to_zaddress_unsafe(q));
+    const uintptr_t fq = qOwner == nullptr ? 0 : untype(qOwner->find(to_zaddress_unsafe(q)));
     const bool retained = forwarding->retain_page(young.relocate().queue());
     if (retained) forwarding->release_page();
     std::fprintf(stderr, "ALIAS_LEAF_PRODUCER inplace_arm=%u in_place=%u from=%zx q=%zx same_range=%u f_q=%zx "
@@ -1765,8 +1761,8 @@ void RunOwnerOrder(bool inPlace, unsigned kind)
         *reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(object) + sizeof(BaseObject)) =
             StoreGoodPointer(nullptr);
     }
-    ZForwarding* forwarding = ZGeneration::generation(source->generation_id())->forwarding(source->GetRegionStart());
-    ZForwarding* forwardingB = ZGeneration::generation(companion->generation_id())->forwarding(companion->GetRegionStart());
+    ZForwarding* forwarding = ZGeneration::generation(source->generation_id())->forwarding(to_zaddress_unsafe(source->GetRegionStart()));
+    ZForwarding* forwardingB = ZGeneration::generation(companion->generation_id())->forwarding(to_zaddress_unsafe(companion->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr && forwardingB != nullptr);
 
     MutatorManager& manager = MutatorManager::Instance();
@@ -1844,11 +1840,11 @@ void RunOwnerOrder(bool inPlace, unsigned kind)
         young.relocate_start();
     }
     young.relocate().relocate(&young.relocation_set());
-    const uintptr_t q = forwarding->find(reinterpret_cast<MAddress>(from));
-    const uintptr_t fb = forwardingB->find(reinterpret_cast<MAddress>(other));
+    const uintptr_t q = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
+    const uintptr_t fb = untype(forwardingB->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(other))));
     const bool inPlaceObserved = forwarding->in_place();
-    ZForwarding* const qOwner = q == 0 ? nullptr : ZGeneration::young()->forwarding(q);
-    const uintptr_t fq = qOwner == nullptr ? 0 : qOwner->find(q);
+    ZForwarding* const qOwner = q == 0 ? nullptr : ZGeneration::young()->forwarding(to_zaddress_unsafe(q));
+    const uintptr_t fq = qOwner == nullptr ? 0 : untype(qOwner->find(to_zaddress_unsafe(q)));
     const bool retained = forwarding->retain_page(young.relocate().queue());
     if (retained) forwarding->release_page();
     std::fprintf(stderr, "OWNER_ORDER_PRODUCER kind=%u inplace_arm=%u in_place=%u from=%zx q=%zx same_range=%u f_q=%zx "
@@ -1997,9 +1993,9 @@ GC_TEST(PageGeneration579, PromotionAndCarrierRouting)
     ZPage* promoted = region->clone_for_promotion();
     ZGeneration::young()->flip_promote(region, promoted);
     std::fprintf(stderr, "PAGE579 promotion table=%p from=%p to=%p\n",
-                 static_cast<void*>(Heap::page(from)), static_cast<void*>(region),
+                 static_cast<void*>(Heap::page(to_zaddress_unsafe(from))), static_cast<void*>(region),
                  static_cast<void*>(promoted));
-    GC_EXPECT_TRUE(Heap::page(from) == promoted);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(from)) == promoted);
     std::fprintf(stderr, "PAGE579 expect-table-ok\n");
     GC_EXPECT_TRUE(promoted->generation_id() == ZGenerationId::old);
     GC_EXPECT_TRUE(region->generation_id() == ZGenerationId::young);
@@ -2025,7 +2021,7 @@ GC_TEST(PageGeneration579, FlipAgePagesHandsRegionListSlotToPromotedPage)
     ZPage* promoted = region->clone_for_promotion();
     promoted->reset_livemap();
     ZGeneration::young()->flip_promote(region, promoted);
-    GC_EXPECT_TRUE(Heap::page(region->GetRegionStart()) == promoted);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(region->GetRegionStart())) == promoted);
     GC_EXPECT_TRUE(promoted->generation_id() == ZGenerationId::old);
     Heap::GetHeap().page_allocator().safe_destroy_page(region);
 }
@@ -2074,12 +2070,12 @@ void CheckMinorFieldColour(bool stale)
     fx.region1()->reset(PageAge::eden);
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region1(), fx.obj1));
     fx.InstallPageOwner(fx.region0());
-    ZForwarding* forwarding = ZGeneration::generation((fx.region0())->generation_id())->forwarding((fx.region0())->GetRegionStart());
+    ZForwarding* forwarding = ZGeneration::generation((fx.region0())->generation_id())->forwarding(to_zaddress_unsafe((fx.region0())->GetRegionStart()));
     const MAddress from = reinterpret_cast<MAddress>(fx.obj0);
     const MAddress to = reinterpret_cast<MAddress>(fx.obj1);
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(forwarding->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(forwarding->insert(from, to, &cursor), to);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(forwarding->insert(to_zaddress(from), to_zaddress(to), &cursor)), to);
     forwarding->release_page();
     forwarding->mark_done();
     zpointer bits = ZAddress::store_good(from_object(fx.obj0));
@@ -2160,8 +2156,8 @@ void ExerciseRelocationWait782(bool claimedPage)
     auto& generation = (*ZGeneration::old());
     generation.set_phase(ZGenerationPhase::Relocate);
     PrepareForwardable(fx, source, reinterpret_cast<MAddress>(from));
-    ZForwarding* forwarding = ZGeneration::generation((source)->generation_id())->forwarding((source)->GetRegionStart());
-    GC_EXPECT_EQ(forwarding->find(reinterpret_cast<MAddress>(from)), 0U);
+    ZForwarding* forwarding = ZGeneration::generation((source)->generation_id())->forwarding(to_zaddress_unsafe((source)->GetRegionStart()));
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from)))), 0U);
     DeliverySharedPageScope allocation(destination);
     std::vector<ZPage*> occupied;
     if (claimedPage) {
@@ -2201,7 +2197,7 @@ void ExerciseRelocationWait782(bool claimedPage)
     }
     const bool queued = pendingCount() != 0;
     const bool blocked = !returned.load(std::memory_order_acquire);
-    const MAddress before = forwarding->find(reinterpret_cast<MAddress>(from));
+    const MAddress before = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
 #if defined(__linux__)
     // No worker is started until after this window, so neither leave nor
     // prune can notify. Queue membership was observed through its mutex.
@@ -2264,12 +2260,12 @@ void ExerciseRelocationWait782(bool claimedPage)
         queue->desynchronize();
     }
     mutator.join();
-    const MAddress mapping = forwarding->find(reinterpret_cast<MAddress>(from));
+    const MAddress mapping = untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     // ZGC zRelocate.cpp:906-927: workers use relocation targets, not the
     // mutator shared page. Capacity exhaustion compacts the source in place.
     const MAddress expected = claimedPage ? mapping : source->GetRegionStart();
     const bool workerTarget = claimedPage
-        ? mapping != reinterpret_cast<MAddress>(from) && Heap::page(mapping) != destination
+        ? mapping != reinterpret_cast<MAddress>(from) && Heap::page(to_zaddress_unsafe(mapping)) != destination
         : forwarding->in_place();
     const bool valid = queued && blocked && before == 0 && mapping != 0 && workerTarget &&
         reinterpret_cast<MAddress>(result) == expected && mapping == expected && forwarding->is_done() &&

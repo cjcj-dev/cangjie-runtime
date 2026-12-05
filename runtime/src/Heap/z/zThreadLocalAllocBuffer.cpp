@@ -143,7 +143,7 @@ void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
 
 ZPage* AllocBuffer::GetRegion() const
 {
-    return tlab.start == 0 ? nullptr : Heap::page(tlab.start);
+    return tlab.start == 0 ? nullptr : Heap::page(to_zaddress_unsafe(tlab.start));
 }
 
 uintptr_t AllocBuffer::AllocateInTLAB(size_t size)

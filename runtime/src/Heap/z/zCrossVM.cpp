@@ -365,9 +365,8 @@ BaseObject* ZCrossVM::ResolveCurrentValueRoot(const ValueRoot& root) const
     if (!loadGood) {
         // ZGeneration::relocate_or_remap_object returns the original address
         // when this generation's forwarding table has no entry for it.
-        BaseObject* current = ZBarrier::remap_generation(colorPtr)
-            ->relocate_or_remap_object(value);
-        return current;
+        return to_object(ZBarrier::remap_generation(colorPtr)
+            ->relocate_or_remap_object(unsafe(from_object(value))));
     }
     return value;
 }

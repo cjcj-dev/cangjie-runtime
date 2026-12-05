@@ -75,15 +75,15 @@ GC_TEST(BarrierRemap1327, PublishedEntryReturnsWithoutNewCopy)
     GcHeapFixture heap;
     heap.InstallPageOwner(heap.region0());
     ZGeneration* generation = heap.region0()->generation();
-    ZForwarding* forwarding = generation->forwarding(heap.region0()->GetRegionStart());
+    ZForwarding* forwarding = generation->forwarding(to_zaddress_unsafe(heap.region0()->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr);
     const zpointer input = RemapInput(heap.obj0, generation);
     GC_EXPECT_TRUE(ZBarrier::remap_generation(input) == generation);
     const size_t before = EntryCount(forwarding);
     const MAddress target = reinterpret_cast<MAddress>(heap.obj1);
     ForwardingCursor cursor = 0;
-    forwarding->find(reinterpret_cast<MAddress>(heap.obj0), &cursor);
-    GC_EXPECT_EQ(forwarding->insert(reinterpret_cast<MAddress>(heap.obj0), target, &cursor), target);
+    untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)), &cursor));
+    GC_EXPECT_EQ(untype(forwarding->insert(to_zaddress(reinterpret_cast<MAddress>(heap.obj0)), to_zaddress(target), &cursor)), target);
     const size_t published = EntryCount(forwarding);
     GC_EXPECT_EQ(published, before + 1);
     const zaddress result = ZBarrier::make_load_good_no_relocate(input);
@@ -97,7 +97,7 @@ GC_TEST(BarrierRemap1327, PageOutsideRelocationSetStaysInPlace)
 {
     GcHeapFixture heap;
     ZGeneration* generation = heap.region0()->generation();
-    GC_EXPECT_TRUE(generation->forwarding(heap.region0()->GetRegionStart()) == nullptr);
+    GC_EXPECT_TRUE(generation->forwarding(to_zaddress_unsafe(heap.region0()->GetRegionStart())) == nullptr);
     const zpointer input = RemapInput(heap.obj0, generation);
     GC_EXPECT_TRUE(ZBarrier::remap_generation(input) == generation);
     const zaddress result = ZBarrier::make_load_good_no_relocate(input);
@@ -113,16 +113,16 @@ GC_TEST(BarrierRemap1327, MissingEntryStopsAtForwardContract)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(heap.region0(), heap.obj0));
     heap.InstallPageOwner(heap.region0());
     ZGeneration* generation = heap.region0()->generation();
-    ZForwarding* forwarding = generation->forwarding(heap.region0()->GetRegionStart());
+    ZForwarding* forwarding = generation->forwarding(to_zaddress_unsafe(heap.region0()->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr);
-    GC_EXPECT_EQ(forwarding->find(reinterpret_cast<MAddress>(heap.obj0)), 0U);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)))), 0U);
     const zpointer input = RemapInput(heap.obj0, generation);
     GC_EXPECT_TRUE(ZBarrier::remap_generation(input) == generation);
     ExpectContractAssertion([&] {
         generation->set_phase(ZGenerationPhase::Relocate);
         const zaddress result = ZBarrier::make_load_good_no_relocate(input);
         std::fprintf(stderr, "REMAP_MISSING_ENTRY_RETURNED result=%#zx forwarding=%#zx entries=%zu\n",
-                     raw(result), forwarding->find(reinterpret_cast<MAddress>(heap.obj0)), EntryCount(forwarding));
+                     raw(result), untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)))), EntryCount(forwarding));
     }, "Check failed: to != 0");
 #else
     std::fprintf(stderr, "REMAP_MISSING_ENTRY_NOT_RUN reason=product_assertions_disabled_or_non_linux\n");
@@ -135,9 +135,9 @@ GC_TEST(BarrierRemap1327, RelocatePathPublishesNewEntry)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(heap.region0(), heap.obj0));
     heap.InstallPageOwner(heap.region0());
     ZGeneration* generation = heap.region0()->generation();
-    ZForwarding* forwarding = generation->forwarding(heap.region0()->GetRegionStart());
+    ZForwarding* forwarding = generation->forwarding(to_zaddress_unsafe(heap.region0()->GetRegionStart()));
     GC_EXPECT_TRUE(forwarding != nullptr);
-    GC_EXPECT_EQ(forwarding->find(reinterpret_cast<MAddress>(heap.obj0)), 0U);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)))), 0U);
     const zpointer input = RemapInput(heap.obj0, generation);
     GC_EXPECT_TRUE(ZBarrier::remap_generation(input) == generation);
     const size_t before = EntryCount(forwarding);
@@ -149,7 +149,7 @@ GC_TEST(BarrierRemap1327, RelocatePathPublishesNewEntry)
     std::fprintf(stderr, "REMAP_RELOCATE_POSITIVE_ASSERT_EXECUTED result=%#zx source=%#zx entries=%zu/%zu\n",
                  raw(result), reinterpret_cast<MAddress>(heap.obj0), before, after);
     GC_EXPECT_TRUE(to_object(result) != heap.obj0 && after == before + 1);
-    GC_EXPECT_EQ(forwarding->find(reinterpret_cast<MAddress>(heap.obj0)), raw(result));
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)))), raw(result));
 }
 
 GC_TEST(BarrierRemap1327, PromotedFieldRequiresOldLoadGood)

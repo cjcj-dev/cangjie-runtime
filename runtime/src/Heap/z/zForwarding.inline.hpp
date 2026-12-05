@@ -69,7 +69,7 @@ namespace MapleRuntime {
 }
 
 namespace MapleRuntime {
-inline MAddress ZForwarding::start() const { return _start; }
+inline zoffset ZForwarding::start() const { return _start; }
 }
 
 namespace MapleRuntime {
@@ -77,7 +77,7 @@ inline size_t ZForwarding::size() const { return _size; }
 }
 
 namespace MapleRuntime {
-inline uintptr_t ZForwarding::index(MAddress from) const
+inline uintptr_t ZForwarding::index(zoffset from) const
 {
     return static_cast<uintptr_t>((from - _start) >> _object_alignment_shift);
 }
@@ -130,7 +130,7 @@ inline ForwardingEntry ZForwarding::find_index(uintptr_t fromIndex, ForwardingCu
 }
 
 namespace MapleRuntime {
-inline MAddress ZForwarding::find(MAddress from) const
+inline zaddress ZForwarding::find(zaddress_unsafe from) const
     {
         ForwardingCursor cursor;
         return find(from, &cursor);
@@ -138,17 +138,27 @@ inline MAddress ZForwarding::find(MAddress from) const
 }
 
 namespace MapleRuntime {
-inline MAddress ZForwarding::find(MAddress from, ForwardingCursor* cursor) const
+inline zaddress ZForwarding::find(zaddress from, ForwardingCursor* cursor) const
+{
+    return find(ZAddress::offset(from), cursor);
+}
+
+inline zaddress ZForwarding::find(zaddress_unsafe from, ForwardingCursor* cursor) const
+{
+    return find(ZAddress::offset(from), cursor);
+}
+
+inline zaddress ZForwarding::find(zoffset from, ForwardingCursor* cursor) const
 {
     const ForwardingEntry entry = find_index(index(from), cursor);
-    return entry.populated() ? _heapBase + static_cast<MAddress>(entry.to_offset()) : 0;
+    return entry.populated() ? ZOffset::address(to_zoffset(entry.to_offset())) : zaddress::null;
 }
 }
 
 namespace MapleRuntime {
-inline size_t ZForwarding::insert_index(uintptr_t fromIndex, size_t toOffset, ForwardingCursor* cursor)
+inline zoffset ZForwarding::insert_index(uintptr_t fromIndex, zoffset toOffset, ForwardingCursor* cursor)
     {
-        ForwardingEntry entryToInstall(fromIndex, toOffset);
+        ForwardingEntry entryToInstall(fromIndex, untype(toOffset));
         std::atomic_thread_fence(std::memory_order_release);
         for (;;) {
             ForwardingEntry expected;
@@ -159,7 +169,7 @@ inline size_t ZForwarding::insert_index(uintptr_t fromIndex, size_t toOffset, Fo
             ForwardingEntry entry = at(cursor);
             while (entry.populated()) {
                 if (entry.from_index() == fromIndex) {
-                    return entry.to_offset();
+                    return to_zoffset(entry.to_offset());
                 }
                 entry = next(cursor);
             }
@@ -168,14 +178,16 @@ inline size_t ZForwarding::insert_index(uintptr_t fromIndex, size_t toOffset, Fo
 }
 
 namespace MapleRuntime {
-inline MAddress ZForwarding::insert(MAddress from, MAddress to, ForwardingCursor* cursor)
-    {
-        return _heapBase + static_cast<MAddress>(insert_index(index(from), static_cast<size_t>(to - _heapBase), cursor));
-    }
+inline zaddress ZForwarding::insert(zaddress from, zaddress to, ForwardingCursor* cursor)
+{
+    const zoffset fromOffset = ZAddress::offset(from);
+    const zoffset toOffset = ZAddress::offset(to);
+    return ZOffset::address(insert_index(index(fromOffset), toOffset, cursor));
+}
 }
 
 namespace MapleRuntime {
-inline void ZForwarding::relocated_remembered_fields_register(MAddress field)
+inline void ZForwarding::relocated_remembered_fields_register(volatile zpointer* field)
     {
         const ZPublishState state = _relocated_remembered_fields_state.load(std::memory_order_relaxed);
         if (state == ZPublishState::none) {
@@ -200,7 +212,7 @@ inline
     {
         const ZPublishState state = _relocated_remembered_fields_state.load(std::memory_order_acquire);
         if (state == ZPublishState::published) {
-            for (MAddress field : _relocated_remembered_fields_array) {
+            for (volatile zpointer* field : _relocated_remembered_fields_array) {
                 function(field);
             }
             _relocated_remembered_fields_array.clear();
@@ -214,11 +226,10 @@ inline
 }
 
 namespace MapleRuntime {
-inline ZForwarding::ZForwarding(ZPage* page, MAddress start, MAddress heapBase, size_t regionSize, size_t nentries,
+inline ZForwarding::ZForwarding(ZPage* page, zoffset start, size_t regionSize, size_t nentries,
                 PageAge from_age, PageAge to_age, size_t object_alignment_shift)
         : _start(start),
           _size(regionSize),
-          _heapBase(heapBase),
           _object_alignment_shift(object_alignment_shift),
           _entries(nentries),
           _page(page),
@@ -226,7 +237,7 @@ inline ZForwarding::ZForwarding(ZPage* page, MAddress start, MAddress heapBase, 
           _to_age(to_age),
           _claimed(false),
           _in_place(false),
-          _in_place_top_at_start(0),
+          _in_place_top_at_start(zoffset_end::invalid),
           _in_place_thread(),
           _ref_lock(),
           _ref_count(1),

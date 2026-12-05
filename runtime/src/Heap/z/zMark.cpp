@@ -560,7 +560,7 @@ void ZMark::MarkAndFollow(MarkContext& ctx, const MarkStackEntry& entry)
     const bool mark = entry.mark();
     bool incLive = entry.inc_live();
     const bool follow = entry.follow();
-    ZPage* const page = Heap::page(raw(address));
+    ZPage* const page = Heap::page(address);
     CHECK_DETAIL(page->IsRelocatable(), "mark consumer requires a relocatable page");
     if (mark && !page->mark_object(address, finalizable, incLive)) {
         return;

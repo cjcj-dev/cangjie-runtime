@@ -45,7 +45,7 @@ int main(int argc, char** argv)
             BaseObject* obj = MCC_NewPinnedObject(type, size);
             AllocBuffer* buffer = AllocBuffer::GetAllocBuffer();
             ordinary = obj != nullptr && buffer != nullptr &&
-                buffer->GetRegion() == Heap::page(reinterpret_cast<uintptr_t>(obj));
+                buffer->GetRegion() == Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(obj)));
             std::fprintf(stderr, "PINNED_ORIGIN_TARGET object=%p buffer=%p ordinary=%d\n", obj, buffer, ordinary);
         }
         manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
@@ -63,7 +63,7 @@ int main(int argc, char** argv)
             BaseObject* obj = MCC_NewPinnedObject(type, size);
             if (obj == nullptr) { return 83; }
             ++allocated;
-            auto* page = Heap::page(reinterpret_cast<uintptr_t>(obj));
+            auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(obj)));
             if (pages.insert(page->GetRegionStart()).second && !empty) {
                 roots.push_back(heap.cross_vm().export_roots().RegisterExportRoot(obj));
                 original.push_back(reinterpret_cast<uintptr_t>(obj));
@@ -95,7 +95,7 @@ int main(int argc, char** argv)
             moved += reinterpret_cast<uintptr_t>(obj) != original[i];
             heap.cross_vm().export_roots().RemoveExportRoot(roots[i]);
         }
-        for (uintptr_t page : pages) { reclaimed += Heap::page(page) == nullptr; }
+        for (uintptr_t page : pages) { reclaimed += Heap::page(to_zaddress_unsafe(page)) == nullptr; }
     }
     // All target invariants are evaluated before choosing the exit status.
     const bool reclaimedBytes = after < before;

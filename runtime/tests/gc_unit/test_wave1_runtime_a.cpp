@@ -147,7 +147,7 @@ GC_COMPONENT_OTHER_VM_TEST(Wave1RuntimeA, SmallHeadroomAndMediumPageSize)
     GC_EXPECT_FALSE(heap.object_allocator().allocator(PageAge::eden)->usePerCpuSharedSmallPages);
     const uintptr_t address = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
     GC_EXPECT_TRUE(address != 0);
-    const auto* page = Heap::page(address);
+    const auto* page = Heap::page(to_zaddress_unsafe(address));
     GC_EXPECT_TRUE(page != nullptr && page->is_medium());
     GC_EXPECT_EQ(page->size(), ZPageSizeMediumMin);
     GC_EXPECT_TRUE(regions.has_medium_pages());
@@ -586,7 +586,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitZeroSoftLimitPreservesBaseline)
         ScopedObjectAccess access;
         const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
         GC_EXPECT_TRUE(addr != 0);
-        const auto* page = Heap::page(addr);
+        const auto* page = Heap::page(to_zaddress_unsafe(addr));
         GC_EXPECT_TRUE(page != nullptr && page->is_medium());
         GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
         Heap::free_page(drain);
@@ -612,7 +612,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, ExplicitSmallSoftLimitPreservesBaseline)
         ScopedObjectAccess access;
         const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
         GC_EXPECT_TRUE(addr != 0);
-        const auto* page = Heap::page(addr);
+        const auto* page = Heap::page(to_zaddress_unsafe(addr));
         GC_EXPECT_TRUE(page != nullptr && page->is_medium());
         GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
         Heap::free_page(drain);
@@ -641,7 +641,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, DisabledAhsPreservesBaseline)
         ScopedObjectAccess access;
         const uintptr_t addr = heap.object_allocator().alloc(ZObjectSizeLimitSmall + ZObjectAlignmentMedium);
         GC_EXPECT_TRUE(addr != 0);
-        const auto* page = Heap::page(addr);
+        const auto* page = Heap::page(to_zaddress_unsafe(addr));
         GC_EXPECT_TRUE(page != nullptr && page->is_medium());
         GC_EXPECT_EQ(page->size(), ZPageSizeMediumMax);
         Heap::free_page(drain);

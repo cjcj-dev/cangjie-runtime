@@ -107,7 +107,7 @@ bool ReferenceProcessor::is_strongly_live(BaseObject* referent) const
 {
     // Cangjie stack objects are outside the moving heap and cannot be cleared.
     if (!Heap::IsHeapAddress(referent)) { return true; }
-    ZPage* region = Heap::page(reinterpret_cast<MAddress>(referent));
+    ZPage* region = Heap::page(from_object(referent));
     return region->IsYoungRegion() || region->is_object_strongly_live(from_object(referent));
 }
 
@@ -124,7 +124,7 @@ bool ReferenceProcessor::should_discover(BaseObject* reference, ReferenceType ty
 {
     BaseObject* referent = to_object(ZBarrier::load_barrier_on_oop_field(reference_referent_addr(reference)));
     if (is_inactive(reference, referent, type)) { return false; }
-    if (Heap::page(reinterpret_cast<MAddress>(reference))->IsYoungRegion()) { return false; }
+    if (Heap::page(from_object(reference))->IsYoungRegion()) { return false; }
     if (is_strongly_live(referent)) { return false; }
     if (is_softly_live(reference, type)) { return false; }
     return true;
@@ -156,7 +156,7 @@ void ReferenceProcessor::discover(BaseObject* reference, ReferenceType type)
     if (type == ReferenceType::FINAL) {
         ZBarrier::MarkBarrierOnOldOopField(*MReference::referent_addr(reference), true);
     }
-    DCHECK(!Heap::page(reinterpret_cast<MAddress>(reference))->IsYoungRegion());
+    DCHECK(!Heap::page(from_object(reference))->IsYoungRegion());
     DCHECK(reference_discovered(reference) == nullptr);
     BaseObject** list = discovered_list.addr(worker_index());
     reference_set_discovered(reference, *list);

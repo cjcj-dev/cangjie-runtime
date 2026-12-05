@@ -108,7 +108,7 @@ GC_OTHER_VM_TEST(ZValue, shared_small_page_is_per_cpu_storage)
     const uintptr_t first = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::eden);
     GC_EXPECT_TRUE(first != 0);
     const uint32_t cpu = ZHeuristics::use_per_cpu_shared_small_pages() ? ZCPU::id() : 0;
-    GC_EXPECT_TRUE(allocator.sharedSmallPage.get(cpu) == Heap::page(first));
+    GC_EXPECT_TRUE(allocator.sharedSmallPage.get(cpu) == Heap::page(to_zaddress_unsafe(first)));
     for (uint32_t other = 0; other < allocator.sharedSmallPage.count(); ++other) {
         if (other != cpu) {
             GC_EXPECT_TRUE(allocator.sharedSmallPage.get(other) == nullptr);

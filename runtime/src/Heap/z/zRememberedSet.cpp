@@ -107,38 +107,39 @@ ZRememberedSet::Iterator ZRememberedSet::iterator_limited_previous(uintptr_t off
     return Iterator(*previous(), index, index + to_bit_size(size));
 }
 
-size_t ZRememberedSetContainingIterator::to_index(MAddress addr)
+size_t ZRememberedSetContainingIterator::to_index(zaddress_unsafe addr)
 {
     return ZRememberedSet::to_index(_page->local_offset(addr));
 }
 
-MAddress ZRememberedSetContainingIterator::to_addr(BitMap::idx_t index)
+volatile zpointer* ZRememberedSetContainingIterator::to_field(BitMap::idx_t index)
 {
-    return _page->global_offset(ZRememberedSet::to_offset(index));
+    const zoffset offset = _page->global_offset(ZRememberedSet::to_offset(index));
+    return reinterpret_cast<volatile zpointer*>(untype(ZOffset::address_unsafe(offset)));
 }
 
 ZRememberedSetContainingIterator::ZRememberedSetContainingIterator(ZPage* page)
     : _page(page),
       _remset_iter(page->remset_reverse_iterator_previous()),
-      _obj(0),
+      _obj(zaddress_unsafe::null),
       _obj_remset_iter(page->remset_reverse_iterator_previous())
 {}
 
 bool ZRememberedSetContainingIterator::next(ZRememberedSetContaining* containing)
 {
     BitMap::idx_t index;
-    if (_obj != 0) {
+    if (!is_null(_obj)) {
         if (_obj_remset_iter.next(&index)) {
-            containing->_field_addr = to_addr(index);
+            containing->_field_addr = to_field(index);
             containing->_addr = _obj;
             return true;
         }
-        _obj = 0;
+        _obj = zaddress_unsafe::null;
     }
     if (_remset_iter.next(&index)) {
-        containing->_field_addr = to_addr(index);
+        containing->_field_addr = to_field(index);
         containing->_addr = _page->find_base(containing->_field_addr);
-        if (containing->_addr == 0) {
+        if (is_null(containing->_addr)) {
             return false;
         }
         const BitMap::idx_t obj_index = to_index(containing->_addr);
@@ -151,7 +152,7 @@ bool ZRememberedSetContainingIterator::next(ZRememberedSetContaining* containing
 }
 
 ZRememberedSetContainingInLiveIterator::ZRememberedSetContainingInLiveIterator(ZPage* page)
-    : _iter(page), _addr(0), _addr_size(0), _count(0), _count_skipped(0), _page(page)
+    : _iter(page), _addr(zaddress_unsafe::null), _addr_size(0), _count(0), _count_skipped(0), _page(page)
 {}
 
 bool ZRememberedSetContainingInLiveIterator::next(ZRememberedSetContaining* containing)
@@ -160,10 +161,10 @@ bool ZRememberedSetContainingInLiveIterator::next(ZRememberedSetContaining* cont
     while (_iter.next(&local)) {
         if (local._addr != _addr) {
             _addr = local._addr;
-            BaseObject* obj = reinterpret_cast<BaseObject*>(_addr);
+            BaseObject* obj = to_object(safe(_addr));
             _addr_size = obj != nullptr ? obj->GetSize() : 0;
         }
-        const size_t field_offset = local._field_addr - _addr;
+        const size_t field_offset = untype(to_zaddress_unsafe(local._field_addr)) - untype(_addr);
         if (field_offset < _addr_size) {
             *containing = local;
             _count++;

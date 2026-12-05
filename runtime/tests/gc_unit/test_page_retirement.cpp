@@ -49,7 +49,7 @@ void CheckAllocationPreservesOwnedPage(bool nonBlocking)
         flags.set_non_blocking();
     }
     ZPage* allocated = Heap::alloc_page(ZGranuleSize, ZPageType::large, PageAge::eden, flags);
-    ZPage* current = Heap::page(address);
+    ZPage* current = Heap::page(to_zaddress_unsafe(address));
     const bool retained = current == owned;
     const size_t usedAfter = manager.GetAllocatedSize();
     std::printf("AllocationOwnership retained=%d used_before=%zu used_after=%zu\n",
@@ -102,7 +102,7 @@ void* RunEmptyPageCycles(void* context)
             heap.RequestGC(GC_REASON_USER);
         }
         address = reinterpret_cast<uintptr_t>(root());
-        ZPage* page = Heap::page(address);
+        ZPage* page = Heap::page(to_zaddress_unsafe(address));
         result.rootedPagePresent = page != nullptr;
         result.ownedBytes = page == nullptr ? 0 : page->size();
         result.expectedGeneration = page != nullptr && page->generation_id() ==
@@ -117,7 +117,7 @@ void* RunEmptyPageCycles(void* context)
     result.sequenceBefore = generation->seqnum();
     for (unsigned cycle = 0; cycle < 2; ++cycle) {
         heap.RequestGC(reason);
-        ZPage* observed = Heap::page(address);
+        ZPage* observed = Heap::page(to_zaddress_unsafe(address));
         result.withdrawn[cycle] = observed == nullptr;
         if (observed != nullptr) {
             std::fprintf(stderr, "EMPTY_STATE_904 cycle=%u gen=%u seq=%u current=%u marked=%d allocating=%d\n",
@@ -206,8 +206,8 @@ int ExercisePageRetirement(RetirementPath path, bool concurrent)
             // Every granule is withdrawn, including the last byte of a
             // multi-unit page. The descriptor still describes its old life.
             for (uintptr_t address = start; address < end; address += unit) {
-                if (Heap::page(address) != nullptr ||
-                    Heap::page(address + unit - 1) != nullptr) {
+                if (Heap::page(to_zaddress_unsafe(address)) != nullptr ||
+                    Heap::page(to_zaddress_unsafe(address + unit - 1)) != nullptr) {
                     result = 23;
                 }
             }
@@ -227,7 +227,7 @@ int ExercisePageRetirement(RetirementPath path, bool concurrent)
             } else {
                 manager.free_page(during);
             }
-            if (Heap::page(second->GetRegionStart()) != second) {
+            if (Heap::page(to_zaddress_unsafe(second->GetRegionStart())) != second) {
                 result = 27;
             }
         };
@@ -262,7 +262,7 @@ int ExercisePageRetirement(RetirementPath path, bool concurrent)
         ZPage* reused = manager.TakeRegion((2) * ZGranuleSize, role, PageAge::old, MapleRuntime::GcUnit::NonBlockingAllocationFlags());
         PublishAllocatedPage(reused);
         if (reused == nullptr || reused->GetRegionStart() != start ||
-            Heap::page(end - 1) != reused) {
+            Heap::page(to_zaddress_unsafe(end - 1)) != reused) {
             result = 31;
         }
 
@@ -321,7 +321,7 @@ GC_RUNTIME_OTHER_VM_TEST(AllocationOwnership904, ExplicitFreeWithdrawsOwnedPage)
     GC_EXPECT_TRUE(owned != nullptr);
     const uintptr_t address = owned->GetRegionStart();
     Heap::free_page(owned);
-    const bool withdrawn = Heap::page(address) == nullptr;
+    const bool withdrawn = Heap::page(to_zaddress_unsafe(address)) == nullptr;
     std::printf("AllocationOwnership explicit_free_withdrawn=%d used=%zu\n",
                 withdrawn, manager.GetAllocatedSize());
     GC_EXPECT_TRUE(withdrawn);
@@ -366,7 +366,7 @@ void CheckMarkReclaim()
     // mark-epoch holding branch. Both existing product entry paths obey it.
     Heap::free_page(first);
     const size_t cachedAfter = manager.GetCachedBytes();
-    const bool withdrawn = Heap::page(start) == nullptr;
+    const bool withdrawn = Heap::page(to_zaddress_unsafe(start)) == nullptr;
     ZPage* reused = Heap::alloc_page(size, ZPageType::large, PageAge::eden, MapleRuntime::GcUnit::NonBlockingAllocationFlags());
     const bool sameRange = reused != nullptr && reused->GetRegionStart() == start;
     const bool stillMark = heap.old().phase() == ZGenerationPhase::Mark;
@@ -410,7 +410,7 @@ GC_TEST(PageRetirement1315, DescriptorSurvivesIteratorAndMemoryReturns)
             found = found || candidate == page;
         }
         Heap::free_page(page);
-        const bool withdrawn = Heap::page(start) == nullptr;
+        const bool withdrawn = Heap::page(to_zaddress_unsafe(start)) == nullptr;
         std::fprintf(stderr, "PAGE1315_PRECONDITION iterator_found=%d free_withdrawn=%d\n", found, withdrawn);
         survived = page->generation_id() == ZGenerationId::old && page->size() == ZGranuleSize;
         returned = allocator.used_generation(ZGenerationId::old) + ZGranuleSize == usedBefore;

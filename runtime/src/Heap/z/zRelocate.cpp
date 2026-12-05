@@ -105,7 +105,7 @@ bool ZRelocate::IsFromObject(BaseObject* obj)
         if (!Heap::IsHeapAddress(obj)) {
             return false;
         }
-        const MAddress addr = reinterpret_cast<MAddress>(obj);
+        const zaddress_unsafe addr = to_zaddress_unsafe(reinterpret_cast<uintptr_t>(obj));
         return (*ZGeneration::young()).forwarding_table().get(addr) != nullptr ||
                (*ZGeneration::old()).forwarding_table().get(addr) != nullptr;
     }
@@ -127,7 +127,7 @@ void ZRelocate::add_remset(volatile zpointer* p)
 // ZGC zRelocate.cpp:1227-1255.
 static void RemapAndMaybeAddRemset(RefField<>& field)
 {
-    volatile zpointer* const p = reinterpret_cast<volatile zpointer*>(&field);
+    volatile zpointer* const p = field.AsZPointer();
     const zpointer ptr = field.GetFieldValue();
     if (ZPointer::is_store_good(ptr)) {
         // ZGC zRelocate.cpp:1230-1232: store-good already has a remset entry.
@@ -137,7 +137,7 @@ static void RemapAndMaybeAddRemset(RefField<>& field)
     if (is_null(address)) {
         return;
     }
-    if (Heap::is_old(untype(address))) {
+    if (Heap::is_old(address)) {
         return;
     }
     ZRelocate::add_remset(p);
@@ -199,24 +199,21 @@ void ZRelocate::relocate(ZRelocationSet* relocation_set)
     }
 }
 
-BaseObject* ZRelocate::relocate_object_inner(ZForwarding* forwarding, BaseObject* obj, ForwardingCursor* cursor)
+zaddress ZRelocate::relocate_object_inner(ZForwarding* forwarding, zaddress from, ForwardingCursor* cursor)
 {
     // ZGC zRelocate.cpp:354-380: allocation, disjoint copy, insert, undo.
-    assert(Heap::GetHeap().IsSurvivedObject(obj) && "Should be live");
-    const size_t size = ZUtils::object_size(from_object(obj));
+    assert(Heap::GetHeap().IsSurvivedObject(to_object(from)) && "Should be live");
+    const size_t size = ZUtils::object_size(from);
     const PageAge toAge = forwarding->to_age();
-    BaseObject* toObj = reinterpret_cast<BaseObject*>(
-        Heap::GetHeap().object_allocator().alloc_for_relocation(size, toAge));
-    if (toObj == nullptr) {
-        return nullptr;
+    const zaddress to = to_zaddress(Heap::GetHeap().object_allocator().alloc_for_relocation(size, toAge));
+    if (is_null(to)) {
+        return zaddress::null;
     }
 
-    ZUtils::object_copy_disjoint(to_zaddress(reinterpret_cast<uintptr_t>(obj)),
-                                 to_zaddress(reinterpret_cast<uintptr_t>(toObj)), size);
-    BaseObject* result = reinterpret_cast<BaseObject*>(forwarding->insert(
-        reinterpret_cast<MAddress>(obj), reinterpret_cast<MAddress>(toObj), cursor));
-    if (result != toObj) {
-        Heap::GetHeap().undo_alloc_object_for_relocation(reinterpret_cast<MAddress>(toObj), size);
+    ZUtils::object_copy_disjoint(from, to, size);
+    const zaddress result = forwarding->insert(from, to, cursor);
+    if (result != to) {
+        Heap::GetHeap().undo_alloc_object_for_relocation(to, size);
     }
     return result;
 }
@@ -256,13 +253,13 @@ void ZRelocateSmallAllocator::free_target_page(ZPage* page)
 {
     if (page != nullptr) { RetireRelocationTarget(generation, page); }
 }
-uintptr_t ZRelocateSmallAllocator::alloc_object(ZPage* page, size_t size) const
+zaddress ZRelocateSmallAllocator::alloc_object(ZPage* page, size_t size) const
 {
-    return page == nullptr ? 0 : page->alloc_object(size);
+    return page == nullptr ? zaddress::null : to_zaddress(page->alloc_object(size));
 }
-void ZRelocateSmallAllocator::undo_alloc_object(ZPage* page, uintptr_t addr, size_t size) const
+void ZRelocateSmallAllocator::undo_alloc_object(ZPage* page, zaddress addr, size_t size) const
 {
-    page->undo_alloc_object(addr, size);
+    page->undo_alloc_object(untype(addr), size);
 }
 
 // ZGC zRelocate.cpp:515-582: a medium in-place page is shared only after
@@ -299,13 +296,13 @@ void ZRelocateMediumAllocator::share_target_page(ZPage* page, uint32_t partition
     inPlace = false;
     changed.notify_all();
 }
-uintptr_t ZRelocateMediumAllocator::alloc_object(ZPage* page, size_t size) const
+zaddress ZRelocateMediumAllocator::alloc_object(ZPage* page, size_t size) const
 {
-    return page == nullptr ? 0 : page->alloc_object_atomic(size);
+    return page == nullptr ? zaddress::null : to_zaddress(page->alloc_object_atomic(size));
 }
-void ZRelocateMediumAllocator::undo_alloc_object(ZPage* page, uintptr_t addr, size_t size) const
+void ZRelocateMediumAllocator::undo_alloc_object(ZPage* page, zaddress addr, size_t size) const
 {
-    page->undo_alloc_object_atomic(addr, size);
+    page->undo_alloc_object_atomic(untype(addr), size);
 }
 
 // ZGC zRelocate.cpp:587-1047. Each worker keeps targets across source pages.
@@ -316,7 +313,7 @@ public:
     // ZGC zRelocate.cpp:733-740.
     static bool AddRemsetIfYoung(volatile zpointer* field, zaddress address)
     {
-        if (Heap::page(untype(address))->IsYoungRegion()) {
+        if (Heap::page(address)->IsYoungRegion()) {
             ZRelocate::add_remset(field);
             return true;
         }
@@ -327,7 +324,7 @@ public:
     // remap null and old targets so they do not need a remembered-set entry.
     static void UpdateRemsetPromotedFilterAndRemapPerField(RefField<>& field)
     {
-        volatile zpointer* const p = reinterpret_cast<volatile zpointer*>(&field);
+        volatile zpointer* const p = field.AsZPointer();
         const zpointer ptr = field.GetFieldValue();
         CHECK_DETAIL(ZPointer::is_old_load_good(ptr), "promoted field must be old load-good");
         if (ZPointer::is_store_good(ptr)) {
@@ -345,16 +342,16 @@ public:
             return;
         }
         const zaddress_unsafe address = ZPointer::uncolor_unsafe(ptr);
-        ZForwarding* const forwarding = ZGeneration::young()->forwarding_table().get(untype(address));
+        ZForwarding* const forwarding = ZGeneration::young()->forwarding_table().get(address);
         if (forwarding == nullptr) {
             if (!AddRemsetIfYoung(p, safe(address))) {
                 ZBarrier::remap_young_relocated(p, ptr);
             }
             return;
         }
-        const MAddress to = forwarding->find(untype(address));
-        if (to != 0) {
-            if (!AddRemsetIfYoung(p, to_zaddress(to))) {
+        const zaddress to = forwarding->find(address);
+        if (!is_null(to)) {
+            if (!AddRemsetIfYoung(p, to)) {
                 ZBarrier::remap_young_relocated(p, ptr);
             }
             return;
@@ -362,19 +359,19 @@ public:
         ZRelocate::add_remset(p);
     }
 
-    static void UpdateRemsetPromoted(BaseObject* object)
+    static void UpdateRemsetPromoted(zaddress object)
     {
-        ZIterator::basic_oop_iterate(object, UpdateRemsetPromotedFilterAndRemapPerField);
+        ZIterator::basic_oop_iterate(to_object(object), UpdateRemsetPromotedFilterAndRemapPerField);
     }
 
-    void UpdateRemsetOldToOld(BaseObject* from, BaseObject* to)
+    void UpdateRemsetOldToOld(zaddress from, zaddress to)
     {
         // ZGC zRelocate.cpp:652-738: the forwarding retains the source identity;
         // the young sequence selects the face active when old relocation started.
         ZPage* const fromPage = forwarding->page();
-        ZPage* const toPage = Heap::page(reinterpret_cast<MAddress>(to));
-        const uintptr_t fromLocal = fromPage->local_offset(reinterpret_cast<MAddress>(from));
-        const size_t size = ZUtils::object_size(from_object(to));
+        ZPage* const toPage = Heap::page(to);
+        const uintptr_t fromLocal = fromPage->local_offset(from);
+        const size_t size = ZUtils::object_size(to);
         const bool iterateCurrent = ZGeneration::old()->active_remset_is_current() && !forwarding->in_place();
         auto iter = iterateCurrent
             ? fromPage->remset_iterator_limited_current(fromLocal, size)
@@ -382,11 +379,10 @@ public:
         BitMap::idx_t index;
         while (iter.next(&index)) {
             const uintptr_t offset = ZRememberedSet::to_offset(index) - fromLocal;
-            const MAddress field = reinterpret_cast<MAddress>(to) + offset;
+            auto* const p = reinterpret_cast<volatile zpointer*>(untype(to + offset));
             if (ZGeneration::young()->is_phase_mark()) {
-                forwarding->relocated_remembered_fields_register(field);
+                forwarding->relocated_remembered_fields_register(p);
             } else {
-                auto* p = reinterpret_cast<volatile zpointer*>(field);
                 toPage->remember(p);
                 if (forwarding->in_place()) {
                     ASSERT(toPage->is_remembered(p));
@@ -395,7 +391,7 @@ public:
         }
     }
 
-    void UpdateRemsetForFields(BaseObject* from, BaseObject* to)
+    void UpdateRemsetForFields(zaddress from, zaddress to)
     {
         // ZGC zRelocate.cpp:801-815: use the immutable relocation plan, including
         // when an in-place destination has already replaced the source page table entry.
@@ -456,7 +452,7 @@ private:
     // holds no live bit and is never visited.
     void iterate_objects(ZPage* page)
     {
-        page->object_iterate([&](BaseObject* object) { relocate_object(object); });
+        page->object_iterate([&](BaseObject* object) { relocate_object(from_object(object)); });
     }
     void increase_other_forwarded(size_t size)
     {
@@ -464,38 +460,37 @@ private:
         if (forwarding->is_promotion()) { otherPromoted += aligned; }
         else { otherCompacted += aligned; }
     }
-    uintptr_t try_relocate_object_inner(BaseObject* object, uint32_t partition)
+    zaddress try_relocate_object_inner(zaddress from, uint32_t partition)
     {
-        const uintptr_t from = reinterpret_cast<uintptr_t>(object);
-        const size_t size = object->GetSize();
+        const size_t size = ZUtils::object_size(from);
         ZPage* target = targets->get(partition, forwarding->to_age());
         ForwardingCursor cursor;
-        if (const uintptr_t hit = forwarding->find(from, &cursor)) {
+        if (const zaddress hit = forwarding->find(from, &cursor); !is_null(hit)) {
             increase_other_forwarded(size);
             return hit;
         }
-        const uintptr_t addr = allocator->alloc_object(target, size);
-        if (addr == 0) { return 0; }
-        if (forwarding->in_place() && addr + size > from) {
-            ZUtils::object_copy_conjoint(to_zaddress(from), to_zaddress(addr), size);
+        const zaddress addr = allocator->alloc_object(target, size);
+        if (is_null(addr)) { return zaddress::null; }
+        if (forwarding->in_place() && untype(addr) + size > untype(from)) {
+            ZUtils::object_copy_conjoint(from, addr, size);
         } else {
-            ZUtils::object_copy_disjoint(to_zaddress(from), to_zaddress(addr), size);
+            ZUtils::object_copy_disjoint(from, addr, size);
         }
-        const uintptr_t result = forwarding->insert(from, addr, &cursor);
+        const zaddress result = forwarding->insert(from, addr, &cursor);
         if (result != addr) {
             allocator->undo_alloc_object(target, addr, size);
             increase_other_forwarded(size);
         }
         return result;
     }
-    bool try_relocate_object(BaseObject* object, uint32_t partition)
+    bool try_relocate_object(zaddress object, uint32_t partition)
     {
-        const uintptr_t result = try_relocate_object_inner(object, partition);
-        if (result == 0) { return false; }
-        UpdateRemsetForFields(object, reinterpret_cast<BaseObject*>(result));
+        const zaddress result = try_relocate_object_inner(object, partition);
+        if (is_null(result)) { return false; }
+        UpdateRemsetForFields(object, result);
         return true;
     }
-    ZPage* start_in_place_relocation(MAddress watermark)
+    ZPage* start_in_place_relocation(zoffset watermark)
     {
         forwarding->in_place_relocation_claim_page();
         forwarding->in_place_relocation_start(watermark);
@@ -517,10 +512,10 @@ private:
         }
         return target;
     }
-    void relocate_object(BaseObject* object)
+    void relocate_object(zaddress object)
     {
         // ZGC zRelocate.cpp:902-905: the worker checks at the outer entry.
-        assert(Heap::GetHeap().IsSurvivedObject(object) && "Should be live");
+        assert(Heap::GetHeap().IsSurvivedObject(to_object(object)) && "Should be live");
         const uint32_t partition = forwarding->page()->partition_id();
         const PageAge age = forwarding->to_age();
         while (!try_relocate_object(object, partition)) {
@@ -528,7 +523,7 @@ private:
             ZPage* page = allocator->alloc_and_retire_target_page(forwarding, target);
             targets->set(partition, age, page);
             if (page != nullptr) { continue; }
-            page = start_in_place_relocation(reinterpret_cast<MAddress>(object));
+            page = start_in_place_relocation(ZAddress::offset(object));
             targets->set(partition, age, page);
         }
     }
@@ -843,7 +838,7 @@ void ZRelocate::barrier_promoted_pages(ZWorkers& workers, const ZArray<ZPage*>* 
                     ScanPromotedPage(page, [](BaseObject* obj) {
                         ZIterator::basic_oop_iterate_safe(obj, [](RefField<>& field) {
                             ZBarrier::promote_barrier_on_young_oop_field(
-                                reinterpret_cast<volatile zpointer*>(&field));
+                                field.AsZPointer());
                         });
                     });
                     SuspendibleThreadSet::yield();
@@ -864,26 +859,25 @@ void ZRelocate::barrier_promoted_pages(ZWorkers& workers, const ZArray<ZPage*>* 
 
 namespace MapleRuntime {
 // ZGC zRelocate.cpp:412-416: consume the already published forwarding.
-BaseObject* ZRelocate::forward_object(ZForwarding* forwarding, BaseObject* object)
+zaddress ZRelocate::forward_object(ZForwarding* forwarding, zaddress_unsafe from)
 {
-    const MAddress to = forwarding->find(reinterpret_cast<MAddress>(object));
-    DCHECK(to != 0);
-    return reinterpret_cast<BaseObject*>(to);
+    const zaddress to = forwarding->find(from);
+    DCHECK(!is_null(to));
+    return to;
 }
 
 // zRelocate.cpp:382-410: lookup, retain/copy/release, then wait/forward.
-BaseObject* ZRelocate::relocate_object(ZForwarding* forwarding, BaseObject* object)
+zaddress ZRelocate::relocate_object(ZForwarding* forwarding, zaddress_unsafe from)
 {
-    const MAddress from = reinterpret_cast<MAddress>(object);
     ForwardingCursor cursor;
-    if (const MAddress to = forwarding->find(from, &cursor)) {
-        return reinterpret_cast<BaseObject*>(to);
+    if (const zaddress to = forwarding->find(from, &cursor); !is_null(to)) {
+        return to;
     }
     if (forwarding->retain_page(&relocateQueue)) {
         DCHECK(generation->is_phase_relocate());
-        BaseObject* to = relocate_object_inner(forwarding, object, &cursor);
+        const zaddress to = relocate_object_inner(forwarding, safe(from), &cursor);
         forwarding->release_page();
-        if (to != nullptr) {
+        if (!is_null(to)) {
             return to;
         }
         // ZGC zRelocate.cpp:402-406: only allocation failure after retaining
@@ -891,7 +885,7 @@ BaseObject* ZRelocate::relocate_object(ZForwarding* forwarding, BaseObject* obje
         // for a claimed page (zForwarding.cpp:95-100).
         relocateQueue.add_and_wait(forwarding);
     }
-    return forward_object(forwarding, object);
+    return forward_object(forwarding, from);
 }
 }
 

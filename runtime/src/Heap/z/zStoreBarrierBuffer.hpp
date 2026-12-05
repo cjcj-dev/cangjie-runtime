@@ -43,7 +43,7 @@ public:
     void Flush();
     void install_base_pointers();
     void on_new_phase();
-    static bool is_in(MAddress p);
+    static bool is_in(volatile zpointer* p);
 
     friend class MutatorManager;
     StoreBarrierEntry buffer[kStoreBarrierBufferLength] {};

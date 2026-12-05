@@ -134,13 +134,13 @@ GC_OTHER_VM_TEST(ZVerify, ForwardingTableChecksLiveAccounting)
 {
     GcVerifyFixture fixture;
     fixture.PrepareOldSource();
-    auto publication = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    auto publication = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(static_cast<bool>(publication));
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(publication->find(reinterpret_cast<MAddress>(fixture.obj0), &cursor), MAddress(0));
-    GC_EXPECT_EQ(publication->insert(reinterpret_cast<MAddress>(fixture.obj0), reinterpret_cast<MAddress>(fixture.obj1), &cursor),
+    GC_EXPECT_EQ(untype(publication->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(fixture.obj0)), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(publication->insert(to_zaddress(reinterpret_cast<MAddress>(fixture.obj0)), to_zaddress(reinterpret_cast<MAddress>(fixture.obj1)), &cursor)),
         reinterpret_cast<MAddress>(fixture.obj1));
-    auto owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    auto owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(static_cast<bool>(owner));
     owner->verify();
     ExpectSceneAbort("Invalid number of live objects", [&] {
@@ -172,8 +172,8 @@ static void VerifyForwardingOnPage(ZPageType type)
     ZForwardingAllocator allocator(4096);
     ZForwarding* forwarding = ZForwarding::alloc(&allocator, page, page->age());
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(forwarding->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(forwarding->insert(from, to, &cursor), to);
+    GC_EXPECT_EQ(untype(forwarding->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(forwarding->insert(to_zaddress(from), to_zaddress(to), &cursor)), to);
     forwarding->verify();
     forwarding->~ZForwarding();
 }
@@ -222,9 +222,9 @@ GC_OTHER_VM_TEST(ZVerify, BeforeRelocationRejectsMissingRememberedField)
     }
     GcVerifyFixture fixture;
     fixture.PrepareOldSource();
-    auto publication = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    auto publication = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(static_cast<bool>(publication));
-    auto owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    auto owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(static_cast<bool>(owner));
     const MAddress slot = reinterpret_cast<MAddress>(fixture.obj0) + TYPEINFO_PTR_SIZE;
     HeapSlotAt<>(slot).StoreColoured(StoreGoodPointer(fixture.obj1));
@@ -247,7 +247,7 @@ GC_OTHER_VM_TEST(ZVerify, RelocationEntryRejectsInactiveRemset)
     }
     GcVerifyFixture fixture;
     fixture.PrepareOldSource();
-    auto* owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    auto* owner = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
     RememberedSet& remset = HeapTestRemset();
     remset.Initialize(fixture.heapStart, 2 * ZGranuleSize);
@@ -367,7 +367,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZVerify, RuntimeRejectsUnallocatedRootBeforeMark)
         auto& heap = Heap::GetHeap();
         const MAddress bad = heap.GetSpaceEndAddress() - sizeof(void*);
         // Existence qualification precedes the target check and has a distinct rc.
-        if (Heap::is_in(bad)) { _exit(122); }
+        if (Heap::is_in(to_zaddress_unsafe(bad))) { _exit(122); }
         NativeSlot* root = heap.GetFinalizerProcessor().StrongRootStorage().Allocate();
         if (root == nullptr) { _exit(123); }
         root->StoreColoured(ZAddress::store_good(static_cast<zaddress>(bad)));
@@ -402,7 +402,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZVerify, RuntimeRejectsLostLivenessAfterMark)
         root->StoreColoured(StoreGoodPointer(object));
         ConcurrentGCBreakpoints::AcquireControl();
         if (!ConcurrentGCBreakpoints::RunTo("BEFORE MARKING COMPLETED")) { _exit(124); }
-        ZPage* page = Heap::page(reinterpret_cast<MAddress>(object));
+        ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)));
         if (!page->is_object_live(from_object(object))) { _exit(125); }
         std::fprintf(stderr, "VERIFY_RUNTIME_MARK_END live_before=1 object=%p\n", object);
         page->reset_livemap();
@@ -520,15 +520,15 @@ void RunVerifyFieldCycle(VerifyFieldCase mode)
     if (mode == VerifyFieldCase::WeakYoungUnmarked || mode == VerifyFieldCase::WeakYoungMarked) {
         ScopedObjectAccess access;
         youngTarget = MObject::NewObject(targetType, 2 * sizeof(uintptr_t), AllocType::MOVEABLE_OBJECT);
-        if (youngTarget == nullptr || !Heap::is_young(reinterpret_cast<MAddress>(youngTarget))) { _exit(128); }
+        if (youngTarget == nullptr || !Heap::is_young(from_object(youngTarget))) { _exit(128); }
     }
     if (mode == VerifyFieldCase::WeakYoungMarked && youngTarget != nullptr) {
         NativeSlot* youngRoot = heap.GetFinalizerProcessor().StrongRootStorage().Allocate();
         if (youngRoot == nullptr) { _exit(123); }
         youngRoot->StoreColoured(StoreGoodPointer(youngTarget));
     }
-    ZPage* holderPage = Heap::page(reinterpret_cast<MAddress>(holder));
-    ZPage* targetPage = Heap::page(reinterpret_cast<MAddress>(target));
+    ZPage* holderPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(holder)));
+    ZPage* targetPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(target)));
     if (!holderPage->is_object_live(from_object(holder)) ||
         !targetPage->is_object_live(from_object(target))) { _exit(125); }
     uintptr_t value = raw(field.GetFieldValue());
@@ -548,7 +548,7 @@ void RunVerifyFieldCycle(VerifyFieldCase mode)
             [[fallthrough]];
         case VerifyFieldCase::OldInvalidTarget: {
             const MAddress top = targetPage->GetRegionAllocPtr();
-            if (Heap::is_in(top) || top >= targetPage->GetRegionEnd()) { _exit(130); }
+            if (Heap::is_in(to_zaddress_unsafe(top)) || top >= targetPage->GetRegionEnd()) { _exit(130); }
             value = raw(ZAddress::mark_good(static_cast<zaddress>(top), to_zpointer(value)));
             if (!ZPointer::is_mark_good(to_zpointer(value))) { _exit(131); }
             std::fprintf(stderr, "VERIFY_FIELD_UNALLOCATED_TARGET address=%#zx\n", top);
@@ -760,7 +760,7 @@ void CheckCarrierWalk(bool heapWalk)
         heap.young().pause_mark_start();
     }
     const bool armedBefore = CJThreadRootsAreArmed(thread, ZPointerStoreGoodMask);
-    ZPage* page = Heap::page(reinterpret_cast<MAddress>(object));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object)));
     const bool markedBefore = page->is_object_marked_live(from_object(object));
     GC_EXPECT_TRUE(armedBefore);
     GC_EXPECT_FALSE(CJThreadRootsAreArmed(thread, savedGuard));

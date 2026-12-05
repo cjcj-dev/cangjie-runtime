@@ -95,8 +95,8 @@ public:
     ZPage* alloc_and_retire_target_page(ZForwarding* forwarding, ZPage* target);
     void share_target_page(ZPage*, uint32_t) {}
     void free_target_page(ZPage* page);
-    uintptr_t alloc_object(ZPage* page, size_t size) const;
-    void undo_alloc_object(ZPage* page, uintptr_t addr, size_t size) const;
+    zaddress alloc_object(ZPage* page, size_t size) const;
+    void undo_alloc_object(ZPage* page, zaddress addr, size_t size) const;
     size_t in_place_count() const { return inPlaceCount.load(std::memory_order_relaxed); }
 private:
     ZGeneration* generation;
@@ -111,8 +111,8 @@ public:
     ZPage* alloc_and_retire_target_page(ZForwarding* forwarding, ZPage* target);
     void share_target_page(ZPage* page, uint32_t partition);
     void free_target_page(ZPage*) {}
-    uintptr_t alloc_object(ZPage* page, size_t size) const;
-    void undo_alloc_object(ZPage* page, uintptr_t addr, size_t size) const;
+    zaddress alloc_object(ZPage* page, size_t size) const;
+    void undo_alloc_object(ZPage* page, zaddress addr, size_t size) const;
     size_t in_place_count() const { return inPlaceCount.load(std::memory_order_relaxed); }
 private:
     ZGeneration* generation;
@@ -131,8 +131,8 @@ public:
     static void StartRelocationTasks(ZGenerationId generation);
 
     explicit ZRelocate(ZGeneration* generation) : generation(generation) {}
-    BaseObject* forward_object(ZForwarding* forwarding, BaseObject* object);
-    BaseObject* relocate_object(ZForwarding* forwarding, BaseObject* object);
+    zaddress forward_object(ZForwarding* forwarding, zaddress_unsafe from);
+    zaddress relocate_object(ZForwarding* forwarding, zaddress_unsafe from);
     void synchronize();
     void desynchronize();
     ZPerWorker<ZRelocationTargets>* small_targets() { return &smallTargets; }
@@ -148,7 +148,7 @@ public:
     static void barrier_promoted_pages(ZWorkers& workers, const ZArray<ZPage*>* flipPromoted,
                                        const ZArray<ZPage*>* relocatePromoted);
 private:
-    BaseObject* relocate_object_inner(ZForwarding* forwarding, BaseObject* obj, ForwardingCursor* cursor);
+    zaddress relocate_object_inner(ZForwarding* forwarding, zaddress from, ForwardingCursor* cursor);
     ZGeneration* const generation;
     ZRelocateQueue relocateQueue;
     ZPerWorker<ZRelocationTargets> smallTargets;

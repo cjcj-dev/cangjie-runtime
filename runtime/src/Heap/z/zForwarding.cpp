@@ -32,7 +32,7 @@ ZForwarding* ZForwarding::alloc(ZForwardingAllocator* allocator, ZPage* page, Pa
     const size_t nentries = ZForwarding::nentries(page);
     void* const addr = AttachedArray::alloc(allocator, nentries);
     // Retain the source page until relocation finishes (ZGC zForwarding.hpp:63).
-    ZForwarding* forwarding = ::new (addr) ZForwarding(page, page->GetRegionStart(), ZAddressHeapBase,
+    ZForwarding* forwarding = ::new (addr) ZForwarding(page, page->start(),
         page->GetRegionSize(), nentries, page->age(), to_age,
         static_cast<size_t>(page->object_alignment_shift()));
     return forwarding;
@@ -114,12 +114,12 @@ void ZForwarding::in_place_relocation_claim_page()
         }
     }
 
-void ZForwarding::in_place_relocation_start(MAddress relocated_watermark)
+void ZForwarding::in_place_relocation_start(zoffset relocated_watermark)
 {
     (void)relocated_watermark;
     _in_place.store(true, std::memory_order_release);
     _in_place_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
-    _in_place_top_at_start = _page != nullptr ? _page->GetRegionAllocPtr() : 0;
+    _in_place_top_at_start = _page->top();
 }
 
 void ZForwarding::in_place_relocation_finish()
@@ -132,7 +132,7 @@ void ZForwarding::in_place_relocation_finish()
     _in_place_thread.store(std::thread::id(), std::memory_order_relaxed);
 }
 
-bool ZForwarding::in_place_relocation_is_below_top_at_start(MAddress offset) const
+bool ZForwarding::in_place_relocation_is_below_top_at_start(zoffset offset) const
 {
     return _in_place_thread.load(std::memory_order_relaxed) == std::this_thread::get_id() &&
            offset < _in_place_top_at_start;
@@ -150,9 +150,9 @@ ZPage* ZForwarding::page() const
 }
 
 namespace MapleRuntime {
-bool ZForwarding::relocated_remembered_fields_published_contains(MAddress field)
+bool ZForwarding::relocated_remembered_fields_published_contains(volatile zpointer* field)
     {
-        for (MAddress entry : _relocated_remembered_fields_array) {
+        for (volatile zpointer* entry : _relocated_remembered_fields_array) {
             if (entry == field) { return true; }
         }
         return false;
@@ -210,17 +210,17 @@ void ZForwarding::verify() const
 {
     CHECK_DETAIL(_ref_count.load(std::memory_order_acquire) != 0, "Invalid forwarding reference count");
     CHECK_DETAIL(_page != nullptr, "Invalid forwarding page");
-    std::vector<MAddress> sources;
-    for_each_from([&](MAddress from) { sources.push_back(from); });
-    std::unordered_set<MAddress> uniqueSources;
-    std::unordered_set<MAddress> destinations;
+    std::vector<zaddress_unsafe> sources;
+    for_each_from([&](zaddress_unsafe from) { sources.push_back(from); });
+    std::unordered_set<zaddress_unsafe> uniqueSources;
+    std::unordered_set<zaddress> destinations;
     size_t bytes = 0;
-    for (MAddress from : sources) {
-        CHECK_DETAIL(from >= start() && from - start() < size(), "Invalid forwarding source");
+    for (zaddress_unsafe from : sources) {
+        CHECK_DETAIL(covers(ZAddress::offset(from)), "Invalid forwarding source");
         CHECK_DETAIL(uniqueSources.insert(from).second, "Duplicate forwarding source");
-        const MAddress to = find(from);
-        CHECK_DETAIL(to != 0 && destinations.insert(to).second, "Duplicate or null forwarding destination");
-        bytes += AlignUp(ZUtils::object_size(to_zaddress(to)), _page->object_alignment());
+        const zaddress to = find(from);
+        CHECK_DETAIL(!is_null(to) && destinations.insert(to).second, "Duplicate or null forwarding destination");
+        bytes += AlignUp(ZUtils::object_size(to), _page->object_alignment());
     }
     _page->verify_live(static_cast<uint32_t>(sources.size()), bytes, in_place());
 }

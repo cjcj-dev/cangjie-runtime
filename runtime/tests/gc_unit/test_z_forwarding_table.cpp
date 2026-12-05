@@ -130,10 +130,10 @@ GC_TEST(ZForwarding, AttachedArraySitsAfterObject)
     const MAddress from = kStart + 16;
     const MAddress to = kStart + 0x2000;
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(fwd->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(fwd->insert(from, to, &cursor), to);
-    GC_EXPECT_EQ(fwd->find(from), to);
-    GC_EXPECT_EQ(fwd->find(kStart + 24), static_cast<MAddress>(0));
+    GC_EXPECT_EQ(untype(fwd->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(fwd->insert(to_zaddress(from), to_zaddress(to), &cursor)), to);
+    GC_EXPECT_EQ(untype(fwd->find(to_zaddress_unsafe(from))), to);
+    GC_EXPECT_EQ(untype(fwd->find(to_zaddress_unsafe(kStart + 24))), static_cast<MAddress>(0));
 
 }
 
@@ -194,9 +194,9 @@ GC_TEST(ZForwardingTable, PageReleaseKeepsEntriesUntilMapRemoval)
     GC_EXPECT_TRUE(entries.get(start) == fwd);
 
     ForwardingCursor cursor;
-    GC_EXPECT_EQ(fwd->find(from, &cursor), MAddress(0));
-    GC_EXPECT_EQ(fwd->insert(from, to, &cursor), to);
-    GC_EXPECT_EQ(entries.get(fromOffset)->find(from), to);
+    GC_EXPECT_EQ(untype(fwd->find(to_zaddress_unsafe(from), &cursor)), MAddress(0));
+    GC_EXPECT_EQ(untype(fwd->insert(to_zaddress(from), to_zaddress(to), &cursor)), to);
+    GC_EXPECT_EQ(untype(entries.get(fromOffset)->find(to_zaddress_unsafe(from))), to);
 
     entries.put(start, kSize, nullptr);
 
@@ -210,16 +210,16 @@ GC_TEST(ZForwardingRemembered, PublishedFieldsConsumedOnce)
     ZTestForwarding fwdStorage(1, heap.heapStart, ZGranuleSize);
     auto* fwd = fwdStorage.get();
     const MAddress field = heap.heapStart + sizeof(void*);
-    fwd->relocated_remembered_fields_register(field);
+    fwd->relocated_remembered_fields_register(reinterpret_cast<volatile zpointer*>(field));
     fwd->relocated_remembered_fields_publish();
     fwd->release_page();
     fwd->mark_done();
     size_t count = 0;
     MAddress observed = 0;
-    fwd->relocated_remembered_fields_apply_to_published([&](MAddress p) { ++count; observed = p; });
+    fwd->relocated_remembered_fields_apply_to_published([&](volatile zpointer* p) { ++count; observed = reinterpret_cast<MAddress>(p); });
     GC_EXPECT_EQ(count, 1u);
     GC_EXPECT_EQ(observed, field);
-    fwd->relocated_remembered_fields_apply_to_published([&](MAddress) { ++count; });
+    fwd->relocated_remembered_fields_apply_to_published([&](volatile zpointer*) { ++count; });
     GC_EXPECT_EQ(count, 1u);
 
 }
@@ -230,7 +230,7 @@ GC_TEST(ZForwardingRemembered, RetainedScanRejectsPublication)
     ZTestForwarding fwdStorage(1, heap.heapStart, ZGranuleSize);
     auto* fwd = fwdStorage.get();
     GC_EXPECT_TRUE(fwd->retain_page(&(*(*ZGeneration::generation(static_cast<ZGenerationId>(Generation::Old))).relocate().queue())));
-    fwd->relocated_remembered_fields_register(heap.heapStart + sizeof(void*));
+    fwd->relocated_remembered_fields_register(reinterpret_cast<volatile zpointer*>(heap.heapStart + sizeof(void*)));
     fwd->relocated_remembered_fields_notify_concurrent_scan_of();
     GC_EXPECT_TRUE(fwd->relocated_remembered_fields_is_concurrently_scanned());
     fwd->release_page();
@@ -238,7 +238,7 @@ GC_TEST(ZForwardingRemembered, RetainedScanRejectsPublication)
     fwd->release_page();
     fwd->mark_done();
     size_t count = 0;
-    fwd->relocated_remembered_fields_apply_to_published([&](MAddress) { ++count; });
+    fwd->relocated_remembered_fields_apply_to_published([&](volatile zpointer*) { ++count; });
     GC_EXPECT_EQ(count, 0u);
 
 }
@@ -256,12 +256,12 @@ GC_TEST(ZForwardingRemembered, YoungPhaseOwnsPublication)
             marking ? ZGenerationPhase::Relocate : ZGenerationPhase::Mark);
         ZTestForwarding fwdStorage(1, heap.heapStart, ZGranuleSize);
     auto* fwd = fwdStorage.get();
-        fwd->relocated_remembered_fields_register(heap.heapStart + sizeof(void*));
+        fwd->relocated_remembered_fields_register(reinterpret_cast<volatile zpointer*>(heap.heapStart + sizeof(void*)));
         fwd->relocated_remembered_fields_after_relocate();
         fwd->release_page();
         fwd->mark_done();
         size_t count = 0;
-        fwd->relocated_remembered_fields_apply_to_published([&](MAddress) { ++count; });
+        fwd->relocated_remembered_fields_apply_to_published([&](volatile zpointer*) { ++count; });
         ZGeneration::young()->set_phase( youngPhase);
         ZGeneration::old()->set_phase( oldPhase);
         GC_EXPECT_EQ(count, marking ? 1u : 0u);
@@ -366,7 +366,7 @@ struct Remembered1314Relocation {
         ZRelocationSetIterator installed(&old.relocation_set());
         for (ZForwarding* owner; installed.next(&owner);) { old.forwarding_table().insert(owner); }
         for (size_t i = 0; i < 2; ++i) {
-            owners[i] = ZGeneration::generation((pages[i])->generation_id())->forwarding((pages[i])->GetRegionStart());
+            owners[i] = ZGeneration::generation((pages[i])->generation_id())->forwarding(to_zaddress_unsafe((pages[i])->GetRegionStart()));
             GC_EXPECT_TRUE(owners[i] != nullptr);
         }
     }
@@ -384,7 +384,7 @@ struct Remembered1314Relocation {
     MAddress field(size_t i) const
     {
         // Read the actual product forwarding result, not a fixture destination.
-        return owners[i]->find(objects[i]) + TYPEINFO_PTR_SIZE;
+        return untype(owners[i]->find(to_zaddress_unsafe(objects[i]))) + TYPEINFO_PTR_SIZE;
     }
 };
 
@@ -480,7 +480,7 @@ GC_TEST(Remembered1314, ThreeThreadOwnership)
     std::thread oc([&] {
         while (!start.load(std::memory_order_acquire)) { std::this_thread::yield(); }
         for (size_t i = 0; i != 128; ++i) {
-            fwd->relocated_remembered_fields_register(heap.heapStart + i * sizeof(void*));
+            fwd->relocated_remembered_fields_register(reinterpret_cast<volatile zpointer*>(heap.heapStart + i * sizeof(void*)));
         }
         fwd->relocated_remembered_fields_after_relocate();
         fwd->release_page();

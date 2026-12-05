@@ -16,7 +16,7 @@ template<bool resurrect, bool gcThread, bool follow, bool finalizable>
 inline void ZMark::MarkObject(zaddress address)
 {
     (void)to_object(address); // ZMark entry validates the current oop before the page query.
-    ZPage* page = Heap::page(raw(address));
+    ZPage* page = Heap::page(address);
     if (page->IsAllocating()) {
         return;
     }

@@ -189,8 +189,8 @@ void CheckNativeRoot(bool minor, unsigned threadKind = 0)
     heap.young().relocate().relocate(&heap.young().relocation_set());
     // zForwardingTable.inline.hpp:43. Do not pass the pre-relocate descriptor
     // into forwarding_for_page: non-in-place completion frees it (zRelocate.cpp:450).
-    auto forwarding = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(forwardStart);
-    BaseObject* to = reinterpret_cast<BaseObject*>(forwarding->find(reinterpret_cast<MAddress>(from)));
+    auto forwarding = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(to_zaddress_unsafe(forwardStart));
+    BaseObject* to = reinterpret_cast<BaseObject*>(untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from)))));
     // Eden advances to survivor1 at this threshold. Preserve the fixture's
     // explicit promotion so the old root task observes an actual old page.
     // clone_for_promotion needs the live from-page. flip_promote's replace
@@ -315,7 +315,7 @@ void CheckSavedRootColor(bool invisible, bool twoRounds = false)
     const MAddress forwardStart = page->GetRegionStart();
     const Generation forwardGeneration = page->GetOwnerGeneration();
     heap.young().relocate().relocate(&heap.young().relocation_set());
-    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(forwardStart)->find(reinterpret_cast<MAddress>(from));
+    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration)))untype(.forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     GC_EXPECT_TRUE(expected != 0 && expected != reinterpret_cast<MAddress>(from));
     StackWatermarkSet::finish_processing(*thread, reinterpret_cast<void*>(ZUncoloredRoot::mark));
     const bool scanned = thread->GetStackWatermark().IsDone();
@@ -375,7 +375,7 @@ GC_COMPONENT_OTHER_VM_TEST(ThreadRootCurrent, RemapYoungRootsNativeFrameRoot)
     const MAddress forwardStart = page->GetRegionStart();
     const Generation forwardGeneration = page->GetOwnerGeneration();
     heap.young().relocate().relocate(&heap.young().relocation_set());
-    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(forwardStart)->find(reinterpret_cast<MAddress>(from));
+    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration)))untype(.forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     GC_EXPECT_TRUE(expected != 0 && expected != reinterpret_cast<MAddress>(from));
     Heap::GetHeap().old().remap_young_roots();
     const uintptr_t observed = raw(slot->LoadPlain());
@@ -397,13 +397,13 @@ GC_OTHER_VM_TEST(ThreadRootCurrent, YoungRelocateSkipsForeignIncompleteFrom)
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region1(), held));
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(fx.region0(), fx.obj0));
     GC_EXPECT_TRUE(BeginForwardingArena(Generation::Old, {fx.region0(), fx.region1()}));
-    GC_EXPECT_TRUE(!ZGeneration::generation(fx.region1()->generation_id())->forwarding(fx.region1()->GetRegionStart())->is_done());
-    GC_EXPECT_TRUE(ZGeneration::generation((fx.region1())->generation_id())->forwarding((fx.region1())->GetRegionStart()) != nullptr);
+    GC_EXPECT_TRUE(!ZGeneration::generation(fx.region1()->generation_id())->forwarding(to_zaddress_unsafe(fx.region1()->GetRegionStart()))->is_done());
+    GC_EXPECT_TRUE(ZGeneration::generation((fx.region1())->generation_id())->forwarding(to_zaddress_unsafe((fx.region1())->GetRegionStart())) != nullptr);
     heap.young().set_phase(ZGenerationPhase::Relocate);
     ZRelocate::StartRelocationTasks(ZGenerationId::young);
     heap.young().Relocate();
-    GC_EXPECT_TRUE(ZGeneration::generation((fx.region1())->generation_id())->forwarding((fx.region1())->GetRegionStart()) != nullptr);
-    GC_EXPECT_TRUE(!ZGeneration::generation((fx.region1())->generation_id())->forwarding((fx.region1())->GetRegionStart())->is_done());
+    GC_EXPECT_TRUE(ZGeneration::generation((fx.region1())->generation_id())->forwarding(to_zaddress_unsafe((fx.region1())->GetRegionStart())) != nullptr);
+    GC_EXPECT_TRUE(!ZGeneration::generation((fx.region1())->generation_id())->forwarding(to_zaddress_unsafe((fx.region1())->GetRegionStart()))->is_done());
 }
 
 GC_OTHER_VM_TEST(ThreadRootCurrent, OrdinaryRootRoutesByTargetGeneration)
@@ -790,7 +790,7 @@ void CheckUncoloredRootRuntime(bool nullRoot)
         young.concurrent_mark();
         done = mutator->GetStackWatermark().IsDone(StackWatermark::epoch_id());
         plain = raw(slot->LoadPlain()) == reinterpret_cast<uintptr_t>(object);
-        if (!nullRoot) { live = Heap::page(reinterpret_cast<uintptr_t>(object))->is_object_strongly_live(from_object(object)); }
+        if (!nullRoot) { live = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)))->is_object_strongly_live(from_object(object)); }
         std::fprintf(stderr, "UNC_ROOT_TARGET executed=1 null=%u live=%u done=%u plain=%u\n",
                      unsigned(nullRoot), unsigned(live), unsigned(done), unsigned(plain));
         young.Workers()->set_inactive();

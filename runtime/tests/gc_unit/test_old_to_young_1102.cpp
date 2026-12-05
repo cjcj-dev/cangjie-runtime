@@ -59,7 +59,7 @@ GC_TEST(OldToYoung1102, YoungMarkPhaseFlushRemembersOldToYoungSlot)
 
     const zaddress resolved = ZBarrier::load_barrier_on_oop_field(reinterpret_cast<volatile zpointer*>(&field));
     BaseObject* target = to_object(resolved);
-    ZPage* page = Heap::page(reinterpret_cast<MAddress>(target));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(target)));
     std::fprintf(stderr,
                  "OLD_TO_YOUNG_1102_RESOLVED published=%d scanned=%d target=%p young=%p page=%p\n",
                  published, scanned, static_cast<void*>(target), static_cast<void*>(fx.obj1),

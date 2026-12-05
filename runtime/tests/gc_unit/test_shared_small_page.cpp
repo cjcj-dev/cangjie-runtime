@@ -134,7 +134,7 @@ GC_OTHER_VM_TEST(SharedSmallPage, AgeRefillAndRetirement)
     for (PageAge age : kPageAgeRangeAll) {
         const uintptr_t address = Heap::GetHeap().object_allocator().alloc_for_relocation(16, age);
         GC_EXPECT_TRUE(address != 0);
-        ZPage* page = Heap::page(address);
+        ZPage* page = Heap::page(to_zaddress_unsafe(address));
         pages[untype(age)] = page;
         GC_EXPECT_EQ(page->BirthSequence(), page->generation()->seqnum());
         GC_EXPECT_TRUE(page->IsAllocating());
@@ -156,7 +156,7 @@ GC_OTHER_VM_TEST(SharedSmallPage, AgeRefillAndRetirement)
     }
     const uintptr_t refilled = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::eden);
     GC_EXPECT_TRUE(refilled != 0);
-    GC_EXPECT_TRUE(Heap::page(refilled) != eden);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(refilled)) != eden);
     {
         ScopedStopTheWorld stopped("object allocator retirement");
         Heap::GetHeap().object_allocator().retire_pages(kPageAgeRangeYoung);
@@ -164,12 +164,12 @@ GC_OTHER_VM_TEST(SharedSmallPage, AgeRefillAndRetirement)
     GcHeapFixture::AdvanceGeneration(Generation::Young);
     const uintptr_t retired = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::eden);
     GC_EXPECT_TRUE(retired != 0);
-    auto* retiredPage = Heap::page(retired);
+    auto* retiredPage = Heap::page(to_zaddress_unsafe(retired));
     std::fprintf(stderr, "P1_SHARED_BIRTH_ASSERT generation=young birth=%llu owner=%llu\n",
         static_cast<unsigned long long>(retiredPage->BirthSequence()),
         static_cast<unsigned long long>(retiredPage->generation()->seqnum()));
     GC_EXPECT_TRUE(retiredPage->IsAllocating());
-    GC_EXPECT_TRUE(Heap::page(retired) != Heap::page(refilled));
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(retired)) != Heap::page(to_zaddress_unsafe(refilled)));
     ZPage* old = pages[untype(PageAge::old)];
     GC_EXPECT_EQ(Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::old), old->GetRegionStart() + 32);
     GC_EXPECT_TRUE(old->IsAllocating());
@@ -180,13 +180,13 @@ GC_OTHER_VM_TEST(SharedSmallPage, AgeRefillAndRetirement)
     GcHeapFixture::AdvanceGeneration(Generation::Old);
     const uintptr_t newOld = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::old);
     GC_EXPECT_TRUE(newOld != 0);
-    auto* newOldPage = Heap::page(newOld);
+    auto* newOldPage = Heap::page(to_zaddress_unsafe(newOld));
     std::fprintf(stderr, "P1_SHARED_BIRTH_ASSERT generation=old birth=%llu owner=%llu\n",
         static_cast<unsigned long long>(newOldPage->BirthSequence()),
         static_cast<unsigned long long>(newOldPage->generation()->seqnum()));
     GC_EXPECT_TRUE(newOldPage->IsAllocating());
     GC_EXPECT_TRUE(old->IsRelocatable());
-    GC_EXPECT_TRUE(Heap::page(newOld) != old);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(newOld)) != old);
 }
 
 // ZHeap::account_alloc_page / is_small_eden_page (zHeap.cpp:229-237).
@@ -200,13 +200,13 @@ GC_OTHER_VM_TEST(SharedSmallPage, TLABAccountingOnlySmallEden)
         const uintptr_t address = Heap::GetHeap().object_allocator().alloc_for_relocation(16, age);
         GC_EXPECT_TRUE(address != 0);
         if (age == PageAge::eden) {
-            expected += Heap::page(address)->GetRegionSize();
+            expected += Heap::page(to_zaddress_unsafe(address))->GetRegionSize();
         }
     }
     const uintptr_t large = Heap::GetHeap().object_allocator().alloc_for_relocation(std::max(ZObjectSizeLimitSmall, ZObjectSizeLimitMedium) + 16,
                                                                      PageAge::eden);
     GC_EXPECT_TRUE(large != 0);
-    GC_EXPECT_TRUE(!Heap::page(large)->IsSmallRegion());
+    GC_EXPECT_TRUE(!Heap::page(to_zaddress_unsafe(large))->IsSmallRegion());
     GC_EXPECT_TRUE(expected != 0);
     Heap::GetHeap().reset_tlab_used();
     GC_EXPECT_EQ(Heap::GetHeap().tlab_used(), expected);
@@ -235,7 +235,7 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, MigrationUsesCurrentCPU)
     const uintptr_t first = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::eden);
     GC_EXPECT_TRUE(first != 0);
     const bool firstPublished = Heap::GetHeap().object_allocator().allocator(PageAge::eden)->sharedSmallPage.get(
-        static_cast<uint32_t>(cpuA)) == Heap::page(first);
+        static_cast<uint32_t>(cpuA)) == Heap::page(to_zaddress_unsafe(first));
 
     affinity.Select(cpuB);
     // Fast path: the affinity entry for cpuA still names this thread.
@@ -258,12 +258,12 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, MigrationUsesCurrentCPU)
     const uintptr_t second = Heap::GetHeap().object_allocator().alloc_for_relocation(16, PageAge::eden);
     GC_EXPECT_TRUE(second != 0);
     std::fprintf(stderr, "CPU_MIGRATION_TARGET cpu_a=%zu cpu_b=%zu first=%p second=%p per_cpu=%d first_slot=%d\n",
-                 cpuA, cpuB, Heap::page(first), Heap::page(second),
+                 cpuA, cpuB, Heap::page(to_zaddress_unsafe(first)), Heap::page(to_zaddress_unsafe(second)),
                  Heap::GetHeap().object_allocator().allocator(PageAge::eden)->usePerCpuSharedSmallPages, firstPublished);
-    GC_EXPECT_TRUE(Heap::page(first) != Heap::page(second));
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(first)) != Heap::page(to_zaddress_unsafe(second)));
     GC_EXPECT_TRUE(firstPublished);
     GC_EXPECT_TRUE(Heap::GetHeap().object_allocator().allocator(PageAge::eden)->sharedSmallPage.get(static_cast<uint32_t>(cpuB)) ==
-                   Heap::page(second));
+                   Heap::page(to_zaddress_unsafe(second)));
 }
 // The other legal heuristic input must route through slot zero on either CPU.
 GC_COMPONENT_OTHER_VM_TEST(P13Heuristics, FragmentationBudgetSelectsSharedSlot)
@@ -277,7 +277,7 @@ GC_COMPONENT_OTHER_VM_TEST(P13Heuristics, FragmentationBudgetSelectsSharedSlot)
     std::fprintf(stderr, "FRAGMENTATION_ROUTE address=%zx per_cpu=%d\n", address, perCpu);
     GC_EXPECT_FALSE(perCpu);
     GC_EXPECT_TRUE(address != 0);
-    GC_EXPECT_TRUE(allocator.allocator(PageAge::eden)->sharedSmallPage.get(0) == Heap::page(address));
+    GC_EXPECT_TRUE(allocator.allocator(PageAge::eden)->sharedSmallPage.get(0) == Heap::page(to_zaddress_unsafe(address)));
 }
 
 GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, SmallHeapUsesSharedSlotZero)
@@ -299,7 +299,7 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, SmallHeapUsesSharedSlotZero)
     std::fprintf(stderr, "CPU_SLOT_ZERO_TARGET first=%zx second=%zx slot=%p\n", first, second, slot);
     GC_EXPECT_TRUE(first != 0);
     GC_EXPECT_EQ(second, first + 16);
-    GC_EXPECT_TRUE(slot == Heap::page(first));
+    GC_EXPECT_TRUE(slot == Heap::page(to_zaddress_unsafe(first)));
 }
 #endif
 

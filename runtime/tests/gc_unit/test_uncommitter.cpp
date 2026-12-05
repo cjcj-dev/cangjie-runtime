@@ -420,7 +420,7 @@ static size_t ProbeProductUncommit(bool cancelFirst)
     std::fprintf(stderr, "DETAIL probe cache ready committed=%zu cached=%u\n", frm.capacity(), (frm.GetCachedBytes() / ZGranuleSize));
     std::fflush(stderr);
     // ZGC caches virtual memory after withdrawing the page-table entry.
-    GC_EXPECT_TRUE(Heap::page(heap.start) == nullptr);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(heap.start)) == nullptr);
     UncommitterTestAccess::ResetCancel();
     if (cancelFirst) {
         UncommitterTestAccess::Cancel();

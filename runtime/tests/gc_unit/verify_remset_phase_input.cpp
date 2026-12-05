@@ -44,7 +44,7 @@ int main(int argc, char** argv)
     MapleRuntime::GcUnit::InitializeGenerationWorkers(heap.young(), 1);
     fixture.PrepareOldSource();
     if (referent) { fixture.typeInfo->SetType(TypeKind::TYPE_KIND_WEAKREF_CLASS); }
-    p16_forwarding = ZGeneration::generation((fixture.region0())->generation_id())->forwarding((fixture.region0())->GetRegionStart());
+    p16_forwarding = ZGeneration::generation((fixture.region0())->generation_id())->forwarding(to_zaddress_unsafe((fixture.region0())->GetRegionStart()));
     p16_young = &heap.young();
     p16_remset_mask = ZPointerRememberedMask;
     const MAddress from = reinterpret_cast<MAddress>(fixture.obj0);
@@ -73,12 +73,12 @@ int main(int argc, char** argv)
         auto& allocator = *heap.object_allocator().allocator(PageAge::old);
         ZPerCPUIterator<ZPage*> slots(&allocator.sharedSmallPage);
         for (ZPage** slot; slots.next(&slot);) { __atomic_store_n(slot, fixture.region1(), __ATOMIC_RELEASE); }
-        destination = ZGeneration::old()->relocate_or_remap_object(fixture.obj0);
+        destination = to_object(ZGeneration::old()->relocate_or_remap_object(unsafe(from_object(fixture.obj0))));
         if (destination == nullptr || destination == fixture.obj0) { return 80; }
     }
     p16_destination_field = reinterpret_cast<volatile uintptr_t*>(
         reinterpret_cast<MAddress>(destination) + TYPEINFO_PTR_SIZE);
-    ZPage* page = Heap::page(reinterpret_cast<MAddress>(destination));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(destination)));
     auto* field = reinterpret_cast<volatile zpointer*>(p16_destination_field);
     if (page->is_remembered(field) || page->was_remembered(field)) { return 81; }
     std::fprintf(stderr, "VERIFY_REMSET_INPUT_READY mode=%s young_mark=%d from=%#zx destination=%p field=%p word=%#zx\n",
@@ -92,7 +92,7 @@ int main(int argc, char** argv)
         old.relocate().relocate(&old.relocation_set());
         old.Workers()->set_inactive();
     }
-    const MAddress actual = p16_forwarding->find(from);
+    const MAddress actual = untype(p16_forwarding->find(to_zaddress_unsafe(from)));
     const bool matched = actual == reinterpret_cast<MAddress>(destination) &&
         (*p16_destination_field & ZPointerRememberedMask) == ZPointerRememberedMask;
     std::fprintf(stderr, "VERIFY_REMSET_COMPLETION_ASSERT_EXECUTED mode=%s actual=%#zx expected=%p matched=%d\n",

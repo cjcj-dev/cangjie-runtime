@@ -107,7 +107,7 @@ void CheckNativeFinalPublication(bool detach)
     ReleaseHandle(task);
     ConcurrentGCBreakpoints::AcquireControl();
     const bool reached = ConcurrentGCBreakpoints::RunTo("BEFORE MARKING COMPLETED");
-    auto* page = Heap::page(reinterpret_cast<uintptr_t>(native1286_object));
+    auto* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(native1286_object)));
     const bool old = page != nullptr && !page->IsYoungRegion();
     const bool before = old && page->is_object_marked(from_object(native1286_object), false);
     const bool debugger = std::getenv("GC_NATIVE_GDB") != nullptr;
@@ -133,7 +133,7 @@ void CheckNativeFinalPublication(bool detach)
     if (!debugger && detach) { producer.join(); }
     const bool afterMark = ConcurrentGCBreakpoints::RunTo("AFTER CONCURRENT REFERENCE PROCESSING STARTED");
     if (debugger) { producer.join(); }
-    page = Heap::page(reinterpret_cast<uintptr_t>(native1286_object));
+    page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(native1286_object)));
     const bool marked = page != nullptr && page->is_object_marked(from_object(native1286_object), false);
     if (!detach) {
         native1286_allow_exit.store(1, std::memory_order_release);

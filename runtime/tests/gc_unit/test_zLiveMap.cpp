@@ -339,14 +339,14 @@ GC_TEST(ZLiveMapPage, find_base_resolves_interior_field)
     BaseObject* second = fx.PlaceObject(region->GetRegionStart() + 256);
     region->SetRegionAllocPtr(reinterpret_cast<MAddress>(second) + second->GetSize());
     // Nothing marked yet: no base (zaddress_unsafe::null).
-    GC_EXPECT_EQ(region->find_base_unsafe(reinterpret_cast<MAddress>(second) + 8), 0u);
+    GC_EXPECT_EQ(untype(region->find_base_unsafe(reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(second) + 8))), 0u);
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(region, fx.obj0));
     GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(region, second));
-    GC_EXPECT_EQ(region->find_base(reinterpret_cast<MAddress>(second) + 8), reinterpret_cast<MAddress>(second));
-    GC_EXPECT_EQ(region->find_base(reinterpret_cast<MAddress>(second)), reinterpret_cast<MAddress>(second));
-    GC_EXPECT_EQ(region->find_base(reinterpret_cast<MAddress>(fx.obj0) + 24), reinterpret_cast<MAddress>(fx.obj0));
+    GC_EXPECT_EQ(untype(region->find_base(reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(second) + 8))), reinterpret_cast<MAddress>(second));
+    GC_EXPECT_EQ(untype(region->find_base(reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(second)))), reinterpret_cast<MAddress>(second));
+    GC_EXPECT_EQ(untype(region->find_base(reinterpret_cast<volatile zpointer*>(reinterpret_cast<MAddress>(fx.obj0) + 24))), reinterpret_cast<MAddress>(fx.obj0));
     // Below the first marked object there is no base.
-    GC_EXPECT_EQ(region->find_base(region->GetRegionStart() + 8), 0u);
+    GC_EXPECT_EQ(untype(region->find_base(reinterpret_cast<volatile zpointer*>(region->GetRegionStart() + 8))), 0u);
 }
 
 // ZPage::clone_for_promotion / ZPage::object_iterate: the promoted slot gets a
@@ -369,7 +369,7 @@ GC_TEST(ZLiveMapPage, clone_for_promotion_keeps_original_livemap)
         ZPage* originalPage = region;
         ZPage* promoted = region->clone_for_promotion();
         ZGeneration::young()->flip_promote(region, promoted);
-        GC_EXPECT_TRUE(Heap::page(reinterpret_cast<MAddress>(object)) == promoted);
+        GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object))) == promoted);
         GC_EXPECT_TRUE(originalPage->IsYoungRegion());
         GC_EXPECT_FALSE(promoted->IsYoungRegion());
         GC_EXPECT_EQ(originalPage->GetYoungAge(), fromAge);

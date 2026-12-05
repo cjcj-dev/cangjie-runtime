@@ -296,8 +296,8 @@ void* DedupCycleTask(void* argument)
     auto& storage = Heap::GetHeap().GetFinalizerProcessor().StrongRootStorage();
     auto* first = NewCycleBacking(cycle.old, cycle.collision ? 129171 : 0x13120001);
     cycle.original = first;
-    cycle.originalPage = Heap::page(reinterpret_cast<uintptr_t>(first));
-    cycle.preparedOld = !Heap::page(reinterpret_cast<uintptr_t>(first))->IsYoungRegion();
+    cycle.originalPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(first)));
+    cycle.preparedOld = !Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(first)))->IsYoungRegion();
     cycle.installed = MCC_StringDedupCanonicalImpl(DedupArrayType(), first) == first;
     if (cycle.strongControl) {
         cycle.control = storage.Allocate();
@@ -312,7 +312,7 @@ void* DedupCycleTask(void* argument)
     cycle.watermarkDone = mutator->GetStackWatermark().IsDone(StackWatermark::epoch_id());
     cycle.blocked = ZResurrection::is_blocked();
     if (cycle.old) {
-        cycle.wasMarked = Heap::page(reinterpret_cast<uintptr_t>(cycle.original))->is_object_marked(
+        cycle.wasMarked = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(cycle.original)))->is_object_marked(
             from_object(cycle.original), false);
     }
     second = static_cast<MArray*>(NativeAccess<>::oop_load(cycle.candidate));
@@ -372,7 +372,7 @@ void CheckDedupCycle(bool old, bool strongControl, bool blocked, bool different,
     if (old && !blocked && reached) {
         reached = ConcurrentGCBreakpoints::RunTo("AFTER CONCURRENT REFERENCE PROCESSING STARTED");
     }
-    const bool markedAtEnd = old && prepared && Heap::page(reinterpret_cast<uintptr_t>(cycle.original))->
+    const bool markedAtEnd = old && prepared && Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(cycle.original)))->
         is_object_marked(from_object(cycle.original), false);
     // Target evidence precedes *all* assertions; preparation failures cannot
     // hide a target assertion behind a fatal EXPECT.
@@ -799,7 +799,7 @@ GC_OTHER_VM_TEST(StringDedup, RelocationWaitAllowsWorkerAndStop)
     GcHeapFixture::MarkStrong(page, arrays.first);
     GcHeapFixture::MarkStrong(companion, extra);
     BeginForwardingArena(Generation::Old, {page, companion});
-    auto* owner = ZGeneration::generation((page)->generation_id())->forwarding((page)->GetRegionStart());
+    auto* owner = ZGeneration::generation((page)->generation_id())->forwarding(to_zaddress_unsafe((page)->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr); // Input qualification, before starting threads.
     // A negative page lease count is the product retain_page wait condition.
     // Task ownership stays available for the real queue worker to claim.

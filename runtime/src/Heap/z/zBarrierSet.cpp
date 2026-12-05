@@ -25,7 +25,7 @@ void ZBarrierSet::on_thread_destroy(ThreadGCData& data)
 
 void ZBarrierSet::on_slowpath_allocation_exit(BaseObject* new_obj)
 {
-    const ZPage* const page = Heap::page(reinterpret_cast<MAddress>(new_obj));
+    const ZPage* const page = Heap::page(from_object(new_obj));
     if (!page->allows_raw_null()) {
         // ZGC zBarrierSet.cpp:293-301 deoptimizes here. AOT has no deopt;
         // cjcj-llvm#15 only admits allocations that cannot yield after allocation.

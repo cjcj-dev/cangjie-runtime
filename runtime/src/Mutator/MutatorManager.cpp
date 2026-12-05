@@ -475,13 +475,13 @@ void MutatorManager::VisitMarkingThreads(const std::function<void(const ThreadGC
     });
 }
 
-void MutatorManager::VisitStoreBarrierBuffers(const std::function<void(MAddress)>& visitor)
+void MutatorManager::VisitStoreBarrierBuffers(const std::function<void(volatile zpointer*)>& visitor)
 {
     DCHECK(WorldStopped());
     ThreadGCData::VisitOwners([&](ThreadGCData& data, Mutator*, ThreadLocalData*) {
         StoreBarrierBuffer* buf = data.storeBarrierBuffer;
         for (size_t i = buf->Current(); i < kStoreBarrierBufferLength; ++i) {
-            visitor(reinterpret_cast<MAddress>(buf->buffer[i].p));
+            visitor(buf->buffer[i].p);
         }
     });
 }

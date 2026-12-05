@@ -82,7 +82,7 @@ void CheckSelection(bool medium, bool promote, uint32_t workers)
     }
     for (unsigned i = 0; i < 2; ++i) {
         const bool allows = pages[i]->allows_raw_null();
-        const auto* forwarding = generation.forwarding_table().get(reinterpret_cast<MAddress>(objects[i]));
+        const auto* forwarding = generation.forwarding_table().get(to_zaddress_unsafe(reinterpret_cast<MAddress>(objects[i])));
         const bool installedPage = forwarding != nullptr;
         std::fprintf(stderr, "RAW_NULL_INSTALL_TARGET medium=%d promote=%d workers=%u page=%u allows=%d installed=%d\n",
                      medium, promote, workers, i, allows, installedPage);
@@ -150,7 +150,7 @@ void* AllocateAtExit(void* opaque)
         TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(storage), sizeof(TypeInfo));
     }
     BaseObject* first = MCC_NewObject(objectType, 24);
-    ZPage* page = Heap::page(reinterpret_cast<MAddress>(first));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(first)));
     if (input.reject) {
         // Adversarial entry state: revoke the current allocation page's promise.
         // This uses the product setter, not a test-only hook or interposition.
@@ -168,7 +168,7 @@ void* AllocateAtExit(void* opaque)
         case 7: result = MCC_NewArray32(arrayType, 2); break;
         case 8: result = MCC_NewArray64(arrayType, 2); break;
     }
-    ZPage* actual = Heap::page(reinterpret_cast<MAddress>(result));
+    ZPage* actual = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(result)));
     std::fprintf(stderr, "RAW_NULL_EXIT_RETURN entry=%u same_page=%d allows=%d\n",
                  input.entry, page == actual, actual->allows_raw_null());
     return reinterpret_cast<void*>(actual->allows_raw_null() ? 0 : 1);

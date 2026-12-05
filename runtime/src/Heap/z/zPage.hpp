@@ -162,11 +162,12 @@ public:
     uint32_t object_max_count() const;
 
     bool is_in(zaddress addr) const;
+    bool is_in(zoffset offset) const;
 
     bool is_marked() const;
 
     BitMap::idx_t bit_index(zaddress addr) const;
-    MAddress offset_from_bit_index(BitMap::idx_t index) const;
+    zoffset offset_from_bit_index(BitMap::idx_t index) const;
     BaseObject* object_from_bit_index(BitMap::idx_t index) const;
 
     bool is_live_bit_set(zaddress addr) const;
@@ -193,11 +194,17 @@ public:
     // zPage.inline.hpp:371-392: nearest object-start pair (strong or
     // finalizable) at or before a field address; 0 when no bit is found
     // (zaddress_unsafe::null).
-    MAddress find_base_unsafe(MAddress p);
-    MAddress find_base(MAddress p);
+    zaddress_unsafe find_base_unsafe(volatile zpointer* p);
+    zaddress_unsafe find_base(volatile zpointer* p);
 
-    uintptr_t local_offset(MAddress addr) const { return GetAddressOffset(addr); }
-    MAddress global_offset(uintptr_t l_offset) const { return GetRegionStart() + l_offset; }
+    uintptr_t local_offset(zoffset offset) const
+    {
+        DCHECK(start() <= offset);
+        return offset - start();
+    }
+    uintptr_t local_offset(zaddress addr) const { return local_offset(ZAddress::offset(addr)); }
+    uintptr_t local_offset(zaddress_unsafe addr) const { return local_offset(ZAddress::offset(addr)); }
+    zoffset global_offset(uintptr_t l_offset) const { return start() + l_offset; }
 
     void remember(volatile zpointer* p);
     bool is_remembered(volatile zpointer* p);
@@ -227,7 +234,6 @@ public:
     // ZPage::reset_livemap (zPage.cpp:115-117).
     void reset_livemap();
 
-    ALWAYS_INLINE size_t GetAddressOffset(MAddress address) const;
 
 
     // Reservation boundaries for the compiler heap-slot address-domain ABI.

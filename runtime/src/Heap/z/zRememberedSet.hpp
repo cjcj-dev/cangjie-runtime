@@ -18,19 +18,19 @@ namespace MapleRuntime {
 class ZPage;
 
 struct ZRememberedSetContaining {
-    MAddress _field_addr;
-    MAddress _addr;
+    volatile zpointer* _field_addr;
+    zaddress_unsafe _addr;
 };
 
 class ZRememberedSetContainingIterator {
 private:
     ZPage* const _page;
     ZBitMap::ReverseIterator _remset_iter;
-    MAddress _obj;
+    zaddress_unsafe _obj;
     ZBitMap::ReverseIterator _obj_remset_iter;
 
-    size_t to_index(MAddress addr);
-    MAddress to_addr(BitMap::idx_t index);
+    size_t to_index(zaddress_unsafe addr);
+    volatile zpointer* to_field(BitMap::idx_t index);
 
 public:
     explicit ZRememberedSetContainingIterator(ZPage* page);
@@ -40,7 +40,7 @@ public:
 class ZRememberedSetContainingInLiveIterator {
 private:
     ZRememberedSetContainingIterator _iter;
-    MAddress _addr;
+    zaddress_unsafe _addr;
     size_t _addr_size;
     size_t _count;
     size_t _count_skipped;

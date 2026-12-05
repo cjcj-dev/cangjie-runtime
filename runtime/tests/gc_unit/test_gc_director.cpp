@@ -346,7 +346,7 @@ void* CollectWithTenuringFlags(void* context)
     if (result.full) { Heap::GetHeap().RequestGC(GC_REASON_USER); }
     result.threshold = Heap::GetHeap().young().tenuring_threshold();
     auto* survivor = Heap::GetHeap().cross_vm().export_roots().GetExportRoot(root);
-    result.survivorAge = Heap::page(reinterpret_cast<uintptr_t>(survivor))->age();
+    result.survivorAge = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(survivor)))->age();
     Heap::GetHeap().cross_vm().export_roots().RemoveExportRoot(root);
     Mutator::GetMutator()->SetManagedContext(true);
     return nullptr;

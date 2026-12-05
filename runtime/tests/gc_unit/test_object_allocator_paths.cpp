@@ -61,8 +61,8 @@ void* AllocateSizedObjects(void*)
         const auto first = reinterpret_cast<uintptr_t>(MCC_NewObject(type, size));
         const auto second = reinterpret_cast<uintptr_t>(MCC_NewObject(type, size));
         if (first == 0 || second == 0) { return reinterpret_cast<void*>(1); }
-        const auto* page = Heap::page(first);
-        const auto* next = Heap::page(second);
+        const auto* page = Heap::page(to_zaddress_unsafe(first));
+        const auto* next = Heap::page(to_zaddress_unsafe(second));
         const bool distinctObjects = first != second;
         const bool correctType = page != nullptr && (i == 0 ? page->IsSmallRegion() :
                                  i == 1 ? (page->type() == ZPageType::medium) : page->IsLargeRegion());
@@ -208,7 +208,7 @@ void* AllocateTLABSlices(void*)
     const size_t actual = buffer->TLABSize();
     buffer->ClearRegion();
     const uintptr_t second = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
-    const bool shared = first != 0 && second == first + requested && Heap::page(first) == Heap::page(second);
+    const bool shared = first != 0 && second == first + requested && Heap::page(to_zaddress_unsafe(first)) == Heap::page(to_zaddress_unsafe(second));
     const bool descriptor = actual == requested;
     std::fprintf(stderr, "TLAB_SHARED_TARGET first=%#zx second=%#zx shared=%d requested=%zu actual=%zu descriptor=%d\n",
                  first, second, shared, requested, actual, descriptor);
@@ -232,10 +232,10 @@ void* AllocateManagedFastMedium(void*)
     TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(storage), sizeof(storage));
     const uintptr_t first = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
     const uintptr_t second = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
-    const ZPage* page = first == 0 ? nullptr : Heap::page(first);
+    const ZPage* page = first == 0 ? nullptr : Heap::page(to_zaddress_unsafe(first));
     const size_t actual = page == nullptr ? 0 : page->size();
     const bool valid = page != nullptr && page->type() == ZPageType::medium && actual == ZPageSizeMediumMin &&
-                       second == first + AlignUp(bytes, static_cast<size_t>(ZObjectAlignmentMedium)) && Heap::page(second) == page && manager.GetCommittedBytes() == capacity;
+                       second == first + AlignUp(bytes, static_cast<size_t>(ZObjectAlignmentMedium)) && Heap::page(to_zaddress_unsafe(second)) == page && manager.GetCommittedBytes() == capacity;
     std::fprintf(stderr, "MANAGED_FAST_MEDIUM_TARGET min=%zu actual=%zu capacity_before=%zu capacity_after=%zu stride=%zu alignment=%d valid=%d\n",
                  ZPageSizeMediumMin, actual, capacity, manager.GetCommittedBytes(), second - first, ZObjectAlignmentMedium, valid);
     return reinterpret_cast<void*>(valid ? 0 : 3);
@@ -254,7 +254,7 @@ void* AllocateMediumNonBlocking(void*)
     const uint64_t before = (*ZGeneration::old()).seqnum();
     const uintptr_t result = heap.object_allocator().alloc_for_relocation(bytes, PageAge::eden);
     if (result != 0) { reinterpret_cast<BaseObject*>(result)->SetClassInfo(type); }
-    const ZPage* page = result == 0 ? nullptr : Heap::page(result);
+    const ZPage* page = result == 0 ? nullptr : Heap::page(to_zaddress_unsafe(result));
     const size_t actual = page == nullptr ? 0 : page->size();
     const uint64_t after = (*ZGeneration::old()).seqnum();
     const bool valid = page != nullptr && page->type() == ZPageType::medium && actual == ZPageSizeMediumMax && before == after;
@@ -517,7 +517,7 @@ void* AllocateWithoutPacing(void* argument)
         const auto object = reinterpret_cast<uintptr_t>(MCC_NewObject(type, size));
         timing.elapsedNs += std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count();
-        const auto* page = object == 0 ? nullptr : Heap::page(object);
+        const auto* page = object == 0 ? nullptr : Heap::page(to_zaddress_unsafe(object));
         timing.validPages += page != nullptr && page->IsLargeRegion() && page->size() >= size;
     }
     return nullptr;
@@ -564,8 +564,8 @@ void* AllocateFacadeObjects(void* argument)
     const uintptr_t second = heap.Allocate(size, AllocType::MOVEABLE_OBJECT);
     if (first != 0) { reinterpret_cast<BaseObject*>(first)->SetClassInfo(type); }
     if (second != 0) { reinterpret_cast<BaseObject*>(second)->SetClassInfo(type); }
-    const ZPage* page = first == 0 ? nullptr : Heap::page(first);
-    const ZPage* next = second == 0 ? nullptr : Heap::page(second);
+    const ZPage* page = first == 0 ? nullptr : Heap::page(to_zaddress_unsafe(first));
+    const ZPage* next = second == 0 ? nullptr : Heap::page(to_zaddress_unsafe(second));
     const bool shape = page != nullptr && next != nullptr && first != second &&
         (large ? (page->is_large() && next->is_large() && page != next) :
                  (page->is_small() && page == next && second == first + size));
@@ -635,7 +635,7 @@ void* AllocateUntilSlowBranch(void*)
     // selection; Heap::Allocate is the outside-TLAB fallback it calls.
     const uintptr_t first = reinterpret_cast<uintptr_t>(MCC_NewObject(type, size));
     const ZPage* firstRegion = AllocBuffer::GetAllocBuffer()->GetRegion();
-    const bool created = first != 0 && firstRegion != nullptr && Heap::page(first) == firstRegion;
+    const bool created = first != 0 && firstRegion != nullptr && Heap::page(to_zaddress_unsafe(first)) == firstRegion;
     size_t retained = 0;
     size_t refilled = 0;
     size_t outside = 0;
@@ -651,13 +651,13 @@ void* AllocateUntilSlowBranch(void*)
             // memAllocator.cpp:276-278 retains the TLAB and returns 0, so the
             // allocation lands outside while the waste limit grew by one step.
             limitRaisedBy = limit - previousLimit;
-            retained = (Heap::page(addr) != region) ? 1 : 0;
-        } else if (region != nullptr && region != previousRegion && Heap::page(addr) == region) {
+            retained = (Heap::page(to_zaddress_unsafe(addr)) != region) ? 1 : 0;
+        } else if (region != nullptr && region != previousRegion && Heap::page(to_zaddress_unsafe(addr)) == region) {
             // memAllocator.cpp:287-306 retired the TLAB and published a new
             // one; the object that triggered the refill lives in it.
             refilled = 1;
             previousRegion = region;
-        } else if (region == previousRegion && Heap::page(addr) != region) {
+        } else if (region == previousRegion && Heap::page(to_zaddress_unsafe(addr)) != region) {
             ++outside;
         }
         previousLimit = limit;
@@ -754,7 +754,7 @@ void* AllocateWideArray(void*)
     MArray* seed = reinterpret_cast<MArray*>(MCC_NewArray8(type, backingSize - MArray::GetContentOffset()));
     if (seed == nullptr) { return reinterpret_cast<void*>(10); }
     const U64 seedRoot = exportRoots.RegisterExportRoot(seed);
-    const ZPage* seedPage = Heap::page(reinterpret_cast<uintptr_t>(seed));
+    const ZPage* seedPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(seed)));
     const uintptr_t dirtyStart = seedPage->GetRegionStart();
     const uintptr_t seedPayload = reinterpret_cast<uintptr_t>(seed->ConvertToCArray());
     const size_t seedContentSize = seed->GetContentSize();
@@ -780,7 +780,7 @@ void* AllocateWideArray(void*)
     MArray* array = reinterpret_cast<MArray*>(MCC_NewArray8(type, length));
     const U64 arrayRoot = array == nullptr ? 0 : exportRoots.RegisterExportRoot(array);
     const uintptr_t object = array == nullptr ? 0 : reinterpret_cast<uintptr_t>(array);
-    const ZPage* page = object == 0 ? nullptr : Heap::page(object);
+    const ZPage* page = object == 0 ? nullptr : Heap::page(to_zaddress_unsafe(object));
     const size_t actual = page == nullptr ? 0 : page->size();
     const uintptr_t pageStart = page == nullptr ? 0 : page->GetRegionStart();
     const bool lengthKept = array != nullptr && array->GetLength() == length;

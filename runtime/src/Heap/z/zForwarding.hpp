@@ -54,7 +54,7 @@ public:
     static uint32_t nentries(const ZPage* page);
     static ZForwarding* alloc(ZForwardingAllocator* allocator, ZPage* page, PageAge to_age);
 
-    MAddress start() const;
+    zoffset start() const;
     size_t size() const;
     size_t regionSize() const { return _size; }
     size_t object_alignment_shift() const { return _object_alignment_shift; }
@@ -65,9 +65,9 @@ public:
     void verify() const;
     size_t length() const { return _entries.length(); }
 
-    bool covers(MAddress addr) const { return _size != 0 && addr >= _start && addr < _start + _size; }
+    bool covers(zoffset offset) const { return offset >= start() && offset - start() < size(); }
 
-    uintptr_t index(MAddress from) const;
+    uintptr_t index(zoffset from) const;
 
     ZForwardingEntry* entries() const;
 
@@ -82,8 +82,9 @@ public:
     ForwardingEntry find_index(uintptr_t fromIndex, ForwardingCursor* cursor) const;
 
     // zForwarding.inline.hpp:248-252 — miss is null, never geometry.
-    MAddress find(MAddress from) const;
-    MAddress find(MAddress from, ForwardingCursor* cursor) const;
+    zaddress find(zaddress_unsafe from) const;
+    zaddress find(zaddress_unsafe from, ForwardingCursor* cursor) const;
+    zaddress find(zaddress from, ForwardingCursor* cursor) const;
 
     template<typename Fn>
     void for_each_from(Fn&& fn) const
@@ -92,14 +93,14 @@ public:
             ForwardingCursor cursor = i;
             const ForwardingEntry entry = at(&cursor);
             if (entry.populated()) {
-                fn(_start + (static_cast<MAddress>(entry.from_index()) << object_alignment_shift()));
+                fn(ZOffset::address_unsafe(start() + (entry.from_index() << object_alignment_shift())));
             }
         }
 
     }
 
-    size_t insert_index(uintptr_t fromIndex, size_t toOffset, ForwardingCursor* cursor);
-    MAddress insert(MAddress from, MAddress to, ForwardingCursor* cursor);
+    zoffset insert_index(uintptr_t fromIndex, zoffset toOffset, ForwardingCursor* cursor);
+    zaddress insert(zaddress from, zaddress to, ForwardingCursor* cursor);
 
     enum class ZPublishState : int8_t {
         none,
@@ -108,13 +109,13 @@ public:
         accept,
     };
 
-    void relocated_remembered_fields_register(MAddress field);
+    void relocated_remembered_fields_register(volatile zpointer* field);
 
     bool relocated_remembered_fields_is_concurrently_scanned() const;
 
     // zForwarding.cpp:relocated_remembered_fields_published_contains.
     // Verification is observational; unlike apply_to_published it never clears.
-    bool relocated_remembered_fields_published_contains(MAddress field);
+    bool relocated_remembered_fields_published_contains(volatile zpointer* field);
 
     void relocated_remembered_fields_after_relocate();
 
@@ -136,19 +137,20 @@ public:
     void mark_done();
     bool is_done() const;
     void in_place_relocation_claim_page();
-    void in_place_relocation_start(MAddress relocated_watermark);
+    void in_place_relocation_start(zoffset relocated_watermark);
     void in_place_relocation_finish();
-    bool in_place_relocation_is_below_top_at_start(MAddress offset) const;
+    bool in_place_relocation_is_below_top_at_start(zoffset offset) const;
 
 
 private:
     // zForwarding.inline.hpp:59-76
-    ZForwarding(ZPage* page, MAddress start, MAddress heapBase, size_t regionSize, size_t nentries,
+    ZForwarding(ZPage* page, zoffset start, size_t regionSize, size_t nentries,
                 PageAge from_age, PageAge to_age, size_t object_alignment_shift);
 
-    const MAddress _start;
+    zaddress find(zoffset from, ForwardingCursor* cursor) const;
+
+    const zoffset _start;
     const size_t _size;
-    const MAddress _heapBase;
     const size_t _object_alignment_shift;
     const AttachedArray _entries;
     ZPage* const _page;
@@ -156,14 +158,14 @@ private:
     const PageAge _to_age;
     std::atomic<bool> _claimed;
     std::atomic<bool> _in_place;
-    MAddress _in_place_top_at_start;
+    zoffset_end _in_place_top_at_start;
     std::atomic<std::thread::id> _in_place_thread;
     mutable std::mutex _ref_lock;
     std::condition_variable _ref_changed;
     std::atomic<int32_t> _ref_count;
     std::atomic<bool> _done;
     std::atomic<ZPublishState> _relocated_remembered_fields_state;
-    std::vector<MAddress> _relocated_remembered_fields_array;
+    std::vector<volatile zpointer*> _relocated_remembered_fields_array;
     uint32_t _relocated_remembered_fields_publish_young_seqnum;
 };
 

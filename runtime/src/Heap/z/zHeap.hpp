@@ -86,7 +86,7 @@ public:
     void undo_alloc_page(ZPage* page);
     size_t max_tlab_size() const { return ZObjectSizeLimitSmall; }
     size_t unsafe_max_tlab_alloc() const;
-    void undo_alloc_object_for_relocation(MAddress addr, size_t size);
+    void undo_alloc_object_for_relocation(zaddress addr, size_t size);
     ZObjectAllocator& object_allocator() { return _object_allocator; }
     ZCrossVM& cross_vm() { return _cross_vm; }
     const ZCrossVM& cross_vm() const { return _cross_vm; }
@@ -136,10 +136,13 @@ public:
 
     static bool IsHeapAddress(const void* addr) { return is_heap_address(addr); }
 
-    static ZPage* page(MAddress addr);
-    static bool is_in(MAddress addr);
-    static bool is_young(MAddress addr);
-    static bool is_old(MAddress addr);
+    static ZPage* page(zaddress_unsafe addr);
+    static ZPage* page(zaddress addr) { return page(unsafe(addr)); }
+    static ZPage* page(const volatile zpointer* p) { return page(to_zaddress_unsafe(p)); }
+    static bool is_in(zaddress_unsafe addr);
+    static bool is_young(zaddress addr);
+    static bool is_old(zaddress addr);
+    static bool is_old(const volatile zpointer* p);
     static ZPageTable& page_table();
     static ZPage* alloc_page(size_t num, ZPageType role,                                   PageAge age = PageAge::eden, ZAllocationFlags flags = {});
     static void free_page(ZPage* page);

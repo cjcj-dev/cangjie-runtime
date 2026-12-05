@@ -369,7 +369,7 @@ void* RunArrayCase(void* argument)
 void* RunLargePageIdentityCase(void*)
 {
     MArray* array = MCC_NewObjArray(GetReferenceArrayTypeInfos().array, kLargeRefLength);
-    ZPage* page = array == nullptr ? nullptr : Heap::page(reinterpret_cast<uintptr_t>(array));
+    ZPage* page = array == nullptr ? nullptr : Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(array)));
     const bool valid = page != nullptr && page->is_large() && page->age() == PageAge::eden;
     std::fprintf(stderr, "LARGE_PAGE_IDENTITY_TARGET eden_large=%d\n", valid);
     return reinterpret_cast<void*>(valid ? 0 : 1);
@@ -388,8 +388,8 @@ void* RunYoungSelectionLifetimeCase(void*)
     }
     const uintptr_t deadAddress = reinterpret_cast<uintptr_t>(dead);
     const uintptr_t liveAddress = reinterpret_cast<uintptr_t>(live);
-    ZPage* const deadPage = Heap::page(deadAddress);
-    ZPage* const livePage = Heap::page(liveAddress);
+    ZPage* const deadPage = Heap::page(to_zaddress_unsafe(deadAddress));
+    ZPage* const livePage = Heap::page(to_zaddress_unsafe(liveAddress));
     const bool distinctYoungPages = deadPage != livePage && deadPage->IsYoungRegion() &&
         livePage->IsYoungRegion() && deadPage->is_large() && livePage->is_large();
     const PageAge beforeAge = livePage->age();
@@ -397,9 +397,9 @@ void* RunYoungSelectionLifetimeCase(void*)
     Mutator::GetMutator()->SetManagedContext(false);
     heap.RequestGC(GC_REASON_YOUNG);
     // Read through the page table, never through either saved descriptor.
-    const bool emptyReleased = Heap::page(deadAddress) == nullptr;
+    const bool emptyReleased = Heap::page(to_zaddress_unsafe(deadAddress)) == nullptr;
     BaseObject* const survivor = heap.cross_vm().export_roots().GetExportRoot(root);
-    ZPage* const current = survivor == nullptr ? nullptr : Heap::page(reinterpret_cast<uintptr_t>(survivor));
+    ZPage* const current = survivor == nullptr ? nullptr : Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(survivor)));
     const bool liveProcessed = current != nullptr && current->age() != beforeAge &&
         reinterpret_cast<uintptr_t>(survivor) == liveAddress;
     std::fprintf(stderr,
@@ -449,7 +449,7 @@ void* RunFlipPromotionCase(void* argument)
     fields = reinterpret_cast<RefField<>*>(array->ConvertToCArray());
     const zpointer after = fields[0].GetFieldValue();
     const bool sameAddress = reinterpret_cast<uintptr_t>(array) == address;
-    const bool old = !Heap::page(reinterpret_cast<uintptr_t>(array))->IsYoungRegion();
+    const bool old = !Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(array)))->IsYoungRegion();
     // The full major cycle has since flipped old relocate colors (ZGC
     // zAddress.cpp:149-152). The strict store-good assertion belongs before
     // relocate start and is made by test_flip_promotion_gdb.py.
@@ -464,9 +464,9 @@ void* RunFlipPromotionCase(void* argument)
         HeapAccess<>::oop_store(&(field), young);
         // Same recorded-field invariant consumed by zVerify.cpp:221-228:
         // an old-to-young store is either in the page remset or pending buffer.
-        remembered = Heap::page(reinterpret_cast<MAddress>(array))->is_remembered(
+        remembered = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(array)))->is_remembered(
             reinterpret_cast<volatile zpointer*>(&field)) ||
-            StoreBarrierBuffer::is_in(reinterpret_cast<MAddress>(&field));
+            StoreBarrierBuffer::is_in(field.AsZPointer());
         std::fprintf(stderr, "PROMOTION_REMEMBERED_STORE_TARGET remembered=%d value=%zx\n",
                      remembered, raw(field.GetFieldValue()));
     }
@@ -494,7 +494,7 @@ void* RunOldRelocationStatisticsCase(void*)
     heap.RequestGC(GC_REASON_USER);
     auto* current = heap.cross_vm().export_roots().GetExportRoot(root);
     const bool retainedOld = current != nullptr &&
-        !Heap::page(reinterpret_cast<uintptr_t>(current))->IsYoungRegion();
+        !Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(current)))->IsYoungRegion();
     const auto input = ZGeneration::old()->StatHeap()->Stats();
     const size_t live = input.liveAtMarkEnd;
     // Report both independently: a setup check must not hide the live assertion.
@@ -515,19 +515,19 @@ void* RunOrdinaryBirthCase(void*)
     const size_t size = AlignUp(type->GetInstanceSize() + TYPEINFO_PTR_SIZE, size_t{8});
     MObject* dead = MObject::NewPinnedObject(type, size);
     MObject* survivor = MObject::NewPinnedObject(type, size);
-    ZPage* oldPage = Heap::page(reinterpret_cast<uintptr_t>(dead));
-    const bool shared = Heap::page(reinterpret_cast<uintptr_t>(survivor)) == oldPage;
+    ZPage* oldPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(dead)));
+    const bool shared = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(survivor))) == oldPage;
     const U64 root = heap.cross_vm().export_roots().RegisterExportRoot(survivor);
     mutator->SetManagedContext(false);
     heap.RequestGC(GC_REASON_USER);
     mutator->SetManagedContext(true);
     MObject* fresh = MObject::NewPinnedObject(type, size);
-    ZPage* page = Heap::page(reinterpret_cast<uintptr_t>(fresh));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(fresh)));
     // ZGC zGeneration.cpp:205-259 permits relocation; reload the live object
     // through its root before checking that fresh eden allocation is separate.
     BaseObject* currentSurvivor = heap.cross_vm().export_roots().GetExportRoot(root);
     const bool fromNewPage = currentSurvivor != nullptr &&
-        page != Heap::page(reinterpret_cast<uintptr_t>(currentSurvivor));
+        page != Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(currentSurvivor)));
     const bool noExplicitMark = !page->is_marked();
     const bool allocating = page->IsAllocating();
     const bool retained = currentSurvivor != nullptr && currentSurvivor->GetTypeInfo() == type &&
@@ -630,9 +630,9 @@ void* RunConcreteFieldYoungMark(void*)
     bool holderLive = false;
     {
         YoungMarkPhase phase;
-        holderLive = Heap::page(reinterpret_cast<uintptr_t>(holder))->is_object_strongly_live(from_object(holder));
+        holderLive = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(holder)))->is_object_strongly_live(from_object(holder));
         for (size_t i = 0; i < 2; ++i) {
-            if (Heap::page(reinterpret_cast<uintptr_t>(targets[i]))->is_object_strongly_live(from_object(targets[i]))) {
+            if (Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(targets[i])))->is_object_strongly_live(from_object(targets[i]))) {
                 liveMask |= 1u << i;
             }
         }
@@ -652,7 +652,7 @@ void* RunLargeYoungClosureCase(void*)
     MArray* target = MCC_NewArray8(GetByteArrayTypeInfos().array, 16);
     auto& field = HeapSlotAt<>(reinterpret_cast<uintptr_t>(holder->ConvertToCArray()));
     HeapAccess<>::oop_store(&(field), target);
-    const bool holderYoung = Heap::page(reinterpret_cast<uintptr_t>(holder))->IsYoungRegion();
+    const bool holderYoung = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(holder)))->IsYoungRegion();
     const U64 holderRoot = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(holder);
     Mutator* mutator = Mutator::GetMutator();
     mutator->SetManagedContext(false);
@@ -660,7 +660,7 @@ void* RunLargeYoungClosureCase(void*)
     bool followed;
     {
         YoungMarkPhase phase;
-        live = Heap::page(reinterpret_cast<uintptr_t>(target))->is_object_strongly_live(from_object(target));
+        live = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(target)))->is_object_strongly_live(from_object(target));
         followed = live && to_object(field.GetTargetObject()) == target;
         std::fprintf(stderr, "LARGE_YOUNG_TARGET_LIVE_ASSERT_EXECUTED holder_young=%d live=%d followed=%d\n",
                      holderYoung, live, followed);
@@ -685,13 +685,13 @@ void* RunMarkAllocationCase(void* rawExisting)
     Mutator* mutator = Mutator::GetMutator();
     MArray* beforeSmall = MCC_NewArray8(GetByteArrayTypeInfos().array, 16);
     const U64 beforeSmallRoot = heap.cross_vm().export_roots().RegisterExportRoot(beforeSmall);
-    ZPage* beforeSmallPage = Heap::page(reinterpret_cast<uintptr_t>(beforeSmall));
+    ZPage* beforeSmallPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(beforeSmall)));
     MArray* target = existing ? MCC_NewArray8(GetByteArrayTypeInfos().array, 16) : nullptr;
     const U64 targetRoot = target != nullptr ? heap.cross_vm().export_roots().RegisterExportRoot(target) : 0;
     mutator->SetManagedContext(false);
     auto markPhase = std::make_unique<YoungMarkPhase>();
     MArray* afterSmall = MCC_NewArray8(GetByteArrayTypeInfos().array, 16);
-    ZPage* afterSmallPage = Heap::page(reinterpret_cast<uintptr_t>(afterSmall));
+    ZPage* afterSmallPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(afterSmall)));
     const bool retiredTLAB = afterSmallPage != beforeSmallPage && afterSmallPage->IsAllocating();
     std::fprintf(stderr, "P1_TLAB_RETIRE_ASSERT_EXECUTED different=%d birth=%llu owner=%llu\n",
                  afterSmallPage != beforeSmallPage,
@@ -702,8 +702,8 @@ void* RunMarkAllocationCase(void* rawExisting)
     const U64 holderRoot = heap.cross_vm().export_roots().RegisterExportRoot(holder);
     auto& field = HeapSlotAt<>(reinterpret_cast<uintptr_t>(holder->ConvertToCArray()));
     HeapAccess<>::oop_store(&(field), target);
-    ZPage* page = Heap::page(reinterpret_cast<uintptr_t>(holder));
-    ZPage* targetPage = Heap::page(reinterpret_cast<uintptr_t>(target));
+    ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(holder)));
+    ZPage* targetPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(target)));
     const bool implicit = page->IsAllocating();
     const bool live = productLive(page, holder);
     const bool targetLive = productLive(targetPage, target);
@@ -747,7 +747,7 @@ void* RunMarkAllocationCase(void* rawExisting)
             {
                 MArray* const currentHolder =
                     static_cast<MArray*>(heap_.cross_vm().export_roots().GetExportRoot(holderRoot_));
-                ZPage* const currentPage = Heap::page(reinterpret_cast<uintptr_t>(currentHolder));
+                ZPage* const currentPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(currentHolder)));
                 auto& completedField = HeapSlotAt<>(reinterpret_cast<uintptr_t>(currentHolder->ConvertToCArray()));
                 BaseObject* const completedTarget = HeapAccess<>::oop_load(&(completedField));
                 // The request includes relocation. Check the actual field result here;
@@ -761,7 +761,7 @@ void* RunMarkAllocationCase(void* rawExisting)
                              currentPage->BirthSequence() <= currentPage->generation()->seqnum();
                 after_ = Heap::GetHeap().young().seqnum();
                 ZPage* const completedTargetPage =
-                    completedTarget != nullptr ? Heap::page(reinterpret_cast<uintptr_t>(completedTarget)) : nullptr;
+                    completedTarget != nullptr ? Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(completedTarget))) : nullptr;
                 completedTargetLive_ = completedTargetPage != nullptr &&
                     productLive_(completedTargetPage, completedTarget);
             }
@@ -888,7 +888,7 @@ void* RunBufferedStructArrayFlipCase(void*)
                                                         offsetof(BufferedStructEntry, value));
     auto& field = *reinterpret_cast<RefField<>*>(const_cast<zpointer*>(p));
     const zpointer previous = field.GetFieldValue();
-    const bool oldHolder = !Heap::page(reinterpret_cast<uintptr_t>(holder))->IsYoungRegion();
+    const bool oldHolder = !Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(holder)))->IsYoungRegion();
     size_t refFields = 0;
     bool logicalSlot = false;
     holder->ForEachRefFieldInRange([&](RefField<>& slot) {
@@ -912,7 +912,7 @@ void* RunBufferedStructArrayFlipCase(void*)
     const size_t pending = buffer.Pending();
     const bool paired = pending == 1 && buffer.buffer[buffer.Current()].p == p &&
                         raw(buffer.buffer[buffer.Current()].prev) == raw(previous);
-    ZPage* const targetBefore = Heap::page(targetAddress);
+    ZPage* const targetBefore = Heap::page(to_zaddress_unsafe(targetAddress));
     const bool youngTarget = targetBefore != nullptr && targetBefore->IsYoungRegion() && targetBefore->is_large();
     const bool previousUnrecorded = !heap.young().is_remembered(p);
     const uintptr_t beforeColor = buffer.lastProcessedColor;
@@ -938,7 +938,7 @@ void* RunBufferedStructArrayFlipCase(void*)
         ScopedEnterSaferegion safe(false);
         heap.young().collect(ZYoungType::minor);
     }
-    ZPage* const targetAfter = Heap::page(targetAddress);
+    ZPage* const targetAfter = Heap::page(to_zaddress_unsafe(targetAddress));
     const bool survived = targetAfter != nullptr;
     const bool implicit = survived && targetAfter->IsAllocating();
     const bool marked = survived && targetAfter->is_marked();
@@ -948,9 +948,9 @@ void* RunBufferedStructArrayFlipCase(void*)
                         (beforeColor & ZPointerMarkedYoungMask) != ZPointerMarkedYoung;
     const bool consumed = buffer.IsEmpty();
     BaseObject* const control = heap.cross_vm().export_roots().GetExportRoot(controlRoot);
-    const bool controlLive = control != nullptr && Heap::page(reinterpret_cast<uintptr_t>(control)) != nullptr &&
+    const bool controlLive = control != nullptr && Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(control))) != nullptr &&
                             static_cast<MArray*>(control)->GetLength() == targetLength;
-    const bool deadReleased = Heap::page(deadAddress) == nullptr;
+    const bool deadReleased = Heap::page(to_zaddress_unsafe(deadAddress)) == nullptr;
     const auto* const primitive = reinterpret_cast<const BufferedStructEntry*>(holder->ConvertToCArray());
     const bool primitiveIntact = primitive->key == 37 && primitive->stamp == 91;
     const bool targetInvariant = survived && (marked || implicit) && stronglyLive && remembered && flipped && consumed;

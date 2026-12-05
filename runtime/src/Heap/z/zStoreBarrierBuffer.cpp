@@ -66,12 +66,12 @@ void StoreBarrierBuffer::install_base_pointers_inner()
 
     for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
         const StoreBarrierEntry& entry = buffer[i];
-        const zaddress_unsafe pUnsafe = to_zaddress_unsafe(reinterpret_cast<MAddress>(entry.p));
+        const zaddress_unsafe pUnsafe = to_zaddress_unsafe(entry.p);
         const zpointer ptr = ZAddress::color(pUnsafe, lastProcessedColor);
         ZGeneration* generation = ZBarrier::remap_generation(ptr);
-        ZForwarding* forwarding = generation->forwarding(untype(pUnsafe));
+        ZForwarding* forwarding = generation->forwarding(pUnsafe);
         if (forwarding != nullptr) {
-            basePointers[i] = to_zaddress_unsafe(forwarding->page()->find_base(reinterpret_cast<MAddress>(entry.p)));
+            basePointers[i] = forwarding->page()->find_base(entry.p);
         } else {
             basePointers[i] = zaddress_unsafe::null;
         }
@@ -94,11 +94,11 @@ void StoreBarrierBuffer::install_base_pointers()
 static volatile zpointer* RemapBufferedField(volatile zpointer* p, zaddress_unsafe pBase, uintptr_t color)
 {
     ASSERT(!is_null(pBase));
-    const uintptr_t offset = reinterpret_cast<uintptr_t>(p) - untype(pBase);
+    const uintptr_t offset = untype(to_zaddress_unsafe(p)) - untype(pBase);
     ZUncoloredRoot::process_no_keepalive(&pBase, color);
     const zaddress remapped = safe(pBase);
     ASSERT(offset < to_object(remapped)->GetSize());
-    return reinterpret_cast<volatile zpointer*>(untype(remapped) + offset);
+    return reinterpret_cast<volatile zpointer*>(untype(remapped + offset));
 }
 
 void StoreBarrierBuffer::on_new_phase_relocate(size_t i)
@@ -115,7 +115,7 @@ void StoreBarrierBuffer::on_new_phase_relocate(size_t i)
 
 void StoreBarrierBuffer::on_new_phase_remember(size_t i)
 {
-    const MAddress p = reinterpret_cast<MAddress>(buffer[i].p);
+    volatile zpointer* const p = buffer[i].p;
     if (Heap::page(p)->IsYoungRegion()) {
         return;
     }
@@ -124,9 +124,9 @@ void StoreBarrierBuffer::on_new_phase_remember(size_t i)
         // ZGC zStoreBarrierBuffer.cpp:173-182: the young-mark flip already
         // published the previous remembered set. A buffered old slot is too
         // late for that bitmap, so scan it now and remember it for the next.
-        ZGeneration::young()->scan_remembered_field(reinterpret_cast<volatile zpointer*>(p));
+        ZGeneration::young()->scan_remembered_field(p);
     } else {
-        ZGeneration::young()->remember(reinterpret_cast<volatile zpointer*>(p));
+        ZGeneration::young()->remember(p);
     }
 }
 
@@ -147,7 +147,7 @@ void StoreBarrierBuffer::on_new_phase_mark(size_t i)
     if (is_null_any(entry.prev)) {
         return;
     }
-    const MAddress p = reinterpret_cast<MAddress>(entry.p);
+    volatile zpointer* const p = entry.p;
     if (is_old_mark() && stored_during_old_mark() && Heap::is_old(p)) {
         const zaddress addr = ZBarrier::make_load_good(entry.prev);
         ZUncoloredRoot::mark_object(addr);
@@ -172,7 +172,7 @@ void StoreBarrierBuffer::on_new_phase()
 
 void StoreBarrierBuffer::check_live_slot(size_t i) const
 {
-    CHECK_DETAIL(Heap::page(reinterpret_cast<MAddress>(buffer[i].p)) != nullptr,
+    CHECK_DETAIL(Heap::page(buffer[i].p) != nullptr,
         "store barrier slot %p has no page: buffer=%p owner=%p detached=%d lastProcessedColor=%#zx "
         "lastInstalledColor=%#zx currentColor=%#zx basePointer=%#zx",
         buffer[i].p, this, owner, owner != nullptr && owner->IsGCDetached(), lastProcessedColor,
@@ -187,12 +187,12 @@ void StoreBarrierBuffer::Flush()
         const StoreBarrierEntry& entry = buffer[i];
         check_live_slot(i);
         const zaddress addr = ZBarrier::make_load_good(entry.prev);
-        ZBarrier::mark_and_remember(reinterpret_cast<volatile zpointer*>(entry.p), addr);
+        ZBarrier::mark_and_remember(entry.p, addr);
     }
     clear();
 }
 
-bool StoreBarrierBuffer::is_in(MAddress p)
+bool StoreBarrierBuffer::is_in(volatile zpointer* p)
 {
     if (!kBufferStoreBarriers) { return false; }
     bool found = false;
@@ -202,10 +202,9 @@ bool StoreBarrierBuffer::is_in(MAddress p)
         const uintptr_t lastRemap = ZPointer::remap_bits(buffer->lastProcessedColor);
         const bool needsRemap = lastRemap != ZPointerRemapped;
         for (size_t i = buffer->Current(); i < kStoreBarrierBufferLength; ++i) {
-            MAddress entryP = reinterpret_cast<MAddress>(buffer->buffer[i].p);
+            volatile zpointer* entryP = buffer->buffer[i].p;
             if (needsRemap && !is_null(buffer->basePointers[i])) {
-                entryP = reinterpret_cast<MAddress>(RemapBufferedField(
-                    buffer->buffer[i].p, buffer->basePointers[i], buffer->lastProcessedColor));
+                entryP = RemapBufferedField(entryP, buffer->basePointers[i], buffer->lastProcessedColor);
             }
             if (entryP == p) { found = true; return; }
         }

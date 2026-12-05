@@ -941,7 +941,7 @@ void CheckStoreAccessor(StoreEntry entry, bool weak, bool weakHolder, bool refle
         entry(fx.obj1, fx.obj0, &field);
     }
     mutator.FlushStoreBarrierBuffer(true);
-    const bool remembered = Heap::page(reinterpret_cast<MAddress>(&field))->is_remembered(
+    const bool remembered = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(&field)))->is_remembered(
         reinterpret_cast<volatile zpointer*>(&field));
     std::vector<BaseObject*> marked;
     marking.DrainObjects(marked);
@@ -1084,7 +1084,7 @@ void CheckBarrierOnly856(bool weak)
     if (weak) CJ_MCC_StoreBarrierOnHeapFieldNoKeepAlive(slot);
     else CJ_MCC_StoreBarrierOnHeapField(slot);
     mutator.FlushStoreBarrierBuffer(true);
-    const bool remembered = Heap::page(reinterpret_cast<MAddress>(slot))->is_remembered(slot);
+    const bool remembered = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(slot)))->is_remembered(slot);
     std::vector<BaseObject*> marked;
     marking.DrainObjects(marked);
     const bool kept = std::find(marked.begin(), marked.end(), fx.obj0) != marked.end();
@@ -1562,7 +1562,7 @@ GC_TEST(Remember1273, MissingPageDoesNotReturnSilently)
         auto* slot = reinterpret_cast<volatile zpointer*>(&field);
         field.StoreColoured(zpointer::null);
         Heap::page_table().remove(fx.region0());
-        if (Heap::page(reinterpret_cast<MAddress>(slot)) != nullptr) _exit(2);
+        if (Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(slot))) != nullptr) _exit(2);
         // The slot remains mapped: only the product page-table entry is absent.
         const char entered = 'E';
         if (write(ready[1], &entered, 1) != 1) _exit(3);
@@ -1703,10 +1703,10 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     ZRelocate::StartRelocationTasks(young.id());
     young.relocate().relocate(&young.relocation_set());
     young.Workers()->set_inactive();
-    const MAddress to = young.forwarding(from)->find(from);
-    GC_EXPECT_TRUE(to != 0 && to != from && Heap::page(slot) == nullptr);
+    const MAddress to = younguntype(.forwarding(to_zaddress_unsafe(from))->find(to_zaddress_unsafe(from)));
+    GC_EXPECT_TRUE(to != 0 && to != from && Heap::page(to_zaddress_unsafe(slot)) == nullptr);
     const MAddress liveSlot = to + TYPEINFO_PTR_SIZE;
-    GC_EXPECT_TRUE(Heap::is_old(liveSlot));
+    GC_EXPECT_TRUE(Heap::is_old(reinterpret_cast<volatile zpointer*>(liveSlot)));
     const bool before = SlotPageRemembered(liveSlot);
     const bool installed = untype(buffer.basePointers[entry]) == from;
 
@@ -1914,8 +1914,8 @@ void* StressYoungCollections(void* context)
             auto* child = static_cast<BaseObject*>(MCC_NewObject(valueType, TYPEINFO_PTR_SIZE + sizeof(uintptr_t)));
             *reinterpret_cast<uintptr_t*>(reinterpret_cast<MAddress>(child) + TYPEINFO_PTR_SIZE) = i + 1;
             auto& slot = HeapSlotAt<>(reinterpret_cast<MAddress>(holders[i]()) + TYPEINFO_PTR_SIZE);
-            result.youngStores += Heap::is_old(reinterpret_cast<MAddress>(&slot)) &&
-                Heap::page(reinterpret_cast<MAddress>(child))->IsYoungRegion();
+            result.youngStores += Heap::is_old(slot.AsZPointer()) &&
+                Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(child)))->IsYoungRegion();
             slot.StoreColoured(StoreBadPointer(nullptr));
             CJ_MCC_StoreBarrierOnHeapField(reinterpret_cast<volatile zpointer*>(&slot));
             slot.StoreColoured(StoreGoodPointer(child));
@@ -1940,7 +1940,7 @@ void* StressYoungCollections(void* context)
     for (unsigned i = 0; i < holders.size(); ++i) {
         auto& slot = HeapSlotAt<>(reinterpret_cast<MAddress>(holders[i]()) + TYPEINFO_PTR_SIZE);
         BaseObject* child = HeapAccess<>::oop_load(&slot);
-        if (child != nullptr && Heap::page(reinterpret_cast<MAddress>(child)) != nullptr &&
+        if (child != nullptr && Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(child))) != nullptr &&
             child->GetTypeInfo() == valueType &&
             *reinterpret_cast<uintptr_t*>(reinterpret_cast<MAddress>(child) + TYPEINFO_PTR_SIZE) == i + 1) {
             ++result.surviving;

@@ -62,7 +62,7 @@ struct GcVerifyFixture : GcHeapFixture {
         auto& storage = Heap::GetHeap().GetFinalizerProcessor().StrongRootStorage();
         NativeSlot* root = storage.Allocate();
         root->StoreColoured(StoreGoodPointer(object));
-        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(object)), object);
+        (void)MarkStrong(Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(object))), object);
         (*ZGeneration::old()).set_phase(ZGenerationPhase::MarkComplete);
         if (weak) { ZVerify::AfterWeakProcessing(); }
         else { ZVerify::AfterMark(); }
@@ -74,13 +74,13 @@ struct GcVerifyFixture : GcHeapFixture {
     {
         region0()->reset(PageAge::old);
         region1()->reset(PageAge::old);
-        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(obj0)), obj0);
+        (void)MarkStrong(Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(obj0))), obj0);
         (*ZGeneration::old())
             .set_phase(ZGenerationPhase::MarkComplete);
         // zRelocationSet.cpp:110-118: select pages and install the arena before
         // preparing a source page or verifying its forwarding entries.
         // A second actual live page permits the selector to reclaim one page.
-        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(obj1)), obj1);
+        (void)MarkStrong(Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(obj1))), obj1);
         CHECK(BeginForwardingArena(Generation::Old, {region0(), region1()}));
     }
 };

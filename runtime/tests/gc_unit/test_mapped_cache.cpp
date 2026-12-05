@@ -373,8 +373,8 @@ GC_COMPONENT_OTHER_VM_TEST(MappedCache, ProductHarvestRemapsToLowestFreeVirtual)
     // Backing of first (indices 0,1) precedes backing of third (indices 4,5).
     GC_EXPECT_EQ(Read(result->GetRegionStart()), 0x1111U);
     GC_EXPECT_EQ(Read(result->GetRegionStart() + 2 * unit), 0x3333U);
-    GC_EXPECT_TRUE(Heap::page(fourthAddress) == fourth);
-    GC_EXPECT_TRUE(Heap::page(heapStart) == nullptr);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(fourthAddress)) == fourth);
+    GC_EXPECT_TRUE(Heap::page(to_zaddress_unsafe(heapStart)) == nullptr);
 
 }
 

@@ -1376,20 +1376,20 @@ namespace MapleRuntime {
 namespace MapleRuntime {
 // zGeneration.inline.hpp:131-140: the owning generation qualifies forwarding.
 // ZGC zGeneration.inline.hpp:142-151: remapping never starts relocation.
-BaseObject* ZGeneration::remap_object(BaseObject* object)
+zaddress ZGeneration::remap_object(zaddress_unsafe addr)
 {
-    ZForwarding* const forwarding = _forwarding_table.get(reinterpret_cast<MAddress>(object));
-    if (forwarding == nullptr) { return object; }
-    return _relocate->forward_object(forwarding, object);
+    ZForwarding* const entry = forwarding(addr);
+    return entry == nullptr ? safe(addr) : _relocate->forward_object(entry, addr);
 }
 
-BaseObject* ZGeneration::relocate_or_remap_object(BaseObject* object)
+zaddress ZGeneration::relocate_or_remap_object(zaddress_unsafe addr)
 {
     // Cangjie fields can also contain immortal metadata outside the managed heap.
-    if (object == nullptr || !Heap::IsHeapAddress(object)) return object;
-    ZForwarding* const forwarding = _forwarding_table.get(reinterpret_cast<MAddress>(object));
-    if (forwarding == nullptr) return object;
-    return _relocate->relocate_object(forwarding, object);
+    if (!Heap::IsHeapAddress(untype(addr))) {
+        return safe(addr);
+    }
+    ZForwarding* const entry = forwarding(addr);
+    return entry == nullptr ? safe(addr) : _relocate->relocate_object(entry, addr);
 }
 }
 

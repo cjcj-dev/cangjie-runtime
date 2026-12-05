@@ -35,9 +35,9 @@ int main(int argc, char** argv)
         type->SetInstanceSize(sizeof(uintptr_t));
         expected = MObject::NewPinnedObject(type, 2 * sizeof(uintptr_t));
         if (expected == nullptr) { return 81; }
-        ZPage* page = Heap::page(reinterpret_cast<MAddress>(expected));
+        ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<MAddress>(expected)));
         const MAddress address = invalid ? page->GetRegionAllocPtr() : reinterpret_cast<MAddress>(expected);
-        if (invalid && (Heap::is_in(address) || address >= page->GetRegionEnd())) { return 83; }
+        if (invalid && (Heap::is_in(to_zaddress_unsafe(address)) || address >= page->GetRegionEnd())) { return 83; }
         // The invalid address is committed/readable but outside the allocated
         // interval, so ZVerifyOops, not the earlier dereferenceability check, decides.
         slot.StoreColoured(ZAddress::store_good(static_cast<zaddress>(address)));

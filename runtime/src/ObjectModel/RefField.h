@@ -60,7 +60,7 @@ public:
 #else
         MAddress value = __atomic_load_n(&fieldVal, order);
 #endif
-        return to_zaddress(HeapSlot<>(value).GetAddress());
+        return safe(HeapSlot<>(value).GetAddressUnsafe());
     }
 
     // 带色原值。返回 zpointer：⛔ 不可解引用，只能进屏障 / CAS / 写回槽。
@@ -130,19 +130,24 @@ public:
         return to_zpointer(static_cast<MAddress>(ret));
     }
 
-    // 地址位（已剥 colour）。返回裸 MAddress 供布局/偏移算术；
-    // 若要当对象指针，经 uncolor_bits(GetFieldValue()) 或 GetTargetObject()。
-    MAddress GetAddress() const
+    zpointer* AsZPointer() { return reinterpret_cast<zpointer*>(&fieldVal); }
+    const zpointer* AsZPointer() const { return reinterpret_cast<const zpointer*>(&fieldVal); }
+
+    // Decode the stored bits without a load barrier. Use only on a local snapshot.
+    zaddress_unsafe GetAddressUnsafe() const
     {
         const zpointer pointer = static_cast<zpointer>(fieldVal);
         if (is_null_any(pointer)) {
-            return raw(ZPointer::uncolor(pointer));
+            return unsafe(ZPointer::uncolor(pointer));
         }
         if (ZPointer::is_store_bad(pointer)) {
-            return raw(ZPointer::uncolor_unsafe(pointer));
+            return ZPointer::uncolor_unsafe(pointer);
         }
-        return raw(ZPointer::uncolor_store_good(pointer));
+        return unsafe(ZPointer::uncolor_store_good(pointer));
     }
+
+    // Raw address bits for callers at the object-layout and compiler ABI boundary.
+    MAddress GetAddress() const { return untype(GetAddressUnsafe()); }
 
     ~HeapSlot() = default;
     explicit HeapSlot(MAddress val) : fieldVal(val) {}
@@ -332,6 +337,18 @@ template<bool isAtomic = false>
 inline HeapSlot<isAtomic>& HeapSlotAt(MAddress address)
 {
     return HeapSlotAt<isAtomic>(reinterpret_cast<void*>(address));
+}
+
+template<bool isAtomic = false>
+inline HeapSlot<isAtomic>& HeapSlotAt(volatile zpointer* address)
+{
+    return HeapSlotAt<isAtomic>(static_cast<void*>(const_cast<zpointer*>(address)));
+}
+
+template<bool isAtomic = false>
+inline HeapSlot<isAtomic>& HeapSlotAt(zaddress address)
+{
+    return HeapSlotAt<isAtomic>(reinterpret_cast<void*>(untype(address)));
 }
 
 inline RootSlot& RootSlotAt(void* address)

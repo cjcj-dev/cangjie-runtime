@@ -16,14 +16,14 @@ namespace MapleRuntime {
 
 inline void ZRemembered::remember(volatile zpointer* p) const
 {
-    ZPage* page = _page_table->get(reinterpret_cast<MAddress>(p));
+    ZPage* page = _page_table->get(p);
     CHECK(page != nullptr);
     page->remember(p);
 }
 
 inline bool ZRemembered::is_remembered(volatile zpointer* p) const
 {
-    ZPage* page = _page_table->get(reinterpret_cast<MAddress>(p));
+    ZPage* page = _page_table->get(p);
     CHECK(page != nullptr);
     return page->is_remembered(p);
 }

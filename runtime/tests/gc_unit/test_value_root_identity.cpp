@@ -135,10 +135,10 @@ void* AllocateSparseExportRoot(void* argument)
         objects.emplace_back(mutator, static_cast<BaseObject*>(MCC_NewObject(type, 4096)));
         Heap::GetHeap().RequestGC(GC_REASON_USER);
         BaseObject* selected = objects.front()();
-        ZPage* selectedPage = Heap::page(reinterpret_cast<uintptr_t>(selected));
+        ZPage* selectedPage = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(selected)));
         for (const auto& handle : objects) {
             BaseObject* object = handle();
-            ZPage* page = Heap::page(reinterpret_cast<uintptr_t>(object));
+            ZPage* page = Heap::page(to_zaddress_unsafe(reinterpret_cast<uintptr_t>(object)));
             if (page != selectedPage) {
                 result.roots.push_back(Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(selected));
                 if (result.roots.size() == 1) result.from = reinterpret_cast<uintptr_t>(selected);
@@ -165,9 +165,9 @@ void* AllocateSparseExportRoot(void* argument)
         Heap::GetHeap().page_allocator().GetUsedBytes(), capacityRoots.size());
     Heap::GetHeap().RequestGC(GC_REASON_USER);
     result.to = reinterpret_cast<uintptr_t>(Heap::GetHeap().cross_vm().export_roots().GetExportRoot(result.root));
-    auto* forwarding = Heap::GetHeap().old().forwarding_table().get(result.to);
+    auto* forwarding = Heap::GetHeap().old().forwarding_table().get(to_zaddress_unsafe(result.to));
     result.table = forwarding != nullptr;
-    result.fromKey = forwarding != nullptr && forwarding->find(result.to) != 0;
+    result.fromKey = forwarding != nullptr && untype(forwarding->find(to_zaddress_unsafe(result.to))) != 0;
     std::fprintf(stderr, "VALUE_ROOT_SPARSE_PREP from=%zx to=%zx table=%d from_key=%d\n",
         result.from, result.to, result.table, result.fromKey);
     mutator->SetManagedContext(true);

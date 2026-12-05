@@ -3,7 +3,7 @@
 
 #include <cstddef>
 
-#include "Common/TypeDef.h"
+#include "Heap/z/zAddress.hpp"
 #include "Heap/z/zGenerationId.hpp"
 #include "Heap/z/zGranuleMap.hpp"
 #include "Heap/z/zPageFwd.hpp"
@@ -18,7 +18,7 @@ public:
     ZForwardingTable();
 
     ZForwarding* at(size_t index) const;
-    ZForwarding* get(MAddress addr) const;
+    ZForwarding* get(zaddress_unsafe addr) const;
     void insert(ZForwarding* forwarding);
     void remove(ZForwarding* forwarding);
 

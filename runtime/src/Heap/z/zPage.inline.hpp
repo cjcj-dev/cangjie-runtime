@@ -114,8 +114,12 @@ inline uint32_t ZPage::object_max_count() const
 // zPage.inline.hpp:188-195 is_in: [start, top).
 inline bool ZPage::is_in(zaddress addr) const
 {
-    const MAddress address = raw(addr);
-    return address >= GetRegionStart() && address < GetRegionAllocPtr();
+    return !is_null(addr) && is_in(ZAddress::offset(addr));
+}
+
+inline bool ZPage::is_in(zoffset offset) const
+{
+    return !_virtual.is_null() && offset >= start() && offset < top();
 }
 
 // zPage.inline.hpp:223-226.
@@ -128,20 +132,20 @@ inline bool ZPage::is_marked() const
 // zPage.inline.hpp:228-230.
 inline BitMap::idx_t ZPage::bit_index(zaddress addr) const
 {
-    return (GetAddressOffset(raw(addr)) >> object_alignment_shift()) * 2;
+    return (local_offset(addr) >> object_alignment_shift()) * 2;
 }
 
 // zPage.inline.hpp:232-235.
-inline MAddress ZPage::offset_from_bit_index(BitMap::idx_t index) const
+inline zoffset ZPage::offset_from_bit_index(BitMap::idx_t index) const
 {
     const uintptr_t l_offset = ((index / 2) << object_alignment_shift());
-    return GetRegionStart() + l_offset;
+    return global_offset(l_offset);
 }
 
 // zPage.inline.hpp:237-240.
 inline BaseObject* ZPage::object_from_bit_index(BitMap::idx_t index) const
 {
-    return from_region_addr(offset_from_bit_index(index));
+    return to_object(ZOffset::address(offset_from_bit_index(index)));
 }
 
 // zPage.inline.hpp:242-252.
@@ -230,27 +234,27 @@ inline void ZPage::object_iterate(Function function)
 }
 
 // zPage.inline.hpp:371-386.
-inline MAddress ZPage::find_base_unsafe(MAddress p)
+inline zaddress_unsafe ZPage::find_base_unsafe(volatile zpointer* p)
 {
     if (IsLargeRegion()) {
-        return GetRegionStart();
+        return ZOffset::address_unsafe(start());
     }
 
     // Note: when thinking about excluding looking at the index corresponding to
     // the field address p, it's important to note that for medium pages both p
     // and it's associated base could map to the same index.
-    const BitMap::idx_t index = bit_index(to_zaddress(p));
+    const BitMap::idx_t index = (local_offset(to_zaddress_unsafe(p)) >> object_alignment_shift()) * 2;
     const BitMap::idx_t base_index = livemap().find_base_bit(index);
     if (base_index == BitMap::idx_t(-1)) {
-        return 0;
+        return zaddress_unsafe::null;
     } else {
-        return offset_from_bit_index(base_index);
+        return ZOffset::address_unsafe(offset_from_bit_index(base_index));
     }
 }
 
 // zPage.inline.hpp:388-392, with ZGC's assert_zpage_mark_state
 // (zPage.inline.hpp:295-299): marked, and not in that generation's mark phase.
-inline MAddress ZPage::find_base(MAddress p)
+inline zaddress_unsafe ZPage::find_base(volatile zpointer* p)
 {
     DCHECK_D(is_marked(), "Should be marked");
     DCHECK_D(!is_young() || !ZGeneration::young()->is_phase_mark(), "Wrong phase");
@@ -260,17 +264,17 @@ inline MAddress ZPage::find_base(MAddress p)
 
 inline void ZPage::remember(volatile zpointer* p)
 {
-    _remembered_set.set_current(local_offset(reinterpret_cast<MAddress>(p)));
+    _remembered_set.set_current(local_offset(to_zaddress_unsafe(p)));
 }
 
 inline bool ZPage::is_remembered(volatile zpointer* p)
 {
-    return _remembered_set.at_current(local_offset(reinterpret_cast<MAddress>(p)));
+    return _remembered_set.at_current(local_offset(to_zaddress_unsafe(p)));
 }
 
 inline bool ZPage::was_remembered(volatile zpointer* p)
 {
-    return _remembered_set.at_previous(local_offset(reinterpret_cast<MAddress>(p)));
+    return _remembered_set.at_previous(local_offset(to_zaddress_unsafe(p)));
 }
 
 inline void ZPage::clear_remset_bit_non_par_current(uintptr_t l_offset)
@@ -327,7 +331,7 @@ template<typename Function>
 inline void ZPage::oops_do_remembered(Function function)
 {
     _remembered_set.iterate_previous([&](uintptr_t l_offset) {
-        function(reinterpret_cast<volatile zpointer*>(global_offset(l_offset)));
+        function(reinterpret_cast<volatile zpointer*>(untype(ZOffset::address_unsafe(global_offset(l_offset)))));
     });
 }
 
@@ -340,7 +344,7 @@ inline void ZPage::oops_do_remembered_in_live(Function function)
 
     ZRememberedSetContainingInLiveIterator iter(this);
     for (ZRememberedSetContaining containing; iter.next(&containing);) {
-        function(reinterpret_cast<volatile zpointer*>(containing._field_addr));
+        function(containing._field_addr);
     }
     iter.print_statistics();
 }
@@ -349,7 +353,7 @@ template<typename Function>
 inline void ZPage::oops_do_current_remembered(Function function)
 {
     _remembered_set.iterate_current([&](uintptr_t l_offset) {
-        function(reinterpret_cast<volatile zpointer*>(global_offset(l_offset)));
+        function(reinterpret_cast<volatile zpointer*>(untype(ZOffset::address_unsafe(global_offset(l_offset)))));
     });
 }
 
@@ -358,13 +362,6 @@ inline void ZPage::reset_livemap()
 {
     livemap().reset();
 }
-
-inline ALWAYS_INLINE size_t ZPage::GetAddressOffset(MAddress address) const
-    {
-        DCHECK(GetRegionStart() <= address);
-        return (address - GetRegionStart());
-    }
-
 
 inline void ZPage::InitializeSegments(uintptr_t metadataEnd, const std::vector<ZVirtualMemory>& ranges)
     {
