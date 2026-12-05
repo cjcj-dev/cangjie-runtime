@@ -155,6 +155,39 @@ GC_OTHER_VM_TEST(ZVerify, ForwardingTableChecksLiveAccounting)
     owner->verify();
 }
 
+// The destination has a small object, but mark accounting charged the source
+// page's object alignment. Both page kinds must reproduce that charge.
+static void VerifyForwardingOnPage(ZPageType type)
+{
+    ZHeuristics::set_medium_page_size();
+    GcHeapFixture fixture(type);
+    ZPage* page = fixture.region0();
+    const MAddress from = page->GetRegionStart();
+    const MAddress to = reinterpret_cast<MAddress>(fixture.obj1);
+    GC_EXPECT_TRUE(page->object_alignment() > fixture.obj1->GetSize());
+    bool incLive = false;
+    GC_EXPECT_TRUE(page->mark_object(to_zaddress(from), false, incLive));
+    GC_EXPECT_TRUE(incLive);
+    page->inc_live(1, page->object_alignment());
+    ZForwardingAllocator allocator(4096);
+    ZForwarding* forwarding = ZForwarding::alloc(&allocator, page, page->age());
+    ForwardingCursor cursor;
+    GC_EXPECT_EQ(forwarding->find(from, &cursor), MAddress(0));
+    GC_EXPECT_EQ(forwarding->insert(from, to, &cursor), to);
+    forwarding->verify();
+    forwarding->~ZForwarding();
+}
+
+GC_OTHER_VM_TEST(ZVerify, MediumPageForwardingLiveBytes)
+{
+    VerifyForwardingOnPage(ZPageType::medium);
+}
+
+GC_OTHER_VM_TEST(ZVerify, LargePageForwardingLiveBytes)
+{
+    VerifyForwardingOnPage(ZPageType::large);
+}
+
 // zRelocate.cpp:1005-1008: verify actual forwarding output before releasing
 // source liveness metadata. Enter through the product page relocation path.
 GC_OTHER_VM_TEST(ZVerify, RelocationEntryRejectsBadLiveAccounting)

@@ -221,7 +221,7 @@ void ZForwarding::verify() const
         const MAddress to = find(from);
         CHECK_DETAIL(to != 0 && destinations.insert(to).second, "Duplicate or null forwarding destination");
         BaseObject* object = reinterpret_cast<BaseObject*>(to);
-        bytes += RegionSpace::GetAllocSize(*object);
+        bytes += AlignUp(object->GetSize(), _page->object_alignment());
     }
     _page->verify_live(static_cast<uint32_t>(sources.size()), bytes, in_place());
 }
