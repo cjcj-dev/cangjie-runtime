@@ -2356,8 +2356,8 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
     // the containing object's layout. Reference-free values need no oop map;
     // reuse the raw backend's atomic segments and overlap handling directly.
     if (!dstPtr->HasRefField()) {
-        AccessInternal::value_copy_internal(reinterpret_cast<MAddress>(fieldPtr),
-            reinterpret_cast<MAddress>(dstPtr) + TYPEINFO_PTR_SIZE, size);
+        AccessInternal::value_copy_internal(static_cast<std::byte*>(fieldPtr),
+            reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE, size);
         return;
     }
     if (!Heap::IsHeapAddress(dstPtr) && Heap::IsHeapAddress(obj)) {
