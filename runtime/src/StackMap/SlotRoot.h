@@ -49,8 +49,9 @@ public:
         return *this;
     }
 
+    template<typename Bases = std::list<BasePtrType>>
     void VisitGCRoots(const RootVisitor& visitor, const SlotDebugVisitor& debugFunc, uintptr_t base,
-                      std::list<BasePtrType>* rootsList = nullptr) const
+                      Bases* rootsList = nullptr) const
     {
         if (StackMapIsCompressed(slotFormat)) {
             VisitWAHGCRoots(visitor, debugFunc, base, rootsList);
@@ -110,8 +111,9 @@ public:
     ~SlotRoot() { std::vector<SlotBits>().swap(slotBits); }
 
 private:
+    template<typename Bases = std::list<BasePtrType>>
     void VisitWAHGCRoots(const RootVisitor& visitor, const SlotDebugVisitor& debugFunc, uintptr_t base,
-        std::list<BasePtrType>* rootsList = nullptr) const
+        Bases* rootsList = nullptr) const
     {
         constexpr U32 PureValWidth = 31;
         constexpr U32 PureValBit = 1 << PureValWidth;

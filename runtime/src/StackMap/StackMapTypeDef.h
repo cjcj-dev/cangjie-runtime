@@ -72,8 +72,9 @@ struct RegSlotsMap {
         addrMap[reg] = slot;
     }
 
+    template<typename Bases = std::list<BasePtrType>>
     bool VisitSingleSlotsRoot(const RootVisitor& visitor, const RegDebugVisitor& debugFunc, RegisterNum reg,
-                              std::list<BasePtrType>* rootsList = nullptr) const
+                              Bases* rootsList = nullptr) const
     {
         if (!HasReg(reg)) {
             LOG(RTLOG_ERROR, "register %s is not recorded", GetRegisterName(reg));

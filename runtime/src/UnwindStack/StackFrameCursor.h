@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "Base/InlineBuffer.h"
 #include "Common/StackType.h"
 #include "StackMap/StackMapTypeDef.h"
 #include "UnwindStack/StackInfo.h"
@@ -69,8 +70,9 @@ public:
         ObjectRef* slot;
         BaseObject* object;
     };
+    using ReturnRegisterRoots = InlineBuffer<ReturnRegisterRoot, 2>;
     // safepoint.cpp:818-824: return oops are named before the request is processed.
-    static void CollectReturnRegisterRoots(const FrameInfo& frame, std::vector<ReturnRegisterRoot>& roots);
+    static void CollectReturnRegisterRoots(const FrameInfo& frame, ReturnRegisterRoots& roots);
     static void ProcessManagedFrame(const RootVisitor& visitor, const DerivedPtrVisitor* derivedPtrVisitor,
                                     const RegSlotsMap& regSlotsMap, const FrameInfo& frame, Mutator& mutator);
     static void ProcessFrame(const FrameInfo& frame, const RegSlotsMap& regSlotsMap, const RootVisitor& visitor,

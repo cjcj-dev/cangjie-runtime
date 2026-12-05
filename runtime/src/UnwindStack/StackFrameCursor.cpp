@@ -94,7 +94,7 @@ void StackFrameCursor::ProcessFrame(const FrameInfo& frame, const RegSlotsMap& r
 #endif
 }
 
-void StackFrameCursor::CollectReturnRegisterRoots(const FrameInfo& frame, std::vector<ReturnRegisterRoot>& roots)
+void StackFrameCursor::CollectReturnRegisterRoots(const FrameInfo& frame, ReturnRegisterRoots& roots)
 {
 #if defined(__x86_64__) || defined(__aarch64__)
     RegSlotsMap saved;

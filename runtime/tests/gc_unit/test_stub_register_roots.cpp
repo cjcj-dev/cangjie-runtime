@@ -102,7 +102,7 @@ void CheckSlots(bool xmm)
         FrameInfo frame(machine, FrameType::RETURN_SAFEPOINT);
         // safepoint.cpp:794-837: only the Handle producer consumes return roots.
         // Keep the register-layout oracle on that consumer, not the frame walk.
-        std::vector<StackFrameCursor::ReturnRegisterRoot> roots;
+        StackFrameCursor::ReturnRegisterRoots roots;
         StackFrameCursor::CollectReturnRegisterRoots(frame, roots);
         bool ok = roots.size() == (xmm ? 2u : 1u);
         ok = ok && reinterpret_cast<uintptr_t>(roots[0].slot) == reinterpret_cast<uintptr_t>(expected) &&

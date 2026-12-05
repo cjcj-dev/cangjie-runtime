@@ -22,6 +22,7 @@ public:
     DerivedPtr() = default;
     DerivedPtr(const DerivedPtrTable& derivePtr, const RegTable& reg, const SlotTable& slot, U32 startIdx, U32 rows)
         : derivePtrTable(derivePtr), regTable(reg), slotTable(slot), derivedPtrIdx(startIdx), derivedPtrRows(rows) {}
+    bool IsEmpty() const { return derivedPtrIdx == 0; }
     ~DerivedPtr() = default;
     bool VisitDerivedPtr(const DerivedPtrVisitor& visitor, const DerivedPtrDebugVisitor debugVisitor,
                          const RegSlotsMap& regSlotsMap, BasePtrType basePtr, Uptr fp)

@@ -703,13 +703,7 @@ GC_TEST(StackWatermarkRawOutPointer, UnverifiedSpWithOwnerFaFallsBackToWholeStac
     GC_EXPECT_TRUE(chain.owner.GetStackWatermark().IsDone());
 }
 
-// Product-SO wiring proof for zStackWatermark.cpp:120 (VisitAllStackPointerSlots):
-// Adding 15 gcSlotRoot bits in the same 16-bit SlotBits word increases per-frame
-// HeapReferenceMap::VisitDerivedPtr std::list<BasePtrType> node allocations by
-// exactly 15*framesProcessed; StackPtrMap::VisitAllStackPointerSlots inside
-// libcangjie-runtime.so must add 0 rootsList allocations (reverting
-// zStackWatermark.cpp:120 to VisitSlot doubles the delta to 30*framesProcessed
-// and fails this assertion).
+// Additional base slots must not allocate list nodes on a frame without derived pointers.
 GC_TEST(StackPtrMapZeroAlloc, WatermarkSlotScanZeroRootsListAlloc)
 {
     // Discover exact std::list<BasePtrType> node allocation size dynamically.
@@ -738,17 +732,11 @@ GC_TEST(StackPtrMapZeroAlloc, WatermarkSlotScanZeroRootsListAlloc)
         SlotWatermarkChain sixteenSlots(0xffffu);
         calls16 = sixteenSlots.MeasureSafepointListNodeAllocs(listNodeSize, frames16);
     }
-    const size_t delta = calls16 >= calls1 ? (calls16 - calls1) : 0;
-    const size_t expectedDelta = 15 * frames16;
-    std::fprintf(stderr,
-                 "WATERMARK_SLOT_ALLOC_TARGET node_size=%zu frames1=%zu frames16=%zu calls1=%zu calls16=%zu delta=%zu expected=%zu\n",
-                 listNodeSize, frames1, frames16, calls1, calls16, delta, expectedDelta);
+    std::fprintf(stderr, "WATERMARK_SLOT_ALLOC_TARGET node_size=%zu frames=%zu calls1=%zu calls16=%zu\n",
+                 listNodeSize, frames16, calls1, calls16);
     GC_EXPECT_EQ(frames1, size_t(3));
     GC_EXPECT_EQ(frames16, frames1);
-    // Positive control: operator new counter actually observes std::list allocations inside libcangjie-runtime.so.
-    GC_EXPECT_TRUE(calls16 > calls1);
-    // Exact zero rootsList allocation in ZStackWatermark's VisitAllStackPointerSlots.
-    GC_EXPECT_EQ(delta, expectedDelta);
+    GC_EXPECT_EQ(calls16, calls1);
 }
 #endif // __linux__
 #endif // __x86_64__

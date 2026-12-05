@@ -7,6 +7,7 @@
 
 #ifndef MRT_STACKMAP_H
 #define MRT_STACKMAP_H
+#include "Base/InlineBuffer.h"
 #include <unordered_set>
 #include "StackMap/CompressedStackMap.h"
 #include "Loader/ElfUnloadQuiescence.h"
@@ -123,7 +124,8 @@ public:
     void VisitDerivedPtr(const DerivedPtrVisitor& derivedVisitor, const DerivedPtrDebugVisitor debugVisitor,
                          const RegSlotsMap& regSlotsMap)
     {
-        std::list<BasePtrType> rootsList;
+        if (derivedPtr.IsEmpty()) { return; }
+        InlineBuffer<BasePtrType, 16> rootsList;
         RootVisitor capture = [](ObjectRef&) {};
         // oopMap.inline.hpp:57-112 keeps saved locations available to both
         // derived and ordinary roots. Capture base values without consuming
@@ -135,8 +137,8 @@ public:
         slotRoot.VisitGCRoots(capture, nullptr, stackBase, &rootsList);
         oopSlotRoot.VisitGCRoots(capture, nullptr, stackBase, &rootsList);
         DerivedPtr derived = derivedPtr;
-        for (auto it = rootsList.begin(); it != rootsList.end(); ++it) {
-            if (!derived.VisitDerivedPtr(derivedVisitor, debugVisitor, regSlotsMap, *it, stackBase)) {
+        for (size_t i = 0; i < rootsList.size(); ++i) {
+            if (!derived.VisitDerivedPtr(derivedVisitor, debugVisitor, regSlotsMap, rootsList[i], stackBase)) {
                 break;
             }
         }
@@ -221,7 +223,7 @@ public:
     bool VisitStackPointerRegs(const StackPtrVisitor& visitor, const RegDebugVisitor& debugFunc,
                                const RegSlotsMap& registers)
     {
-        return stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, registers, nullptr);
+        return stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, registers);
     }
 
     // Zero-allocation traversal for ZStackWatermark (no rootsList push_back):
@@ -229,8 +231,8 @@ public:
     bool VisitAllStackPointerRegs(const StackPtrVisitor& visitor, const RegSlotsMap& regSlotsMap,
                                   const RegDebugVisitor& debugFunc = nullptr) const
     {
-        return gcRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap, nullptr) &&
-            stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap, nullptr);
+        return gcRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap) &&
+            stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap);
     }
 
     bool HasGCRegisterRoots() const
@@ -243,7 +245,7 @@ public:
     {
         // Reuse GC interface
         gcSlotRoot.VisitGCRoots(traceAndFixPtrVisitor, debugFunc, stackBase, &rootsList);
-        stackPtrSlotRoot.VisitGCRoots(fixPtrVisitor, debugFunc, stackBase, nullptr);
+        stackPtrSlotRoot.VisitGCRoots(fixPtrVisitor, debugFunc, stackBase);
     }
 
     // Zero-allocation traversal for ZStackWatermark (no rootsList push_back):
@@ -251,8 +253,8 @@ public:
     void VisitAllStackPointerSlots(const StackPtrVisitor& visitor,
                                    const SlotDebugVisitor& debugFunc = nullptr) const
     {
-        gcSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase, nullptr);
-        stackPtrSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase, nullptr);
+        gcSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase);
+        stackPtrSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase);
     }
 
     void VisitDerivedPtr(const DerivedPtrVisitor& derivedVisitor, const RegSlotsMap& regSlotsMap)

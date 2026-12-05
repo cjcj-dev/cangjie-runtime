@@ -134,7 +134,7 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             machine.SetFA(reinterpret_cast<FrameAddress*>(fp));
             machine.SetSP(reinterpret_cast<uintptr_t>(storage));
             FrameInfo frame(machine, FrameType::RETURN_SAFEPOINT);
-            std::vector<StackFrameCursor::ReturnRegisterRoot> roots;
+            StackFrameCursor::ReturnRegisterRoots roots;
             StackFrameCursor::CollectReturnRegisterRoots(frame, roots);
             if (!roots.empty()) { _exit(3); }
 #else

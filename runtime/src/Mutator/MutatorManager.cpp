@@ -120,26 +120,21 @@ extern "C" void HandleSafepoint(ThreadLocalData* tlData)
 extern "C" void HandleReturnSafepoint(ThreadLocalData* tlData)
 {
     Mutator* mutator = tlData == nullptr ? nullptr : tlData->mutator;
-    struct Binding {
-        ObjectRef* slot;
-        Handle handle;
-    };
-    std::vector<Binding> bindings;
-    std::unique_ptr<HandleMark> roots;
-    if (mutator != nullptr) {
-        roots.reset(new HandleMark(*mutator));
-        std::vector<StackFrameCursor::ReturnRegisterRoot> named;
-        StackFrameCursor::CollectReturnRegisterRoots(mutator->GetUnwindContext().frameInfo, named);
-        for (const StackFrameCursor::ReturnRegisterRoot& root : named) {
-            bindings.push_back(Binding { root.slot, Handle(mutator, root.object) });
-        }
+    if (mutator == nullptr) {
+        ProcessSafepointIfRequested(tlData);
+        return;
     }
-    if (mutator != nullptr) {
-        StackWatermarkSet::after_unwind(*mutator);
+    HandleMark roots(*mutator);
+    StackFrameCursor::ReturnRegisterRoots named;
+    StackFrameCursor::CollectReturnRegisterRoots(mutator->GetUnwindContext().frameInfo, named);
+    InlineBuffer<Handle, 2> handles;
+    for (size_t i = 0; i < named.size(); ++i) {
+        handles.push_back(Handle(mutator, named[i].object));
     }
+    StackWatermarkSet::after_unwind(*mutator);
     ProcessSafepointIfRequested(tlData);
-    for (Binding& binding : bindings) {
-        StorePlain(*binding.slot, from_object(binding.handle()));
+    for (size_t i = 0; i < named.size(); ++i) {
+        StorePlain(*named[i].slot, from_object(handles[i]()));
     }
 }
 

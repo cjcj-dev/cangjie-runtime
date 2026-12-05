@@ -895,29 +895,39 @@ static bool IsHeaderedStackObject(BaseObject* obj)
 // Expand those containers without healing roots or publishing marking work.
 void Mutator::VisitHeapRootSlots(ObjectRef& root, const RootVisitor& visitor)
 {
-    std::set<BaseObject*> seen;
-    std::vector<ObjectRef*> pending { &root };
-    while (!pending.empty()) {
-        ObjectRef& slot = *pending.back();
-        pending.pop_back();
-        const uintptr_t address = raw(slot.LoadPlain(std::memory_order_acquire));
-        // Local storage itself is outside ZGC. Its registered fields are
-        // visited from the thread head, independently of stack aliases.
-        if (IsLocalRegionAddress(address)) { continue; }
-        if (!IsStackAddr(address)) {
-            // Preserve invalid non-stack addresses for the verifier to reject.
-            visitor(slot);
-            continue;
-        }
+    uintptr_t address = raw(root.LoadPlain(std::memory_order_acquire));
+    if (IsLocalRegionAddress(address)) { return; }
+    if (!IsStackAddr(address)) {
+        visitor(root);
+        return;
+    }
+
+    constexpr size_t capacity = 16;
+    BaseObject* seen[capacity];
+    size_t seenCount = 0;
+    std::set<BaseObject*> overflow;
+    InlineBuffer<ObjectRef*, capacity> pending;
+    for (;;) {
         auto* object = reinterpret_cast<BaseObject*>(address);
-        if (!seen.insert(object).second) { continue; }
-        if (IsHeaderedStackObject(object)) {
-            object->ForEachRefField([&](RefField<>& field) {
-                pending.push_back(&RootSlotAt(static_cast<void*>(&field)));
-            });
-        } else {
-            // struct-live argument form: the reference is the first record word.
-            pending.push_back(&RootSlotAt(static_cast<void*>(object)));
+        if (std::find(seen, seen + seenCount, object) == seen + seenCount &&
+            (seenCount < capacity || overflow.insert(object).second)) {
+            if (seenCount < capacity) { seen[seenCount++] = object; }
+            if (IsHeaderedStackObject(object)) {
+                object->ForEachRefField([&](RefField<>& field) {
+                    pending.push_back(&RootSlotAt(static_cast<void*>(&field)));
+                });
+            } else {
+                // struct-live argument form: the reference is the first record word.
+                pending.push_back(&RootSlotAt(static_cast<void*>(object)));
+            }
+        }
+        for (;;) {
+            if (pending.empty()) { return; }
+            ObjectRef& slot = *pending.pop_back();
+            address = raw(slot.LoadPlain(std::memory_order_acquire));
+            if (IsLocalRegionAddress(address)) { continue; }
+            if (IsStackAddr(address)) { break; }
+            visitor(slot);
         }
     }
 }

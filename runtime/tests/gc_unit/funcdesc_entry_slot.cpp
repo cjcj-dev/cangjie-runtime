@@ -46,7 +46,7 @@ int main(int argc, char** argv)
         machine.SetFA(reinterpret_cast<FrameAddress*>(fp));
         machine.SetSP(reinterpret_cast<uintptr_t>(storage));
         const FrameInfo frame(machine, FrameType::RETURN_SAFEPOINT);
-        std::vector<StackFrameCursor::ReturnRegisterRoot> roots;
+        StackFrameCursor::ReturnRegisterRoots roots;
         StackFrameCursor::CollectReturnRegisterRoots(frame, roots);
         const bool target = roots.size() == 1 &&
             reinterpret_cast<uintptr_t>(roots[0].slot) == reinterpret_cast<uintptr_t>(fp - 1) &&

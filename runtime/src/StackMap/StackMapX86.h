@@ -91,8 +91,9 @@ public:
     }
 #endif
 
+    template<typename Bases = std::list<BasePtrType>>
     bool VisitGCRoots(const RootVisitor& visitor, const RegDebugVisitor& debugFunc, const RegSlotsMap& regSlotsMap,
-                      std::list<BasePtrType>* rootsList = nullptr) const
+                      Bases* rootsList = nullptr) const
     {
         RegBits bits = regBits;
         // Visit universal register roots

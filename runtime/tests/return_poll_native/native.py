@@ -79,7 +79,7 @@ def build(arm):
     consumer = tree/'src/Mutator/MutatorManager.cpp'
     before = consumer.read_text()
     if arm == 'cut-consumer':
-        call = '        StackFrameCursor::CollectReturnRegisterRoots(mutator->GetUnwindContext().frameInfo, named);'
+        call = '    StackFrameCursor::CollectReturnRegisterRoots(mutator->GetUnwindContext().frameInfo, named);'
         if before.count(call) != 1:
             raise RuntimeError('consumer knife no longer matches')
         after = before.replace(call, '        (void)named; // controlled consumer disconnection')
