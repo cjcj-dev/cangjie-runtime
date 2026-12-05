@@ -23,10 +23,23 @@ void ZObjArrayAllocator::yield_for_safepoint() const
 {
     ScopedEnterSaferegion yield(true);
 }
-static bool is_ref_containing_flat_array(TypeInfo* arrayClass)
+// A segment may start or end inside an element, including one larger than
+// a segment. Only the current invisible-root address is valid after a yield.
+static void color_flat_segment(MArray* array, size_t processed, size_t bytes, uintptr_t color)
 {
-    TypeInfo* component = arrayClass->GetComponentTypeInfo();
-    return !component->IsRef() && component->HasRefField();
+    const size_t stride = array->GetElementSize();
+    const GCTib tib = array->GetComponentTypeInfo()->GetGCTib();
+    const MAddress payload = reinterpret_cast<MAddress>(array->ConvertToCArray());
+    const MAddress begin = payload + processed;
+    const MAddress end = payload + std::min(processed + bytes, static_cast<size_t>(array->GetContentSize()));
+    auto store = [color](RefField<>& slot) { slot.StoreColoured(to_zpointer(color), std::memory_order_relaxed); };
+    for (MAddress element = begin - processed % stride; element < end; element += stride) {
+        if (element >= begin && element + stride <= end) {
+            tib.ForEachBitmapWord(element, store);
+        } else {
+            tib.ForEachBitmapWordInRange(element, store, std::max(element, begin), std::min(element + stride, end));
+        }
+    }
 }
 
 MArray* ZObjArrayAllocator::initialize(MAddress address) const
@@ -36,9 +49,6 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
         return ObjArrayAllocator::initialize(address);
     }
     if (arraySize <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        return ObjArrayAllocator::initialize(address);
-    }
-    if (is_ref_containing_flat_array(&arrayClass)) {
         return ObjArrayAllocator::initialize(address);
     }
     // Our compact header combines klass and state. Publish both in one release
@@ -56,7 +66,9 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
     // Clear through the aligned object end, including tail padding. The allocator
     // deliberately leaves a reused extent dirty for this path.
     const size_t contentSize = MRT_ALIGN(static_cast<size_t>(arraySize), sizeof(uintptr_t)) - contentOffset;
-    const bool isRefArray = arrayClass.GetComponentTypeInfo()->IsRef();
+    TypeInfo* component = arrayClass.GetComponentTypeInfo();
+    const bool isRefArray = component->IsRef();
+    const bool flatRefs = !isRefArray && component->HasRefField();
     // zObjArrayAllocator.cpp:132-141: a safepoint may change either
     // generation sequence before its collection has completed.
     const uint64_t youngSequenceBefore = (*ZGeneration::young()).seqnum();
@@ -80,9 +92,11 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
             const uintptr_t fillValue = isRefArray ? coloredNull : 0;
             ZUtils::fill(reinterpret_cast<uintptr_t*>(start), segment / sizeof(uintptr_t), fillValue);
 
+            if (flatRefs) { color_flat_segment(current, processed, segment, coloredNull); }
+
             yield_for_safepoint();
 
-            if (isRefArray && !seenGcSafepoint &&
+            if ((isRefArray || flatRefs) && !seenGcSafepoint &&
                 ((*ZGeneration::young()).seqnum() != youngSequenceBefore ||
                  (*ZGeneration::old()).seqnum() != oldSequenceBefore ||
                  static_cast<uintptr_t>(::g_cjStoreGoodMask) != colorBefore)) {

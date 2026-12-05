@@ -33,6 +33,7 @@
 extern "C" void CJ_ScheduleAllCJThreadVisit(void (*visitor)(void*, void*), void* handle);
 #include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zCollectedHeap.hpp"
+#include "Heap/z/zGeneration.inline.hpp"
 #include "Heap/z/zDriver.hpp"
 #include "Heap/z/zDriverPort.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -283,6 +284,7 @@ void* RunDirtySmallArrayCase(void*)
 void* RunArrayCase(void* argument)
 {
     const uintptr_t mode = reinterpret_cast<uintptr_t>(argument);
+    const bool flatRefs = (mode & 128) != 0;
     const bool plainStruct = (mode & 64) != 0;
     const bool primitive = (mode & 1) != 0 || plainStruct;
     const bool small = (mode & 2) != 0;
@@ -300,19 +302,24 @@ void* RunArrayCase(void* argument)
     const uint64_t oldBefore = (*ZGeneration::old()).seqnum();
     const uintptr_t colorBefore = ::g_cjStoreGoodMask;
     // Initialize fixture metadata before a GC is queued.
-    TypeInfo* arrayType = plainStruct ? GetPlainStructArrayTypeInfos().array :
+    TypeInfo* arrayType = flatRefs ? GetBufferedStructEntryArrayInfos().array : plainStruct ? GetPlainStructArrayTypeInfos().array :
         primitive ? GetByteArrayTypeInfos().array : GetReferenceArrayTypeInfos().array;
     ArrayGCWindow window(mutator, young || full, young, twice ? 2 : 1);
     window.before = before;
     const bool emptyBefore = mutator->GetGCData().invisible_root() == nullptr;
     window.start();
-    MArray* array = plainStruct ? MCC_NewArray64(arrayType, length) :
+    MArray* array = flatRefs ? MCC_NewArray(arrayType, length) : plainStruct ? MCC_NewArray64(arrayType, length) :
         primitive ? MCC_NewArray8(arrayType, length) : MCC_NewObjArray(arrayType, length);
     if (array == nullptr) { window.finish(); return reinterpret_cast<void*>(1); }
     size_t mismatches = 0;
     const uintptr_t expected = primitive || small ? 0 :
         (::g_cjStoreGoodMask | ((young || full) ? ZPointerRememberedMask : 0));
-    if (primitive) {
+    if (flatRefs) {
+        const auto* words = reinterpret_cast<const uintptr_t*>(array->ConvertToCArray());
+        for (size_t i = 0; i < length; ++i) {
+            mismatches += words[3 * i] != 0 || words[3 * i + 1] != expected || words[3 * i + 2] != 0;
+        }
+    } else if (primitive) {
         for (size_t i = 0; i < array->GetContentSize(); ++i) {
             mismatches += array->ConvertToCArray()[i] != 0;
         }
@@ -1035,6 +1042,11 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, OddPrimitiveTailUsesSegmentedCleari
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 33), 0);
 }
 #if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
+GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, FlatStructReferencesRecoloredAcrossYoungGc)
+{
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
+    GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 128 | 4), 0);
+}
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, PlainStructArrayYieldsToYoungGc)
 {
     GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);

@@ -8,6 +8,7 @@
 #ifndef MRT_MCLASS_H
 #define MRT_MCLASS_H
 
+#include <climits>
 #include <new>
 
 #include <atomic>
@@ -677,7 +678,8 @@ struct ShortGCTib {
                                   MAddress rangeEnd) const
     {
         ArchUInt gcInfo = bitmap & (~SIGN_BIT);
-        U32 startPos = (rangeStart - baseAddr) / sizeof(RefField<>);
+        const size_t startPos = (rangeStart - baseAddr) / sizeof(RefField<>);
+        if (startPos >= sizeof(gcInfo) * CHAR_BIT) { return; }
         gcInfo >>= startPos;
 
         MAddress fieldAddr = rangeStart;
@@ -769,7 +771,7 @@ struct StdGCTib {
         // start address of fields.
         MAddress baseAddr = startIndex * mapWordSize + contentAddr;
         // for each bitmap word.
-        for (U32 i = startIndex; i < nBitmapWords; ++i) {
+        for (U32 i = startIndex; i < nBitmapWords && baseAddr < rangeEnd; ++i) {
             U8 bitmapWord = bitmaps[i];
             MAddress fieldAddr = baseAddr;
             // Make sure each fieldAddr visited is no less then rangeStart addr

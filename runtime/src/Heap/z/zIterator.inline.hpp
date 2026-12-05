@@ -28,10 +28,11 @@ inline bool ZIterator::is_invisible_object_array(BaseObject* object)
 
 inline bool ZIterator::is_invisible_object_array(BaseObject* object, TypeInfo* klass)
 {
-    // TypeInfo adapter for Klass::is_refArray_klass(). Inline value arrays
-    // and primitive arrays are not reference arrays.
-    const bool referenceArray = klass->IsRawArray() && klass->GetComponentTypeInfo()->IsRef();
-    return referenceArray && is_invisible_object(object);
+    if (!klass->IsRawArray()) {
+        return false;
+    }
+    TypeInfo* component = klass->GetComponentTypeInfo();
+    return (component->IsRef() || component->HasRefField()) && is_invisible_object(object);
 }
 
 inline BaseObject* OopIteratorClosureDispatch::load_referent(BaseObject* object, TypeInfo* klass, ReferenceType type)
