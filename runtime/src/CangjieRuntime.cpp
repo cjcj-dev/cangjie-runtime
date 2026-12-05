@@ -202,7 +202,8 @@ void CangjieRuntime::Init()
 #endif
     stackManager = NewAndInit<StackManager>();
     logManager = NewAndInit<LogManager>();
-    mutatorManager = NewAndInit<MutatorManager>();
+    mutatorManager = new (std::nothrow) MutatorManager();
+    CHECK_DETAIL(mutatorManager != nullptr, "mutator manager allocation failed");
     concurrencyModel = NewAndInit<Concurrency>(param.coParam);
 #if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
     signalManager = NewAndInit<SignalManager>();

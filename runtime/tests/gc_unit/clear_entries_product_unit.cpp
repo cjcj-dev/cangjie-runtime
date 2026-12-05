@@ -386,7 +386,6 @@ private:
         runtime = this;
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
-        manager.Init();
         const ConcurrencyParam concurrencyParam = { 1024, 64, 1 };
         concurrency.Init(concurrencyParam);
         installed = this;

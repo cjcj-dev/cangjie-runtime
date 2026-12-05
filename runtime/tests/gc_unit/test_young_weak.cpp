@@ -229,7 +229,6 @@ public:
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
         runtime = this;
-        manager.Init();
         const ConcurrencyParam concurrencyParam = { 1024, 64, 1 };
         concurrency.Init(concurrencyParam);
         // CollectorResources::Init initializes statistics before any phase timer.

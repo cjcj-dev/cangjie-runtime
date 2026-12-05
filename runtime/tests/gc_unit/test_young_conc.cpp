@@ -123,7 +123,6 @@ public:
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
         runtime = this;
-        manager.Init();
         const ConcurrencyParam concurrencyParam = { 1024, 64, 1 };
         concurrency.Init(concurrencyParam);
         VMThread::create();

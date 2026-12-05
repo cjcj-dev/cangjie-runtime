@@ -295,15 +295,6 @@ void MutatorManager::DestroyRuntimeMutator(ThreadType threadType)
     DestroyMutator(mutator);
 }
 
-void MutatorManager::Init()
-{
-#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
-    safepointPageManager = new (std::nothrow) SafepointPageManager();
-    CHECK_DETAIL(safepointPageManager != nullptr, "new safepointPageManager failed");
-    safepointPageManager->Init();
-#endif
-}
-
 MutatorManager& MutatorManager::Instance() noexcept { return Runtime::Current().GetMutatorManager(); }
 
 bool MutatorManager::ConcurrentStackScanEnabled()

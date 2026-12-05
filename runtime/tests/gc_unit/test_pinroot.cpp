@@ -180,7 +180,6 @@ public:
         CreateStandaloneHeap(heapUnits);
         mutatorManager = &manager;
         runtime = this;
-        manager.Init();
         VMThread::create();
     }
     ~InPlaceRemsetRuntime() override
@@ -948,7 +947,6 @@ public:
         runtime = this;
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
-        manager.Init();
         concurrency.Init(ConcurrencyParam{1024, 1024, 1});
         VMThread::create();
     }

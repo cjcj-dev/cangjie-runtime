@@ -26,9 +26,6 @@
 #include "Common/PageAllocator.h"
 #include "Mutator.h"
 #include "VMOperation.h"
-#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
-#include "SafepointPageManager.h"
-#endif
 #include "ThreadLocal.h"
 #include "schedule.h"
 
@@ -59,17 +56,7 @@ class MutatorManager {
     friend class MutatorManagerTest;
     friend class ZMark;
 public:
-    MutatorManager() {}
-    ~MutatorManager()
-    {
-#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
-        if (safepointPageManager != nullptr) {
-            delete safepointPageManager;
-            safepointPageManager = nullptr;
-        }
-#endif
-    }
-
+    MutatorManager() = default;
     MutatorManager(const MutatorManager&) = delete;
     MutatorManager(MutatorManager&&) = delete;
     MutatorManager& operator=(const MutatorManager&) = delete;
@@ -80,7 +67,6 @@ public:
     // identity before first execution or foreign re-entry after logical exit.
     static void ConstructMutator(void* carrier);
 
-    void Init();
     void Fini() {}
 
     // Get the mutator list instance
@@ -225,9 +211,6 @@ public:
     }
 #endif
 
-#if not defined (_WIN64)
-    const SafepointPageManager* GetSafepointPageManager() const { return safepointPageManager; }
-#endif
 
     void MutatorManagementRLock();
     void MutatorManagementRUnlock();
@@ -284,9 +267,6 @@ public:
 #if defined(_WIN64) || defined (__APPLE__)
     std::condition_variable mutatorSuspensionCV;
     std::mutex mutatorSuspensionMtx;
-#endif
-#if not defined (_WIN64)
-    SafepointPageManager* safepointPageManager = nullptr;
 #endif
     Mutator* nativeMutator = nullptr;
     CJThreadHandle mainThreadHandle = nullptr;

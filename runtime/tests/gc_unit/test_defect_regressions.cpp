@@ -107,7 +107,6 @@ private:
         runtime = this;
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
-        manager.Init();
         const ConcurrencyParam parameters = {1024, 64, 1};
         concurrency.Init(parameters);
     }

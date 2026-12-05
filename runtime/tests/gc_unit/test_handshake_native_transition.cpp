@@ -34,7 +34,6 @@ public:
     {
         runtime = this;
         mutatorManager = &manager;
-        manager.Init();
         tls = ThreadLocal::GetThreadLocalData();
         savedPoll = tls->GetPollWord();
         manager.RegisterMarkFlushThread(tls);

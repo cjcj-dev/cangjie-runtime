@@ -40,7 +40,6 @@ public:
     {
         runtime = this;
         mutatorManager = &manager;
-        manager.Init();
         manager.RegisterMarkFlushThread(ThreadLocal::GetThreadLocalData());
     }
     ~HandshakeRuntime() override
