@@ -22,7 +22,8 @@ for name in env_initial env_empty env_invalid env_overwrite env_remove env_bound
 done
 
 link() {
-    "$ld" --no-entry --export-memory "${exports[@]}" "$out/test.o" "$1" \
+    # The linker exports linear memory by default for a standalone module.
+    "$ld" --no-entry "${exports[@]}" "$out/test.o" "$1" \
         "-L$sysroot/lib/wasm32-wasi" -lc -o "$2"
 }
 
@@ -30,7 +31,7 @@ for host in wasi js; do
     if [[ $host == wasi ]]; then
         target=("${wasi[@]}")
     else
-        target=(--target=wasm32-unknown-unknown)
+        target=(--target=wasm32-unknown-unknown -ffreestanding)
     fi
     "$clang" "${target[@]}" "${flags[@]}" -c "$native/env_wasm.c" -o "$out/env-$host.o"
     echo "PASS $host clang -Wall -Wextra -Werror"

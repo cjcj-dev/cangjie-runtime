@@ -6,8 +6,8 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include "cangjie/Basic/UGTypeKind.h"
 
 #if defined(__linux__)
@@ -582,6 +582,7 @@ DECLARE_TYPE_TEMPLATE(Tuple,
 
 static TypeInfo* BoxTTField0Fn(int32_t argNum, TypeInfo** typeArgs)
 {
+    (void)argNum;
     return typeArgs[0];
 }
 
@@ -672,11 +673,15 @@ DECLARE_TYPE_TEMPLATE(CFunc,
 
 static TypeInfo* ClosureTTField0Fn(int32_t argNum, TypeInfo** typeArgs)
 {
+    (void)argNum;
+    (void)typeArgs;
     return &Int64_ti;
 }
 
 static TypeInfo* ClosureTTField1Fn(int32_t argNum, TypeInfo** typeArgs)
 {
+    (void)argNum;
+    (void)typeArgs;
     return &Int64_ti;
 }
 

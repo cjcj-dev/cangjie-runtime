@@ -9,8 +9,8 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
-#include "securec.h"
 
 #if defined(__wasi__)
 #include <wasi/api.h>

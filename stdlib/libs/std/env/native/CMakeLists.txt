@@ -11,7 +11,7 @@ if(CANGJIE_WASM)
     add_library(console-wasmFFI-objs OBJECT console_write.c)
     add_library(${libname}-objs OBJECT env_wasm.c)
     if(TRIPLE STREQUAL "wasm32-js")
-        target_compile_options(${libname}-objs PRIVATE --target=wasm32-unknown-unknown)
+        target_compile_options(${libname}-objs PRIVATE --target=wasm32-unknown-unknown -ffreestanding)
     endif()
     add_library(${libname} STATIC
         $<TARGET_OBJECTS:${libname}-objs>
