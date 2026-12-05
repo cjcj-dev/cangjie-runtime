@@ -9,9 +9,12 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #include "securec.h"
 
-#ifdef WIN32
+#if defined(__wasi__)
+#include <wasi/api.h>
+#elif defined(WIN32)
 #include <windows.h>
 #include <wchar.h>
 #else
@@ -27,7 +30,44 @@ extern void CJ_CONSOLE_Flush(int32_t fd)
     }
 }
 
-#ifndef WIN32
+#if defined(__wasi__)
+static bool WriteAll(__wasi_fd_t fd, const uint8_t* bytes, size_t size)
+{
+    while (size != 0) {
+        __wasi_ciovec_t vec = {bytes, size};
+        size_t written = 0;
+        __wasi_errno_t error = __wasi_fd_write(fd, &vec, 1, &written);
+        if (error == __WASI_ERRNO_INTR) {
+            continue;
+        }
+        if (error != 0 || written == 0 || written > size) {
+            return false;
+        }
+        bytes += written;
+        size -= written;
+    }
+    return true;
+}
+
+extern bool CJ_CONSOLE_Write(int32_t fd, const uint8_t* str, int64_t len, bool newLine)
+{
+    uint8_t bytes[4096];
+    if (fd < 0 || len < 0 || (uint64_t)len > SIZE_MAX) {
+        return false;
+    }
+    for (size_t remaining = (size_t)len; remaining != 0;) {
+        size_t chunk = remaining > sizeof(bytes) ? sizeof(bytes) : remaining;
+        memcpy(bytes, str, chunk);
+        if (!WriteAll((__wasi_fd_t)fd, bytes, chunk)) {
+            return false;
+        }
+        str += chunk;
+        remaining -= chunk;
+    }
+    return !newLine || WriteAll((__wasi_fd_t)fd, (const uint8_t*)"\n", 1);
+}
+
+#elif !defined(WIN32)
 // Linux-like platform
 extern void CJ_CONSOLE_Write(int32_t fd, const uint8_t* str, const int64_t len, bool newLine)
 {

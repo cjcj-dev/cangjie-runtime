@@ -9,6 +9,8 @@
 package std.env
 
 import std.collection.*
+// Use the native architecture names accepted by both native and Wasm compilers.
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 import std.fs.*
 import std.sync.*
 
@@ -23,11 +25,13 @@ let outConsole: ConsoleWriter = ConsoleWriter(Int32(STDOUT_FD))
 let errConsole: ConsoleWriter = ConsoleWriter(Int32(STDERR_FD))
 let inConsole: ConsoleReader = ConsoleReader()
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 public func getProcessId(): Int64 {
     let currentPid: Int32 = unsafe { CJ_OS_GetCurrentPid() }
     return Int64(currentPid)
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 public func getCommand(): String {
     match (getCurrentProcessInfo()[0]) {
         case Some(command) => command
@@ -35,7 +39,7 @@ public func getCommand(): String {
     }
 }
 
-@When[os == "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os == "iOS"]
 @Deprecated
 public func getCommandLine(): Array<String> {
     match (getCurrentProcessInfo()[2]) {
@@ -44,7 +48,7 @@ public func getCommandLine(): Array<String> {
     }
 }
 
-@When[os != "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "iOS"]
 public func getCommandLine(): Array<String> {
     match (getCurrentProcessInfo()[2]) {
         case Some(commandLine) => commandLine
@@ -52,6 +56,7 @@ public func getCommandLine(): Array<String> {
     }
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 public func getWorkingDirectory(): Path {
     match (getCurrentProcessInfo()[1]) {
         case Some(workDirPath) => workDirPath
@@ -59,10 +64,12 @@ public func getWorkingDirectory(): Path {
     }
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 public func getHomeDirectory(): Path {
     homeDirectory()
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 public func getTempDirectory(): Path {
     tempDirectory()
 }
@@ -84,7 +91,7 @@ public func getVariable(key: String): ?String {
     }
 }
 
-@When[os == "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os == "iOS"]
 @Deprecated
 public func getVariables(): Array<(String, String)> {
     match (getCurrentProcessInfo()[3]) {
@@ -93,7 +100,7 @@ public func getVariables(): Array<(String, String)> {
     }
 }
 
-@When[os != "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "iOS"]
 public func getVariables(): Array<(String, String)> {
     match (getCurrentProcessInfo()[3]) {
         case Some(environments) => environments
@@ -164,6 +171,7 @@ public func exit(code: Int64): Nothing {
     processExit(Int32(c))
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 func getCurrentProcessInfo(): (Option<String>, Option<Path>, Option<Array<String>>, Option<Array<(String, String)>>) {
     let currentPid: Int32 = unsafe { CJ_OS_GetCurrentPid() }
 
@@ -182,7 +190,7 @@ func getCurrentProcessInfo(): (Option<String>, Option<Path>, Option<Array<String
     }
 }
 
-@When[os != "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "iOS"]
 func getProcessInfo(processInfo: ProcessInfo): (Option<String>, Option<Path>, Option<Array<String>>, Option<Array<(String, 
     String)>>) {
     let command: ?String = cStringToOption(processInfo.command)
@@ -193,7 +201,7 @@ func getProcessInfo(processInfo: ProcessInfo): (Option<String>, Option<Path>, Op
     return (command, workDirPath, commandLine, environments)
 }
 
-@When[os == "iOS"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os == "iOS"]
 func getProcessInfo(processInfo: ProcessInfo): (Option<String>, Option<Path>, Option<Array<String>>, Option<Array<(String, String)>>) {
     let workDir: ?String = cStringToOption(processInfo.workingDirectory)
     let command: ?String = cStringToOption(processInfo.command)
@@ -260,12 +268,13 @@ func homeDirectory(): Path {
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func homeDirectory(): Path {
     let homeDir: CString = unsafe { CJ_OS_HomeDir() } // Note: no need to free homeDir.
     Path(homeDir.toString())
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 func tempDirectory(): Path {
     let tmpDirs: Array<?String> = [getVariable("TMPDIR"), getVariable("TMP"), getVariable("TEMP"),
         getVariable("TEMPDIR")]
@@ -291,7 +300,7 @@ func nativeGetEnv(name: CString): Option<String> {
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func nativeGetEnv(name: CString): Option<String> {
     let res: CString = unsafe { getenv(name) } // No need to free name
 
@@ -302,7 +311,7 @@ func nativeGetEnv(name: CString): Option<String> {
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func nativeSetEnv(name: CString, value: CString, overwrite: Int32): Int32 {
     unsafe { setenv(name, value, overwrite) }
 }
@@ -325,7 +334,7 @@ func getStdErrHandle(): IntNative {
     STDERR_FD
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func nativeRemoveEnv(name: CString): Int32 {
     unsafe { unsetenv(name) }
 }
@@ -363,7 +372,7 @@ func getStdHandle(fd: IntNative): IntNative {
     unsafe { CJ_OS_GetStdHandle(fd) }
 }
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && (arch == "x86_64" || arch == "aarch64" || arch == "arm")]
 func processExit(exitCode: Int32): Nothing {
     unsafe {
         FiniCJRuntime()

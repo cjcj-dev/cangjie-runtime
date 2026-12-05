@@ -10,12 +10,26 @@ package std.random
 
 import std.math.*
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 @FastNative
 foreign func CJ_RANDOM_NanoNow(): Int64
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 @OverflowWrapping
 func getSeed(): UInt64 {
     UInt64(unsafe { CJ_RANDOM_NanoNow() })
+}
+
+@When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+foreign func CJ_RANDOM_GetSeed(seed: CPointer<UInt64>): Int32
+
+@When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+func getSeed(): UInt64 {
+    var seed: UInt64 = 0
+    if (unsafe { CJ_RANDOM_GetSeed(inout seed) } != 0) {
+        throw IllegalStateException("Failed to obtain host randomness.")
+    }
+    return seed
 }
 
 /**

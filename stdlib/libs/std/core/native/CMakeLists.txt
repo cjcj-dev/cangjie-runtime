@@ -62,6 +62,9 @@ set(TYPETEMPLATE_SRC $ENV{CANGJIE_HOME}/include/cangjie/Basic/UGTypeKind.h typet
 add_library(template-objs OBJECT ${TYPETEMPLATE_SRC})
 target_compile_options(template-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 
+if(CANGJIE_WASM)
+    target_compile_definitions(template-objs PRIVATE CJ_WASM_TYPE_SYMBOLS)
+else()
 if(APPLE)
     set(TARGET_OBJCOPY llvm-objcopy)
 else()
@@ -112,6 +115,7 @@ add_custom_target(modify_typetemplate_object ALL
     VERBATIM
     DEPENDS template-objs # make sure template-objs build finished
     )
+endif()
 
 set(CORE_FFI_OBJECTS_LIST
     $<TARGET_OBJECTS:${libcore-other}-objs>
@@ -127,4 +131,6 @@ add_library(${libname} STATIC ${CORE_FFI_OBJECTS_LIST})
 target_compile_options(${libname} PRIVATE -fno-builtin-bcmp)
 install_cangjie_library_ffi(${libname})
 # make sure modify_typetemplate_object build finished
-add_dependencies(${libname} modify_typetemplate_object)
+if(NOT CANGJIE_WASM)
+    add_dependencies(${libname} modify_typetemplate_object)
+endif()

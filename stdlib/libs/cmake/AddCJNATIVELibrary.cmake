@@ -20,6 +20,7 @@ set(output_cj_object_dir ${CMAKE_BINARY_DIR}/modules/${output_cj_object_dir})
 # file(MAKE_DIRECTORY ${output_cj_object_dir}/std)
 
 
+if(NOT CANGJIE_WASM)
 # envFFI embeds processFFI, and console also links envFFI. Keep each shared
 # library's native implementation local; public Cangjie entry points remain
 # exported. Static libraries retain their native symbols for static linking.
@@ -879,7 +880,12 @@ if(NOT CMAKE_CROSSCOMPILING OR MACOS OR MINGW OR OHOS)
     install(TARGETS cangjie-std-deriving DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 endif()
 
+endif()
+
 include(LibraryDependencies)
+if(CANGJIE_WASM)
+    include(WasmStdPackages)
+endif()
 
 add_cangjie_library(
     cangjie${BACKEND_TYPE}Core
@@ -1277,20 +1283,25 @@ add_cangjie_library(
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/std/runtime
     DEPENDS ${RUNTIME_DEPENDENCIES})
 
+if(NOT CANGJIE_WASM)
+    set(flatbuffers_install_option NO_INSTALL)
+endif()
 add_cangjie_library(
     cangjie${BACKEND_TYPE}Flatbuffers
     NO_SUB_PKG
     IS_STDLIB
     IS_PACKAGE
     IS_CJNATIVE_BACKEND
-    NO_INSTALL
+    ${flatbuffers_install_option}
     PACKAGE_NAME "flatbuffers"
     SOURCE_DIR $ENV{CANGJIE_HOME}/third_party/flatbuffers/cangjie
     DEPENDS ${FLATBUFFERS_DEPENDENCIES})
-add_dependencies(cangjie-flatbuffers cangjie${BACKEND_TYPE}Flatbuffers)
+if(NOT CANGJIE_WASM)
+    add_dependencies(cangjie-flatbuffers cangjie${BACKEND_TYPE}Flatbuffers)
+endif()
 # flatbuffers.cjo is a third-party module artifact; install next to the compiler SDK's
 # third_party/flatbuffers/{bin,include,cangjie} layout instead of modules/<triple>/.
-if(NOT CANGJIE_SANITIZER_SUPPORT_ENABLED)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_SANITIZER_SUPPORT_ENABLED)
     install(FILES ${output_cj_object_dir}/flatbuffers.cjo
             DESTINATION third_party/flatbuffers/modules)
     # Also install into CANGJIE_HOME so the compiler SDK can resolve flatbuffers.cjo.

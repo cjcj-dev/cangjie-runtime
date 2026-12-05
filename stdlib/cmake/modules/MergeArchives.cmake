@@ -121,9 +121,13 @@ if(${AR_SUPPORT_DETERMINISTIC_MODE} EQUAL 0)
     set(AR_CREATE_OPTION crD)
 endif()
 
-# Generate the script and drive ar to produce the output .a file
+# Stage the new archive before replacing the old one so removed members stay removed.
+set(archive_output "${MERGE_AR_OUTPUT_FILENAME}")
+if(REPLACE_ARCHIVE)
+    set(archive_output "${TEMPDIR}/archive.a")
+endif()
 execute_process(
-    COMMAND ${MERGE_AR_ARCHIVER} ${AR_CREATE_OPTION} ${MERGE_AR_OUTPUT_FILENAME} ${OBJ_LIST}
+    COMMAND ${MERGE_AR_ARCHIVER} ${AR_CREATE_OPTION} ${archive_output} ${OBJ_LIST}
     RESULT_VARIABLE archive_ret
     OUTPUT_VARIABLE archive_stdout
     ERROR_VARIABLE archive_stderr)
@@ -131,6 +135,10 @@ if(NOT ("${archive_ret}" STREQUAL "0"))
     message("${archive_stdout}")
     message("${archive_stderr}")
     message(FATAL_ERROR "Generate merged archive failed! Error code=${archive_ret}")
+endif()
+
+if(REPLACE_ARCHIVE)
+    file(RENAME "${archive_output}" "${MERGE_AR_OUTPUT_FILENAME}")
 endif()
 
 # Clean up temp files

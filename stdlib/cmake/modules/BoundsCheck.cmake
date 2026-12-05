@@ -8,8 +8,10 @@
 cmake_minimum_required(VERSION 3.16.5)
 project(boundscheck)
 
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-set(SECURE_CFLAG_FOR_SHARED_LIBRARY "-fstack-protector-all")
+if(NOT CANGJIE_WASM)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(SECURE_CFLAG_FOR_SHARED_LIBRARY "-fstack-protector-all")
+endif()
 
 # we are not expect libboundscheck to be instrumented by asan or hwasan
 # otherwise it will generate false positive everywhere
@@ -74,8 +76,10 @@ else()
 endif()
 
 # Build shared library.
-add_library(boundscheck SHARED ${SRC_FILE})
 add_library(boundscheck-static STATIC ${SRC_FILE})
-target_include_directories(boundscheck PRIVATE ./include)
 target_include_directories(boundscheck-static PRIVATE ./include)
-target_link_options(boundscheck PRIVATE ${SECURE_LDFLAG_FOR_SHARED_LIBRARY})
+if(NOT CANGJIE_WASM)
+    add_library(boundscheck SHARED ${SRC_FILE})
+    target_include_directories(boundscheck PRIVATE ./include)
+    target_link_options(boundscheck PRIVATE ${SECURE_LDFLAG_FOR_SHARED_LIBRARY})
+endif()

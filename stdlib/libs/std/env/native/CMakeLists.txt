@@ -4,12 +4,24 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-file(GLOB env_ffi_src ./*.c)
 set(libname cangjie-std-envFFI)
 include(AddAndCombineStaticLib)
-add_library(${libname}-objs OBJECT ${env_ffi_src})
+
+if(CANGJIE_WASM)
+    add_library(console-wasmFFI-objs OBJECT console_write.c)
+    add_library(${libname}-objs OBJECT env_wasm.c)
+    if(TRIPLE STREQUAL "wasm32-js")
+        target_compile_options(${libname}-objs PRIVATE --target=wasm32-unknown-unknown)
+    endif()
+    add_library(${libname} STATIC
+        $<TARGET_OBJECTS:${libname}-objs>
+        $<TARGET_OBJECTS:console-wasmFFI-objs>)
+    install_cangjie_library_ffi(${libname})
+else()
+    add_library(${libname}-objs OBJECT console_write.c)
+endif()
 target_compile_options(${libname}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
-if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
+if(CANGJIE_CODEGEN_CJNATIVE_BACKEND AND NOT CANGJIE_WASM)
     add_and_combine_static_lib(
         TARGET ${libname}
         OUTPUT_NAME lib${libname}.a

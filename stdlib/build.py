@@ -38,6 +38,8 @@ IS_ARM = platform.uname().processor in ["aarch64", "arm", "arm64"]
 
 TARGET_DICTIONARY = {
     "native": None,
+    "wasm32-wasi": "wasm32-wasi",
+    "wasm32-js": "wasm32-js",
     "ohos-aarch64": "aarch64-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
     "ohos-arm": "arm-linux-ohos",
@@ -191,7 +193,9 @@ def generate_cmake_defs(args):
     if args.target:
         if args.target == "aarch64-linux-ohos":
             toolchain_file = "ohos_aarch64_clang_toolchain.cmake"
-        if args.target == "arm-linux-ohos":
+        if args.target in ("wasm32-wasi", "wasm32-js"):
+            toolchain_file = "wasm32_toolchain.cmake"
+        elif args.target == "arm-linux-ohos":
             toolchain_file = "ohos_arm_clang_toolchain.cmake"
         elif args.target == "x86_64-linux-ohos":
             toolchain_file = "ohos_x86_64_clang_toolchain.cmake"
@@ -222,9 +226,6 @@ def generate_cmake_defs(args):
         else:
             toolchain_file = "linux_x86_64_toolchain.cmake"
 
-    if args.target:
-        fields = args.target.split("-")
-
     install_prefix = CMAKE_OUTPUT_DIR
 
     result = [
@@ -245,6 +246,9 @@ def generate_cmake_defs(args):
         "-DCANGJIE_ENABLE_LOCAL_MODE_API=" + bool_to_opt(args.local_mode_api),
         "-DBUILD_GCC_TOOLCHAIN=" + (args.gcc_toolchain if args.gcc_toolchain and args.target is None else ""),
     ]
+
+    if args.target in ("wasm32-wasi", "wasm32-js"):
+        result.append("-DTRIPLE=" + args.target)
 
     if args.target and "aarch64-linux-android" in args.target:
         android_api_level = re.match(r'aarch64-linux-android(\d{2})?', args.target).group(1)
@@ -375,6 +379,8 @@ def install(args):
     for directory in os.listdir(BUILD_DIR):
         build_prefix = "build-libs-"
         if directory.startswith(build_prefix):
+            if args.host in ("wasm32-wasi", "wasm32-js") and directory != build_prefix + args.host:
+                continue
             targets.append(("libs-{}".format(directory[len(build_prefix):]), os.path.join(BUILD_DIR, directory)))
 
     if len(targets) == 0:

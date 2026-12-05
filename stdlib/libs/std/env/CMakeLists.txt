@@ -11,6 +11,7 @@ add_subdirectory(native)
 if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     set(ENV_SRCS
         env.cj
+        env_wasm.cj
         native.cj
         env_exception.cj
         console_reader.cj

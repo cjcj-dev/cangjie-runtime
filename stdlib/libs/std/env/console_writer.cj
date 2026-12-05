@@ -15,7 +15,15 @@
 package std.env
 
 import std.io.OutputStream
+@When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+import std.io.IOException
 import std.sync.*
+
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
+foreign func CJ_CONSOLE_Write(fd: Int32, c: CPointer<UInt8>, len: Int64, newLine: Bool): Unit
+
+@When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+foreign func CJ_CONSOLE_Write(fd: Int32, c: CPointer<UInt8>, len: Int64, newLine: Bool): Bool
 
 foreign func CJ_CONSOLE_Flush(fd: Int32): Unit
 
@@ -254,6 +262,7 @@ public class ConsoleWriter <: OutputStream {
      *
      * @since 0.24.1
      */
+    @When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
     private func directWrite(arr: Array<UInt8>, cnt: Int64, newline!: Bool = false): Int64 {
         unsafe {
             var pos: Int64 = 0
@@ -266,6 +275,22 @@ public class ConsoleWriter <: OutputStream {
 
             CJ_CONSOLE_Write(this.fd, ptr.pointer + pos, cnt - pos, newline)
             releaseArrayRawData(ptr)
+        }
+        return cnt
+    }
+
+    @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+    private func directWrite(arr: Array<UInt8>, cnt: Int64, newline!: Bool = false): Int64 {
+        let success = unsafe {
+            let ptr = acquireArrayRawData(arr)
+            try {
+                CJ_CONSOLE_Write(this.fd, ptr.pointer, cnt, newline)
+            } finally {
+                releaseArrayRawData(ptr)
+            }
+        }
+        if (!success) {
+            throw IOException("Failed to write to the console.")
         }
         return cnt
     }

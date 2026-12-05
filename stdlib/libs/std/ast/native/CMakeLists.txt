@@ -59,7 +59,9 @@ file(GLOB ast_ffi_src
     ./ast_api.cpp)
 set(libname cangjie-std-astFFI) 
 add_library(${libname}-objs OBJECT ${ast_ffi_src})
-set_target_properties(${libname}-objs PROPERTIES COMPILE_FLAGS "-fPIC")
+if(NOT CANGJIE_WASM)
+    set_target_properties(${libname}-objs PROPERTIES COMPILE_FLAGS "-fPIC")
+endif()
 add_dependencies(${libname}-objs FLATC_OUTPUTS)
 
 set(CANGJIE_INC_DIR)
@@ -91,7 +93,7 @@ endif()
 target_include_directories(${libname}-objs PRIVATE ${CANGJIE_INC_DIR} ${CMAKE_BINARY_DIR}/include ${FLATBUFFERS_INCLUDE_DIR})
 
 set(TARGET_AR ar)
-if(MINGW OR DARWIN)
+if(MINGW OR DARWIN OR CANGJIE_WASM)
     set(TARGET_AR ${CMAKE_AR})
 elseif(CMAKE_CROSSCOMPILING)
     if(IOS)
@@ -104,18 +106,34 @@ elseif(CMAKE_CROSSCOMPILING)
 endif()
 
 set(AST_FFI_LIB ${CMAKE_BINARY_DIR}/lib${libname}.a)
+set(AST_SUPPORT_LIB "${AST_SUPPORT_LIB_DIR}/libcangjie-ast-support.a")
+if(CANGJIE_WASM AND CANGJIE_TARGET_LIB)
+    # The target producer can install its archive outside the native SDK.
+    foreach(target_root IN LISTS CANGJIE_TARGET_LIB)
+        set(target_archive "${target_root}/lib/${output_cj_lib_dir}/libcangjie-ast-support.a")
+        if(EXISTS "${target_archive}")
+            set(AST_SUPPORT_LIB "${target_archive}")
+            break()
+        endif()
+    endforeach()
+endif()
 
 # add ast_api.obj to ast-support.a, because the same-named files will be overwritten when decompressing ast-suppor.a.
+set(ast_ffi_dependencies ${libname}-objs)
+if(CANGJIE_WASM)
+    list(APPEND ast_ffi_dependencies "${AST_SUPPORT_LIB}" $<TARGET_OBJECTS:${libname}-objs>)
+endif()
 add_custom_command(
     OUTPUT ${AST_FFI_LIB}
     COMMAND ${CMAKE_COMMAND} -E copy 
-        $ENV{CANGJIE_HOME}/lib/${output_cj_lib_dir}/libcangjie-ast-support.a
+        ${AST_SUPPORT_LIB}
         ${AST_FFI_LIB}
     COMMAND ${TARGET_AR} qD ${AST_FFI_LIB} $<TARGET_OBJECTS:${libname}-objs>
-    DEPENDS ${libname}-objs
+    DEPENDS ${ast_ffi_dependencies}
 )
 
 add_custom_target(AST_SUPPORT ALL DEPENDS ${AST_FFI_LIB})
+set_target_properties(AST_SUPPORT PROPERTIES CJ_LIB_OUTPUT_FILE "${AST_FFI_LIB}")
 
 # install for static lib
 install_ast_library_ffi(${AST_FFI_LIB})

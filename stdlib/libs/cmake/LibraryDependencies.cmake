@@ -7,7 +7,11 @@
 # Defining dependencies for all backends, BACKEND_TYPE is defined outside where this file is included
 # Build stdlib only when cross-compiling.
 
-list(APPEND STD_CORE_DEPENDENCIES boundscheck)
+if(CANGJIE_WASM)
+    list(APPEND STD_CORE_DEPENDENCIES boundscheck-static)
+else()
+    list(APPEND STD_CORE_DEPENDENCIES boundscheck)
+endif()
 
 set(BINARY_DEPENDENCIES ${STD_CORE_DEPENDENCIES} cangjie${BACKEND_TYPE}Core)
 
@@ -519,3 +523,8 @@ set(STD_FFIJAVA_DEPENDENCIES
     ${STD_CORE_DEPENDENCIES}
     cangjie${BACKEND_TYPE}Core
     cangjie${BACKEND_TYPE}Java8_java.lang)
+
+if(CANGJIE_WASM)
+    list(REMOVE_ITEM ENV_DEPENDENCIES cangjie${BACKEND_TYPE}Fs)
+    list(REMOVE_ITEM UNITTEST_MOCK_DEPENDENCIES cangjie${BACKEND_TYPE}Fs)
+endif()

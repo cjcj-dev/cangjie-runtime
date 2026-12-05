@@ -7,6 +7,11 @@
 cmake_minimum_required(VERSION 3.16.5)
 project(cangjie)
 
+if(TRIPLE MATCHES "^wasm32-(wasi|js)$")
+    set(CANGJIE_WASM ON)
+    string(REPLACE "-" "_" TARGET_TRIPLE_DIRECTORY_PREFIX "${TRIPLE}")
+endif()
+
 set(CANGJIE_MAX_COMPILER_PROCESSES "" CACHE STRING
     "Maximum concurrent Cangjie compiler processes (Ninja only; empty means unlimited)")
 # add path for custom CMake modules and add cmake modules
@@ -27,6 +32,22 @@ if(NOT CANGJIE_ENABLE_LOCAL_MODE)
         "The Cangjie standard library requires CANGJIE_ENABLE_LOCAL_MODE=ON; its sources use local-mode syntax.")
 endif()
 include(AddCangjieSource)
+
+if(CANGJIE_WASM)
+    cangjie_split_build_args(wasm_build_args)
+    set(wasm_libc_abi wasm32-wasi)
+    if("--wasm-threads" IN_LIST wasm_build_args)
+        add_compile_options(-matomics -mbulk-memory)
+        set(wasm_libc_abi wasm32-wasi-threads)
+    endif()
+    if(TRIPLE STREQUAL "wasm32-js")
+        set(wasm_libc "${CMAKE_SYSROOT}/lib/${wasm_libc_abi}/libc.a")
+        if(NOT EXISTS "${wasm_libc}")
+            message(FATAL_ERROR "The configured sysroot has no ${wasm_libc_abi} libc archive")
+        endif()
+        install(FILES "${wasm_libc}" DESTINATION "lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_cjnative")
+    endif()
+endif()
 
 # The experimental std.interop.arkts package follows the condition the caller passes to
 # the compiler: `--build-args=--cfg=arkts_interop=on` enables the package. The value is
@@ -82,7 +103,11 @@ if("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "armv7-a")
     set(cmake_system_processor "arm")
 endif()
 string(TOLOWER "${target_folder_name}_${runtime_build_mode}_${cmake_system_processor}" dir1)
-string(TOLOWER "${target_folder_name}_${cmake_system_processor}_${CJNATIVE_BACKEND}" dir2)
+if(CANGJIE_WASM)
+    set(dir2 "${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}")
+else()
+    string(TOLOWER "${target_folder_name}_${cmake_system_processor}_${CJNATIVE_BACKEND}" dir2)
+endif()
 set(CANGJIE_RUNTIME_OUTPUT_PATH "")
 
 foreach(lib_path ${CANGJIE_TARGET_LIB})
@@ -223,9 +248,9 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-if(NOT CANGJIE_SKIP_FIND_OPENSSL AND NOT ANDROID)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_SKIP_FIND_OPENSSL AND NOT ANDROID)
     include(PrepareOpenSSL)
-else()
+elseif(NOT CANGJIE_WASM)
     # OpenSSL library wil be searched by the linker at build time
     set(OPENSSL_CRYPTO_LINK_OPTIONS -lcrypto)
     set(OPENSSL_SSL_LINK_OPTIONS -lssl -lcrypto)
@@ -290,21 +315,24 @@ elseif(CANGJIE_HWASAN_SUPPORT)
     set(SANITIZER_SUBPATH /hwasan)
 endif()
 
-add_subdirectory(third_party)
+if(NOT CANGJIE_WASM)
+    add_subdirectory(third_party)
+endif()
 
 add_subdirectory(libs)
 
-
 if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     add_subdirectory(third_party/boundscheck-v1.1.16)
-    install(
-        TARGETS boundscheck
-        RUNTIME
-            DESTINATION
-            runtime/lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # RUNTIME includes DLLs. This takes effect on Windows.
-        LIBRARY
-            DESTINATION
-            lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # LIBRARY includes shared libraries except DLLs.
-    )
+    if(NOT CANGJIE_WASM)
+        install(
+            TARGETS boundscheck
+            RUNTIME
+                DESTINATION
+                runtime/lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # RUNTIME includes DLLs. This takes effect on Windows.
+            LIBRARY
+                DESTINATION
+                lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # LIBRARY includes shared libraries except DLLs.
+            )
+    endif()
     install(TARGETS boundscheck-static DESTINATION lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 endif()

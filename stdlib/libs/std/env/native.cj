@@ -10,15 +10,6 @@ package std.env
 
 foreign {
     @FastNative
-    func CJ_OS_GetCurrentPid(): Int32
-
-    @FastNative
-    func CJ_OS_GetProcessInfoByPid(pid: Int32): CPointer<ProcessInfo>
-
-    @FastNative
-    func CJ_OS_FreeProcessInfo(processInfo_cp: CPointer<ProcessInfo>): Unit
-
-    @FastNative
     func exit(status: Int32): Unit
 
     @FastNative
@@ -40,8 +31,18 @@ foreign {
 
     @FastNative
     func memset_s(dest: CPointer<Byte>, destMax: UIntNative, c: Int32, count: UIntNative): Int32
+}
 
-    func CJ_CONSOLE_Write(fd: Int32, c: CPointer<UInt8>, len: Int64, newLine: Bool): Unit
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
+foreign {
+    @FastNative
+    func CJ_OS_GetCurrentPid(): Int32
+
+    @FastNative
+    func CJ_OS_GetProcessInfoByPid(pid: Int32): CPointer<ProcessInfo>
+
+    @FastNative
+    func CJ_OS_FreeProcessInfo(processInfo_cp: CPointer<ProcessInfo>): Unit
 }
 
 @When[os == "Windows"]
@@ -63,7 +64,7 @@ foreign {
     func CJ_OS_FileWrite(fd: IntNative, buffer: CPointer<Byte>, maxLen: UIntNative): Bool // -1: failed, (>=0): the size of buffer be written
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 foreign {
     @FastNative
     func getenv(name: CString): CString
@@ -82,12 +83,14 @@ foreign {
     func CJ_OS_FileWrite(fd: IntNative, buffer: CPointer<Byte>, maxLen: UIntNative): Bool // -1: failed, (>=0): the size of buffer be written
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 @FastNative
 foreign func CJ_OS_HomeDir(): CString
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && (arch == "x86_64" || arch == "aarch64" || arch == "arm")]
 foreign func FiniCJRuntime(): Int32
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 @C
 struct ProcessInfo {
     let command: CString = CString(CPointer())

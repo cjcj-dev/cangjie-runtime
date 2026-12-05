@@ -9,6 +9,7 @@ package std.unittest.mock
 
 @When[env == "ohos"]
 import std.collection.enumerate
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 import std.fs.Path
 
 abstract class Location {
@@ -108,6 +109,7 @@ class LocationImpl <: Location {
 }
 
 extend Location {
+    @When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
     func fileNameAndLine(): String {
         let firstEntry = getEntry() ?? return UNKNOWN_LOCATION_STRING
         // Path.fileName sometimes fails because StackTraceElement.fileName can be empty (presumably only on Mac)
@@ -121,6 +123,17 @@ extend Location {
         } else {
             "${fileName}:${firstEntry.lineNumber}"
         }
+    }
+
+    @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+    func fileNameAndLine(): String {
+        let firstEntry = getEntry() ?? return UNKNOWN_LOCATION_STRING
+        let start = (firstEntry.filePath.lastIndexOf("/") ?? -1) + 1
+        let fileName = firstEntry.filePath[start..]
+        if (fileName.isEmpty()) {
+            return UNKNOWN_LOCATION_STRING
+        }
+        "${fileName}:${firstEntry.lineNumber}"
     }
 }
 

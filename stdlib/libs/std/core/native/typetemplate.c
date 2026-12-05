@@ -18,7 +18,7 @@
 #define TYPE_INFO_SECTION ".cjti"
 #define TYPE_TEMPLATE_SECTION ".cjtt"
 #define REFLECT_INFO_SECTION ".cjrflv"
-#elif defined(__wasi__)
+#elif defined(__wasm32__)
 // wasm32-wasi: named data segments; nothing scans them (no CJ metadata tables on wasm32).
 #define TYPE_INFO_SECTION ".cjmetadata.typeinfo"
 #define TYPE_TEMPLATE_SECTION ".cjmetadata.typetemplate"
@@ -36,12 +36,19 @@
 
 #define SANITIZE_ATTR __attribute__((no_sanitize_address))
 
+#if defined(CJ_WASM_TYPE_SYMBOLS)
+#define CJ_TYPE_SYMBOL(name, suffix) __asm__(#name "." #suffix)
+#else
+#define CJ_TYPE_SYMBOL(name, suffix)
+#endif
+
 #define DECLARE_TYPE_INFO(name, initializer)                                                                           \
-    TypeInfo name __attribute__((section(TYPE_INFO_SECTION))) __attribute__((aligned(16))) SANITIZE_ATTR = initializer;
+    TypeInfo name##_ti CJ_TYPE_SYMBOL(name, ti) __attribute__((section(TYPE_INFO_SECTION)))                   \
+        __attribute__((aligned(16))) SANITIZE_ATTR = initializer;
 
 #define DECLARE_TYPE_TEMPLATE(name, initializer)                                                                       \
-    TypeTemplate name __attribute__((section(TYPE_TEMPLATE_SECTION))) __attribute__((aligned(16))) SANITIZE_ATTR =     \
-        initializer;
+    TypeTemplate name##_tt CJ_TYPE_SYMBOL(name, tt) __attribute__((section(TYPE_TEMPLATE_SECTION)))           \
+        __attribute__((aligned(16))) SANITIZE_ATTR = initializer;
 
 #define DECLARE_REFLECT_INFO(name, initializer)                                                                        \
     ReflectInfo name __attribute__((section(REFLECT_INFO_SECTION))) __attribute__((aligned(16))) SANITIZE_ATTR =       \
@@ -148,7 +155,7 @@ typedef struct ReflectInfo {
 #pragma pack(pop)
 
 // GlobalVarible for TypeInfo defined in core package
-DECLARE_TYPE_INFO(Int64_ti,
+DECLARE_TYPE_INFO(Int64,
     ((TypeInfo){
         .name = "Int64",
         .type = UG_INT64,
@@ -170,7 +177,7 @@ DECLARE_TYPE_INFO(Int64_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Nothing_ti,
+DECLARE_TYPE_INFO(Nothing,
     ((TypeInfo){
         .name = "Nothing",
         .type = UG_NOTHING,
@@ -192,7 +199,7 @@ DECLARE_TYPE_INFO(Nothing_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Unit_ti,
+DECLARE_TYPE_INFO(Unit,
     ((TypeInfo){
         .name = "Unit",
         .type = UG_UNIT,
@@ -214,7 +221,7 @@ DECLARE_TYPE_INFO(Unit_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Bool_ti,
+DECLARE_TYPE_INFO(Bool,
     ((TypeInfo){
         .name = "Bool",
         .type = UG_BOOLEAN,
@@ -236,7 +243,7 @@ DECLARE_TYPE_INFO(Bool_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Rune_ti,
+DECLARE_TYPE_INFO(Rune,
     ((TypeInfo){
         .name = "Rune",
         .type = UG_RUNE,
@@ -258,7 +265,7 @@ DECLARE_TYPE_INFO(Rune_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(UInt8_ti,
+DECLARE_TYPE_INFO(UInt8,
     ((TypeInfo){
         .name = "UInt8",
         .type = UG_UINT8,
@@ -280,7 +287,7 @@ DECLARE_TYPE_INFO(UInt8_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(UInt16_ti,
+DECLARE_TYPE_INFO(UInt16,
     ((TypeInfo){
         .name = "UInt16",
         .type = UG_UINT16,
@@ -302,7 +309,7 @@ DECLARE_TYPE_INFO(UInt16_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(UInt32_ti,
+DECLARE_TYPE_INFO(UInt32,
     ((TypeInfo){
         .name = "UInt32",
         .type = UG_UINT32,
@@ -324,7 +331,7 @@ DECLARE_TYPE_INFO(UInt32_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(UInt64_ti,
+DECLARE_TYPE_INFO(UInt64,
     ((TypeInfo){
         .name = "UInt64",
         .type = UG_UINT64,
@@ -346,7 +353,7 @@ DECLARE_TYPE_INFO(UInt64_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(UIntNative_ti, ((TypeInfo) {
+DECLARE_TYPE_INFO(UIntNative, ((TypeInfo) {
     .name = "UIntNative", .type = UG_UINT_NATIVE, .flag = 0, .fieldsNum = 0,
 #if (defined(__x86_64__) || defined(__aarch64__))
     .size = 8U,
@@ -363,7 +370,7 @@ DECLARE_TYPE_INFO(UIntNative_ti, ((TypeInfo) {
     .super = NULL, .extensionDefPtr = NULL, .mtable = NULL, .reflection = NULL,
 }))
 
-DECLARE_TYPE_INFO(Int8_ti,
+DECLARE_TYPE_INFO(Int8,
     ((TypeInfo){
         .name = "Int8",
         .type = UG_INT8,
@@ -385,7 +392,7 @@ DECLARE_TYPE_INFO(Int8_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Int16_ti,
+DECLARE_TYPE_INFO(Int16,
     ((TypeInfo){
         .name = "Int16",
         .type = UG_INT16,
@@ -407,7 +414,7 @@ DECLARE_TYPE_INFO(Int16_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Int32_ti,
+DECLARE_TYPE_INFO(Int32,
     ((TypeInfo){
         .name = "Int32",
         .type = UG_INT32,
@@ -429,7 +436,7 @@ DECLARE_TYPE_INFO(Int32_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(IntNative_ti, ((TypeInfo) {
+DECLARE_TYPE_INFO(IntNative, ((TypeInfo) {
     .name = "IntNative", .type = UG_INT_NATIVE, .flag = 0, .fieldsNum = 0,
 #if (defined(__x86_64__) || defined(__aarch64__))
     .size = 8U,
@@ -446,7 +453,7 @@ DECLARE_TYPE_INFO(IntNative_ti, ((TypeInfo) {
     .super = NULL, .extensionDefPtr = NULL, .mtable = NULL, .reflection = NULL,
 }))
 
-DECLARE_TYPE_INFO(Float16_ti,
+DECLARE_TYPE_INFO(Float16,
     ((TypeInfo){
         .name = "Float16",
         .type = UG_FLOAT16,
@@ -468,7 +475,7 @@ DECLARE_TYPE_INFO(Float16_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Float32_ti,
+DECLARE_TYPE_INFO(Float32,
     ((TypeInfo){
         .name = "Float32",
         .type = UG_FLOAT32,
@@ -490,7 +497,7 @@ DECLARE_TYPE_INFO(Float32_ti,
         .reflection = NULL,
     }))
 
-DECLARE_TYPE_INFO(Float64_ti,
+DECLARE_TYPE_INFO(Float64,
     ((TypeInfo){
         .name = "Float64",
         .type = UG_FLOAT64,
@@ -513,7 +520,7 @@ DECLARE_TYPE_INFO(Float64_ti,
     }))
 
 #if defined(__arm__) || defined(__wasm32__)
-DECLARE_TYPE_INFO(CString_ti,
+DECLARE_TYPE_INFO(CString,
     ((TypeInfo){
         .name = "CString",
         .type = UG_CSTRING,
@@ -535,7 +542,7 @@ DECLARE_TYPE_INFO(CString_ti,
         .reflection = NULL,
     }))
 #else
-DECLARE_TYPE_INFO(CString_ti,
+DECLARE_TYPE_INFO(CString,
     ((TypeInfo){
         .name = "CString",
         .type = UG_CSTRING,
@@ -558,7 +565,7 @@ DECLARE_TYPE_INFO(CString_ti,
     }))
 #endif
 // GlobalVarible for TypeTemplate defined in core package
-DECLARE_TYPE_TEMPLATE(Tuple_tt,
+DECLARE_TYPE_TEMPLATE(Tuple,
     ((TypeTemplate){
         .name = "Tuple",
         .typeKind = UG_TUPLE,
@@ -592,7 +599,7 @@ DECLARE_REFLECT_INFO(Box_tt_reflect,
         .genericTypeInfo = NULL,
     }))
 
-DECLARE_TYPE_TEMPLATE(Box_tt,
+DECLARE_TYPE_TEMPLATE(Box,
     ((TypeTemplate){.name = "Box",
         .typeKind = UG_CLASS,
         .flag = FLAG_REFLECTION,
@@ -603,7 +610,7 @@ DECLARE_TYPE_TEMPLATE(Box_tt,
         .finalizer = NULL,
         .reflection = &Box_tt_reflect}))
 
-DECLARE_TYPE_TEMPLATE(VArray_tt,
+DECLARE_TYPE_TEMPLATE(VArray,
     ((TypeTemplate){
         .name = "VArray",
         .typeKind = UG_VARRAY,
@@ -618,7 +625,7 @@ DECLARE_TYPE_TEMPLATE(VArray_tt,
         .inheritedClassNum = 0,
     }))
 
-DECLARE_TYPE_TEMPLATE(RawArray_tt,
+DECLARE_TYPE_TEMPLATE(RawArray,
     ((TypeTemplate){
         .name = "RawArray",
         .typeKind = UG_RAWARRAY,
@@ -633,7 +640,7 @@ DECLARE_TYPE_TEMPLATE(RawArray_tt,
         .inheritedClassNum = 0,
     }))
 
-DECLARE_TYPE_TEMPLATE(CPointer_tt,
+DECLARE_TYPE_TEMPLATE(CPointer,
     ((TypeTemplate){
         .name = "CPointer",
         .typeKind = UG_CPOINTER,
@@ -648,7 +655,7 @@ DECLARE_TYPE_TEMPLATE(CPointer_tt,
         .inheritedClassNum = 0,
     }))
 
-DECLARE_TYPE_TEMPLATE(CFunc_tt,
+DECLARE_TYPE_TEMPLATE(CFunc,
     ((TypeTemplate){
         .name = "CFunc",
         .typeKind = UG_CFUNC,
@@ -675,7 +682,7 @@ static TypeInfo* ClosureTTField1Fn(int32_t argNum, TypeInfo** typeArgs)
 
 static FnPtrType g_closureTTFieldFns[] = {ClosureTTField0Fn, ClosureTTField1Fn};
 
-DECLARE_TYPE_TEMPLATE(Closure_tt,
+DECLARE_TYPE_TEMPLATE(Closure,
     ((TypeTemplate){
         .name = "Closure",
         .typeKind = UG_FUNC,

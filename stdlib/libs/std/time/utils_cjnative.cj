@@ -36,10 +36,16 @@ foreign func CJ_TIME_MonotonicNow(): NativeClock
  */
 func systemNow(): (Int64, Int64) {
     let nc = unsafe { CJ_TIME_Now() }
+    if (nc.nanosec < 0) {
+        throw IllegalStateException("Failed to read the real-time clock.")
+    }
     return (nc.sec, nc.nanosec)
 }
 
 func monoNow(): (Int64, Int64) {
     let nc = unsafe { CJ_TIME_MonotonicNow() }
+    if (nc.nanosec < 0) {
+        throw IllegalStateException("Failed to read the monotonic clock.")
+    }
     return (nc.sec, nc.nanosec)
 }

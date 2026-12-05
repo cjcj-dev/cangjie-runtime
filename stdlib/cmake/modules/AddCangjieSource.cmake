@@ -164,6 +164,11 @@ function(add_cangjie_library target_name)
         "${multi_value_args}"
         ${ARGN})
 
+    if(CANGJIE_WASM AND CANGJIELIB_IS_STDLIB AND
+       NOT CANGJIELIB_PACKAGE_NAME IN_LIST CANGJIE_WASM_STD_PACKAGES)
+        return()
+    endif()
+
     # pre-process source files
     file(GLOB source_files CONFIGURE_DEPENDS ${CANGJIELIB_SOURCE_DIR}/*.cj)
 
@@ -277,7 +282,7 @@ function(add_cangjie_library target_name)
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         list(APPEND cangjie_compile_flags "--output-type=staticlib")
     endif()
-    if(TRIPLE STREQUAL "arm-linux-ohos" OR TRIPLE STREQUAL "arm-linux-android23")
+    if(CANGJIE_WASM OR TRIPLE STREQUAL "arm-linux-ohos" OR TRIPLE STREQUAL "arm-linux-android23")
         list(APPEND cangjie_compile_flags "--disable-reflection")
     endif()
 
@@ -396,6 +401,7 @@ function(add_cangjie_library target_name)
        AND CANGJIE_CODEGEN_CJNATIVE_BACKEND
        AND NOT WIN32
        AND (NOT DARWIN OR IOS)
+       AND NOT CANGJIE_WASM
        AND NOT CANGJIE_SANITIZER_SUPPORT_ENABLED)
         set(generate_lto_bc ON)
     endif()
@@ -421,7 +427,9 @@ function(add_cangjie_library target_name)
             DEPENDS ${output_lto_bc_full_name})
     endif()
 
-    if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
+    if(CANGJIE_WASM AND CANGJIELIB_IS_STDLIB)
+        add_wasm_std_archive(${target_name} "${CANGJIELIB_PACKAGE_NAME}" "${output_full_name}")
+    elseif(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         set(TARGET_AR ar)
         if(CMAKE_CROSSCOMPILING)
             if(DARWIN)

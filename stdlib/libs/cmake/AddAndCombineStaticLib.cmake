@@ -16,7 +16,7 @@ function(add_and_combine_static_lib)
 
     set(TARGET_AR ar)
     if(CMAKE_CROSSCOMPILING)
-        if(DARWIN)
+        if(DARWIN OR CANGJIE_WASM)
             set(TARGET_AR ${CMAKE_AR})
         elseif(${CMAKE_C_COMPILER_ID} STREQUAL "Clang")
             set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/llvm-ar)
@@ -25,15 +25,22 @@ function(add_and_combine_static_lib)
         endif()
     endif()
 
+    set(output ${COMBINE_OUTPUT_NAME})
+    set(archive_options)
+    if(CANGJIE_WASM)
+        set(output "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/${COMBINE_OUTPUT_NAME}")
+        set(archive_options "-DREPLACE_ARCHIVE=ON")
+    endif()
+
     add_custom_command(
-        OUTPUT ${COMBINE_OUTPUT_NAME}
+        OUTPUT ${output}
         COMMAND
-            ${CMAKE_COMMAND} -P ${PROJECT_SOURCE_DIR}/cmake/modules/MergeArchives.cmake ARCHIVER ${TARGET_AR}
+            ${CMAKE_COMMAND} ${archive_options} -P ${PROJECT_SOURCE_DIR}/cmake/modules/MergeArchives.cmake ARCHIVER ${TARGET_AR}
             OUTPUT_FILENAME ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/${COMBINE_OUTPUT_NAME} INPUTS "\"${COMBINE_LIBRARIES}\""
         DEPENDS ${COMBINE_DEPENDS})
     add_custom_target(
         ${COMBINE_TARGET} ALL
-        DEPENDS ${COMBINE_OUTPUT_NAME}
+        DEPENDS ${output}
         COMMENT "Generating ${COMBINE_OUTPUT_NAME}")
     # Caller may get output file path through COMBINED_STATIC_LIB_LOC property.
     set_target_properties(${COMBINE_TARGET} PROPERTIES
