@@ -167,9 +167,9 @@ void ZIterator::oop_iterate_elements_range(MArray* object, OopClosureT* closure,
     // zIterator.inline.hpp:80-84: indices are elements, and range is not safe.
     DCHECK(!is_invisible_object_array(object));
     DCHECK(object->GetTypeInfo()->IsRawArray() && object->GetComponentTypeInfo()->IsRef());
-    const MAddress first = reinterpret_cast<MAddress>(object->ConvertToCArray());
+    auto* const first = reinterpret_cast<zpointer*>(object->ConvertToCArray());
     object->ForEachRefFieldInRange([&](RefField<>& field) { closure->do_oop(&field); },
-                                  first + start * sizeof(RefField<>), first + end * sizeof(RefField<>));
+                                  reinterpret_cast<uintptr_t>(first + start), reinterpret_cast<uintptr_t>(first + end));
 }
 
 template <typename Function>

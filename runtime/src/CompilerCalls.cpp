@@ -322,13 +322,13 @@ extern "C" void MCC_WriteStructField(ObjectPtr obj, MAddress dst, size_t dstLen,
     CHECK_DETAIL((plainDst != 0u && plainSrc != 0u), "MCC_WriteStructField wrong parameter, dst: %p src: %p", plainDst,
                  plainSrc);
     if (Heap::IsHeapAddress(plainDst)) {
-        HeapAccess<>::value_copy(ValuePayload(plainSrc, srcLen),
-        ValuePayload(plainDst, dstLen, gctib, ValuePayload::Kind::Heap));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(plainSrc), srcLen),
+        ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gctib, ValuePayload::Kind::Heap));
         return;
     }
     if (IsGlobalStruct(plainObj, plainDst)) {
-        NativeAccess<>::value_copy(ValuePayload(plainSrc, srcLen),
-        ValuePayload(plainDst, dstLen, gctib, ValuePayload::Kind::Native));
+        NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(plainSrc), srcLen),
+        ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gctib, ValuePayload::Kind::Native));
         return;
     }
     CHECK_DETAIL(memmove_s(reinterpret_cast<void*>(plainDst), dstLen,
@@ -348,8 +348,8 @@ extern "C" void MCC_WriteStaticStruct(MAddress dst, size_t dstLen, MAddress src,
     MAddress plainSrc = src;
     CHECK_DETAIL((plainDst != 0u && plainSrc != 0u), "MCC_WriteStaticStruct wrong parameter, dst: %p src: %p", plainDst,
                  plainSrc);
-    NativeAccess<>::value_copy(ValuePayload(plainSrc, srcLen),
-        ValuePayload(plainDst, dstLen, gcTib, ValuePayload::Kind::Native));
+    NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(plainSrc), srcLen),
+        ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gcTib, ValuePayload::Kind::Native));
 }
 
 extern "C" TypeInfo* MCC_GetObjClass(const ObjectPtr obj)
@@ -398,7 +398,7 @@ extern "C" void CJ_MCC_ArrayCopyRef(const ObjectPtr dstObj, MAddress dstField, s
         }
         return;
     }
-    HeapAccess<>::oop_arraycopy(srcObj, srcField, dstObj, dstField, length);
+    HeapAccess<>::oop_arraycopy(srcObj, reinterpret_cast<std::byte*>(srcField), dstObj, reinterpret_cast<std::byte*>(dstField), length);
 }
 
 extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
@@ -425,7 +425,7 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
         }
         return;
     }
-    HeapAccess<>::value_arraycopy(layout, srcField, dstField, length);
+    HeapAccess<>::value_arraycopy(layout, reinterpret_cast<std::byte*>(srcField), reinterpret_cast<std::byte*>(dstField), length);
 }
 template<typename Operation>
 static auto ReferenceAccessOrder(MemoryOrder order, Operation operation)
@@ -834,8 +834,8 @@ static ArrayRef CreateStackTrace(const TypeInfo* arrayStackTrace, const TypeInfo
         trace = static_cast<MArray*>(traceHandle());
         MSize elementSize = trace->GetElementSize();
         MAddress dstAddr = reinterpret_cast<Uptr>(trace) + MArray::GetContentOffset() + elementSize * stackIndex;
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(&frameData), elementSize),
-        ValuePayload(dstAddr, elementSize, trace, dstAddr));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(&frameData), elementSize),
+        ValuePayload(reinterpret_cast<std::byte*>(dstAddr), elementSize, trace, reinterpret_cast<std::byte*>(dstAddr)));
         stackIndex++;
     }
     return static_cast<MArray*>(traceHandle());
@@ -898,8 +898,8 @@ static ArrayRef GetAllThreadSnapshot(const TypeInfo* arraySnapshot, const TypeIn
         MSize elementSize = allRecords->GetElementSize();
         MAddress dstAddr =
             reinterpret_cast<Uptr>(allRecords) + MArray::GetContentOffset() + elementSize * recordIndex;
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(&snapshot), elementSize),
-        ValuePayload(dstAddr, elementSize, allRecords, dstAddr));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(&snapshot), elementSize),
+        ValuePayload(reinterpret_cast<std::byte*>(dstAddr), elementSize, allRecords, reinterpret_cast<std::byte*>(dstAddr)));
         recordIndex++;
     }
 
@@ -1944,13 +1944,13 @@ extern "C" void CJ_MCC_ReadStructField(MAddress dstPtr, ObjectPtr obj, MAddress 
         return;
     }
     if (Heap::IsHeapAddress(srcField)) {
-        HeapAccess<>::value_copy(ValuePayload(srcField, size, gctib, ValuePayload::Kind::Heap),
-        ValuePayload(dstPtr, size));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcField), size, gctib, ValuePayload::Kind::Heap),
+        ValuePayload(reinterpret_cast<std::byte*>(dstPtr), size));
         return;
     }
     if (IsGlobalStruct(obj, srcField)) {
-        NativeAccess<>::value_copy(ValuePayload(srcField, size, gctib, ValuePayload::Kind::Native),
-        ValuePayload(dstPtr, size));
+        NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcField), size, gctib, ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(dstPtr), size));
         return;
     }
     CHECK_DETAIL(memmove_s(reinterpret_cast<void*>(dstPtr), size,
@@ -1963,8 +1963,8 @@ extern "C" ObjectPtr CJ_MCC_ReadStaticRef(NativeSlot* field)
 }
 extern "C" void CJ_MCC_ReadStaticStruct(MAddress dstPtr, size_t dstSize, MAddress srcPtr, size_t srcSize, GCTib gctib)
 {
-    NativeAccess<>::value_copy(ValuePayload(srcPtr, dstSize, gctib, ValuePayload::Kind::Native),
-        ValuePayload(dstPtr, dstSize));
+    NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcPtr), dstSize, gctib, ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(dstPtr), dstSize));
 }
 extern "C" void* MCC_GetTypeInfoAnnotations(TypeInfo* cls, TypeInfo* arrayTi) { return cls->GetAnnotations(arrayTi); }
 
@@ -2074,12 +2074,12 @@ static void CopyGenericField(const ObjectPtr obj, void* fieldPtr, const ObjectPt
         return;
     }
     if (!Heap::IsHeapAddress(dst) && Heap::IsHeapAddress(src)) {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(src) + TYPEINFO_PTR_SIZE, size, src, reinterpret_cast<MAddress>(src) + TYPEINFO_PTR_SIZE),
-        ValuePayload(reinterpret_cast<MAddress>(fp), size));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size, src, reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE),
+        ValuePayload(reinterpret_cast<std::byte*>(fp), size));
         return;
     }
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(src) + TYPEINFO_PTR_SIZE, size),
-        ValuePayload(reinterpret_cast<MAddress>(fp), size, dst, reinterpret_cast<MAddress>(fp)));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size),
+        ValuePayload(reinterpret_cast<std::byte*>(fp), size, dst, reinterpret_cast<std::byte*>(fp)));
 }
 
 static void CopyMaybeLocalGeneric(ObjectPtr owner, void* field, ObjectPtr src, size_t size);
@@ -2162,8 +2162,8 @@ extern "C" void CJ_MCC_WriteGenericPayload(ObjectPtr dst, MAddress srcField, siz
                               srcSize) == EOK,
                      "MCC_WriteGenericPayload memcpy_s failed");
     } else {
-        HeapAccess<>::value_copy(ValuePayload(srcField, srcSize),
-        ValuePayload(dstAddr, srcSize, dst, dstAddr));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcField), srcSize),
+        ValuePayload(reinterpret_cast<std::byte*>(dstAddr), srcSize, dst, reinterpret_cast<std::byte*>(dstAddr)));
     }
 }
 
@@ -2184,8 +2184,8 @@ extern "C" void CJ_MCC_ReadGenericPayload(void* dstNative, ObjectPtr obj, size_t
         CHECK_DETAIL(memcpy_s(dstNative, size, reinterpret_cast<void*>(srcPayload), size) == EOK,
                      "CJ_MCC_ReadGenericPayload memcpy_s failed");
     } else {
-        HeapAccess<>::value_copy(ValuePayload(srcPayload, size, obj, srcPayload),
-        ValuePayload(reinterpret_cast<MAddress>(dstNative), size));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcPayload), size, obj, reinterpret_cast<std::byte*>(srcPayload)),
+        ValuePayload(reinterpret_cast<std::byte*>(dstNative), size));
     }
 }
 
@@ -2326,8 +2326,8 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
         constexpr size_t stackCache = 256;
         if (size < stackCache) {
             char stackMem[stackCache]{ 0 };
-            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(stackMem), size));
+            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(stackMem), size));
             CopyGenericField(dstPtr, reinterpret_cast<void*>(
                 reinterpret_cast<uintptr_t>(dstPtr) + TYPEINFO_PTR_SIZE),
                 reinterpret_cast<ObjectPtr>(stackMem - TYPEINFO_PTR_SIZE), size);
@@ -2336,8 +2336,8 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
             char* nativeHeapMem = (char*)malloc(size);
             CHECK_DETAIL(nativeHeapMem != nullptr, "malloc failed when read generic %p -> %p(%p) size %zu",
                          dstPtr, obj, fieldPtr, size);
-            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(nativeHeapMem), size));
+            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(nativeHeapMem), size));
             CopyGenericField(dstPtr, reinterpret_cast<void*>(
                 reinterpret_cast<uintptr_t>(dstPtr) + TYPEINFO_PTR_SIZE),
                 reinterpret_cast<ObjectPtr>(nativeHeapMem - TYPEINFO_PTR_SIZE), size);
@@ -2361,12 +2361,12 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
         return;
     }
     if (!Heap::IsHeapAddress(dstPtr) && Heap::IsHeapAddress(obj)) {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(fieldPtr), size, obj, reinterpret_cast<MAddress>(fieldPtr)),
-        ValuePayload(reinterpret_cast<MAddress>(dstPtr) + TYPEINFO_PTR_SIZE, size));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, obj, reinterpret_cast<std::byte*>(fieldPtr)),
+        ValuePayload(reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE, size));
         return;
     }
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(fieldPtr), size),
-        ValuePayload(reinterpret_cast<MAddress>(dstPtr) + TYPEINFO_PTR_SIZE, size, dstPtr, reinterpret_cast<MAddress>(dstPtr) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size),
+        ValuePayload(reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE, size, dstPtr, reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE));
 }
 
 extern "C" FuncPtr* CJ_MCC_GetMTable(TypeInfo* ti, TypeInfo* itf)

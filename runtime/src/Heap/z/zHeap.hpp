@@ -68,6 +68,7 @@ public:
 
     bool IsGcStarted() const;
 
+    // Allocation ABI returns the address of storage before object initialization.
     MAddress Allocate(size_t size, AllocType allocType);
 
     void RequestGC(GCReason reason);

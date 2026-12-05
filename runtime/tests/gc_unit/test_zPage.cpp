@@ -35,10 +35,12 @@ GC_TEST(ZPage, AllocPagePublishedInTable)
     ZPage* page = fx.region0();
     GC_EXPECT_TRUE(page != nullptr);
     const zaddress_unsafe start = ZOffset::address_unsafe(page->start());
-    const zaddress_unsafe outside = to_zaddress_unsafe(untype(start) + ZAddressOffsetMax);
+    // Outside the address space, but with the same low offset bits as start.
+    const zaddress_unsafe outside = to_zaddress_unsafe(untype(start) + 2 * (ZAddressOffsetMask + 1));
     const auto& table = ZPageTable::heap_table();
     GC_EXPECT_TRUE(table.get(start) == page);
     GC_EXPECT_TRUE(Heap::page(start) == page);
+    GC_EXPECT_TRUE(table.is_in(unsafe(from_object(fx.obj0))));
     GC_EXPECT_TRUE(table.get(zaddress_unsafe::null) == nullptr);
     GC_EXPECT_TRUE(table.get(outside) == nullptr);
     GC_EXPECT_FALSE(table.is_in(outside));

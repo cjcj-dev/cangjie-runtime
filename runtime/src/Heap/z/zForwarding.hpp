@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "Base/Panic.h"
+#include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zForwardingEntry.hpp"
 #include "Heap/z/zPageAge.hpp"
 #include "Heap/z/zForwardingAllocator.hpp"

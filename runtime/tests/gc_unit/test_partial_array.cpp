@@ -140,9 +140,8 @@ void ExpectPartition(ZMark& domain, Slot* addr, size_t length,
         for (size_t i = 0; i < stack->Size(); ++i) {
             const auto entry = stack->entries(stack)[i];
             if (!entry.partial_array()) continue;
-            MAddress chunk = 0;
-            size_t count = 0;
-            MarkPartialArray::Decode(entry, chunk, count);
+            const auto chunk = reinterpret_cast<uintptr_t>(MarkPartialArray::Decode(entry));
+            const size_t count = entry.partial_array_length();
             ++pending;
             aligned &= chunk % sizeof(Slot) == 0;
             const bool valid = chunk >= start && chunk <= start + length * sizeof(Slot) &&
@@ -244,17 +243,15 @@ GC_TEST(PartialArray, EncodeDecodeRoundtrip)
 {
     GcHeapFixture fx;
     SlotBuf buf(MarkPartialArray::MIN_LENGTH, fx.heapStart + 2 * ZGranuleSize);
-    MarkStackEntry entry = MarkPartialArray::Encode(buf.slots, MarkPartialArray::MIN_LENGTH);
+    MarkStackEntry entry = MarkPartialArray::Encode(reinterpret_cast<zpointer*>(buf.slots), MarkPartialArray::MIN_LENGTH);
     GC_EXPECT_TRUE(entry.partial_array());
     // zMarkStackEntry.hpp:82-83: 32-bit page offset + 30-bit length.
     GC_EXPECT_EQ(entry.partial_array_offset(),
                  untype(ZAddress::offset(to_zaddress(reinterpret_cast<MAddress>(buf.slots)))) >>
                      MarkPartialArray::MIN_SIZE_SHIFT);
-    MAddress start = 0;
-    size_t length = 0;
-    MarkPartialArray::Decode(entry, start, length);
-    GC_EXPECT_EQ(start, reinterpret_cast<MAddress>(buf.slots));
-    GC_EXPECT_EQ(length, MarkPartialArray::MIN_LENGTH);
+    const auto start = reinterpret_cast<uintptr_t>(MarkPartialArray::Decode(entry));
+    GC_EXPECT_EQ(start, reinterpret_cast<uintptr_t>(buf.slots));
+    GC_EXPECT_EQ(entry.partial_array_length(), MarkPartialArray::MIN_LENGTH);
 }
 
 GC_TEST(PartialArray, PageOffsetChunkRoundtrips)
@@ -267,12 +264,10 @@ GC_TEST(PartialArray, PageOffsetChunkRoundtrips)
         const MAddress chunkStart = AlignUp(arrayStart + sizeof(Slot),
                                             static_cast<MAddress>(MarkPartialArray::MIN_SIZE));
         const MarkStackEntry entry = MarkPartialArray::Encode(
-            reinterpret_cast<const void*>(chunkStart), MarkPartialArray::MIN_LENGTH);
-        MAddress decoded = 0;
-        size_t decodedLength = 0;
-        MarkPartialArray::Decode(entry, decoded, decodedLength);
+            reinterpret_cast<const zpointer*>(chunkStart), MarkPartialArray::MIN_LENGTH);
+        const auto decoded = reinterpret_cast<uintptr_t>(MarkPartialArray::Decode(entry));
         GC_EXPECT_EQ(decoded, chunkStart);
-        GC_EXPECT_EQ(decodedLength, MarkPartialArray::MIN_LENGTH);
+        GC_EXPECT_EQ(entry.partial_array_length(), MarkPartialArray::MIN_LENGTH);
     }
 }
 
@@ -293,7 +288,7 @@ GC_OTHER_VM_TEST(PartialArray, ProductPushFollowRoundtrips)
     }
     PartialArrayTestAccess::StoreTarget(collector, chunk[0], fx.obj0);
 
-    const MarkStackEntry partial = MarkPartialArray::Encode(chunk, MarkPartialArray::MIN_LENGTH);
+    const MarkStackEntry partial = MarkPartialArray::Encode(chunk->AsZPointer(), MarkPartialArray::MIN_LENGTH);
     GC_EXPECT_TRUE(partial.partial_array());
 
     // #607 fields publish into the generation mark domain, as ZMark's
@@ -391,10 +386,10 @@ GC_OTHER_VM_TEST(MarkConsumer1328, CrossStripePartialStaysLocalAndOverflowed)
     GC_EXPECT_TRUE(target != context.Stripe());
     auto* full = MarkStripeStack::Create(true);
     const size_t capacity = full->Capacity();
-    const auto empty = MarkPartialArray::Encode(reinterpret_cast<void*>(start), 0);
+    const auto empty = MarkPartialArray::Encode(reinterpret_cast<zpointer*>(start), 0);
     while (!full->IsFull()) full->Push(empty);
     stacks.Install(stripes, target, full);
-    stacks.Push(stripes, context.Stripe(), MarkPartialArray::Encode(reinterpret_cast<void*>(start), length), false);
+    stacks.Push(stripes, context.Stripe(), MarkPartialArray::Encode(reinterpret_cast<zpointer*>(start), length), false);
     ZAbort::abort();
     const bool drained = domain.Drain(context, 0);
     auto* local = stacks.StealLocal(stripes, target);
@@ -425,7 +420,7 @@ GC_TEST(MarkConsumer1328, PartialDoesNotWakeWithoutFullStack)
     constexpr size_t length = 3 * MarkPartialArray::MIN_LENGTH + 17;
     std::memset(reinterpret_cast<void*>(start), 0, length * sizeof(MAddress));
     domain.Terminate().Leave();
-    domain.MarkAndFollow(context, MarkPartialArray::Encode(reinterpret_cast<void*>(start), length));
+    domain.MarkAndFollow(context, MarkPartialArray::Encode(reinterpret_cast<zpointer*>(start), length));
     auto* target = stripes.StripeForAddress(start + MarkPartialArray::MIN_SIZE);
     auto* local = stacks.StealLocal(stripes, target);
     const size_t count = local == nullptr ? 0 : local->Size();

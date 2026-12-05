@@ -55,7 +55,7 @@ uint32_t ReferenceProcessor::worker_index()
 
 static volatile zpointer* reference_referent_addr(BaseObject* reference)
 {
-    return reinterpret_cast<volatile zpointer*>(MReference::referent_addr(reference));
+    return MReference::referent_addr(reference)->AsZPointer();
 }
 static zpointer reference_referent(BaseObject* reference) { return ZBarrier::load_atomic(reference_referent_addr(reference)); }
 static BaseObject* reference_discovered(BaseObject* reference) { return MReference::discovered(reference); }

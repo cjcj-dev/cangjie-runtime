@@ -359,6 +359,7 @@ MAIN_SOURCES=(
   "$SRC/test_remap_young_roots.cpp"
   "$SRC/test_zForwarding.cpp"
   "$SRC/test_z_forwarding_table.cpp"
+  "$SRC/test_forwarding_no_geometry.cpp"
   "$SRC/test_relocation_request_queue.cpp"
   "$SRC/test_barrier_remap_no_relocate.cpp"
   "$SRC/test_allocation_stall_queue.cpp"

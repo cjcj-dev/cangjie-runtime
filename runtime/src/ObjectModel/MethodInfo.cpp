@@ -158,8 +158,8 @@ void* ScopedAllocBuffer::StageValueRecord(TypeInfo* type, BaseObject* box)
     const MSize size = type->GetInstanceSize();
     void* record = TakeValueRecord(size);
     const MAddress payload = reinterpret_cast<MAddress>(box) + TYPEINFO_PTR_SIZE;
-    HeapAccess<>::value_copy(ValuePayload(payload, size, box, payload),
-                             ValuePayload(reinterpret_cast<MAddress>(record), size));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(payload), size, box, reinterpret_cast<std::byte*>(payload)),
+                             ValuePayload(reinterpret_cast<std::byte*>(record), size));
     HoldValueRecord(type, record);
     return record;
 }
@@ -191,8 +191,8 @@ void* ParameterInfo::GetAnnotations(TypeInfo* arrayTi)
 #endif
 
     obj = static_cast<MObject*>(objectHandle());
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(structRet), size),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(structRet), size),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
     return obj;
 }
 
@@ -267,8 +267,8 @@ void* MethodInfo::GetAnnotations(TypeInfo* arrayTi)
 #endif
 
     obj = static_cast<MObject*>(objectHandle());
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(structRet), size),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(structRet), size),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
     return obj;
 }
 
@@ -697,15 +697,15 @@ void* MethodInfo::RetValueToAny(Value ret, void* sret, TypeInfo* retType)
             return obj;
         }
         if (HasSRetNotGeneric()) {
-            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(valueSnapshot), typeSize),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(valueSnapshot), typeSize),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
         } else if (retType->IsEnum() && !HasSRetWithKnowGenericStruct()) {
             // Return type is enum type, and don't have sret, function actually returns the object body.
-            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(valueSnapshot), typeSize),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(valueSnapshot), typeSize),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
         } else {
-            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(valueSnapshot), typeSize),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(valueSnapshot), typeSize),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, typeSize, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
         }
         return obj;
     } else if (retType->IsPrimitiveType()) {
@@ -731,8 +731,8 @@ void* MethodInfo::RetValueToAny(Value ret, void* sret, TypeInfo* retType)
         }
         MAddress dst = reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE;
         if (retType->HasRefField()) {
-            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(valueSnapshot), vArraySize),
-        ValuePayload(dst, vArraySize, obj, dst));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(valueSnapshot), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(dst), vArraySize, obj, reinterpret_cast<std::byte*>(dst)));
         } else if (memcpy_s(reinterpret_cast<void*>(dst), vArraySize,
                             valueSnapshot, vArraySize) != EOK) {
             LOG(RTLOG_ERROR, "RetValueToAny memcpy_s fail");

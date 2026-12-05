@@ -288,6 +288,7 @@ public:
 
     size_t granule_index() const { return GranuleIndex(GetRegionStart()); }
 
+    // Raw region geometry for callers at the object-layout and OS boundaries.
     MAddress GetRegionStart() const;
 
     MAddress GetRegionEnd() const;

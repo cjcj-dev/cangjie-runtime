@@ -8,6 +8,7 @@
 #include "ObjectModel/MArray.inline.h"
 
 #include <algorithm>
+#include <cstddef>
 
 #include "Heap/z/zAddress.hpp"
 #include "Heap/z/zUtils.hpp"
@@ -29,15 +30,17 @@ static void color_flat_segment(MArray* array, size_t processed, size_t bytes, ui
 {
     const size_t stride = array->GetElementSize();
     const GCTib tib = array->GetComponentTypeInfo()->GetGCTib();
-    const MAddress payload = reinterpret_cast<MAddress>(array->ConvertToCArray());
-    const MAddress begin = payload + processed;
-    const MAddress end = payload + std::min(processed + bytes, static_cast<size_t>(array->GetContentSize()));
+    auto* const payload = reinterpret_cast<std::byte*>(array->ConvertToCArray());
+    auto* const begin = payload + processed;
+    auto* const end = payload + std::min(processed + bytes, static_cast<size_t>(array->GetContentSize()));
     auto store = [color](RefField<>& slot) { slot.StoreColoured(to_zpointer(color), std::memory_order_relaxed); };
-    for (MAddress element = begin - processed % stride; element < end; element += stride) {
+    for (std::byte* element = begin - processed % stride; element < end; element += stride) {
         if (element >= begin && element + stride <= end) {
-            tib.ForEachBitmapWord(element, store);
+            tib.ForEachBitmapWord(reinterpret_cast<uintptr_t>(element), store);
         } else {
-            tib.ForEachBitmapWordInRange(element, store, std::max(element, begin), std::min(element + stride, end));
+            tib.ForEachBitmapWordInRange(reinterpret_cast<uintptr_t>(element), store,
+                reinterpret_cast<uintptr_t>(std::max(element, begin)),
+                reinterpret_cast<uintptr_t>(std::min(element + stride, end)));
         }
     }
 }
@@ -83,7 +86,7 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
             CHECK_DETAIL(current != nullptr, "large array lost its invisible root");
             const size_t segment = std::min(contentSize - processed,
                                             static_cast<size_t>(MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE));
-            const MAddress start = reinterpret_cast<MAddress>(current->ConvertToCArray()) + processed;
+            auto* const start = reinterpret_cast<std::byte*>(current->ConvertToCArray()) + processed;
             // Invisible roots are hidden from marking. After a GC safepoint,
             // both remembered bits force subsequent stores through the barrier.
             // ZGC zObjArrayAllocator.cpp:146-161.

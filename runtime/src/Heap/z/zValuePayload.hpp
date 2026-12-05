@@ -9,6 +9,7 @@
 namespace MapleRuntime {
 // Cangjie values can be headerless or stack-resident. Their payload describes
 // storage separately from its oop map (ZGC oops/valuePayload.hpp).
+// A byte pointer also covers payloads outside the managed heap.
 class ValuePayload {
 public:
     // ZGC oops/valuePayload.hpp:44-90 keeps no oop list; zBarrierSet.inline.hpp:
@@ -108,15 +109,15 @@ public:
     };
 
     enum class Kind { Heap, Native, Uncolored };
-    MAddress address;
+    std::byte* address;
     size_t size;
     Kind kind;
     OffsetList offsets;
-    ValuePayload(MAddress address, size_t size);
-    ValuePayload(MAddress address, size_t size, Kind kind);
-    ValuePayload(MAddress address, size_t size, GCTib layout, Kind kind);
-    ValuePayload(MAddress address, size_t size, BaseObject* layout, MAddress layoutStart);
-    ValuePayload(MAddress address, size_t size, std::vector<size_t> offsets, Kind kind);
+    ValuePayload(std::byte* address, size_t size);
+    ValuePayload(std::byte* address, size_t size, Kind kind);
+    ValuePayload(std::byte* address, size_t size, GCTib layout, Kind kind);
+    ValuePayload(std::byte* address, size_t size, BaseObject* layout, std::byte* layoutStart);
+    ValuePayload(std::byte* address, size_t size, std::vector<size_t> offsets, Kind kind);
 };
 } // namespace MapleRuntime
 #endif

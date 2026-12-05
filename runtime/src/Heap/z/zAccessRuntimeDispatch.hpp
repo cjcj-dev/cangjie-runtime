@@ -128,10 +128,10 @@ MRT_ACCESS_RUNTIME_DISPATCH(BARRIER_ATOMIC_CMPXCHG_AT, BaseObject*, oop_atomic_c
 MRT_ACCESS_RUNTIME_DISPATCH(BARRIER_VALUE_COPY, void, value_copy_in_heap,
     (const ValuePayload& src, const ValuePayload& dst), (src, dst))
 MRT_ACCESS_RUNTIME_DISPATCH(BARRIER_OOP_ARRAYCOPY, void, oop_arraycopy_in_heap,
-    (BaseObject* srcObj, MAddress src, BaseObject* dstObj, MAddress dst, size_t length),
+    (BaseObject* srcObj, std::byte* src, BaseObject* dstObj, std::byte* dst, size_t length),
     (srcObj, src, dstObj, dst, length))
 MRT_ACCESS_RUNTIME_DISPATCH(BARRIER_VALUE_ARRAYCOPY, void, value_arraycopy_in_heap,
-    (MArray* layout, MAddress src, MAddress dst, size_t length), (layout, src, dst, length))
+    (MArray* layout, std::byte* src, std::byte* dst, size_t length), (layout, src, dst, length))
 MRT_ACCESS_RUNTIME_DISPATCH(BARRIER_POINTER_ARRAYCOPY, void, oop_arraycopy_in_heap,
     (zpointer* src, zpointer* dst, size_t length), (src, dst, length))
 

@@ -30,7 +30,7 @@ template<typename SlowPath>
 inline zaddress ZBarrier::MarkBarrier(MarkFastPath fast, SlowPath slow, MarkColor color,
                                  RefField<>& field, zpointer observed)
 {
-    return barrier(fast, slow, color, reinterpret_cast<volatile zpointer*>(&field), observed, false);
+    return barrier(fast, slow, color, field.AsZPointer(), observed, false);
 }
 
 // ZZBarrier::mark_if_young, zBarrier.inline.hpp:763-767. Native literal roots
@@ -198,7 +198,7 @@ inline bool ZBarrier::is_finalizable_good_fast_path(zpointer ptr)
 
 inline zpointer ZBarrier::load_atomic(volatile zpointer* p)
 {
-    return reinterpret_cast<RefField<>*>(const_cast<zpointer*>(p))->GetFieldValue(std::memory_order_relaxed);
+    return HeapSlotAt(p).GetFieldValue(std::memory_order_relaxed);
 }
 
 inline zaddress ZBarrier::promote_slow_path(zaddress addr)
@@ -318,7 +318,7 @@ inline void ZBarrier::self_heal(ZBarrierFastPath fast_path, volatile zpointer* p
     assert(!fast_path(ptr));
     assert(fast_path(heal_ptr));
     assert(ZPointer::is_remapped(heal_ptr));
-    auto& field = *reinterpret_cast<RefField<>*>(const_cast<zpointer*>(p));
+    auto& field = HeapSlotAt(p);
     for (;;) {
         assert_transition_monotonicity(ptr, heal_ptr);
         zpointer prev = zpointer::null;

@@ -1531,8 +1531,8 @@ static void* GetAnnotations(Uptr annotationMethod, TypeInfo* arrayTi)
     ApplyCangjieMethodStub(values.GetData(), values.GetStackSize(), annotationMethod, threadData);
 #endif
     obj = static_cast<MObject*>(objectHandle());
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(structRet), size),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(structRet), size),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
     return obj;
 }
 

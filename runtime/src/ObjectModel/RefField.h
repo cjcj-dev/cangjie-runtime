@@ -55,12 +55,7 @@ public:
     {
         // Always atomic: mutator plain path races with concurrent GC mark/CAS (R1/R3).
         // relaxed keeps cost near a plain load on x86_64/aarch64 while establishing HB.
-#if defined(CANGJIE_TSAN_SUPPORT)
-        MAddress value = static_cast<MAddress>(Sanitizer::TsanAtomicLoad(&fieldVal, order));
-#else
-        MAddress value = __atomic_load_n(&fieldVal, order);
-#endif
-        return safe(HeapSlot<>(value).GetAddressUnsafe());
+        return safe(HeapSlot<>(GetFieldValue(order)).GetAddressUnsafe());
     }
 
     // 带色原值。返回 zpointer：⛔ 不可解引用，只能进屏障 / CAS / 写回槽。
@@ -300,7 +295,8 @@ inline bool CasInstallInteriorColoured(HeapSlot<isAtomic>& field, zpointer expec
                     to_zpointer(raw(ZAddress::store_good(to_zaddress(address)))));
 }
 
-static_assert(sizeof(HeapSlot<>) == sizeof(MAddress), "HeapSlot must remain one machine word");
+static_assert(sizeof(HeapSlot<>) == sizeof(zpointer), "HeapSlot must remain one colored pointer word");
+static_assert(alignof(HeapSlot<>) == alignof(zpointer), "HeapSlot must align as a colored pointer");
 static_assert(sizeof(RootSlot) == sizeof(MAddress), "RootSlot must remain one machine word");
 static_assert(sizeof(DerivedSlot) == sizeof(MAddress), "DerivedSlot must remain one machine word");
 
@@ -343,12 +339,6 @@ template<bool isAtomic = false>
 inline HeapSlot<isAtomic>& HeapSlotAt(volatile zpointer* address)
 {
     return HeapSlotAt<isAtomic>(static_cast<void*>(const_cast<zpointer*>(address)));
-}
-
-template<bool isAtomic = false>
-inline HeapSlot<isAtomic>& HeapSlotAt(zaddress address)
-{
-    return HeapSlotAt<isAtomic>(reinterpret_cast<void*>(untype(address)));
 }
 
 inline RootSlot& RootSlotAt(void* address)

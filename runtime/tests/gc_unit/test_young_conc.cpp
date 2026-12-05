@@ -256,8 +256,8 @@ GC_OTHER_VM_TEST(YoungConc, BulkWritePublishesSatbWithoutYoungRegions)
     field.StoreColoured(to_zpointer(raw(StoreGoodPointer(fx.obj1)) ^ ZPointerMarkedYoungMask ^ ZPointerMarkedOldMask));
     BaseObject* incoming = nullptr;
     HeapAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&incoming), sizeof(incoming), fx.obj0, reinterpret_cast<MAddress>(&field)),
-        ValuePayload(reinterpret_cast<MAddress>(&field), sizeof(incoming), ValuePayload::Kind::Heap));
+        ValuePayload(reinterpret_cast<std::byte*>(&incoming), sizeof(incoming), fx.obj0, reinterpret_cast<std::byte*>(&field)),
+        ValuePayload(reinterpret_cast<std::byte*>(&field), sizeof(incoming), ValuePayload::Kind::Heap));
     if (Mutator* mutator = Mutator::GetMutator(); mutator != nullptr && mutator->GetGCData().storeBarrierBuffer != nullptr) {
         mutator->GetGCData().storeBarrierBuffer->Flush();
     }

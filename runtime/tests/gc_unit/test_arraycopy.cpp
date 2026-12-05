@@ -247,17 +247,14 @@ void CheckBulkBits976(BulkAccess976 kind)
             Api::oop_arraycopy(source, destination, 1);
             break;
         case BulkAccess976::RefArray:
-            Api::oop_arraycopy(array, reinterpret_cast<MAddress>(source),
-                              array, reinterpret_cast<MAddress>(destination), 1);
+            Api::oop_arraycopy(array, reinterpret_cast<std::byte*>(source), array, reinterpret_cast<std::byte*>(destination), 1);
             break;
         case BulkAccess976::Value:
-            Api::value_copy(ValuePayload(reinterpret_cast<MAddress>(source), sizeof(zpointer),
-                                        std::vector<size_t>{0}, ValuePayload::Kind::Heap),
-                            ValuePayload(reinterpret_cast<MAddress>(destination), sizeof(zpointer), ValuePayload::Kind::Heap));
+            Api::value_copy(ValuePayload(reinterpret_cast<std::byte*>(source), sizeof(zpointer), std::vector<size_t>{0}, ValuePayload::Kind::Heap),
+                            ValuePayload(reinterpret_cast<std::byte*>(destination), sizeof(zpointer), ValuePayload::Kind::Heap));
             break;
         case BulkAccess976::ValueArray:
-            Api::value_arraycopy(array, reinterpret_cast<MAddress>(source),
-                                reinterpret_cast<MAddress>(destination), 1);
+            Api::value_arraycopy(array, reinterpret_cast<std::byte*>(source), reinterpret_cast<std::byte*>(destination), 1);
             break;
     }
     const zpointer expected = rawAccess ? color_null() : ZAddress::store_good(zaddress::null);
@@ -304,10 +301,8 @@ GC_TEST(AccessBarrier976, RawValueCopyAlignedSegmentsAndTail)
     alignas(8) unsigned char destination[32];
     for (size_t offset : {0, 4, 2, 1}) {
         for (size_t i = 0; i < sizeof(source); ++i) { source[i] = i + 1; destination[i] = 0; }
-        RawAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(source + offset), 15,
-                                            ValuePayload::Kind::Uncolored),
-                               ValuePayload(reinterpret_cast<MAddress>(destination + offset), 15,
-                                            ValuePayload::Kind::Uncolored));
+        RawAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(source + offset), 15, ValuePayload::Kind::Uncolored),
+                               ValuePayload(reinterpret_cast<std::byte*>(destination + offset), 15, ValuePayload::Kind::Uncolored));
         GC_EXPECT_EQ(std::memcmp(source + offset, destination + offset, 15), 0);
         GC_EXPECT_EQ(destination[offset + 15], 0);
     }
@@ -413,7 +408,7 @@ void CheckLayoutPayloadOffsets(size_t references)
         HeapSlotAt<>(start + (2 * i + 1) * sizeof(zpointer))
             .StoreColoured(StoreGoodPointer(i % 2 == 0 ? heap.obj0 : heap.obj1));
     }
-    ValuePayload built(start, size, layout, start);
+    ValuePayload built(reinterpret_cast<std::byte*>(start), size, layout, reinterpret_cast<std::byte*>(start));
     ValuePayload copied = built;
     ValuePayload source = std::move(copied);
     bool ordered = built.offsets.size() == references && source.offsets.size() == references;
@@ -421,7 +416,7 @@ void CheckLayoutPayloadOffsets(size_t references)
         ordered = built.offsets[i] == (2 * i + 1) * sizeof(zpointer) && source.offsets[i] == built.offsets[i];
     }
     alignas(8) uintptr_t local[maxWords]{};
-    HeapAccess<>::value_copy(source, ValuePayload(reinterpret_cast<MAddress>(local), size));
+    HeapAccess<>::value_copy(source, ValuePayload(reinterpret_cast<std::byte*>(local), size));
     bool copiedValues = true;
     for (size_t i = 0; i < references; ++i) {
         copiedValues = copiedValues && local[2 * i] == 0x5a00 + i &&

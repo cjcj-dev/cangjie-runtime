@@ -287,14 +287,14 @@ GC_TEST(BarrierOldAtomic, NativeBulkLoadBadSourceResolvesBeforeHeapPublication)
     destination.StoreColoured(zpointer::null);
 
     NativeAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&source), sizeof(source), heap.typeInfo->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(&destination), sizeof(source), ValuePayload::Kind::Heap));
+        ValuePayload(reinterpret_cast<std::byte*>(&source), sizeof(source), heap.typeInfo->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(&destination), sizeof(source), ValuePayload::Kind::Heap));
 
     GC_EXPECT_EQ(destination.GetFieldValue(), StoreGoodPointer(heap.obj0));
     RootSlot local;
     NativeAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&source), sizeof(source), heap.typeInfo->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(&local), sizeof(source), ValuePayload::Kind::Uncolored));
+        ValuePayload(reinterpret_cast<std::byte*>(&source), sizeof(source), heap.typeInfo->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(&local), sizeof(source), ValuePayload::Kind::Uncolored));
     GC_EXPECT_EQ(raw(local.LoadPlain()), reinterpret_cast<uintptr_t>(heap.obj0));
 }
 

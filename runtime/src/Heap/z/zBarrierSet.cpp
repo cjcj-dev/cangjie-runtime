@@ -33,31 +33,33 @@ void ZBarrierSet::on_slowpath_allocation_exit(BaseObject* new_obj)
     }
 }
 
-ValuePayload::ValuePayload(MAddress address, size_t size)
+ValuePayload::ValuePayload(std::byte* address, size_t size)
     : ValuePayload(address, size, Heap::IsHeapAddress(address) ? Kind::Heap : Kind::Uncolored) {}
 
-ValuePayload::ValuePayload(MAddress address, size_t size, Kind kind)
+ValuePayload::ValuePayload(std::byte* address, size_t size, Kind kind)
     : address(address), size(size), kind(kind) {}
 
-ValuePayload::ValuePayload(MAddress address, size_t size, GCTib layout, Kind kind)
+ValuePayload::ValuePayload(std::byte* address, size_t size, GCTib layout, Kind kind)
     : ValuePayload(address, size, kind)
 {
-    layout.ForEachBitmapWordInRange(address, [&](RefField<>& slot) {
-        offsets.push_back(reinterpret_cast<MAddress>(&slot) - address);
-    }, address, address + size);
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    layout.ForEachBitmapWordInRange(start, [&](RefField<>& slot) {
+        offsets.push_back(reinterpret_cast<uintptr_t>(&slot) - start);
+    }, start, start + size);
 }
 
-ValuePayload::ValuePayload(MAddress address, size_t size, BaseObject* layout, MAddress layoutStart)
+ValuePayload::ValuePayload(std::byte* address, size_t size, BaseObject* layout, std::byte* layoutStart)
     : ValuePayload(address, size)
 {
     if (layout != nullptr) {
+        const uintptr_t start = reinterpret_cast<uintptr_t>(layoutStart);
         layout->ForEachRefInStruct([&](RefField<>& slot) {
-            offsets.push_back(reinterpret_cast<MAddress>(&slot) - layoutStart);
-        }, layoutStart, layoutStart + size);
+            offsets.push_back(reinterpret_cast<uintptr_t>(&slot) - start);
+        }, start, start + size);
     }
 }
 
-ValuePayload::ValuePayload(MAddress address, size_t size, std::vector<size_t> offsets, Kind kind)
+ValuePayload::ValuePayload(std::byte* address, size_t size, std::vector<size_t> offsets, Kind kind)
     : ValuePayload(address, size, kind)
 {
     for (size_t offset : offsets) { this->offsets.push_back(offset); }

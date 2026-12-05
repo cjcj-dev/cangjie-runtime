@@ -65,13 +65,13 @@ public:
         if constexpr (decorators & AS_RAW) { Raw::value_copy(src, dst); }
         else { Barrier::value_copy_in_heap(src, dst); }
     }
-    static void oop_arraycopy(BaseObject* srcObj, MAddress src,
-                              BaseObject* dstObj, MAddress dst, size_t length)
+    static void oop_arraycopy(BaseObject* srcObj, std::byte* src,
+                              BaseObject* dstObj, std::byte* dst, size_t length)
     {
         if constexpr (decorators & AS_RAW) { Raw::oop_arraycopy(srcObj, src, dstObj, dst, length); }
         else { Barrier::oop_arraycopy_in_heap(srcObj, src, dstObj, dst, length); }
     }
-    static void value_arraycopy(MArray* layout, MAddress src, MAddress dst, size_t length)
+    static void value_arraycopy(MArray* layout, std::byte* src, std::byte* dst, size_t length)
     {
         if constexpr (decorators & AS_RAW) { Raw::value_arraycopy(layout, src, dst, length); }
         else { Barrier::value_arraycopy_in_heap(layout, src, dst, length); }

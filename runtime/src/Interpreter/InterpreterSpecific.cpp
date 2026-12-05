@@ -523,12 +523,12 @@ void WriteGenericField(DYN_ObjRef dstObj, uintptr_t dstField, DYN_ObjRef src, si
         return;
     }
     if (!Heap::IsHeapAddress(dst) && Heap::IsHeapAddress(from)) {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(from) + TYPEINFO_PTR_SIZE, size, from, reinterpret_cast<MAddress>(from) + TYPEINFO_PTR_SIZE),
-        ValuePayload(reinterpret_cast<MAddress>(fp), size));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(from) + TYPEINFO_PTR_SIZE, size, from, reinterpret_cast<std::byte*>(from) + TYPEINFO_PTR_SIZE),
+        ValuePayload(reinterpret_cast<std::byte*>(fp), size));
         return;
     }
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(from) + TYPEINFO_PTR_SIZE, size),
-        ValuePayload(reinterpret_cast<MAddress>(fp), size, dst, reinterpret_cast<MAddress>(fp)));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(from) + TYPEINFO_PTR_SIZE, size),
+        ValuePayload(reinterpret_cast<std::byte*>(fp), size, dst, reinterpret_cast<std::byte*>(fp)));
 }
 
 DYN_ThreadLocalData GetThreadLocalData()

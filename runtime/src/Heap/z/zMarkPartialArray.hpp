@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "Common/TypeDef.h"
+#include "Heap/z/zAddress.hpp"
 #include "Heap/z/zMarkStackEntry.hpp"
 #include "Heap/z/zGlobals.hpp"
 
@@ -34,8 +34,8 @@ class BaseObject;
 namespace MarkPartialArray {
 
 // zMark.cpp:177-196: the entry stores ZAddress::offset(chunk) >> MIN_SIZE_SHIFT.
-MarkStackEntry Encode(const void* chunkStart, size_t length, bool finalizable = false);
-void Decode(const MarkStackEntry& entry, MAddress& chunkStart, size_t& length);
+MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable = false);
+zpointer* Decode(const MarkStackEntry& entry);
 
 } // namespace MarkPartialArray
 } // namespace MapleRuntime

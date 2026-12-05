@@ -840,36 +840,35 @@ void ZMark::verify_worker_stacks_empty() const
 namespace MapleRuntime {
 namespace MarkPartialArray {
 // zMark.cpp:177-183 encode_partial_array_offset / decode_partial_array_offset.
-MarkStackEntry Encode(const void* chunkStart, size_t length, bool finalizable)
+MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable)
 {
-    const MAddress addr = reinterpret_cast<MAddress>(chunkStart);
+    const auto addr = reinterpret_cast<uintptr_t>(chunkStart);
     DCHECK_D((addr & (MIN_SIZE - 1)) == 0, "Address misaligned");
-    const size_t offset = untype(ZAddress::offset(to_zaddress(addr))) >> MIN_SIZE_SHIFT;
+    const size_t offset = untype(ZAddress::offset(to_zaddress_unsafe(chunkStart))) >> MIN_SIZE_SHIFT;
     return MarkStackEntry(offset, length, finalizable);
 }
 
-void Decode(const MarkStackEntry& entry, MAddress& chunkStart, size_t& length)
+zpointer* Decode(const MarkStackEntry& entry)
 {
-    const size_t offset = entry.partial_array_offset();
-    length = entry.partial_array_length();
-    chunkStart = raw(ZOffset::address(to_zoffset(offset << MIN_SIZE_SHIFT)));
+    const zoffset offset = to_zoffset(entry.partial_array_offset() << MIN_SIZE_SHIFT);
+    return reinterpret_cast<zpointer*>(untype(ZOffset::address_unsafe(offset)));
 }
 
 } // namespace MarkPartialArray
 
 // ZGC zMark.cpp:185-196: worker continuations remain local until a full
 // stack is published by MarkThreadLocalStacks::Push.
-void ZMark::push_partial_array(MarkContext& ctx, MAddress start, size_t length, bool finalizable)
+void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
 {
-    MarkStripe* const stripe = stripes.StripeForAddress(start);
-    const MarkStackEntry entry = MarkPartialArray::Encode(reinterpret_cast<const void*>(start), length, finalizable);
+    MarkStripe* const stripe = stripes.StripeForAddress(reinterpret_cast<uintptr_t>(start));
+    const MarkStackEntry entry = MarkPartialArray::Encode(start, length, finalizable);
     ctx.Stacks().Push(stripes, stripe, entry, false);
 }
 
-static void mark_barrier_on_oop_array(MAddress start, size_t length, bool finalizable, bool young)
+static void mark_barrier_on_oop_array(zpointer* start, size_t length, bool finalizable, bool young)
 {
     for (size_t i = 0; i < length; ++i) {
-        auto& field = HeapSlotAt<>(start + i * sizeof(MAddress));
+        auto& field = HeapSlotAt(start + i);
         if (young) {
             ZBarrier::MarkBarrierOnYoungOopField(field);
         } else {
@@ -878,34 +877,33 @@ static void mark_barrier_on_oop_array(MAddress start, size_t length, bool finali
     }
 }
 
-void ZMark::follow_array_elements_small(MAddress start, size_t length, bool finalizable)
+void ZMark::follow_array_elements_small(zpointer* start, size_t length, bool finalizable)
 {
     DCHECK_D(length <= MarkPartialArray::MIN_LENGTH, "Too large, should be split");
     mark_barrier_on_oop_array(start, length, finalizable,
                               generation == MarkingStacks::MarkingGeneration::YOUNG);
 }
 
-void ZMark::follow_array_elements_large(MarkContext& ctx, MAddress start, size_t length, bool finalizable)
+void ZMark::follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
 {
     using namespace MarkPartialArray;
     DCHECK_D(length > MIN_LENGTH, "Too small, should not be split");
-    const MAddress end = start + length * sizeof(MAddress);
-    const MAddress middleStart = AlignUp(start + sizeof(MAddress), MIN_SIZE);
-    const size_t middleLength = AlignDown((end - middleStart) / sizeof(MAddress), MIN_LENGTH);
-    const MAddress middleEnd = middleStart + middleLength * sizeof(MAddress);
+    zpointer* const end = start + length;
+    zpointer* const middleStart = AlignUp(start + 1, MIN_SIZE);
+    const size_t middleLength = AlignDown(static_cast<size_t>(end - middleStart), MIN_LENGTH);
+    zpointer* const middleEnd = middleStart + middleLength;
     if (end > middleEnd) {
-        push_partial_array(ctx, middleEnd, (end - middleEnd) / sizeof(MAddress), finalizable);
+        push_partial_array(ctx, middleEnd, end - middleEnd, finalizable);
     }
-    MAddress part = middleEnd;
-    while (part > middleStart) {
-        const size_t count = AlignUp((part - middleStart) / sizeof(MAddress) / 2, MIN_LENGTH);
-        part -= count * sizeof(MAddress);
+    for (zpointer* part = middleEnd; part > middleStart;) {
+        const size_t count = AlignUp(static_cast<size_t>(part - middleStart) / 2, MIN_LENGTH);
+        part -= count;
         push_partial_array(ctx, part, count, finalizable);
     }
-    follow_array_elements_small(start, (middleStart - start) / sizeof(MAddress), finalizable);
+    follow_array_elements_small(start, middleStart - start, finalizable);
 }
 
-void ZMark::follow_array_elements(MarkContext& ctx, MAddress start, size_t length, bool finalizable)
+void ZMark::follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
 {
     if (length <= MarkPartialArray::MIN_LENGTH) {
         follow_array_elements_small(start, length, finalizable);
@@ -916,10 +914,7 @@ void ZMark::follow_array_elements(MarkContext& ctx, MAddress start, size_t lengt
 
 void ZMark::follow_partial_array(MarkContext& ctx, const MarkStackEntry& entry, bool finalizable)
 {
-    MAddress start = 0;
-    size_t length = 0;
-    MarkPartialArray::Decode(entry, start, length);
-    follow_array_elements(ctx, start, length, finalizable);
+    follow_array_elements(ctx, MarkPartialArray::Decode(entry), entry.partial_array_length(), finalizable);
 }
 
 // ZGC zMark.cpp:273-313: discovery is closure state, not an object-kind
@@ -973,7 +968,7 @@ void ZMark::follow_array_object(MarkContext& ctx, MArray* array, bool finalizabl
 {
     // Cangjie TypeInfo is native metadata; reference-array elements use the
     // same worker continuation path as ZGC zMark.cpp:346-368.
-    follow_array_elements(ctx, reinterpret_cast<MAddress>(array->ConvertToCArray()),
+    follow_array_elements(ctx, reinterpret_cast<zpointer*>(array->ConvertToCArray()),
                           array->GetLength(), finalizable);
 }
 

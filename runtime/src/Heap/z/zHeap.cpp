@@ -126,7 +126,7 @@ Heap::~Heap()
 MAddress Heap::Allocate(size_t size, AllocType allocType)
 {
     (void)allocType;
-    const MAddress addr = _object_allocator.alloc(RoundUp<size_t>(size, 8));
+    const auto addr = _object_allocator.alloc(RoundUp<size_t>(size, 8));
     if (UNLIKELY(addr == 0)) {
         if (IsGcThread()) { return 0; }
         _page_allocator.DumpRegionStats("region statistics when gc ends");

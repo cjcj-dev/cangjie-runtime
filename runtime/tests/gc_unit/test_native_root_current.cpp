@@ -315,7 +315,7 @@ void CheckSavedRootColor(bool invisible, bool twoRounds = false)
     const MAddress forwardStart = page->GetRegionStart();
     const Generation forwardGeneration = page->GetOwnerGeneration();
     heap.young().relocate().relocate(&heap.young().relocation_set());
-    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration)))untype(.forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
+    const MAddress expected = untype((*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     GC_EXPECT_TRUE(expected != 0 && expected != reinterpret_cast<MAddress>(from));
     StackWatermarkSet::finish_processing(*thread, reinterpret_cast<void*>(ZUncoloredRoot::mark));
     const bool scanned = thread->GetStackWatermark().IsDone();
@@ -375,7 +375,7 @@ GC_COMPONENT_OTHER_VM_TEST(ThreadRootCurrent, RemapYoungRootsNativeFrameRoot)
     const MAddress forwardStart = page->GetRegionStart();
     const Generation forwardGeneration = page->GetOwnerGeneration();
     heap.young().relocate().relocate(&heap.young().relocation_set());
-    const MAddress expected = (*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration)))untype(.forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
+    const MAddress expected = untype((*ZGeneration::generation(static_cast<ZGenerationId>(forwardGeneration))).forwarding_table().get(to_zaddress_unsafe(forwardStart))->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(from))));
     GC_EXPECT_TRUE(expected != 0 && expected != reinterpret_cast<MAddress>(from));
     Heap::GetHeap().old().remap_young_roots();
     const uintptr_t observed = raw(slot->LoadPlain());

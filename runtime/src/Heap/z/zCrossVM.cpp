@@ -300,7 +300,7 @@ public:
     void do_oop(RefField<>* field) override
     {
         BaseObject* target = to_object(ZBarrier::load_barrier_on_oop_field(
-            reinterpret_cast<volatile zpointer*>(field)));
+            field->AsZPointer()));
         if (Heap::IsHeapAddress(target)) { pending.push_back(target); }
     }
 private:
@@ -316,7 +316,7 @@ void ZCrossVM::ProcessExportRoots()
     std::vector<BaseObject*> exportOwners;
     Heap::GetHeap().cross_vm().export_roots().VisitGCRoots([&](NativeSlot& slot) {
         BaseObject* object = to_object(ZBarrier::load_barrier_on_oop_field(
-            reinterpret_cast<volatile zpointer*>(&slot)));
+            slot.AsZPointer()));
         if (Heap::IsHeapAddress(object)) { exportOwners.emplace_back(object); }
     });
     while (!exportOwners.empty()) {

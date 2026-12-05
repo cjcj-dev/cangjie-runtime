@@ -1248,7 +1248,7 @@ RegionManager::RegionManager(const HeapParam& vmHeapParam, double garbageThresho
     CHECK_DETAIL(metadataBase != MAP_FAILED, "failed to map %zu bytes of region metadata", metadata.size);
 #endif
     metadata.base = metadataBase;
-    MAddress metadataAddress = reinterpret_cast<MAddress>(metadata.base);
+    const auto metadataAddress = reinterpret_cast<uintptr_t>(metadata.base);
     CHECK(IsRepresentableLow48Range(metadataAddress, metadata.size));
     Initialize(alignedHeapSize, metadataAddress, *virtualMemory, *physicalMemory, vmHeapParam,
                              garbageThreshold);

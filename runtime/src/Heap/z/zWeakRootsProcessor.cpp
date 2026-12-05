@@ -12,7 +12,7 @@ class ZPhantomCleanOopClosure {
 public:
     void do_oop(NativeSlot* p)
     {
-        ZBarrier::clean_barrier_on_phantom_oop_field(reinterpret_cast<volatile zpointer*>(p));
+        ZBarrier::clean_barrier_on_phantom_oop_field(p->AsZPointer());
         SuspendibleThreadSet::yield();
     }
 };

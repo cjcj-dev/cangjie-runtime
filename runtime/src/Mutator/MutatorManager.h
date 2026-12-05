@@ -24,6 +24,7 @@
 #include "Base/Panic.h"
 #include "Base/RwLock.h"
 #include "Common/PageAllocator.h"
+#include "Heap/z/zAddress.hpp"
 #include "Mutator.h"
 #include "VMOperation.h"
 #include "ThreadLocal.h"

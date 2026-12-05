@@ -64,10 +64,10 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
             ExceptionManager::OutOfMemory();
             return nullptr;
         }
-        HeapAccess<>::value_copy(ValuePayload(fieldAddr, fieldSize, instanceObj, fieldAddr),
-        ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize));
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, fieldSize, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldAddr), fieldSize, instanceObj, reinterpret_cast<std::byte*>(fieldAddr)),
+        ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, fieldSize, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
         free(tmp);
         return obj;
     } else if (fieldTi->IsPrimitiveType()) {
@@ -90,8 +90,8 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
         }
         MAddress dst = reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE;
         if (fieldTi->HasRefField()) {
-            HeapAccess<>::value_copy(ValuePayload(fieldAddr, vArraySize),
-        ValuePayload(dst, vArraySize, obj, dst));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldAddr), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(dst), vArraySize, obj, reinterpret_cast<std::byte*>(dst)));
         } else if (memcpy_s(reinterpret_cast<void*>(dst), vArraySize,
                             reinterpret_cast<void*>(fieldAddr), vArraySize) != EOK) {
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
@@ -121,10 +121,10 @@ void InstanceFieldInfo::SetValue(TypeInfo* declaringTypeInfo, ObjRef instanceObj
             ExceptionManager::OutOfMemory();
             return;
         }
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE, fieldSize, newValue, reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE),
-        ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize));
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize),
-        ValuePayload(fieldAddr, fieldSize, instanceObj, fieldAddr));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(newValue) + TYPEINFO_PTR_SIZE, fieldSize, newValue, reinterpret_cast<std::byte*>(newValue) + TYPEINFO_PTR_SIZE),
+        ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize),
+        ValuePayload(reinterpret_cast<std::byte*>(fieldAddr), fieldSize, instanceObj, reinterpret_cast<std::byte*>(fieldAddr)));
         free(tmp);
     } else if (fieldTi->IsPrimitiveType()) {
         MSize size = fieldTi->GetInstanceSize();
@@ -140,8 +140,8 @@ void InstanceFieldInfo::SetValue(TypeInfo* declaringTypeInfo, ObjRef instanceObj
         }
         MAddress src = reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE;
         if (fieldTi->HasRefField()) {
-            HeapAccess<>::value_copy(ValuePayload(src, vArraySize),
-        ValuePayload(fieldAddr, vArraySize, instanceObj, fieldAddr));
+            HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(fieldAddr), vArraySize, instanceObj, reinterpret_cast<std::byte*>(fieldAddr)));
         } else if (memcpy_s(reinterpret_cast<void*>(fieldAddr), vArraySize,
                             reinterpret_cast<void*>(src), vArraySize) != EOK) {
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
@@ -177,8 +177,8 @@ void* InstanceFieldInfo::GetAnnotations(TypeInfo* arrayTi)
     ApplyCangjieMethodStub(values.GetData(), values.GetStackSize(), annotationMethod, threadData);
 #endif
     obj = static_cast<MObject*>(objectHandle());
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(structRet), size),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(structRet), size),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
     return obj;
 }
 
@@ -194,8 +194,8 @@ void* StaticFieldInfo::GetValue()
         if (fieldSize == 0) {
             return obj;
         }
-        NativeAccess<>::value_copy(ValuePayload(addr, fieldSize, fieldTi->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, fieldSize));
+        NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(addr), fieldSize, fieldTi->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, fieldSize));
         return obj;
     } else if (fieldTi->IsPrimitiveType()) {
         MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
@@ -217,8 +217,8 @@ void* StaticFieldInfo::GetValue()
         }
         MAddress dst = reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE;
         if (fieldTi->HasRefField()) {
-            NativeAccess<>::value_copy(ValuePayload(addr, vArraySize, fieldTi->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(dst, vArraySize));
+            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(addr), vArraySize, fieldTi->GetGCTib(), ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(dst), vArraySize));
         } else if (memcpy_s(reinterpret_cast<void*>(dst), vArraySize,
                             reinterpret_cast<void*>(addr), vArraySize) != EOK) {
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
@@ -240,8 +240,8 @@ void StaticFieldInfo::SetValue(ObjRef newValue)
         if (fieldSize == 0) {
             return;
         }
-        NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE, fieldSize),
-        ValuePayload(addr, fieldSize, fieldTypeInfo->GetGCTib(), ValuePayload::Kind::Native));
+        NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(newValue) + TYPEINFO_PTR_SIZE, fieldSize),
+        ValuePayload(reinterpret_cast<std::byte*>(addr), fieldSize, fieldTypeInfo->GetGCTib(), ValuePayload::Kind::Native));
     } else if (fieldTi->IsPrimitiveType()) {
         MSize size = fieldTi->GetInstanceSize();
         if (memcpy_s(reinterpret_cast<void*>(addr), size,
@@ -257,8 +257,8 @@ void StaticFieldInfo::SetValue(ObjRef newValue)
         }
         MAddress src = reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE;
         if (fieldTi->HasRefField()) {
-            NativeAccess<>::value_copy(ValuePayload(src, vArraySize),
-        ValuePayload(addr, vArraySize, fieldTi->GetGCTib(), ValuePayload::Kind::Native));
+            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(addr), vArraySize, fieldTi->GetGCTib(), ValuePayload::Kind::Native));
         } else if (memcpy_s(reinterpret_cast<void*>(addr), vArraySize,
                             reinterpret_cast<void*>(src), vArraySize) != EOK) {
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
@@ -295,8 +295,8 @@ void* StaticFieldInfo::GetAnnotations(TypeInfo* arrayTi)
 #endif
 
     obj = static_cast<MObject*>(objectHandle());
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(structRet), size),
-        ValuePayload(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(structRet), size),
+        ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, size, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
     return obj;
 }
 
@@ -336,10 +336,10 @@ bool SetStructField(ObjRef obj, Uptr argAddr, TypeInfo* argType, ObjRef argObj)
         return false;
     }
 
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<Uptr>(argObj) + TYPEINFO_PTR_SIZE, fieldSize, argObj, reinterpret_cast<Uptr>(argObj) + TYPEINFO_PTR_SIZE),
-        ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize));
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize),
-        ValuePayload(argAddr, fieldSize, obj, argAddr));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(argObj) + TYPEINFO_PTR_SIZE, fieldSize, argObj, reinterpret_cast<std::byte*>(argObj) + TYPEINFO_PTR_SIZE),
+        ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize),
+        ValuePayload(reinterpret_cast<std::byte*>(argAddr), fieldSize, obj, reinterpret_cast<std::byte*>(argAddr)));
 
     free(tmp);
     return true;
@@ -354,8 +354,8 @@ bool SetVArrayField(ObjRef obj, Uptr argAddr, TypeInfo* argType, ObjRef argObj)
     MAddress src = reinterpret_cast<Uptr>(argObj) + TYPEINFO_PTR_SIZE;
     // G-C2: ref-bearing VArray must post-record via WriteStruct, not bare memcpy.
     if (argType->HasRefField()) {
-        HeapAccess<>::value_copy(ValuePayload(src, vArraySize),
-        ValuePayload(argAddr, vArraySize, obj, argAddr));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(argAddr), vArraySize, obj, reinterpret_cast<std::byte*>(argAddr)));
         return true;
     }
     if (memcpy_s(reinterpret_cast<void*>(argAddr), vArraySize,
@@ -506,8 +506,8 @@ BaseObject* StructLikeToAny(ObjRef obj, TypeInfo* fieldTi, Uptr fieldAddr)
 
     CHECK_DETAIL(memcpy_s(tmp, fieldSize, valueSnapshot, fieldSize) == EOK, "field snapshot copy failed");
     (void)obj;
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(tmp), fieldSize),
-        ValuePayload(reinterpret_cast<Uptr>(fieldObj) + TYPEINFO_PTR_SIZE, fieldSize, fieldObj, reinterpret_cast<Uptr>(fieldObj) + TYPEINFO_PTR_SIZE));
+    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize),
+        ValuePayload(reinterpret_cast<std::byte*>(fieldObj) + TYPEINFO_PTR_SIZE, fieldSize, fieldObj, reinterpret_cast<std::byte*>(fieldObj) + TYPEINFO_PTR_SIZE));
 
     free(tmp);
     return fieldObj;
@@ -550,8 +550,8 @@ BaseObject* VArrayToAny(TypeInfo* fieldTi, Uptr fieldAddr)
     }
     MAddress dst = reinterpret_cast<Uptr>(fieldObj) + TYPEINFO_PTR_SIZE;
     if (fieldTi->HasRefField()) {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<MAddress>(valueSnapshot), vArraySize),
-        ValuePayload(dst, vArraySize, fieldObj, dst));
+        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(valueSnapshot), vArraySize),
+        ValuePayload(reinterpret_cast<std::byte*>(dst), vArraySize, fieldObj, reinterpret_cast<std::byte*>(dst)));
     } else if (memcpy_s(reinterpret_cast<void*>(dst), vArraySize,
                         valueSnapshot, vArraySize) != EOK) {
         LOG(RTLOG_ERROR, "FieldInitializer: memcpy_s failed for VArray field");

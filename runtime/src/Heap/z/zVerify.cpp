@@ -174,8 +174,7 @@ namespace {
 // interval before any metadata access. Object metadata is not part of is_oop.
 bool IsOop(zaddress address)
 {
-    const uintptr_t addr = raw(address);
-    return addr != 0 && is_valid(address) && Heap::is_in(unsafe(address));
+    return !is_null(address) && is_valid(address) && Heap::is_in(unsafe(address));
 }
 void z_verify_oop_object(zaddress address, zpointer value, const void* slot)
 {
@@ -225,7 +224,7 @@ void z_verify_possibly_weak_oop(RefField<>* field)
     const uintptr_t previous = ZPointerRemembered ^ ZPointerRememberedMask;
     CHECK_DETAIL(remset != previous, "Previous remembered color at %p", field);
     CHECK_DETAIL(remset == ZPointerRememberedMask ||
-                 ZGeneration::young()->is_remembered(reinterpret_cast<volatile zpointer*>(field)) ||
+                 ZGeneration::young()->is_remembered(field->AsZPointer()) ||
                  StoreBarrierBuffer::is_in(field->AsZPointer()),
                  "Missing remembered field at %p", field);
 }

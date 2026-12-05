@@ -114,7 +114,11 @@ inline uint32_t ZPage::object_max_count() const
 // zPage.inline.hpp:188-195 is_in: [start, top).
 inline bool ZPage::is_in(zaddress addr) const
 {
-    return !is_null(addr) && is_in(ZAddress::offset(addr));
+    if (_virtual.is_null()) {
+        return false;
+    }
+    const uintptr_t address = untype(addr);
+    return address >= untype(ZOffset::address_unsafe(start())) && address < ZAddressHeapBase + untype(top());
 }
 
 inline bool ZPage::is_in(zoffset offset) const
@@ -472,7 +476,7 @@ inline bool ZPage::IsKnownYoungEmpty() const
 inline void ZPage::InitZPage(size_t pageSize, ZPageType uClass, PageAge age, bool live)
     {
         CHECK(ContainsReservedRange(GetRegionStart(), pageSize));
-        CHECK(ZPageTable::heap_table().get(GetRegionStart()) == nullptr);
+        CHECK(ZPageTable::heap_table().get(ZOffset::address_unsafe(start())) == nullptr);
 
         _top = to_zoffset_end(start());
         reset(age);

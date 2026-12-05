@@ -6,6 +6,7 @@
 #include "Heap/z/zValuePayload.hpp"
 #include <algorithm>
 #include <cstring>
+#include <functional>
 
 namespace MapleRuntime {
 using DecoratorSet = uint64_t;
@@ -29,17 +30,17 @@ constexpr DecoratorSet OOP_REF_MASK = ON_STRONG_OOP_REF | ON_WEAK_OOP_REF | ON_P
 namespace AccessInternal {
 // utilities/copy.cpp:44-86: aligned atomic segments followed by a byte tail.
 template<typename T>
-inline void copy_aligned_segment(MAddress& src, MAddress& dst, size_t& remaining, uintptr_t bits)
+inline void copy_aligned_segment(std::byte*& src, std::byte*& dst, size_t& remaining, uintptr_t bits)
 {
     if ((bits & (sizeof(T) - 1)) == 0 && remaining >= sizeof(T)) {
         const size_t count = remaining / sizeof(T);
         auto* from = reinterpret_cast<T*>(src);
         auto* to = reinterpret_cast<T*>(dst);
-        if (src < dst) {
+        if (std::less<>{}(src, dst)) {
             for (size_t i = count; i > 0; --i) {
                 __atomic_store_n(to + i - 1, __atomic_load_n(from + i - 1, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
             }
-        } else if (src > dst) {
+        } else if (std::less<>{}(dst, src)) {
             for (size_t i = 0; i < count; ++i) {
                 __atomic_store_n(to + i, __atomic_load_n(from + i, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
             }
@@ -49,32 +50,32 @@ inline void copy_aligned_segment(MAddress& src, MAddress& dst, size_t& remaining
         remaining -= count * sizeof(T);
     }
 }
-inline void value_copy_internal(MAddress src, MAddress dst, size_t size)
+inline void value_copy_internal(std::byte* src, std::byte* dst, size_t size)
 {
-    const uintptr_t bits = src | dst;
+    const uintptr_t bits = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst);
     copy_aligned_segment<uint64_t>(src, dst, size, bits);
     copy_aligned_segment<uint32_t>(src, dst, size, bits);
     copy_aligned_segment<uint16_t>(src, dst, size, bits);
-    if (size > 0) { std::memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size); }
+    if (size > 0) { std::memmove(dst, src, size); }
 }
 } // namespace AccessInternal
 
 // oops/accessBackend.hpp: RawAccessBarrier owns memory ordering, never barriers.
 template<DecoratorSet decorators>
 class RawAccessBarrier {
-    static HeapSlot<>& slot(volatile zpointer* p) { return *reinterpret_cast<HeapSlot<>*>(const_cast<zpointer*>(p)); }
+    static HeapSlot<>& slot(volatile zpointer* p) { return HeapSlotAt(p); }
 public:
     // oops/accessBackend.inline.hpp:225-240: oop copies are always atomic.
     static void oop_arraycopy(zpointer* src, zpointer* dst, size_t length)
     {
-        if (src < dst) {
+        if (std::less<>{}(src, dst)) {
             for (size_t i = length; i > 0; --i) { store(dst + i - 1, load(src + i - 1)); }
-        } else if (src > dst) {
+        } else if (std::less<>{}(dst, src)) {
             for (size_t i = 0; i < length; ++i) { store(dst + i, load(src + i)); }
         }
     }
-    static void oop_arraycopy(BaseObject*, MAddress src,
-                              BaseObject*, MAddress dst, size_t length)
+    static void oop_arraycopy(BaseObject*, std::byte* src,
+                              BaseObject*, std::byte* dst, size_t length)
     {
         oop_arraycopy(reinterpret_cast<zpointer*>(src), reinterpret_cast<zpointer*>(dst),
                       length);
@@ -85,7 +86,7 @@ public:
         AccessInternal::value_copy_internal(src.address, dst.address, src.size);
     }
     // Cangjie inline-value arrays use the same raw payload copy.
-    static void value_arraycopy(MArray* layout, MAddress src, MAddress dst, size_t length)
+    static void value_arraycopy(MArray* layout, std::byte* src, std::byte* dst, size_t length)
     {
         AccessInternal::value_copy_internal(src, dst, length * (layout == nullptr ? 1 : layout->GetElementSize()));
     }

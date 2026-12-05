@@ -844,19 +844,19 @@ GC_TEST(StoreBuf, BulkPreservesSourceStorageProtocol)
     NativeSlot native(zpointer::null);
     const GCTib layout = fx.obj0->GetGCTib();
     NativeAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&local), sizeof(local), layout, ValuePayload::Kind::Uncolored),
-        ValuePayload(reinterpret_cast<MAddress>(&native), sizeof(native), ValuePayload::Kind::Native));
+        ValuePayload(reinterpret_cast<std::byte*>(&local), sizeof(local), layout, ValuePayload::Kind::Uncolored),
+        ValuePayload(reinterpret_cast<std::byte*>(&native), sizeof(native), ValuePayload::Kind::Native));
     GC_EXPECT_EQ(native.GetFieldValue(), StoreGoodPointer(fx.obj0));
     RootSlot result;
     NativeAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&native), sizeof(native), layout, ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(&result), sizeof(native), ValuePayload::Kind::Uncolored));
+        ValuePayload(reinterpret_cast<std::byte*>(&native), sizeof(native), layout, ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(&result), sizeof(native), ValuePayload::Kind::Uncolored));
     GC_EXPECT_EQ(raw(result.LoadPlain()), reinterpret_cast<uintptr_t>(fx.obj0));
     HeapSlot<>& heap = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj1) + TYPEINFO_PTR_SIZE);
     heap.StoreColoured(zpointer::null);
     NativeAccess<>::value_copy(
-        ValuePayload(reinterpret_cast<MAddress>(&native), sizeof(native), layout, ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<MAddress>(&heap), sizeof(native), ValuePayload::Kind::Heap));
+        ValuePayload(reinterpret_cast<std::byte*>(&native), sizeof(native), layout, ValuePayload::Kind::Native),
+        ValuePayload(reinterpret_cast<std::byte*>(&heap), sizeof(native), ValuePayload::Kind::Heap));
     GC_EXPECT_EQ(heap.GetFieldValue(), StoreGoodPointer(fx.obj0));
     GC_EXPECT_EQ(raw(local.LoadPlain()), reinterpret_cast<uintptr_t>(fx.obj0));
 }
@@ -1703,7 +1703,7 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     ZRelocate::StartRelocationTasks(young.id());
     young.relocate().relocate(&young.relocation_set());
     young.Workers()->set_inactive();
-    const MAddress to = younguntype(.forwarding(to_zaddress_unsafe(from))->find(to_zaddress_unsafe(from)));
+    const MAddress to = untype(young.forwarding(to_zaddress_unsafe(from))->find(to_zaddress_unsafe(from)));
     GC_EXPECT_TRUE(to != 0 && to != from && Heap::page(to_zaddress_unsafe(slot)) == nullptr);
     const MAddress liveSlot = to + TYPEINFO_PTR_SIZE;
     GC_EXPECT_TRUE(Heap::is_old(reinterpret_cast<volatile zpointer*>(liveSlot)));
