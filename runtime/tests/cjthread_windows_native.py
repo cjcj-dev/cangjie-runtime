@@ -102,7 +102,7 @@ elif ARM in ["clone-failure", "cut-clone-result"]:
 elif ARM not in ["green", "restored"]:
     raise ValueError(ARM)
 
-record["source_sha256"] = {str(p.relative_to(TREE)): digest(p) for p in [bat, config, parent, TREE/"src/Heap/Allocator/LocalDeque.h", TREE/"src/Heap/z/zUtils.inline.hpp"]}
+record["source_sha256"] = {str(p.relative_to(TREE)): digest(p) for p in [bat, config, parent, TREE/"src/Common/NativeAllocator.cpp", TREE/"src/Heap/z/zUtils.inline.hpp"]}
 build = TREE / "CMakebuild"
 command = ["cmake", "-S", TREE, "-B", build, "-G", "Ninja",
            "-DWINDOWS_FLAG=1", "-DCOPYGC_FLAG=1", "-DDOPRA_FLAG=1",

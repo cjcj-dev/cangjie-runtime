@@ -21,6 +21,7 @@ public:
     Span* NewSpan(size_t k);
 
     std::mutex& GetPageMutex();
+    void Close();
 
     // Pass in a small fixed-length memory block to obtain the Span object corresponding to the page it is located in.
     Span* MapObjectToSpan(void* obj);
@@ -30,6 +31,8 @@ public:
 
 private:
     friend class ImmortalWrapper<PageCache>;
+    void ReleaseMapping(Span* span);
+    bool closing = false;
     std::mutex pageMtx;
     SpanList pageCacheSpans[MAX_NPAGES];
     std::unordered_map<pageID, Span*> idSpanMap; // The mapping between page numbers and span objects.

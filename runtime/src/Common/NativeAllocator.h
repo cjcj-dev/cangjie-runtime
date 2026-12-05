@@ -12,12 +12,14 @@
 #include <mutex>
 #include <thread>
 
-#include "PagePool.h"
 #include "ThreadCache.h"
 
 namespace MapleRuntime {
 class NativeAllocator {
 public:
+    static void* MapPages(size_t bytes);
+    static void UnmapPages(void* address, size_t bytes);
+
     static void* NativeAlloc(size_t bytes);
     static void NativeFree(void* ptr, size_t bytes);
 };

@@ -6,11 +6,37 @@
 
 
 #include <new>
+#ifdef _WIN64
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #include "NativeAllocator.h"
 #include "Mutator/ThreadLocal.h"
 
 namespace MapleRuntime {
+void* NativeAllocator::MapPages(size_t bytes)
+{
+#ifdef _WIN64
+    void* pages = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    CHECK_DETAIL(pages != nullptr, "VirtualAlloc native pages failed");
+#else
+    void* pages = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK_DETAIL(pages != MAP_FAILED, "mmap native pages failed: %d", errno);
+#endif
+    return pages;
+}
+
+void NativeAllocator::UnmapPages(void* address, size_t bytes)
+{
+#ifdef _WIN64
+    CHECK_DETAIL(VirtualFree(address, 0, MEM_RELEASE), "VirtualFree native pages failed");
+#else
+    CHECK_DETAIL(munmap(address, bytes) == 0, "munmap native pages failed: %d", errno);
+#endif
+}
+
 void* NativeAllocator::NativeAlloc(size_t bytes)
 {
     // SizeManager::Index(0) underflows to SIZE_MAX (BUG-24). A 0-byte request
@@ -19,7 +45,7 @@ void* NativeAllocator::NativeAlloc(size_t bytes)
         return nullptr;
     }
     if (bytes > MAX_BYTES) {
-        return PagePool::Instance().GetPage(bytes);
+        return MapPages(bytes);
     }
     MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
     if (tlData->threadCache == nullptr) {
@@ -37,7 +63,7 @@ void NativeAllocator::NativeFree(void* ptr, size_t bytes)
         return;
     }
     if (bytes > MAX_BYTES) {
-        PagePool::Instance().ReturnPage(reinterpret_cast<uint8_t*>(ptr), bytes);
+        UnmapPages(ptr, bytes);
         return;
     }
     MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();

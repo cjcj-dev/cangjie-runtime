@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "Base/Macros.h"
-#include "Common/PagePool.h"
 #include "Signal/SignalHandler.h"
 #include "Signal/SignalStack.h"
 
@@ -25,15 +24,8 @@ struct ThreadLocalData;
 class SignalManager {
 public:
     SignalManager() = default;
-    ~SignalManager()
-    {
-        if (extraStack != nullptr) {
-            PagePool::Instance().ReturnPage(static_cast<uint8_t*>(extraStack), extraStackSize);
-        }
-    }
-
     // Initialize the signal manager
-    void Init();
+    void Init(bool stackGuardCheck);
     // Fini the signal manager
     void Fini();
 
@@ -58,8 +50,6 @@ public:
     }
 
 private:
-    void PrepareSigStack();
-    void FreeSigStack();
     // Block some ignored signals
     void BlockSignals();
     // install sigsegv signal handlers
@@ -76,9 +66,6 @@ private:
     static bool HandleUnexpectedSignal(int sig, siginfo_t* info, void* context);
     DISABLE_CLASS_COPY_AND_ASSIGN(SignalManager);
 
-    void* extraStack{ nullptr };
-    uint32_t extraStackSize{ 0 };
-    stack_t signalStack;
 };
 } // namespace MapleRuntime
 #endif // MRT_SIGNAL_MANAGER_H

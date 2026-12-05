@@ -11,7 +11,6 @@
 #include <chrono>
 #include <thread>
 
-#include "Heap/Allocator/CartesianTree.h"
 #define private public
 #include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zPhysicalMemoryManager.hpp"
@@ -268,22 +267,6 @@ GC_TEST(Uncommitter, ChunkLimitAtLeastPageAndAtMost256M)
     GC_EXPECT_EQ(Uncommitter::ChunkLimit(32 * GB), Uncommitter::kMaxUncommitChunk);
 }
 
-GC_TEST(Uncommitter, IdleTreeHonorsVirtualClockAndChunkOwnership)
-{
-    CartesianTree tree;
-    tree.Init(32);
-    GC_EXPECT_TRUE(tree.MergeInsert(4, 8, false));
-
-    CartesianTree::Index idx = 0;
-    CartesianTree::Count count = 0;
-    GC_EXPECT_FALSE(tree.TakeIdleUnits(0, 8, idx, count));
-    GC_EXPECT_TRUE(tree.TakeIdleUnits(std::numeric_limits<uint64_t>::max(), 3, idx, count));
-    GC_EXPECT_EQ(idx, 4U);
-    GC_EXPECT_EQ(count, 3U);
-    GC_EXPECT_EQ(tree.GetTotalCount(), 5U);
-    tree.Fini();
-}
-
 GC_COMPONENT_OTHER_VM_TEST(Uncommitter, CycleCancelStopsUncommit)
 {
     CreateStandaloneHeap(64 * MB / ZGranuleSize);
@@ -293,20 +276,6 @@ GC_COMPONENT_OTHER_VM_TEST(Uncommitter, CycleCancelStopsUncommit)
     GC_EXPECT_TRUE(UncommitterTestAccess::Canceled());
     UncommitterTestAccess::ResetCancel();
     GC_EXPECT_FALSE(UncommitterTestAccess::Canceled());
-}
-
-GC_TEST(Uncommitter, AllocationTakeBumpsIdleClock)
-{
-    CartesianTree tree;
-    tree.Init(16);
-    GC_EXPECT_TRUE(tree.MergeInsert(0, 8, false));
-    uint64_t before = tree.GetLastUsedNs();
-    CartesianTree::Index idx = 0;
-    GC_EXPECT_TRUE(tree.TakeUnits(2, idx, false));
-    GC_EXPECT_TRUE(tree.GetLastUsedNs() >= before);
-    CartesianTree::Count count = 0;
-    GC_EXPECT_FALSE(tree.TakeIdleUnits(before, 2, idx, count));
-    tree.Fini();
 }
 
 static void BindUncommitWorkerThread()

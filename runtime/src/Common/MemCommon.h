@@ -13,7 +13,7 @@
 #include <thread>
 #include <unordered_map>
 
-#include "PagePool.h"
+#include "Base/Globals.h"
 
 namespace MapleRuntime {
 using pageID = unsigned long long;
@@ -38,12 +38,6 @@ enum MemberSize {
 };
 
 enum AlignShift { ALIGN_8_SIFT = 3, ALIGN_16_SIFT = 4, ALIGN_128_SIFT = 7, ALIGN_1024_SIFT = 10, ALIGN_8192_SIFT = 13 };
-
-// Allocate memory resources from the system
-inline void* SystemAlloc(size_t kpage)
-{
-    return PagePool::Instance().GetPage(kpage * MapleRuntime::MRT_PAGE_SIZE);
-}
 
 // Return a reference to the first 4 or 8 bytes of the passed-in space
 inline void*& NextObj(void* obj)
@@ -211,6 +205,7 @@ private:
 // Span manages a large block of memory in units of pages.
 struct Span {
     size_t pageNum = 0; // number of page
+    pageID mappingId = 0; // First page of the original OS allocation.
     pageID pageId = 0;  // page if of first page
     Span* next = nullptr;
     Span* prev = nullptr;

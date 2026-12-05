@@ -45,7 +45,6 @@ list(APPEND SRC_LIST
     "z/zLargePages.cpp"
     "z/zErrno.cpp"
     "Allocator/LocalObjectAllocator.cpp"
-    "Allocator/PagePool.cpp"
     "z/zThreadLocalAllocBuffer.cpp"
     "z/zTLABUsage.cpp"
     "z/zPageAllocator.cpp"
@@ -55,7 +54,6 @@ list(APPEND SRC_LIST
     "z/zObjArrayAllocator.cpp"
     "z/zHeuristics.cpp"
     "z/zRelocationSetSelector.cpp"
-    "Allocator/CartesianTree.cpp"
     "z/zMappedCache.cpp"
 )
 

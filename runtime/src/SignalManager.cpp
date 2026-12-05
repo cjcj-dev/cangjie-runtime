@@ -12,6 +12,8 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <sys/mman.h>
+
 #include "Base/GcLog.h"
 #include "Base/Log.h"
 #include "Base/LogFile.h"
@@ -32,6 +34,40 @@
 namespace MapleRuntime {
 
 namespace {
+// sigaltstack is per pthread. Shutdown can run on a different pthread, in
+// which case the installing thread retains its mapping until its own exit.
+class SignalAltStack {
+public:
+    void install(size_t size)
+    {
+        stack_t stack{};
+        stack.ss_sp = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK_DETAIL(stack.ss_sp != MAP_FAILED, "mmap signal stack failed: %d", errno);
+        stack.ss_size = size;
+        CHECK_SIGNAL_CALL(sigaltstack, (&stack, &previous), "install signal stack");
+        mapping = stack;
+    }
+
+    void release()
+    {
+        if (mapping.ss_sp == nullptr) { return; }
+        stack_t active{};
+        CHECK_SIGNAL_CALL(sigaltstack, (nullptr, &active), "query signal stack");
+        if (active.ss_sp == mapping.ss_sp) {
+            CHECK_SIGNAL_CALL(sigaltstack, (&previous, nullptr), "restore signal stack");
+        }
+        CHECK_DETAIL(munmap(mapping.ss_sp, mapping.ss_size) == 0, "munmap signal stack failed: %d", errno);
+        mapping = {};
+    }
+
+    ~SignalAltStack() { release(); }
+
+private:
+    stack_t mapping{};
+    stack_t previous{};
+};
+thread_local SignalAltStack signalAltStack;
+
 // AS-safe stderr write for signal-handler diagnostic path only.
 void WriteSigDiag(const char* buf, size_t len)
 {
@@ -194,9 +230,15 @@ void EmitCrashRec(int sig, const siginfo_t* info, void* context, uintptr_t sigPc
 }
 } // namespace
 
-void SignalManager::Init()
+void SignalManager::Init(bool stackGuardCheck)
 {
-    PrepareSigStack();
+    size_t size = 4 * SIGSTKSZ;
+#if !defined(__OHOS__) && !defined(__ANDROID__) && !defined(__IOS__)
+    if (stackGuardCheck) {
+        size = std::max(AlignUp(static_cast<size_t>(MINSIGSTKSZ), MRT_PAGE_SIZE), 16 * MRT_PAGE_SIZE);
+    }
+#endif
+    signalAltStack.install(size);
     // Block some ignored signals
     BlockSignals();
 #if !defined(__OHOS__) && !defined(__ANDROID__) && !defined(__IOS__)
@@ -215,28 +257,7 @@ void SignalManager::Init()
 
 void SignalManager::Fini()
 {
-    FreeSigStack();
-}
-
-void SignalManager::PrepareSigStack()
-{
-    constexpr int stackSizeMultiples = 4;
-    signalStack.ss_sp = malloc(SIGSTKSZ * stackSizeMultiples);
-    if (signalStack.ss_sp == nullptr) {
-        LOG(RTLOG_FATAL, "Alloca signal stack failed.");
-    }
-
-    signalStack.ss_size = SIGSTKSZ * stackSizeMultiples;
-    signalStack.ss_flags = 0;
-
-    if (sigaltstack(&signalStack, nullptr) == -1) {
-        LOG(RTLOG_FATAL, "sigaltstack failed.");
-    }
-}
-
-void SignalManager::FreeSigStack()
-{
-    free(signalStack.ss_sp);
+    signalAltStack.release();
 }
 
 void SignalManager::BlockSignals()
@@ -467,18 +488,6 @@ void SignalManager::InstallSegvHandler()
     CHECK_SIGNAL_CALL(sigdelset, (&mask, SIGFPE), "sigdelset SIGFPE failed in InstallSegvHandler");
     CHECK_SIGNAL_CALL(sigdelset, (&mask, SIGILL), "sigdelset SIGILL failed in InstallSegvHandler");
     CHECK_SIGNAL_CALL(sigdelset, (&mask, SIGSEGV), "sigdelset SIGSEGV failed in InstallSegvHandler");
-
-    if (Runtime::Current().GetConcurrencyModel().GetStackGuardCheckFlag()) {
-        // Alloc extra one page memory to handle stack overflow
-        constexpr uint8_t minPageCount = 16;
-        extraStackSize = std::max(AlignUp<uint32_t>(MINSIGSTKSZ, MapleRuntime::MRT_PAGE_SIZE),
-                                  static_cast<uint32_t>(minPageCount * MapleRuntime::MRT_PAGE_SIZE));
-        extraStack = PagePool::Instance().GetPage(extraStackSize);
-        stack_t ss{};
-        ss.ss_sp = extraStack;
-        ss.ss_size = extraStackSize;
-        CHECK_SIGNAL_CALL(sigaltstack, (&ss, nullptr), "sigaltstack failed in InstallSegvHandler");
-    }
 
     SignalStack::GetStacks()[SIGSEGV].MarkSig(SIGSEGV);
 }

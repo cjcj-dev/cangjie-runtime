@@ -19,7 +19,7 @@
 #include "Base/Globals.h"
 #include "Base/LogFile.h"
 #include "Common/RunType.h"
-#include "PagePool.h"
+#include "securec.h"
 #include "NativeAllocator.h"
 
 namespace MapleRuntime {
@@ -168,14 +168,14 @@ public:
 
 private:
     // get a page from os
-    static inline Page* CreatePage() { return reinterpret_cast<Page*>(PagePool::Instance().GetPage()); }
+    static inline Page* CreatePage() { return reinterpret_cast<Page*>(NativeAllocator::MapPages(AllocatorUtils::ALLOC_PAGE_SIZE)); }
 
     // return the page to os
     static inline void DestroyPage(Page& page)
     {
         CHECK_DETAIL(page.free == page.total, "\t destroy page in use: total = %u, free = %u", page.total, page.free);
         DLOG(ALLOC, "\t destroy page %p total = %u, free = %u", &page, page.total, page.free);
-        PagePool::Instance().ReturnPage(reinterpret_cast<uint8_t*>(&page));
+        NativeAllocator::UnmapPages(&page, AllocatorUtils::ALLOC_PAGE_SIZE);
     }
 
     // construct the data structure of a new allocated page

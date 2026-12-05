@@ -8,7 +8,7 @@
 #include <cinttypes>
 #include <new>
 
-#include "Heap/z/zHeuristics.hpp"
+#include "Common/PageCache.h"
 #include "CangjieRuntime.h"
 
 #include "Base/Log.h"
@@ -191,7 +191,6 @@ inline T* NewAndInit(A arg)
 void CangjieRuntime::Init()
 {
     OS::InitializeProcessorCount();
-    PagePool::Instance().Init(ZHeuristics::max_heap_size() / MRT_PAGE_SIZE);
 #ifdef CANGJIE_GWPASAN_SUPPORT
     // setup gwpasan before heap initialized
     MapleRuntime::Sanitizer::SetupGwpAsanAsNeeded();
@@ -205,7 +204,7 @@ void CangjieRuntime::Init()
     CHECK_DETAIL(mutatorManager != nullptr, "mutator manager allocation failed");
     concurrencyModel = NewAndInit<Concurrency>(param.coParam);
 #if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
-    signalManager = NewAndInit<SignalManager>();
+    signalManager = NewAndInit<SignalManager>(concurrencyModel->GetStackGuardCheckFlag());
 #endif
     heapManager = NewAndInit<HeapManager>(param.heapParam);
     typeInfoManager = &TypeInfoManager::GetTypeInfoManager();
@@ -325,7 +324,7 @@ void CangjieRuntime::Fini()
     CheckAndFini<SignalManager>(signalManager);
 #endif
     CheckAndFini<LogManager>(logManager);
-    PagePool::Instance().Fini();
+    PageCache::GetInstance()->Close();
 
     LOG(RTLOG_INFO, "Cangjie runtime shutdown.");
 }

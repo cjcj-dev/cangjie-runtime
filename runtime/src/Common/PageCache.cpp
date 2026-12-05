@@ -6,6 +6,7 @@
 
 
 #include "PageCache.h"
+#include "NativeAllocator.h"
 
 namespace MapleRuntime {
 ImmortalWrapper<PageCache> PageCache::instance;
@@ -34,10 +35,15 @@ Span* PageCache::NewSpan(size_t k)
 
             kSpan->pageNum = k;
             kSpan->pageId = nSpan->pageId;
+            kSpan->mappingId = nSpan->mappingId;
 
             nSpan->pageNum -= k;
             nSpan->pageId += k;
             pageCacheSpans[nSpan->pageNum].PushFront(nSpan);
+            // The untouched remainder must be discoverable by an adjacent
+            // release even if no block from that remainder was ever used.
+            idSpanMap[nSpan->pageId] = nSpan;
+            idSpanMap[nSpan->pageId + nSpan->pageNum - 1] = nSpan;
 
             for (size_t i = 0; i < kSpan->pageNum; ++i) {
                 idSpanMap[kSpan->pageId + i] = kSpan;
@@ -49,11 +55,12 @@ Span* PageCache::NewSpan(size_t k)
     // 3. No suitable Span is available; allocate a 128KB Span.
     Span* bigSpan = new Span;
 
-    void* ptr = SystemAlloc(MAX_NPAGES - 1);
+    void* ptr = NativeAllocator::MapPages((MAX_NPAGES - 1) << PAGE_SHIFT);
 
     bigSpan->pageNum = MAX_NPAGES - 1;
     bigSpan->pageId = reinterpret_cast<pageID>(ptr) >> PAGE_SHIFT;
 
+    bigSpan->mappingId = bigSpan->pageId;
     pageCacheSpans[MAX_NPAGES - 1].PushFront(bigSpan);
     return NewSpan(k);
 }
@@ -84,7 +91,7 @@ void PageCache::ReleaseSpanToPageCache(Span* span)
         }
 
         Span* prevSpan = ret->second;
-        if (prevSpan->isUse) {
+        if (prevSpan->isUse || prevSpan->mappingId != span->mappingId) {
             break;
         }
 
@@ -108,7 +115,7 @@ void PageCache::ReleaseSpanToPageCache(Span* span)
         }
 
         Span* nextSpan = ret->second;
-        if (nextSpan->isUse) {
+        if (nextSpan->isUse || nextSpan->mappingId != span->mappingId) {
             break;
         }
 
@@ -124,10 +131,33 @@ void PageCache::ReleaseSpanToPageCache(Span* span)
 
     // Hang the merged Span into the bucket.
     // Update the mapping relationship.
+    if (closing && span->pageNum == MAX_NPAGES - 1) {
+        ReleaseMapping(span);
+        return;
+    }
     pageCacheSpans[span->pageNum].PushFront(span);
     span->isUse = false;
     for (size_t i = 0; i < span->pageNum; ++i) {
         idSpanMap[span->pageId + i] = span;
+    }
+}
+
+void PageCache::ReleaseMapping(Span* span)
+{
+    for (size_t i = 0; i < span->pageNum; ++i) {
+        idSpanMap.erase(span->pageId + i);
+    }
+    NativeAllocator::UnmapPages(reinterpret_cast<void*>(span->pageId << PAGE_SHIFT), span->pageNum << PAGE_SHIFT);
+    delete span;
+}
+
+void PageCache::Close()
+{
+    ScopedPageCacheMutex lock;
+    closing = true;
+    auto& mappings = pageCacheSpans[MAX_NPAGES - 1];
+    while (!mappings.Empty()) {
+        ReleaseMapping(mappings.PopFront());
     }
 }
 } // namespace MapleRuntime

@@ -14,7 +14,6 @@
 #include <unordered_set>
 #include <vector>
 #include "gc_unittest.hpp"
-#include "Heap/Allocator/CartesianTree.h"
 #define private public
 #include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zHeap.hpp"
@@ -25,6 +24,7 @@
 #include "Heap/z/z_globals.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "gc_allocation_flags.hpp"
+#include "Common/PageCache.h"
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -375,3 +375,24 @@ GC_RUNTIME_OTHER_VM_TEST(AllocationTransaction, HeapAccountingSmallEden)
     heap.undo_alloc_page(medium);
     GC_EXPECT_EQ(manager.GetUsedBytes(), used);
 }
+
+#if defined(__linux__)
+GC_COMPONENT_OTHER_VM_TEST(NativePageCache, LastFreeAfterCloseReleasesWholeMapping)
+{
+    using namespace MapleRuntime;
+    PageCache& cache = *PageCache::GetInstance();
+    Span* span;
+    {
+        ScopedPageCacheMutex lock;
+        span = cache.NewSpan(3);
+        span->isUse = true;
+    }
+    void* base = reinterpret_cast<void*>(span->pageId << PAGE_SHIFT);
+    unsigned char resident;
+    cache.Close();
+    GC_EXPECT_EQ(mincore(base, MRT_PAGE_SIZE, &resident), 0);
+    cache.ReleaseSpanToPageCache(span);
+    GC_EXPECT_EQ(mincore(base, MRT_PAGE_SIZE, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
+}
+#endif

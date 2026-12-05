@@ -10,6 +10,8 @@
 #include "Heap/z/zInitialize.hpp"
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
+#include "SignalManager.h"
 #include "Heap/z/z_globals.hpp"
 #include <csignal>
 #include <cstring>
@@ -329,10 +331,8 @@ void CheckInitializationFailure(InitFailure failure)
         if (failure == InitFailure::Virtual) {
             // Keep runtime worker arenas out of this reservation-failure case.
             setenv("cjParallelGCThreads", "1", 1);
-            // Runtime bootstrap first reserves a native PagePool equal to
-            // the 8 GB heap (CangjieRuntime.cpp:160). Leave that room, then
-            // constrain the actual heap reservation below its 8 GB minimum.
-            const rlimit limit{12ULL << 30, 12ULL << 30};
+            // Constrain the 8 GB heap reservation below its required capacity.
+            const rlimit limit{4ULL << 30, 4ULL << 30};
             if (setrlimit(RLIMIT_AS, &limit) != 0) { _exit(93); }
         }
 #if defined(MRT_TESTABLE_INTERNALS)
@@ -434,3 +434,33 @@ GC_RUNTIME_OTHER_VM_TEST(Lifecycle1310, FinishedOwnerRejectsLateError)
 {
     CheckInitializationFinished(true);
 }
+
+#if defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__)
+GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps)
+{
+    const size_t bytes = SIGSTKSZ;
+    stack_t prior{};
+    prior.ss_sp = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    GC_EXPECT_TRUE(prior.ss_sp != MAP_FAILED);
+    prior.ss_size = bytes;
+    stack_t saved{};
+    GC_EXPECT_EQ(sigaltstack(&prior, &saved), 0);
+    MapleRuntime::SignalManager signals;
+    signals.Init(true);
+    stack_t installed{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &installed), 0);
+    GC_EXPECT_TRUE(installed.ss_sp != prior.ss_sp && !(installed.ss_flags & SS_DISABLE));
+    GC_EXPECT_TRUE(installed.ss_size >= static_cast<size_t>(MINSIGSTKSZ));
+    unsigned char resident;
+    const size_t page = MapleRuntime::MRT_PAGE_SIZE;
+    GC_EXPECT_EQ(mincore(installed.ss_sp, page, &resident), 0);
+    signals.Fini();
+    stack_t restored{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &restored), 0);
+    GC_EXPECT_TRUE(restored.ss_sp == prior.ss_sp && restored.ss_size == bytes);
+    GC_EXPECT_EQ(mincore(installed.ss_sp, page, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
+    GC_EXPECT_EQ(sigaltstack(&saved, nullptr), 0);
+    GC_EXPECT_EQ(munmap(prior.ss_sp, bytes), 0);
+}
+#endif
