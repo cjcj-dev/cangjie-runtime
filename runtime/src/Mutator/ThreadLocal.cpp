@@ -199,9 +199,10 @@ void CleanThreadLocalData::Iterator::Step()
 
 void CleanThreadLocalData::AddToList(ThreadLocalData* tls)
 {
+    // Only the carrier registers and removes its own cleaner.
+    if (registered) { return; }
     auto& list = TheList();
     std::lock_guard<std::mutex> lock(list.mutex);
-    if (registered) { return; }
     BarrierSet* barrier_set = BarrierSet::barrier_set();
     if (barrier_set == nullptr) { return; }
     barrier_set->on_thread_attach(nativeData, nullptr, tls);
@@ -254,6 +255,7 @@ CleanThreadLocalData::~CleanThreadLocalData()
     if (!ThreadLocal::TryGetRdLock()) {
         // ScheduleExitMode's SCHD_STOP has stopped GC before ThreadLocalFini.
         // Native list readers still need their grace period before TLS dies.
+        local->markFlushRegistered = false;
         RemoveFromList();
         local->gcData = nullptr;
         local->nativeGCData = nullptr;

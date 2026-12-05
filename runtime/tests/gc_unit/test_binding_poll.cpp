@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <dlfcn.h>
 #include <thread>
 
@@ -95,6 +96,45 @@ void CheckBindingAfterCollection(bool managerBinding, bool managedEntry = false,
     GC_EXPECT_TRUE(readNull);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
+}
+
+GC_RUNTIME_OTHER_VM_TEST(BindingPoll, RebindWhileRegistryIsLocked)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool rebound = false;
+    bool registeredAgain = false;
+    std::thread carrier([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        manager.UnbindMutator(*owner);
+        std::promise<void> acquired;
+        std::promise<void> completed;
+        auto completion = completed.get_future();
+        std::thread enumerator([&] {
+            manager.ForEachMarkFlushTls([&](ThreadLocalData* entry) {
+                if (entry == tls) {
+                    acquired.set_value();
+                    rebound = completion.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+                }
+            });
+        });
+        acquired.get_future().wait();
+        manager.BindMutator(*owner);
+        completed.set_value();
+        enumerator.join();
+        manager.UnregisterMarkFlushThread(tls);
+        manager.BindMutator(*owner);
+        manager.ForEachMarkFlushTls([&](ThreadLocalData* entry) { registeredAgain |= entry == tls; });
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    carrier.join();
+    GC_EXPECT_TRUE(rebound);
+    GC_EXPECT_TRUE(registeredAgain);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
 GC_RUNTIME_OTHER_VM_TEST(BindingPoll, ManagerBindingAfterCollection)

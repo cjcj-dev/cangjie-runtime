@@ -471,10 +471,13 @@ void MutatorManager::DemandSuspensionForSync()
 
 void MutatorManager::RegisterMarkFlushThread(ThreadLocalData* tls)
 {
+    if (tls == nullptr) { return; }
+    // A carrier registered during bootstrap may still need its native barrier state.
     if (tls == ThreadLocal::GetThreadLocalData()) { ThreadLocal::InitializeCleaner(); }
-    if (tls == nullptr || tls->threadType == ThreadType::GC_THREAD) { return; }
+    if (tls->markFlushRegistered || tls->threadType == ThreadType::GC_THREAD) { return; }
     std::lock_guard<std::mutex> lock(markFlushThreadMutex);
     markFlushThreads.insert(tls);
+    tls->markFlushRegistered = true;
 }
 
 void MutatorManager::UnregisterMarkFlushThread(ThreadLocalData* tls)
@@ -482,6 +485,7 @@ void MutatorManager::UnregisterMarkFlushThread(ThreadLocalData* tls)
     if (tls == nullptr) { return; }
     std::lock_guard<std::mutex> lock(markFlushThreadMutex);
     markFlushThreads.erase(tls);
+    tls->markFlushRegistered = false;
 }
 
 bool MutatorManager::TlsHasMarkFlushPending(ThreadLocalData* tls)

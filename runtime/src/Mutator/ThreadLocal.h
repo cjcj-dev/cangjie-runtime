@@ -47,7 +47,9 @@ struct ThreadLocalData {
 #endif
     // Internal thread local var.
     ThreadType threadType;
-    bool isCJProcessor;
+    bool isCJProcessor : 1;
+    // Both flags belong to this physical carrier. Preserve the compiler TLS layout.
+    bool markFlushRegistered : 1;
     // HotSpot thread.hpp:209-230: identity bookkeeping exists only in ASSERT builds.
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
     bool isSuspendibleThread;
