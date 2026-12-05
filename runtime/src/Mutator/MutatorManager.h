@@ -88,7 +88,6 @@ public:
     bool TryAcquireMutatorManagementRLock();
     void AnnounceMgmtWriterPending();
     void WithdrawMgmtWriterPending();
-    void WakeCpuProfileLockWaiter();
     void AcquireMutatorManagementWLock();
     void AcquireMutatorManagementWLockForExit(Mutator& mutator);
     // mutex.cpp:87-113 for the read side: a registered mutator that is not
@@ -99,7 +98,6 @@ public:
     // list removal, GC-detached transition) in the pause-exclusive section.
     void RemoveMutator(Mutator& mutator);
 
-    bool AcquireMutatorManagementWLockForCpuProfile();
 
     static void VisitMuatorHelper(void* argPtr, void* handle)
     {
@@ -119,7 +117,6 @@ public:
     void VisitStoreBarrierBuffers(const std::function<void(MAddress)>& visitor);
     void RegisterMarkFlushThread(ThreadLocalData* tls);
     void UnregisterMarkFlushThread(ThreadLocalData* tls);
-    bool TlsHasMarkFlushPending(ThreadLocalData* tls);
 
     // Some functions about stw
     void StopTheWorld();
@@ -172,7 +169,7 @@ public:
 
     static bool ConcurrentStackScanEnabled();
 
-    void TransitionAllMutatorsToCpuProfile();
+    void SampleMainThread();
 
 
     __attribute__((always_inline)) inline int* GetSyncFutexWord()
@@ -236,7 +233,7 @@ public:
 
     private:
 
-    bool WaitForManagementWriter(bool profiling, bool watchdog);
+    void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;
     size_t managementReaders = 0;
@@ -269,7 +266,7 @@ public:
     std::mutex mutatorSuspensionMtx;
 #endif
     Mutator* nativeMutator = nullptr;
-    CJThreadHandle mainThreadHandle = nullptr;
+    std::atomic<CJThreadHandle> mainThreadHandle{nullptr};
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
     bool saferegionStateChanged = false;
 #endif

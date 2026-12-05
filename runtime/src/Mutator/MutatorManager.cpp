@@ -35,7 +35,6 @@
 #include <memory>
 #include <vector>
 #include "Loader/PackageInit.h"
-#include "CpuProfiler/CpuProfiler.h"
 
 namespace MapleRuntime {
 // Mutator-list write-lock watchdog timeout (seconds). Read once from env
@@ -97,11 +96,6 @@ static void ProcessSafepoint(ThreadLocalData* tlData)
         HandshakeState& handshake = Handshake::Current();
         recheck = handshake.has_operation() && handshake.process_by_self();
     } while (recheck);
-    // HotSpot safepointMechanism.cpp:163: sample requests follow stack and
-    // handshake processing, so their frame walk observes the current epoch.
-    if (mutator != nullptr && mutator->HasSuspensionRequest(Mutator::SUSPENSION_FOR_CPU_PROFILE)) {
-        (void)mutator->TransitionToCpuProfile(true);
-    }
     UpdatePollValues(tlData);
 }
 
@@ -207,7 +201,6 @@ void MutatorManager::TransitMutatorToExit()
 
 void MutatorManager::DestroyMutator(Mutator* mutator)
 {
-    ConsumeCpuProfileRequest(mutator);
     // javaThread.cpp:878-898: a failed-attach cleanup enters the same
     // Threads::remove. An unstarted carrier freed through the CJThread
     // destructor hook never ran its exit transition, so its detach and
@@ -425,57 +418,36 @@ void MutatorManager::WithdrawMgmtWriterPending()
     if (--mgmtWritersWaiting == 0) { managementChanged.notify_all(); }
 }
 
-void MutatorManager::WakeCpuProfileLockWaiter()
-{
-    // Serialize with the predicate check before sleeping, even when the
-    // sampler is canceled while another thread still owns the list lock.
-    std::lock_guard<std::mutex> lock(managementMutex);
-    managementChanged.notify_all();
-}
-
-bool MutatorManager::WaitForManagementWriter(bool profiling, bool watchdog)
+void MutatorManager::WaitForManagementWriter(bool watchdog)
 {
     std::unique_lock<std::mutex> lock(managementMutex);
     ++mgmtWritersWaiting;
     auto available = [&] { return !managementWriter && managementReaders == 0; };
-    auto ready = [&] {
-        return available() || (profiling && !CpuProfiler::GetInstance().GetGenerator().GetIsStart());
-    };
-    if (!ready()) {
+    if (!available()) {
         if (watchdog) {
             using Clock = std::chrono::steady_clock;
             const auto now = Clock::now();
             const auto limit = std::chrono::duration_cast<std::chrono::seconds>(Clock::time_point::max() - now);
             const auto seconds = std::min<uint64_t>(GetWaitLockTimeoutSec(), limit.count());
-            if (!managementChanged.wait_until(lock, now + std::chrono::seconds(seconds), ready)) {
+            if (!managementChanged.wait_until(lock, now + std::chrono::seconds(seconds), available)) {
                 LOG(RTLOG_FATAL, "Wait mutator list lock timeout");
             }
         } else {
-            managementChanged.wait(lock, ready);
+            managementChanged.wait(lock, available);
         }
     }
     --mgmtWritersWaiting;
-    if (!available()) {
-        if (mgmtWritersWaiting == 0) { managementChanged.notify_all(); }
-        return false;
-    }
     managementWriter = true;
-    return true;
 }
 
 void MutatorManager::MutatorManagementWLock()
 {
-    (void)WaitForManagementWriter(false, false);
+    WaitForManagementWriter(false);
 }
 
 void MutatorManager::AcquireMutatorManagementWLock()
 {
-    (void)WaitForManagementWriter(false, true);
-}
-
-bool MutatorManager::AcquireMutatorManagementWLockForCpuProfile()
-{
-    return WaitForManagementWriter(true, true);
+    WaitForManagementWriter(true);
 }
 
 // ThreadsListHandle protects every callback without holding registration locks.
@@ -539,13 +511,6 @@ void MutatorManager::UnregisterMarkFlushThread(ThreadLocalData* tls)
     std::lock_guard<std::mutex> lock(markFlushThreadMutex);
     markFlushThreads.erase(tls);
     tls->markFlushRegistered = false;
-}
-
-bool MutatorManager::TlsHasMarkFlushPending(ThreadLocalData* tls)
-{
-    HandshakeState* state = tls != nullptr && tls->mutator != nullptr
-        ? &tls->mutator->GetHandshakeState() : nullptr;
-    return state != nullptr && state->has_operation();
 }
 
 bool MutatorManager::AcknowledgeMarkFlushForCurrentThread()
@@ -725,22 +690,21 @@ void MutatorManager::WaitUntilAllMutatorStopped()
 
 
 
-void MutatorManager::TransitionAllMutatorsToCpuProfile()
+void MutatorManager::SampleMainThread()
 {
-    bool worldStopped = WorldStopped();
-    if (!worldStopped) {
-        if (!AcquireMutatorManagementWLockForCpuProfile()) {
-            return;
-        }
-    }
-    VisitAllMutatorsExceptFinalizer([](Mutator& mutator) {
-        if (mutator.GetCjthreadPtr() == MutatorManager::Instance().GetMainThreadHandle()) {
-            PublishCpuProfileRequest(&mutator);
+    class SampleStack final : public HandshakeClosure {
+    public:
+        SampleStack() : HandshakeClosure("CPU profile") {}
+        void do_thread(Mutator* thread) override { thread->SampleStackForCpuProfile(); }
+    } sample;
+
+    const CJThreadHandle main = GetMainThreadHandle();
+    if (main == nullptr) { return; }
+    VisitAllMutatorsExceptFinalizer([&](Mutator& thread) {
+        if (thread.GetCjthreadPtr() == main) {
+            Handshake::execute(&sample, &thread);
         }
     });
-    if (!worldStopped) {
-        MutatorManagementWUnlock();
-    }
 }
 
 void MutatorManager::DumpMutators(uint32_t timeoutTimes)

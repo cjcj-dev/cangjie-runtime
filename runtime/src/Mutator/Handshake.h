@@ -109,15 +109,9 @@ public:
 
 void ArmThreadPoll(ThreadLocalData* tls);
 void ArmAllThreadPolls();
-void PublishCpuProfileRequest(Mutator* mutator);
-void ConsumeCpuProfileRequest(Mutator* mutator);
-bool ClaimCpuProfileRequest(Mutator* mutator);
-void CompleteCpuProfileRequest(Mutator* mutator);
-bool CpuProfileRequestQueued(const Mutator* mutator);
 void ProcessSafepointIfRequested(ThreadLocalData* tls);
 void UpdatePollValues(ThreadLocalData* tls);
 bool HasPendingSafepoint(ThreadLocalData* tls);
 bool GlobalPoll();
-bool HasPendingCpuProfileRequest();
 } // namespace MapleRuntime
 #endif

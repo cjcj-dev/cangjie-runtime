@@ -952,7 +952,7 @@ DerivedPtrVisitor Mutator::MakeDerivedRootVisitor(const RootVisitor& visitor)
     };
 }
 
-inline void Mutator::HandleCpuProfile()
+void Mutator::SampleStackForCpuProfile()
 {
     MutatorLock();
     // the stack doesn't include managed frame, skip it.
@@ -961,47 +961,9 @@ inline void Mutator::HandleCpuProfile()
         return;
     }
     IncObserver();
-    StackManager::PrintStackTraceForCpuProfile(&(GetUnwindContext()), GetCJThreadId());
+    StackManager::PrintStackTraceForCpuProfile(&(GetUnwindContext()), GetCJThreadId(), this);
     DecObserver();
     MutatorUnlock();
-}
-
-void Mutator::WaitForCpuProfiling() const
-{
-    while (GetCpuProfileState() != FINISH_CPUPROFILE || CpuProfileRequestQueued(this)) {
-        (void)sched_yield();
-    }
-}
-
-bool Mutator::TransitionToCpuProfile(bool bySelf)
-{
-    for (;;) {
-        CpuProfileState state = GetCpuProfileState();
-        if (state == FINISH_CPUPROFILE && !CpuProfileRequestQueued(this)) {
-            return true;
-        }
-        if (state == IN_CPUPROFILING) {
-            if (bySelf) {
-                WaitForCpuProfiling();
-                return true;
-            }
-            return false;
-        }
-        if (!bySelf && state == NO_CPUPROFILE && !CpuProfileRequestQueued(this)) {
-            return true;
-        }
-        if (!ClaimCpuProfileRequest(this)) {
-            continue;
-        }
-        TransitionToCpuProfileExclusive();
-        CompleteCpuProfileRequest(this);
-        return true;
-    }
-}
-
-void Mutator::TransitionToCpuProfileExclusive()
-{
-    HandleCpuProfile();
 }
 
 void Mutator::ReleaseAllocBuffer()

@@ -118,10 +118,11 @@ void StackManager::PrintSignalStackTrace(UnwindContext* uwContext, uintptr_t pc,
     printSignalStackInfo.PrintStackTrace();
 }
 
-void StackManager::PrintStackTraceForCpuProfile(UnwindContext* unContext, unsigned long long int cjThreadId)
+void StackManager::PrintStackTraceForCpuProfile(UnwindContext* unContext, unsigned long long int cjThreadId, Mutator* owner)
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
     PrintStackInfo printStackInfo(unContext);
+    printStackInfo.SetProcessingOwner(owner);
     printStackInfo.FillInStackTrace();
     auto stacks = printStackInfo.GetStack();
     std::vector<uint64_t> funcDescRefs;

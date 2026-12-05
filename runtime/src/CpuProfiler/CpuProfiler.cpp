@@ -7,6 +7,7 @@
 
 #include "CpuProfiler.h"
 #include "Mutator/MutatorManager.h"
+#include "Mutator/Mutator.inline.h"
 
 namespace MapleRuntime {
 CpuProfiler::~CpuProfiler()
@@ -53,8 +54,13 @@ void CpuProfiler::TryStopSampling()
     // Set false to break the sampling loop.
     generator.SetIsStart(false);
     if (tid.joinable()) {
-        MutatorManager::Instance().WakeCpuProfileLockWaiter();
+        // The caller may itself be the target of the final sample.
+        Mutator* owner = ThreadLocal::GetMutator();
+        const bool entered = owner != nullptr && owner->EnterSaferegion(true);
         tid.join();
+        if (entered) {
+            owner->LeaveSaferegion();
+        }
     }
 }
 
@@ -88,6 +94,6 @@ void CpuProfiler::SamplingThread(SamplesRecord& generator)
 
 void CpuProfiler::DoSampleStack()
 {
-    MutatorManager::Instance().TransitionAllMutatorsToCpuProfile();
+    MutatorManager::Instance().SampleMainThread();
 }
 }

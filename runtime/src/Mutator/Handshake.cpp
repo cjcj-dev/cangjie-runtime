@@ -2,7 +2,6 @@
 
 #include <mutex>
 #include <thread>
-#include <unordered_set>
 
 #include "Mutator.h"
 #include "Mutator.inline.h"
@@ -15,10 +14,6 @@
 namespace MapleRuntime {
 namespace {
 thread_local HandshakeState nativeHandshakeState{nullptr};
-std::mutex g_cpuProfilePendingLock;
-std::unordered_set<Mutator*> g_cpuProfilePending;
-std::atomic<bool> g_hasPendingCpuProfile{false};
-
 // HotSpot handshake.cpp:495-497.
 bool all_ops_filter(HandshakeOperation*) { return true; }
 }
@@ -261,99 +256,15 @@ void ArmAllThreadPolls()
     MutatorManager::Instance().ForEachMarkFlushTls([](ThreadLocalData* tls) { ArmThreadPoll(tls); });
 }
 
-void PublishCpuProfileRequest(Mutator* mutator)
-{
-    if (mutator == nullptr) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    mutator->SetSuspensionFlag(Mutator::SUSPENSION_FOR_CPU_PROFILE);
-    g_cpuProfilePending.insert(mutator);
-    g_hasPendingCpuProfile.store(true, std::memory_order_release);
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    ArmAllThreadPolls();
-}
-
-void ConsumeCpuProfileRequest(Mutator* mutator)
-{
-    if (mutator == nullptr) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    g_cpuProfilePending.erase(mutator);
-    g_hasPendingCpuProfile.store(!g_cpuProfilePending.empty(), std::memory_order_release);
-    mutator->ClearSuspensionFlag(Mutator::SUSPENSION_FOR_CPU_PROFILE);
-    mutator->SetCpuProfileState(Mutator::FINISH_CPUPROFILE);
-}
-
-bool ClaimCpuProfileRequest(Mutator* mutator)
-{
-    if (mutator == nullptr) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    const bool queued = g_cpuProfilePending.erase(mutator) != 0;
-    g_hasPendingCpuProfile.store(!g_cpuProfilePending.empty(), std::memory_order_release);
-    Mutator::CpuProfileState state = mutator->GetCpuProfileState();
-    if (!queued && state != Mutator::NEED_CPUPROFILE) {
-        return false;
-    }
-    mutator->SetCpuProfileState(Mutator::IN_CPUPROFILING);
-    return true;
-}
-
-void CompleteCpuProfileRequest(Mutator* mutator)
-{
-    if (mutator == nullptr) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    if (g_cpuProfilePending.find(mutator) == g_cpuProfilePending.end()) {
-        mutator->ClearSuspensionFlag(Mutator::SUSPENSION_FOR_CPU_PROFILE);
-        mutator->SetCpuProfileState(Mutator::FINISH_CPUPROFILE);
-    }
-}
-
-bool CpuProfileRequestQueued(const Mutator* mutator)
-{
-    if (mutator == nullptr) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(g_cpuProfilePendingLock);
-    return g_cpuProfilePending.find(const_cast<Mutator*>(mutator)) != g_cpuProfilePending.end();
-}
-
-bool HasPendingCpuProfileRequest()
-{
-    return g_hasPendingCpuProfile.load(std::memory_order_acquire);
-}
-
 bool GlobalPoll()
 {
-    if (Runtime::CurrentRef() == nullptr) {
-        return HasPendingCpuProfileRequest();
-    }
-    return HasPendingCpuProfileRequest() || MutatorManager::Instance().SyncTriggered();
+    return Runtime::CurrentRef() != nullptr && MutatorManager::Instance().SyncTriggered();
 }
 
 bool HasPendingSafepoint(ThreadLocalData* tls)
 {
-    if (GlobalPoll()) {
-        return true;
-    }
-    HandshakeState* state = tls != nullptr && tls->mutator != nullptr
-        ? &tls->mutator->GetHandshakeState() : nullptr;
-    if (state != nullptr && state->has_operation()) {
-        return true;
-    }
-    if (tls != nullptr && tls->mutator != nullptr &&
-        tls->mutator->HasSuspensionRequest(Mutator::SUSPENSION_FOR_CPU_PROFILE)) {
-        return true;
-    }
-    if (Runtime::CurrentRef() == nullptr) {
-        return false;
-    }
-    return MutatorManager::Instance().TlsHasMarkFlushPending(tls);
+    return GlobalPoll() || (tls != nullptr && tls->mutator != nullptr &&
+                            tls->mutator->GetHandshakeState().has_operation());
 }
 
 void UpdatePollValues(ThreadLocalData* tls)

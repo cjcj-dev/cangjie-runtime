@@ -59,7 +59,7 @@ public:
 
     static void PrintSignalStackTrace(UnwindContext* uwContext, uintptr_t pc, uintptr_t fa);
 
-    static void PrintStackTraceForCpuProfile(UnwindContext* unContext, unsigned long long int cjThreadId);
+    static void PrintStackTraceForCpuProfile(UnwindContext* unContext, unsigned long long int cjThreadId, Mutator* owner = nullptr);
 
     static void RecordLiteFrameInfos(std::vector<uint64_t>& liteFrameInfos, size_t steps = STACK_UNWIND_STEP_MAX);
 

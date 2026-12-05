@@ -52,14 +52,6 @@ public:
     enum SuspensionType : uint32_t {
         SUSPENSION_FOR_SYNC = 2,
         SUSPENSION_FOR_EXIT = 4,
-        SUSPENSION_FOR_CPU_PROFILE = 8,
-    };
-
-    enum CpuProfileState : uint32_t {
-        NO_CPUPROFILE,
-        NEED_CPUPROFILE,
-        IN_CPUPROFILING,
-        FINISH_CPUPROFILE,
     };
 
     // Indicate whether mutator is in saferegion
@@ -300,27 +292,8 @@ public:
         return CJThreadGetState(cjthread);
     }
 
-    __attribute__((always_inline)) inline bool FinishedCpuProfile() const
-    {
-        return cpuProfileState.load(std::memory_order_acquire) == FINISH_CPUPROFILE &&
-               !CpuProfileRequestQueued(this);
-    }
-
-    __attribute__((always_inline)) inline CpuProfileState GetCpuProfileState() const
-    {
-        return cpuProfileState.load(std::memory_order_acquire);
-    }
-
-    __attribute__((always_inline)) inline void SetCpuProfileState(CpuProfileState state)
-    {
-        cpuProfileState.store(state, std::memory_order_relaxed);
-    }
-
     __attribute__((always_inline)) inline void SetSuspensionFlag(SuspensionType flag)
     {
-        if (flag == SUSPENSION_FOR_CPU_PROFILE) {
-            cpuProfileState.store(NEED_CPUPROFILE, std::memory_order_relaxed);
-        }
         suspensionFlag.fetch_or(flag, std::memory_order_seq_cst);
     }
 
@@ -376,17 +349,10 @@ public:
         return enumYoung.load(std::memory_order_acquire) != 0;
     }
 
-    void WaitForCpuProfiling() const;
-
     AllocBuffer* tlab() { return &allocBuffer; }
     static DerivedPtrVisitor MakeDerivedRootVisitor(const RootVisitor& visitor);
 
-    inline void HandleCpuProfile();
-
-    void TransitionToCpuProfileExclusive();
-
-    bool TransitionToCpuProfile(bool bySelf);
-
+    void SampleStackForCpuProfile();
     void VisitProcessedRoots(const RootVisitor& visitor);
     void VisitLocalRegionRoots(const RootVisitor& visitor);
     bool IsLocalRegionAddress(MAddress address) const;
@@ -627,7 +593,6 @@ private:
     uintptr_t nativeGrowRequiredLow = 0;
     uintptr_t stackSize = 0;
 
-    std::atomic<CpuProfileState> cpuProfileState = { NO_CPUPROFILE };
     struct ForeignThreadInfo {
         bool isForeignThread = { false };
         bool isExit = { false };

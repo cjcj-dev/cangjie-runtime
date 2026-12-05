@@ -3,7 +3,8 @@
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Cangjie.h"
 #include "Mutator/Handshake.h"
-#include "Mutator/Mutator.h"
+#include "Mutator/Mutator.inline.h"
+#include "Mutator/MutatorManager.h"
 #include "gc_unittest.hpp"
 #include <chrono>
 #include <thread>
@@ -108,27 +109,47 @@ GC_TEST(Wave1Refill, FirstRefillAfterEmptyIdleRevokesHotSlice)
     GC_EXPECT_EQ(buffer.ComputeTLABSize(16, MaxSlice), QuietSlice);
 }
 
-GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, RequestsKeepGlobalPollArmedUntilLastRemoval)
+namespace {
+void* CheckCpuSampleHandshake(void* argument)
+{
+    auto& manager = MutatorManager::Instance();
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    auto previous = manager.GetMainThreadHandle();
+    manager.SetMainThreadHandle(nullptr);
+    manager.SampleMainThread();
+    const bool idle = !owner->GetHandshakeState().has_operation();
+    manager.SetMainThreadHandle(owner->GetCjthreadPtr());
+    owner->LeaveSaferegion();
+    std::thread sampler([&] { manager.SampleMainThread(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!owner->GetHandshakeState().has_operation() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool queued = owner->GetHandshakeState().has_operation();
+    const bool local = HasPendingSafepoint(ThreadLocal::GetThreadLocalData()) && !GlobalPoll();
+    owner->EnterSaferegion(false);
+    sampler.join();
+    manager.SetMainThreadHandle(previous);
+    *static_cast<bool*>(argument) = idle && queued && local && !owner->GetHandshakeState().has_operation();
+    owner->LeaveSaferegion();
+    owner->SetManagedContext(true);
+    return nullptr;
+}
+}
+
+GC_RUNTIME_OTHER_VM_TEST(Wave1Handshake, CpuSampleWaitsForMainThreadHandshake)
 {
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
     GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
-    {
-        Mutator a;
-        Mutator b;
-        PublishCpuProfileRequest(&a);
-        PublishCpuProfileRequest(&b);
-        GC_EXPECT_TRUE(HasPendingCpuProfileRequest());
-        GC_EXPECT_TRUE(ClaimCpuProfileRequest(&a));
-        GC_EXPECT_TRUE(HasPendingCpuProfileRequest());
-        CompleteCpuProfileRequest(&a);
-        ConsumeCpuProfileRequest(&b);
-        GC_EXPECT_TRUE(!HasPendingCpuProfileRequest());
-        PublishCpuProfileRequest(&a);
-        GC_EXPECT_TRUE(ClaimCpuProfileRequest(&a));
-        GC_EXPECT_TRUE(!HasPendingCpuProfileRequest());
-        CompleteCpuProfileRequest(&a);
-    }
+    bool delivered = false;
+    auto task = RunCJTask(CheckCpuSampleHandshake, &delivered);
+    GC_EXPECT_TRUE(task != nullptr);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(delivered);
 }
