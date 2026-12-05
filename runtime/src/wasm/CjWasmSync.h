@@ -2,6 +2,7 @@
 #define CJ_WASM_SYNC_H
 
 #include "CjWasmHeap.h"
+#include "CjWasmCleanup.h"
 #include <stdbool.h>
 #include <stdatomic.h>
 
@@ -15,12 +16,13 @@ typedef struct CjwExecContext {
     void* taskRoot;
     struct CjwInitSlot* waitingForInit;
     uint32_t id;
-    bool parked;
+    unsigned activeDepth;
     void* tlab;
     unsigned tlabClass;
 } CjwExecContext;
 
 CjwExecContext* cjw_context(void);
+CjwExecContext* cjw_host_context(void);
 // Foreign pthreads detach before their TLS is destroyed. The spawn trampoline
 // attaches and detaches managed workers automatically.
 void cjw_thread_detach(void);
@@ -28,6 +30,8 @@ void cjw_safepoint(void);
 // Host export glue parks on returning to an idle host and resumes before
 // touching managed state. A parked context still contributes its root chain.
 void cjw_park(void);
+unsigned cjw_park_activity(void);
+void cjw_restore_activity(unsigned depth);
 void cjw_resume(void);
 bool cjw_wait_word(_Atomic uint32_t* word, uint32_t expected, int64_t ns);
 void cjw_notify_word(_Atomic uint32_t* word, int count);
@@ -48,19 +52,14 @@ typedef void (*CjwVisitChain)(CjwRootFrame* top);
 typedef void (*CjwVisitRoot)(void* value, const void* slot);
 void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root);
 
-typedef struct CjwJspiSuspension {
-    struct CjwJspiSuspension* next;
-    CjwRootFrame* rootTop;
-    void* inFlightException;
-    CjwExecContext* owner;
-} CjwJspiSuspension;
-void cjw_jspi_enter_suspend(CjwJspiSuspension* record);
-void cjw_jspi_exit_suspend(CjwJspiSuspension* record);
+// Generated suspending imports use the protected call boundary.
+void cjw_jspi_call(CjwCall import, void* arg);
 void cjw_trace_suspended(CjwVisitChain chain, CjwVisitRoot root);
 
 uint32_t cjw_handle_acquire(void* object, uint32_t kind);
 void* cjw_handle_deref(uint32_t handle, uint32_t kind);
 void cjw_handle_release(uint32_t handle, uint32_t kind);
+void cjw_handles_dispose(void);
 void cjw_trace_handles(CjwVisitRoot root);
 
 // Advance at most one queued task on the non-threaded host. Future.tryGet

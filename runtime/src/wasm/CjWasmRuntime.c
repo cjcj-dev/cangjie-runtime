@@ -624,9 +624,9 @@ void CJ_MRT_Sleep(int64_t ns)
     sub.u.u.clock.timeout = (__wasi_timestamp_t)ns;
     __wasi_event_t ev;
     __wasi_size_t n = 0;
-    cjw_park();
+    unsigned depth = cjw_park_activity();
     (void)__wasi_poll_oneoff(&sub, &ev, 1, &n);
-    cjw_resume();
+    cjw_restore_activity(depth);
 }
 
 // ---------------------------------------------------------------------------
@@ -732,7 +732,6 @@ void CJ_MCC_StackCheck(void) { cjw_safepoint(); }
 // ---------------------------------------------------------------------------
 // Package initialization. Results mirror the native
 // PackageInitResult: Execute=0, Ready=1, Failed=2, Reentrant=3.
-enum { CJW_PI_EXECUTE = 0, CJW_PI_READY = 1, CJW_PI_FAILED = 2, CJW_PI_REENTRANT = 3 };
 enum { CJW_ST_RUNNING = 1, CJW_ST_DONE = 2, CJW_ST_FAILED = 3 };
 typedef struct CjwInitSlot { const void* pkg; const void* unit; uint32_t phase; _Atomic uint32_t state;
     CjwExecContext* owner;
@@ -846,7 +845,7 @@ const char** CJ_MRT_GetCommandLineArgs(void) { return g_argv; }
 
 void CJ_MRT_CjRuntimeStart(int (*entry)(void))
 {
-    cjw_gc_enable(); // I-BOOT: every linked partition's static root table is registered by now
+    cjw_initialize_image(0);
     int rc = entry();
     fflush(stdout);
     fflush(stderr);

@@ -9,10 +9,11 @@ const { module, memory, tid, arg } = workerData ?? {
 };
 const wasi = new WASI({ version: 'preview1', env: { CJ_WASM_GC_EVERY: '1' } });
 const workers = [];
+const taskThrows = process.argv[4] === 'throw';
 let next = 1;
 function spawn(arg) {
   const tid = ++next;
-  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, tid, arg } });
+  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, tid, arg, taskThrows } });
   workers.push(new Promise((resolve, reject) => {
     worker.on('error', reject);
     worker.on('exit', code => code ? reject(new Error('worker exit ' + code)) : resolve());
@@ -29,12 +30,20 @@ if (workerData) wasi.initialize({ exports: { memory } });
 else wasi.initialize({ exports: e });
 if (workerData) {
   try {
-    e.wasi_thread_start(tid, arg);
+    if (workerData.taskThrows) assert.throws(() => e.wasi_thread_start(tid, arg), WebAssembly.Exception);
+    else e.wasi_thread_start(tid, arg);
   } catch (error) {
     // The caller may be inside Future.wait and unable to dispatch JS errors.
     writeSync(2, `worker ${tid}: ${error.stack}\n`);
     throw error;
   }
+} else if (taskThrows) {
+  e.spawn_throw_test();
+  assert.equal(workers.length, 1);
+  await Promise.all(workers);
+  console.log('worker propagated Wasm exception; requesting STW');
+  e.after_throw_test();
+  console.log('PASS B4 worker exception propagated and subsequent STW completed');
 } else if (process.argv[3] === 'browser') {
   assert.throws(e.browser_wait_test, /unreachable|blocking|exit/i);
   console.log('PASS browser main-thread wait guard');
@@ -44,8 +53,14 @@ if (workerData) {
   const wasiSpawn = imports.some(i => i.module === 'wasi' && i.name === 'thread-spawn');
   assert.equal(jsPool, process.argv[3] === 'js-threads');
   assert.equal(wasiSpawn, !jsPool);
-  e.threads_test();
+  const parked = process.argv[4] === 'parked';
+  e.threads_test(Number(parked));
   assert.equal(workers.length, 4);
+  if (parked) console.log('parked host finished handle loop; joining four workers');
   await Promise.all(workers);
+  if (parked) {
+    e.threads_finish();
+    console.log('PASS B1 parked host handle loop and idle join');
+  }
   console.log('PASS four pthread workers, STW, Mutex, Monitor, Future, GC_EVERY and heap verification');
 }

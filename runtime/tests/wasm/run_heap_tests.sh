@@ -14,7 +14,8 @@ mkdir -p "$OUT"; cd "$OUT" || exit 99
 # Same compile options as the product library (runtime/src/wasm/CMakeLists.txt), including wasm EH.
 FLAGS="--target=wasm32-wasi --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh -I$SRC"
 FAILS=0
-COMMON=()
+"$CC" $FLAGS -std=c++17 -fexceptions -fwasm-exceptions -c "$SRC/CjWasmCleanup.cpp" -o cleanup.o || exit 99
+COMMON=(cleanup.o)
 for name in CjWasmThreads CjWasmJspi CjWasmHandles; do
   "$CC" $FLAGS -c "$SRC/$name.c" -o "$name.o" || exit 99
   COMMON+=("$name.o")
@@ -52,8 +53,8 @@ verify_interior 139 not at the start of a live object
 MODES
 # Runtime-held roots: full runtime (CjWasmRuntime.c + heap) with a test-supplied Cangjie entry.
 RTC=${7:-$SRC/CjWasmRuntime.c}
-"$CC" $FLAGS -c "$SRC/CjstartWasm.c" -o start.o && "$CC" $FLAGS -c "$RTC" -o rt.o && "$CC" $FLAGS -c "$HERE/CjWasmRuntimeRootTest.c" -o rt_root_test.o && \
-  "$LD" -o rt_root_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o rt_root_test.o start.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c4=$?
+"$CC" $FLAGS -c "$SRC/CjWasmReactor.c" -o reactor.o && "$CC" $FLAGS -c "$SRC/CjstartWasm.c" -o start.o && "$CC" $FLAGS -c "$RTC" -o rt.o && "$CC" $FLAGS -c "$HERE/CjWasmRuntimeRootTest.c" -o rt_root_test.o && \
+  "$LD" -o rt_root_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o rt_root_test.o start.o reactor.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c4=$?
 r=NA; [ $c4 -eq 0 ] && { "$NODE" $NODE_FLAGS "$RUN" rt_root_test.wasm > rt_root.out 2> rt_root.err; r=$?; }
 v=FAIL; [ "$r" = 0 ] && grep -q '^THREAD_ROOT_FAILS=0$' rt_root.out && v=PASS
 [ $v = PASS ] || FAILS=$((FAILS+1))

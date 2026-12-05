@@ -12,6 +12,7 @@ typedef struct {
 } Slot;
 static Slot* slabs[MAX_SLOTS / SLAB_SIZE];
 static uint32_t used;
+static bool disposed;
 static uint32_t freeHead = MAX_SLOTS;
 static Slot* At(uint32_t index) { return &slabs[index / SLAB_SIZE][index % SLAB_SIZE]; }
 
@@ -33,8 +34,9 @@ static Slot* Resolve(uint32_t handle, uint32_t kind)
 
 uint32_t cjw_handle_acquire(void* object, uint32_t kind)
 {
+    (void)cjw_host_context();
     cjw_heap_lock();
-    if (!cjw_heap_is_object(object)) { InvalidHandle(); }
+    if (disposed || !cjw_heap_is_object(object)) { InvalidHandle(); }
     uint32_t index = freeHead;
     if (index != MAX_SLOTS) {
         freeHead = At(index)->next;
@@ -58,23 +60,39 @@ uint32_t cjw_handle_acquire(void* object, uint32_t kind)
 
 void* cjw_handle_deref(uint32_t handle, uint32_t kind)
 {
+    (void)cjw_host_context();
     cjw_heap_lock();
     void* object = Resolve(handle, kind)->object;
     cjw_heap_unlock();
     return object;
 }
 
-void cjw_handle_release(uint32_t handle, uint32_t kind)
+static void ReleaseSlot(Slot* s, uint32_t index)
 {
-    cjw_heap_lock();
-    Slot* s = Resolve(handle, kind);
     s->object = NULL;
     if (s->gen < MAX_GEN) {
         ++s->gen;
         s->next = freeHead;
-        freeHead = handle & (MAX_SLOTS - 1);
+        freeHead = index;
     }
+}
+
+void cjw_handle_release(uint32_t handle, uint32_t kind)
+{
+    (void)cjw_host_context();
+    cjw_heap_lock();
+    ReleaseSlot(Resolve(handle, kind), handle & (MAX_SLOTS - 1));
     cjw_heap_unlock();
+}
+
+void cjw_handles_dispose(void)
+{
+    CJW_HEAP_GUARD();
+    disposed = true;
+    for (uint32_t i = 0; i < used; ++i) {
+        Slot* s = At(i);
+        if (s->object) { ReleaseSlot(s, i); }
+    }
 }
 
 void cjw_trace_handles(CjwVisitRoot root)

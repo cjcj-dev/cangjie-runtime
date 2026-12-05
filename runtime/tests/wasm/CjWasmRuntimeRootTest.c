@@ -15,10 +15,14 @@ static void* metadataRoot;
 __attribute__((retain, used, section("cjmetadata_gcroots")))
 static void** const rootSlot = &metadataRoot;
 
-void cjw_root_test_main(int argc, char** argv) __asm__("main");
-void cjw_root_test_main(int argc, char** argv)
+static unsigned initCount;
+static void Init(void) { ++initCount; }
+__attribute__((retain, used, section("cjmetadata_globalinitfunc")))
+static void (*const initFn)(void) = Init;
+
+static int Entry(void)
 {
-    (void)argc; (void)argv;
+
     memset(&tiLeaf, 0, sizeof tiLeaf);
     *(int8_t*)(tiLeaf.b + CJW_TI_KIND_OFFSET) = (int8_t)-128;   // class without references
     *(uint32_t*)(tiLeaf.b + CJW_TI_SIZE_OFFSET) = 12;
@@ -27,13 +31,14 @@ void cjw_root_test_main(int argc, char** argv)
     void* control = CJ_MCC_NewObject(&tiLeaf, 12);              // only a C local: not a root
     CJ_MCC_SetCurrentCJThreadObject(thread);
     metadataRoot = CJ_MCC_NewObject(&tiLeaf, 12);
-    CJ_MRT_CjRuntimeInit();
+    if (initCount != 1 || !cjw_gc_enabled()) { puts("command startup incomplete"); ++fails; }
     CJ_MRT_PreInitializePackage(0);
+    if (initCount != 1) { ++fails; }
     if (__CJMetadataStart.tables[CJW_GCROOTS].begin != (uintptr_t)&rootSlot) {
         puts("metadata header is missing the test root slot");
         fails++;
     }
-    cjw_gc_enable();
+
     cjw_collect();
     if (!cjw_heap_is_object(metadataRoot)) { puts("metadata root was freed"); fails++; }
     if (!cjw_heap_is_object(thread)) { puts("check failed: thread object freed while it is the current thread"); fails++; }
@@ -43,5 +48,15 @@ void cjw_root_test_main(int argc, char** argv)
     if (cjw_heap_is_object(thread)) { puts("check failed: thread object survived after the slot was cleared"); fails++; }
     printf("THREAD_ROOT_FAILS=%d\n", fails);
     fflush(stdout);
-    exit(fails);
+    return fails;
+}
+
+extern void CJ_MRT_CjRuntimeStart(int (*entry)(void));
+void cjw_root_test_main(int argc, char** argv) __asm__("main");
+void cjw_root_test_main(int argc, char** argv)
+{
+    (void)argc;
+    (void)argv;
+    CJ_MRT_CjRuntimeInit();
+    CJ_MRT_CjRuntimeStart(Entry);
 }

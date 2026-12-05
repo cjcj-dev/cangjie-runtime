@@ -35,10 +35,11 @@ static uint32_t NewId(void)
     return id;
 }
 
-static void Attach(CjwExecContext* ctx, uint32_t id)
+static void Attach(CjwExecContext* ctx, uint32_t id, unsigned depth)
 {
     LockRegistry();
     ctx->id = id;
+    ctx->activeDepth = depth;
     ctx->rootTop = &__cj_root_top;
     ctx->next = contexts;
     contexts = current = ctx;
@@ -48,42 +49,54 @@ static void Attach(CjwExecContext* ctx, uint32_t id)
 
 CjwExecContext* cjw_context(void)
 {
-    if (!current) { Attach(&local, NewId()); }
+    if (!current) { Attach(&local, NewId(), 1); }
     return current;
 }
 
-void cjw_park(void)
+CjwExecContext* cjw_host_context(void)
+{
+    if (!current) { Attach(&local, NewId(), 0); }
+    return current;
+}
+
+unsigned cjw_park_activity(void)
 {
     CjwExecContext* ctx = cjw_context();
     LockRegistry();
-    ctx->parked = true;
+    unsigned depth = ctx->activeDepth;
+    ctx->activeDepth = 0;
     UnlockRegistry();
+    return depth;
 }
 
-void cjw_resume(void)
+void cjw_park(void) { (void)cjw_park_activity(); }
+
+void cjw_restore_activity(unsigned depth)
 {
     CjwExecContext* ctx = cjw_context();
     for (;;) {
         LockRegistry();
 #ifdef __wasm_atomics__
         if (atomic_load(&stopping)) {
-            ctx->parked = true;
+            ctx->activeDepth = 0;
             UnlockRegistry();
             continue;
         }
 #endif
-        ctx->parked = false;
+        ctx->activeDepth = depth;
         UnlockRegistry();
         return;
     }
 }
 
+void cjw_resume(void) { cjw_restore_activity(1); }
+
 void cjw_safepoint(void)
 {
 #ifdef __wasm_atomics__
     if (!heapDepth && atomic_load_explicit(&stopping, memory_order_acquire)) {
-        cjw_park();
-        cjw_resume();
+        unsigned depth = cjw_park_activity();
+        cjw_restore_activity(depth);
     }
 #endif
 }
@@ -117,7 +130,7 @@ void cjw_world_stop(void)
     for (;;) {
         LockRegistry();
         CjwExecContext* c = contexts;
-        while (c && (c == current || c->parked)) { c = c->next; }
+        while (c && (c == current || !c->activeDepth)) { c = c->next; }
         if (!c) { break; }
         UnlockRegistry();
     }
@@ -218,9 +231,9 @@ bool cjw_wait_word(_Atomic uint32_t* word, uint32_t expected, int64_t ns)
 #ifdef CJW_JS
     if (cjw_js_is_main_thread()) { __builtin_trap(); }
 #endif
-    cjw_park();
+    unsigned depth = cjw_park_activity();
     int status = __builtin_wasm_memory_atomic_wait32((int*)word, (int)expected, ns);
-    cjw_resume();
+    cjw_restore_activity(depth);
     return status != 2;
 #else
     (void)ns;
@@ -374,17 +387,47 @@ typedef struct { Task* head; Task* tail; } CjwReadyQueue;
 static CjwReadyQueue ready;
 #endif
 
+typedef struct {
+    Task* task;
+    CjwExecContext ctx;
+    CjwExecContext* parent;
+    CjwRootFrame* parentTop;
+} TaskScope;
+
+static void ExecuteTask(void* data)
+{
+    TaskScope* scope = data;
+    unsigned char unit = 0;
+    scope->task->execute(&unit, scope->ctx.taskRoot, scope->task->typeInfo);
+}
+
+static void FinishTask(void* data, bool unwinding)
+{
+    TaskScope* scope = data;
+    // Frames of the task body have unwound. Detaching can itself safepoint.
+    __cj_root_top = NULL;
+    if (unwinding && scope->parent && scope->ctx.inFlightException) {
+        scope->parent->inFlightException = scope->ctx.inFlightException;
+    }
+    cjw_thread_detach();
+    free(scope->task);
+    if (scope->parent) {
+        current = scope->parent;
+        __cj_root_top = scope->parentTop;
+        current->rootTop = &__cj_root_top;
+    }
+}
+
 static void* RunTask(void* arg)
 {
     Task* task = arg;
-    CjwExecContext ctx = {0};
-    Attach(&ctx, task->id);
-    ctx.taskRoot = task->arg;
+    TaskScope scope = { .task = task, .parent = current, .parentTop = __cj_root_top };
+    if (current) { current->rootTop = &scope.parentTop; }
+    __cj_root_top = NULL;
+    Attach(&scope.ctx, task->id, 1);
+    scope.ctx.taskRoot = task->arg;
     cjw_remove_root(&task->arg);
-    unsigned char unit = 0;
-    task->execute(&unit, ctx.taskRoot, task->typeInfo);
-    cjw_thread_detach();
-    free(task);
+    cjw_call_with_cleanup(ExecuteTask, &scope, FinishTask);
     return NULL;
 }
 
@@ -397,14 +440,8 @@ bool cjw_sched_drain_one(void)
     if (!task) { return false; }
     ready.head = task->next;
     if (!ready.head) { ready.tail = NULL; }
-    CjwExecContext* parent = cjw_context();
-    CjwRootFrame* savedTop = __cj_root_top;
-    parent->rootTop = &savedTop;
-    __cj_root_top = NULL;
+    (void)cjw_context();
     RunTask(task);
-    current = parent;
-    __cj_root_top = savedTop;
-    parent->rootTop = &__cj_root_top;
     return true;
 #endif
 }
@@ -426,9 +463,9 @@ static void* Spawn(void* fn, void* arg, void* typeInfo)
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t worker;
-    cjw_park();
+    unsigned depth = cjw_park_activity();
     int error = pthread_create(&worker, &attr, RunTask, task);
-    cjw_resume();
+    cjw_restore_activity(depth);
     pthread_attr_destroy(&attr);
     if (error) {
         cjw_remove_root(&task->arg);

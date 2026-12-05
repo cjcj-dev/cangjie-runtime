@@ -7,7 +7,11 @@ extern void init_callback(void);
 __attribute__((import_module("test"), import_name("suspend")))
 extern void suspend_callback(void);
 
-static int initializations;
+static int initializations, packageInitializations;
+static void PackageInit(void) { ++packageInitializations; }
+static void (*const packageFn)(void) = PackageInit;
+int init_count(void) { return initializations; }
+unsigned guest_depth(void) { return cjw_context()->activeDepth; }
 static void Init(void)
 {
     assert(cjw_reactor_state() == 1);
@@ -64,16 +68,19 @@ void metadata_test(void)
     static Extension* defs[] = { &extension };
     static Extension* legacyDefs[] = { &legacy };
     package = __CJMetadataStart;
+    package.tables[CJW_GLOBAL_INIT] = (CjwTableBounds){(uintptr_t)&packageFn, (uintptr_t)(&packageFn + 1)};
     package.tables[CJW_GCROOTS] = (CjwTableBounds){(uintptr_t)&packageSlot, (uintptr_t)(&packageSlot + 1)};
     package.tables[CJW_INNER_EXTENSIONS] = (CjwTableBounds){(uintptr_t)defs, (uintptr_t)(defs + 1)};
     CJ_MRT_PreInitializePackage((uintptr_t)&package);
     CJ_MRT_PreInitializePackage((uintptr_t)&package);
+    assert(packageInitializations == 1);
     packageRoot = Leaf();
     cjw_collect();
     assert(cjw_heap_is_object(packageRoot) && CJ_MCC_IsSubType(leaf, iface));
     CJ_MCC_WasmRegisterExtensionDefs(legacyDefs, 1);
     assert(CJ_MCC_IsSubType(leaf, legacyIface));
     packageRoot = NULL;
+    cjw_reactor_leave();
 }
 
 static uint32_t expired;
@@ -95,17 +102,15 @@ void stale_test(void) { (void)cjw_handle_deref(expired, 7); }
 void kind_test(void) { cjw_handle_release(expired + (1u << 20), 8); }
 
 typedef struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t count; void* root; } Frame;
-void suspend_test(void)
+static void SuspendImport(void* arg) { (void)arg; suspend_callback(); }
+static void Suspend(void* arg)
 {
-    cjw_reactor_check_ready();
+    (void)arg;
     Frame f = { __cj_root_top, NULL, 1, Leaf() };
     __cj_root_top = (CjwRootFrame*)&f;
     void* exception = Leaf();
     cjw_context()->inFlightException = exception;
-    CjwJspiSuspension rec;
-    cjw_jspi_enter_suspend(&rec);
-    suspend_callback();
-    cjw_jspi_exit_suspend(&rec);
+    cjw_jspi_call(SuspendImport, NULL);
     assert(__cj_root_top == (CjwRootFrame*)&f && cjw_context()->inFlightException == exception);
     assert(cjw_heap_is_object(f.root) && cjw_heap_is_object(exception));
     __cj_root_top = f.prev;
@@ -113,6 +118,39 @@ void suspend_test(void)
     cjw_collect();
     assert(!cjw_heap_is_object(f.root) && !cjw_heap_is_object(exception));
 }
+void suspend_test(void) { cjw_reactor_call(Suspend, NULL); }
+
+extern _Noreturn void CJ_MCC_ThrowException(void* exception);
+void init_throw(void) { CJ_MCC_ThrowException(Leaf()); }
+static void* replacement;
+static void Throw(void* arg)
+{
+    (void)arg;
+    replacement = Leaf();
+    CJ_MCC_ThrowException(replacement);
+}
+void reenter_throw(void) { cjw_reactor_call(Throw, NULL); }
+
+static unsigned chains;
+static void CountChain(CjwRootFrame* top) { (void)top; ++chains; }
+static void IgnoreRoot(void* value, const void* slot) { (void)value; (void)slot; }
+unsigned suspended_count(void)
+{
+    chains = 0;
+    cjw_trace_suspended(CountChain, IgnoreRoot);
+    return chains;
+}
+
+void after_rejection(void)
+{
+    cjw_reactor_check_ready();
+    assert(!__cj_root_top && replacement && cjw_context()->inFlightException == replacement);
+    cjw_collect();
+    assert(cjw_heap_is_object(replacement));
+    cjw_context()->inFlightException = NULL;
+    cjw_reactor_leave();
+}
+
 void reenter_test(void)
 {
     cjw_reactor_check_ready();
@@ -122,6 +160,7 @@ void reenter_test(void)
     cjw_collect();
     assert(cjw_heap_is_object(host.root));
     __cj_root_top = NULL;
+    cjw_reactor_leave();
 }
 
 static unsigned executed;
@@ -144,4 +183,49 @@ void cooperative_test(void)
     cjw_collect();
     assert(cjw_heap_is_object(f) && cjw_sched_drain_one());
     assert(executed == 1 && CJ_MCC_FutureIsComplete(f) && !cjw_sched_drain_one());
+}
+
+static CjwExecContext* parent;
+static Frame parentFrame;
+static void ThrowTask(void* unit, void* arg, void* type)
+{
+    (void)unit;
+    (void)type;
+    CJ_MCC_ThrowException(arg);
+}
+
+void queue_throw(void)
+{
+    parent = cjw_context();
+    parentFrame = (Frame){ NULL, NULL, 1, Leaf() };
+    __cj_root_top = (CjwRootFrame*)&parentFrame;
+    assert(CJ_MCC_NewCJThreadNoReturn(ThrowTask, Leaf(), NULL, leaf));
+}
+
+int parent_restored(void)
+{
+    return cjw_context() == parent && parent->rootTop == &__cj_root_top &&
+        __cj_root_top == (CjwRootFrame*)&parentFrame;
+}
+
+void after_task(void)
+{
+    chains = 0;
+    cjw_trace_contexts(CountChain, IgnoreRoot);
+    assert(chains == 1);
+    cjw_collect();
+    assert(cjw_heap_is_object(parentFrame.root) && cjw_heap_is_object(parent->inFlightException));
+    parent->inFlightException = NULL;
+    __cj_root_top = NULL;
+    cooperative_test();
+}
+
+uint32_t live_handle(void) { return cjw_handle_acquire(Leaf(), 7); }
+static unsigned roots;
+static void CountRoot(void* value, const void* slot) { (void)value; (void)slot; ++roots; }
+unsigned handle_roots(void)
+{
+    roots = 0;
+    cjw_trace_handles(CountRoot);
+    return roots;
 }

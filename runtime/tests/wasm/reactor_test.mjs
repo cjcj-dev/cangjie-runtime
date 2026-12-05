@@ -3,37 +3,103 @@ import { readFileSync } from 'node:fs';
 import { WASI } from 'node:wasi';
 
 const module = await WebAssembly.compile(readFileSync(process.argv[2]));
-async function reactor(recurse) {
+async function instance(init = () => {}) {
   const wasi = new WASI({ version: 'preview1' });
-  let resume;
-  const suspend = new WebAssembly.Suspending(() => new Promise(resolve => { resume = resolve; }));
+  let settle;
+  const suspend = new WebAssembly.Suspending(() => new Promise((resolve, reject) => { settle = { resolve, reject }; }));
   const { exports: e } = await WebAssembly.instantiate(module, {
-    ...wasi.getImportObject(), test: { init() { if (recurse) e._initialize(); }, suspend }
+    ...wasi.getImportObject(), test: { init() { init(e); }, suspend }
   });
-  // Install the WASI memory first so readiness can be probed before startup.
   wasi.initialize({ exports: { memory: e.memory } });
-  assert.equal(e.cjw_reactor_state(), 0);
-  assert.throws(e.cjw_reactor_check_ready, WebAssembly.RuntimeError);
-  if (recurse) {
-    assert.throws(e._initialize, WebAssembly.RuntimeError);
+  return { e, settle: () => settle };
+}
+
+async function lifecycle() {
+  for (const init of [e => e._initialize(), e => e.init_throw(), () => { throw new Error('init failed'); }]) {
+    const { e } = await instance(init);
+    assert.throws(e._initialize);
     assert.equal(e.cjw_reactor_state(), 3);
     assert.throws(e._initialize, WebAssembly.RuntimeError);
-    return;
   }
+  const { e, settle } = await instance(e => assert.throws(e.cjw_reactor_dispose, WebAssembly.RuntimeError));
+  assert.equal(e.cjw_reactor_state(), 0);
+  assert.throws(e.cjw_reactor_check_ready, WebAssembly.RuntimeError);
   e._initialize();
   e._initialize();
   assert.equal(e.cjw_reactor_state(), 2);
+  assert.equal(e.cjw_gc_enabled(), 1);
   e.metadata_test();
   e.handles_test();
   assert.throws(e.stale_test, WebAssembly.RuntimeError);
   assert.throws(e.kind_test, WebAssembly.RuntimeError);
   e.cooperative_test();
   const pending = WebAssembly.promising(e.suspend_test)();
-  assert.equal(typeof resume, 'function');
   e.reenter_test();
-  resume();
+  assert.throws(e.cjw_reactor_dispose, WebAssembly.RuntimeError);
+  settle().resolve();
   await pending;
+  console.log('PASS metadata, reactor lifecycle, handle retention and traps, cooperative Future, JSPI re-entry');
 }
-await reactor(true);
-await reactor(false);
-console.log('PASS metadata, reactor lifecycle, handle retention and traps, cooperative Future, JSPI re-entry');
+
+async function library() {
+  const { e } = await instance();
+  e.__wasm_call_ctors();
+  e.CJ_MRT_CjRuntimeInit();
+  assert.equal(e.init_count(), 0);
+  e.CJ_MRT_PreInitializePackage(0);
+  e.CJ_MRT_PreInitializePackage(0);
+  assert.equal(e.init_count(), 1, 'JS library must run global init once');
+  assert.equal(e.cjw_gc_enabled(), 1);
+  assert.equal(e.cjw_reactor_state(), 2);
+  const handles = Array.from({ length: 300 }, () => e.live_handle());
+  assert.equal(e.handle_roots(), handles.length);
+  assert.equal(e.guest_depth(), 0);
+  e.cjw_reactor_check_ready();
+  assert.equal(e.guest_depth(), 1);
+  e.cjw_reactor_check_ready();
+  assert.equal(e.guest_depth(), 2);
+  e.cjw_reactor_leave();
+  assert.equal(e.guest_depth(), 1);
+  assert.throws(e.cjw_reactor_dispose, WebAssembly.RuntimeError);
+  e.cjw_reactor_leave();
+  assert.equal(e.guest_depth(), 0);
+  e.cjw_dispose();
+  e.cjw_reactor_dispose();
+  assert.equal(e.handle_roots(), 0);
+  for (const h of handles) assert.throws(() => e.cjw_handle_deref(h, 7), WebAssembly.RuntimeError);
+  assert.equal(e.cjw_reactor_state(), 4);
+  for (const call of [e._initialize, e.cjw_reactor_check_ready, e.live_handle]) {
+    assert.throws(call, WebAssembly.RuntimeError);
+    assert.equal(e.cjw_reactor_state(), 4);
+  }
+  console.log('PASS B3 JS library startup, nested entry, disposal, 300 stale handles, terminal state');
+}
+
+async function rejection() {
+  const { e, settle } = await instance();
+  e._initialize();
+  const pending = WebAssembly.promising(e.suspend_test)();
+  assert.equal(e.suspended_count(), 1);
+  assert.throws(e.reenter_throw, WebAssembly.Exception);
+  const error = new Error('rejected host import');
+  settle().reject(error);
+  await assert.rejects(pending, ex => ex === error);
+  assert.equal(e.suspended_count(), 0, 'rejected import must unlink its record');
+  e.after_rejection();
+  e.cjw_reactor_dispose();
+  console.log('PASS B2 rejected Promise, replacement exception survives GC, suspension count 1 -> 0');
+}
+
+async function task() {
+  const { e } = await instance();
+  e._initialize();
+  e.queue_throw();
+  assert.throws(e.cjw_sched_drain_one, WebAssembly.Exception);
+  assert.equal(e.parent_restored(), 1, 'task unwind must restore parent context and shadow stack');
+  e.after_task();
+  console.log('PASS B4 cooperative task exception, parent roots, subsequent GC and drain');
+}
+
+const cases = { lifecycle, library, rejection, task };
+if (process.argv[3]) await cases[process.argv[3]]();
+else for (const run of Object.values(cases)) await run();

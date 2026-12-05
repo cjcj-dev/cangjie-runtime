@@ -3,6 +3,7 @@
 // stackmaps, CJThread, signals, mmap) is not part of this build.
 #ifndef CJ_WASM_RUNTIME_H
 #define CJ_WASM_RUNTIME_H
+#include "CjWasmCleanup.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -57,9 +58,21 @@ typedef struct {
 } CjwMetadataHeader;
 extern const CjwMetadataHeader __CJMetadataStart;
 void CJ_MRT_CjRuntimeInit(void);
+enum { CJW_PI_EXECUTE, CJW_PI_READY, CJW_PI_FAILED, CJW_PI_REENTRANT };
+uint32_t CJ_MCC_PackageInitBegin(const void* pkg, const void* unit, uint32_t phase, void** token);
+void CJ_MCC_PackageInitComplete(void* token);
+void CJ_MCC_PackageInitFail(void* token, uint32_t code);
 void CJ_MRT_PreInitializePackage(uint32_t header);
 void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count);
+// check_ready enters one export. Glue balances it with leave, or wraps
+// an export with reactor_call to cover exception unwinding as well.
 void cjw_reactor_check_ready(void);
+void cjw_reactor_leave(void);
+void cjw_reactor_call(CjwCall call, void* arg);
+void cjw_reactor_dispose(void);
+void cjw_reactor_fail_initialization(void);
+void cjw_initialize_library(void);
+void cjw_initialize_image(uint32_t address);
 unsigned cjw_reactor_state(void);
 void _initialize(void);
 #endif

@@ -8,6 +8,8 @@ static SyncStorage mutex, monitor;
 static _Alignas(8) uint8_t ti[56] = { [CJW_TI_KIND_OFFSET] = 128, [CJW_TI_SIZE_OFFSET] = 16 };
 static void* futures[N];
 static _Atomic unsigned arrived;
+static bool parkedHostTest;
+static _Atomic unsigned collectorChosen, hostParked, worldStopped, hostCalling, hostIdle;
 static unsigned counter, waiting, notified;
 extern void CJ_MCC_SetCurrentCJThreadObject(void* obj);
 extern void* CJ_MCC_GetCurrentCJThreadObject(void);
@@ -46,6 +48,20 @@ static void Worker(void* unit, void* future, void* type)
     assert(CJ_MCC_MutexCheckStatus(&mutex));
     CJ_MCC_MutexUnlock(&mutex);
 
+    bool collector = parkedHostTest && !atomic_exchange(&collectorChosen, 1);
+    if (collector) {
+        // Force a parked host to contend for the heap during a stop before
+        // the allocation-driven collections. Neither participant needs JS timers.
+        while (!atomic_load(&hostParked)) { cjw_safepoint(); }
+        cjw_heap_lock();
+        cjw_world_stop();
+        atomic_store(&worldStopped, 1);
+        while (!atomic_load(&hostCalling)) {}
+        __builtin_wasm_memory_atomic_wait32((int*)&hostCalling, 1, 20000000);
+        cjw_world_resume();
+        cjw_heap_unlock();
+    }
+
     for (unsigned i = 0; i < ITERATIONS; ++i) {
         f.root = New(16);
         CJ_MCC_MutexLock(&mutex);
@@ -59,15 +75,21 @@ static void Worker(void* unit, void* future, void* type)
         assert(cjw_heap_is_object(f.root) && cjw_heap_is_object(self));
         assert(CJ_MCC_GetCurrentCJThreadObject() == self);
     }
+    if (collector) {
+        while (!atomic_load(&hostIdle)) { cjw_safepoint(); }
+        cjw_collect();
+    }
     assert(CJ_MRT_GetCurrentCJThread() != NULL);
     __cj_root_top = NULL;
     *(uint32_t*)((uint8_t*)future + CJW_OBJECT_HEADER_SIZE + 4) = ITERATIONS;
     CJ_MCC_FutureNotifyAll(future);
 }
 
-void threads_test(void)
+void threads_finish(void);
+void threads_test(unsigned parkedHost)
 {
     cjw_reactor_check_ready();
+    parkedHostTest = parkedHost != 0;
     CJ_MCC_MutexInit(&mutex);
     *(void**)(monitor.bytes + CJW_OBJECT_HEADER_SIZE) = &mutex;
     CJ_MCC_WaitQueueForMonitorInit(&monitor);
@@ -80,6 +102,27 @@ void threads_test(void)
         CJ_MCC_FutureInit(futures[i]);
         assert(CJ_MCC_NewCJThread(Worker, futures[i], NULL));
     }
+    if (!parkedHostTest) {
+        threads_finish();
+        cjw_reactor_leave();
+        return;
+    }
+    cjw_reactor_leave();
+    atomic_store(&hostParked, 1);
+    while (!atomic_load(&worldStopped)) {}
+    atomic_store(&hostCalling, 1);
+    for (unsigned i = 0; i < ITERATIONS; ++i) {
+        uint32_t handle = cjw_handle_acquire(futures[0], 1);
+        assert(cjw_handle_deref(handle, 1) == futures[0]);
+        cjw_handle_release(handle, 1);
+    }
+    atomic_store(&hostIdle, 1);
+    // Return to an idle host. The harness joins workers before re-entering.
+}
+
+void threads_finish(void)
+{
+    cjw_reactor_check_ready();
     for (unsigned i = 0; i < N; ++i) {
         CJ_MCC_FutureWait(futures[i], INT64_MAX);
         assert(CJ_MCC_FutureIsComplete(futures[i]));
@@ -91,7 +134,7 @@ void threads_test(void)
     CjwGcStats s;
     cjw_gc_get_stats(&s);
     assert(s.collections >= N * ITERATIONS);
-    cjw_thread_detach();
+    cjw_reactor_leave();
 }
 
 void browser_wait_test(void)
@@ -100,4 +143,26 @@ void browser_wait_test(void)
     SyncStorage f;
     CJ_MCC_FutureInit(&f);
     CJ_MCC_FutureWait(&f, INT64_MAX);
+}
+
+extern _Noreturn void CJ_MCC_ThrowException(void* exception);
+static void ThrowTask(void* unit, void* arg, void* type)
+{
+    (void)unit;
+    (void)type;
+    CJ_MCC_ThrowException(arg);
+}
+
+void spawn_throw_test(void)
+{
+    cjw_reactor_check_ready();
+    assert(CJ_MCC_NewCJThreadNoReturn(ThrowTask, New(16), NULL, ti));
+    cjw_reactor_leave();
+}
+
+void after_throw_test(void)
+{
+    cjw_reactor_check_ready();
+    cjw_collect();
+    cjw_reactor_leave();
 }
