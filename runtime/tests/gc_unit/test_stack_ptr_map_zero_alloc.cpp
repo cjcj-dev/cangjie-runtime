@@ -36,6 +36,10 @@
 extern "C" void MCC_WriteRefField(MapleRuntime::ObjectPtr, MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
 extern "C" MapleRuntime::ObjectPtr CJ_MCC_ReadRefField(MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
 extern "C" void CJ_MCC_HandleSafepoint();
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" uint32_t unwindPCForReturnSafepointHandlerStub;
+extern "C" void CJ_MCC_C2NStub(...);
+#endif
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -125,7 +129,7 @@ uintptr_t* StubSavedSlot(uintptr_t* fp, unsigned reg)
     return nullptr;
 }
 
-enum class SenderRoot { GcRegister, StackRegister, DerivedSlot };
+enum class SenderRoot { GcRegister, StackRegister, DerivedSlot, None };
 
 struct GcRegOnlyWatermarkChain {
     ScopedGCThreadType gcThreadScope;
@@ -198,8 +202,8 @@ struct GcRegOnlyWatermarkChain {
         frames[8][54] = reinterpret_cast<uintptr_t>(scalarType);
         target = reinterpret_cast<uintptr_t>(&frames[8][54]);
 
-        // Frame 0 is a SAFEPOINT stub (allRegistersSaved=true); its sender Frame 1
-        // sits at PC offset 16, where the selected root names the target.
+        // Default to a full-save safepoint. With no sender root, use the ordinary
+        // call at PC 0 instead of the row for the selected root at PC 16.
         const auto* stubBytes = reinterpret_cast<const uint8_t*>(&CJ_MCC_HandleSafepoint);
         const uint32_t* safepointUnwindPC = nullptr;
         for (size_t off = 0; off < 512; ++off) {
@@ -214,12 +218,12 @@ struct GcRegOnlyWatermarkChain {
 
         auto* stub = &frames[0][56];
         stub[0] = reinterpret_cast<uintptr_t>(&frames[1][56]);
-        stub[1] = reinterpret_cast<uintptr_t>(descStorage.pc + 4);
+        stub[1] = reinterpret_cast<uintptr_t>(root == SenderRoot::None ? descStorage.pc : descStorage.pc + 4);
         *StubSavedSlot(stub, Register::R10) = reinterpret_cast<uintptr_t>(descStorage.pc);
         *StubSavedSlot(stub, Register::R11) = reinterpret_cast<uintptr_t>(descStorage.pc);
         if (root == SenderRoot::DerivedSlot) {
             frames[1][53] = target;
-        } else {
+        } else if (root != SenderRoot::None) {
             *StubSavedSlot(stub, reg) = target;
         }
         auto& context = owner.GetUnwindContext();
@@ -662,6 +666,42 @@ GC_TEST(StackWatermarkPrecise, MissingSenderEntryScansUnmappedLocal)
     chain.frames[1][48] = chain.target;
     GC_EXPECT_TRUE(chain.Walk() > chain.target);
 }
+
+#if defined(__linux__)
+GC_TEST(StackWatermarkPrecise, ReturnSafepointSavedRaxClosesFrameEight)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::None, 1 | 2 | 4);
+    auto& stub = chain.owner.GetUnwindContext().frameInfo.mFrame;
+    stub.SetIP(&unwindPCForReturnSafepointHandlerStub);
+    // The return stub publishes PC and FA. With no SP, the watermark must
+    // read the saved RAX through the register map published by cursor advance.
+    stub.SetSP(0);
+    *StubSavedSlot(&chain.frames[0][56], Register::RAX) = chain.target;
+
+    const auto frontier = chain.Walk();
+    GC_EXPECT_EQ(frontier, reinterpret_cast<uintptr_t>(&chain.frames[9][58]));
+}
+
+GC_TEST(StackWatermarkPrecise, C2NReturnSpillClosesFrameEight)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::None, 1 | 2 | 4);
+    auto& stub = chain.owner.GetUnwindContext().frameInfo.mFrame;
+    // The C2N unwind PC is local to the runtime SO.
+    const auto* stubBytes = reinterpret_cast<const uint8_t*>(&CJ_MCC_C2NStub);
+    for (size_t off = 0; off < 512; ++off) {
+        stub.SetIP(reinterpret_cast<const uint32_t*>(stubBytes + off));
+        if (stub.IsC2NStubFrame()) { break; }
+    }
+    GC_EXPECT_TRUE(stub.IsC2NStubFrame());
+    // C2NStub.S saves the RAX result at rbp-56 across MRT_C2N_Leave.
+    auto* fp = &chain.frames[0][56];
+    stub.SetSP(reinterpret_cast<uintptr_t>(fp - 30));
+    fp[-7] = chain.target;
+
+    const auto frontier = chain.Walk();
+    GC_EXPECT_EQ(frontier, reinterpret_cast<uintptr_t>(&chain.frames[9][58]));
+}
+#endif
 
 GC_TEST(StackWatermarkRawOutPointer, SafepointClosesFrameNamedOnlyByRawRegister)
 {

@@ -94,9 +94,8 @@ private:
             if (returning) { cursor.Advance(); }
             WatermarkFrameContext call { context, nullptr };
             owner.process(frame, cursor.RegMap(), &call);
-            // These stubs publish their register locations to the managed sender.
-            const bool savesRegisters = returning || type == FrameType::SAFEPOINT || type == FrameType::STACKGROW ||
-                type == FrameType::C2R_STUB || type == FrameType::C2N_STUB || type == FrameType::EXSLUSIVE;
+            // Only these stubs' managed senders have full-register-save statepoints.
+            const bool savesRegisters = type == FrameType::SAFEPOINT || type == FrameType::STACKGROW;
             if (stackTarget != nullptr && !savesRegisters) { scan_raw_stack_targets(frame, *stackTarget); }
             if (!returning) { cursor.Advance(); }
             return false;
