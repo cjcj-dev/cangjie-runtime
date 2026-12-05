@@ -8,6 +8,7 @@
 #include "Heap/z/zDriver.hpp"
 #include "Loader/BinaryFile/CjFile/CjFileMeta.h"
 #include "Loader/CjFileLoader/CjFileLoader.h"
+#include "Loader/CjSemanticVersion/CjSemanticVersion.h"
 #include "LoaderManager.h"
 
 using namespace MapleRuntime;
@@ -18,12 +19,13 @@ namespace {
 struct RequestMetadata {
     CJFileHeader header {};
     CJGCFlagsTable flags {1, 1, 0};
-    const char* version = "0.0.1";
+    const char* version = nullptr;
 };
 RequestMetadata requestMetadata;
 
 void LoadRequestImage(bool enable, bool early)
 {
+    requestMetadata.version = CjSemanticVersion().GetRuntimeSDKVersion();
     requestMetadata.header.cJFileSize = sizeof(requestMetadata);
     requestMetadata.header.cJSDKVersionOffset = offsetof(RequestMetadata, version);
     requestMetadata.header.tables[GC_FLAGS_TABLE] = {
