@@ -16,6 +16,7 @@
 #include <vector>
 #include "Heap/z/concurrentGCBreakpoints.hpp"
 #include <memory>
+#include <optional>
 #include "LoaderManager.h"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zAddress.hpp"
@@ -578,15 +579,17 @@ void* RunVisibleArrayGraph(void*)
 // relocation can replace pages. ZGC zGeneration.cpp:538-553,665-669.
 // DriverLocker excludes automatic collections while the phase is inspected.
 class YoungMarkPhase {
-    DriverLocker locker;
-    YoungTypeSetter type{Heap::GetHeap().young(), ZYoungType::minor};
+    std::optional<DriverLocker> locker;
+    std::optional<YoungTypeSetter> type;
 public:
     YoungMarkPhase()
     {
         // This native task is itself a mutator. Publish its safe state before
         // requesting the product pause, as the real GC-thread caller does.
         ScopedEnterSaferegion safe(false);
+        locker.emplace();
         auto& young = Heap::GetHeap().young();
+        type.emplace(young, ZYoungType::minor);
         young.pause_mark_start();
         young.concurrent_mark();
     }
@@ -1115,6 +1118,8 @@ GC_RUNTIME_OTHER_VM_TEST(MarkAllocation, LargeHolderKeepsRootedExistingTargetLiv
 }
 GC_RUNTIME_OTHER_VM_TEST(LargePageGeneration, ArrayRootKeepsYoungTargetLive)
 {
+    // Keep the large holder in the generation this manual mark is testing.
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunLargeYoungClosureCase, 0), 0);
 }
 #endif
