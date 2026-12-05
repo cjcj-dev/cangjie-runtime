@@ -195,12 +195,17 @@ private:
     }
     static bool has_barrier(const FrameInfo& frame)
     {
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#if ((defined(__linux__) || defined(__APPLE__)) && (defined(__x86_64__) || defined(__aarch64__))) || \
+    (defined(_WIN64) && defined(__x86_64__))
         // HotSpot runtime/stackWatermark.inline.hpp:42-59 queries the compiled
         // method's barrier property. Cangjie records it in the function descriptor.
         if (frame.GetFrameType() != FrameType::MANAGED) { return false; }
         ElfUnloadQuiescence::ReadScope metadataReader;
+#ifdef __APPLE__
+        const auto descriptor = MFuncDesc::GetFuncDesc(frame.mFrame.GetFA());
+#else
         const auto descriptor = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetStartProc()));
+#endif
         return descriptor != nullptr && descriptor->HasReturnPoll();
 #else
         return false;
