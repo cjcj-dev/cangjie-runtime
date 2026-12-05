@@ -221,9 +221,9 @@ void ZCrossVM::PostResolveCycleTask()
 }
 
 
-// Like ZUncoloredRoot's saved color, the carrier records the epoch in which
-// its address was made load-good. The consumer, not the page, selects remapping.
-ValueRoot::ValueRoot(BaseObject* value) : object(value), color(::g_cjLoadGoodMask) {}
+// Save a complete pointer color for the carrier's epoch so it can be used
+// for remapping (HotSpot zNMethod.cpp:381, zUncoloredRoot.inline.hpp:63).
+ValueRoot::ValueRoot(BaseObject* value) : object(value), color(ZPointerStoreGoodMask) {}
 
 void ZCrossVM::ResurrectExportObject(BaseObject* obj)
     {
