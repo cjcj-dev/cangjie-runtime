@@ -34,6 +34,14 @@ struct CreatorFrameInfo {
 // unwind context, no valid frame, or unresolved FuncDesc); the next spawn retries.
 CreatorFrameInfo CaptureCreator();
 
+// Called with an initially empty result. False requests the bounded unwind.
+struct FrameAddress;
+#ifdef _WIN64
+bool TryCaptureCreator(uintptr_t entryPC, uintptr_t entrySP, CreatorFrameInfo& result);
+#else
+bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result);
+#endif
+
 // Returns the current cjthread's creator frame; ip == 0 when absent
 // (main/CFFI threads, capture given up, or non-spawn creation paths).
 CreatorFrameInfo CJThreadGetCreatorFrame();

@@ -33,6 +33,9 @@
 #include "ExceptionManager.inline.h"
 #include "Mutator/Mutator.inline.h"
 #include "ThreadCreatorInfo.h"
+#ifdef _WIN64
+#include "UnwindWin.h"
+#endif
 #if defined(CANGJIE_SANITIZER_SUPPORT)
 #include "Sanitizer/SanitizerInterface.h"
 #endif
@@ -413,6 +416,22 @@ void* WrapperTask(void* arg, unsigned int len)
     return nullptr;
 }
 
+// Sample the MCC entry itself. Inlining also leaves the bounded fallback's
+// original stack depth and unwind budget intact.
+static inline __attribute__((always_inline)) CreatorFrameInfo CaptureSpawnCreator()
+{
+    CreatorFrameInfo creator {};
+#ifdef _WIN64
+    Uptr pc = 0;
+    Uptr sp = 0;
+    GetContextWin64(&pc, &sp);
+    bool done = TryCaptureCreator(pc, sp, creator);
+#else
+    bool done = TryCaptureCreator(static_cast<FrameAddress*>(__builtin_frame_address(0)), creator);
+#endif
+    return done ? creator : CaptureCreator();
+}
+
 void* MCC_NewCJThread(void* execute, void* future, void* scheduler)
 {
 #if defined(CANGJIE_TSAN_SUPPORT)
@@ -428,7 +447,7 @@ void* MCC_NewCJThread(void* execute, void* future, void* scheduler)
     if (!scheduler) {
         scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
     }
-    const auto creator = MapleRuntime::CaptureCreator();
+    const auto creator = CaptureSpawnCreator();
     CJThreadHandle handle = CJThreadNewWithCreator(scheduler, nullptr, WrapperTask, &data, sizeof(LWTData),
             CJTHREAD_CREATE_SOURCE_DEFAULT, ZPointerStoreGoodMask, creator);
     if (handle == nullptr) {
@@ -705,7 +724,7 @@ void* MCC_NewCJThreadNoReturn(void* executeClosure, void* closurePtr, void* sche
     if (!scheduler) {
         scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
     }
-    const auto creator = MapleRuntime::CaptureCreator();
+    const auto creator = CaptureSpawnCreator();
     return CJThreadNewWithCreator(scheduler, nullptr, WrapperOfExecuteClosure, &data, sizeof(LWTData),
             CJTHREAD_CREATE_SOURCE_DEFAULT, ZPointerStoreGoodMask, creator);
 }

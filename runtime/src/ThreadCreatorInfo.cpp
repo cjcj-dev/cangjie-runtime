@@ -12,6 +12,10 @@
 #include "Mutator/Mutator.h"
 #include "UnwindStack/PrintStackInfo.h"
 #include "UnwindStack/StackMetadataHelper.h"
+#ifdef _WIN64
+#include "Common/Runtime.h"
+#include "UnwindWin.h"
+#endif
 
 namespace MapleRuntime {
 
@@ -101,6 +105,72 @@ CreatorFrameInfo CaptureCreator()
         return CreatorFrameInfo{}; // cannot resolve the descriptor: give up
     }
     return info;
+}
+
+#ifdef _WIN64
+bool TryCaptureCreator(uintptr_t entryPC, uintptr_t entrySP, CreatorFrameInfo& result)
+#else
+bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
+#endif
+{
+    if (!ElfUnloadQuiescence::RetainsNativeImages()) {
+        return true;
+    }
+    ElfUnloadQuiescence::ReadScope metadataReader;
+    Mutator* mutator = ThreadLocal::GetMutator();
+    if (mutator == nullptr || mutator->GetUnwindContext().GetUnwindContextStatus() != UnwindContextStatus::RELIABLE) {
+        return true;
+    }
+#ifdef _WIN64
+    const FrameInfo entry = GetCurFrameInfo(Runtime::Current().GetWinModuleManager(), entryPC, entrySP);
+    const auto* entryFA = entry.mFrame.GetFA();
+    if (entryFA == nullptr) {
+        return true;
+    }
+    MachineFrame caller(entryFA->callerFrameAddress, entryFA->returnAddress);
+#else
+    MachineFrame caller;
+    if (entryFA == nullptr || !MachineFrame(entryFA, nullptr).UnwindToCallerMachineFrame(caller)) {
+        return true;
+    }
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    // The Linux spawn entries save GC registers in a C2R stub. Its frame
+    // link and return PC have the same layout as an ordinary machine frame.
+    if (caller.IsC2RStubFrame() && caller.GetFA() != nullptr &&
+        !caller.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
+        caller.UnwindToCallerMachineFrame(caller);
+    }
+#endif
+#endif
+    if (caller.GetFA() == nullptr || caller.GetIP() == nullptr) {
+        return true;
+    }
+    // Apply the same special-frame and linked-image checks as the full walk
+    // before reading the managed function entry slot.
+    if (caller.IsN2CStubFrame() || caller.IsReturnSafepointHandlerStubFrame() ||
+        caller.IsSafepointHandlerStubFrame() || caller.IsC2RStubFrame() || caller.IsC2NStubFrame() ||
+        caller.IsStackGrowStubFrame() || caller.IsExclusiveStubFrame() || caller.IsRuntimeFrame() ||
+#ifdef INTERPRETER_ENABLED
+        caller.IsInterpreterFrame() ||
+#endif
+        !ElfUnloadQuiescence::IsLinkedAddress(reinterpret_cast<Uptr>(caller.GetIP()))) {
+        return false;
+    }
+    FrameInfo frame(caller, FrameType::MANAGED);
+#ifdef _WIN64
+    UnwindContextStatus status = UnwindContextStatus::RELIABLE;
+    if (!entry.mFrame.UnwindToCallerMachineFrame(frame, status)) {
+        return true;
+    }
+    frame.SetFrameType(FrameType::MANAGED);
+#endif
+    if (!frame.mFrame.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
+        if (auto* descriptor = StackMetadataHelper::ResolveFuncDesc(frame)) {
+            result = {reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()),
+                      reinterpret_cast<uintptr_t>(frame.GetFuncStartPC()), reinterpret_cast<uint64_t>(descriptor)};
+        }
+    }
+    return true;
 }
 
 } // namespace MapleRuntime
