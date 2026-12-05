@@ -16,6 +16,12 @@
 
 namespace MapleRuntime {
 
+// Payload of the private, synchronous StackWatermark::process callback.
+struct WatermarkFrameContext {
+    void* roots;
+    HeapReferenceMap* heapMap;
+};
+
 // runtime/stackWatermark.cpp:44-153. The stream owns its register locations,
 // and caller/callee identify the two processed frames guarding the frontier.
 class StackWatermarkFramesIterator {
@@ -30,11 +36,7 @@ public:
         uintptr_t stackTarget = 0;
         while (has_next()) {
             const FrameInfo frame = *cursor.CurrentFrame();
-            const bool barrier = has_barrier(frame);
-            const bool returning = frame.GetFrameType() == FrameType::RETURN_SAFEPOINT;
-            if (returning) { cursor.Advance(); }
-            process_frame(frame, context, stackTarget);
-            if (!returning) { cursor.Advance(); }
+            const bool barrier = process_frame(frame, context, &stackTarget);
             if (barrier) {
                 set_watermark(frame.mFrame.GetSP());
                 if (covers_stack_target(stackTarget)) { break; }
@@ -48,11 +50,7 @@ public:
         uintptr_t stackTarget = 0;
         while (has_next()) {
             const FrameInfo frame = *cursor.CurrentFrame();
-            const bool barrier = has_barrier(frame);
-            const bool returning = frame.GetFrameType() == FrameType::RETURN_SAFEPOINT;
-            if (returning) { cursor.Advance(); }
-            process_frame(frame, context, stackTarget);
-            if (!returning) { cursor.Advance(); }
+            const bool barrier = process_frame(frame, context, &stackTarget);
             if (barrier) {
                 set_watermark(frame.mFrame.GetSP());
                 if (++processed >= 5 && covers_stack_target(stackTarget)) {
@@ -70,11 +68,7 @@ public:
     {
         while (has_next()) {
             const FrameInfo frame = *cursor.CurrentFrame();
-            const bool barrier = has_barrier(frame);
-            const bool returning = frame.GetFrameType() == FrameType::RETURN_SAFEPOINT;
-            if (returning) { cursor.Advance(); }
-            owner.process(frame, cursor.RegMap(), context);
-            if (!returning) { cursor.Advance(); }
+            const bool barrier = process_frame(frame, context, nullptr);
             if (barrier) {
                 set_watermark(frame.mFrame.GetSP());
             }
@@ -91,34 +85,53 @@ private:
     // HotSpot stackWatermark.cpp:96-110,205-220 protects exposed frames and
     // their callers. Cangjie value-type sret arguments can name a more distant
     // caller frame: close over those live stack pointers before exposing it.
-    void process_frame(const FrameInfo& frame, void* context, uintptr_t& stackTarget)
+    bool process_frame(const FrameInfo& frame, void* context, uintptr_t* stackTarget)
     {
-        // The stream map already names saves from younger frames. Prologue slots
-        // are published by Next() after this frame is read. stackWatermark.cpp:140.
-        owner.process(frame, cursor.RegMap(), context);
-        scan_raw_stack_targets(frame, stackTarget);
         if (frame.GetFrameType() != FrameType::MANAGED) {
-            return;
+            // A return stub publishes its saved registers before scanning its targets.
+            const bool returning = frame.GetFrameType() == FrameType::RETURN_SAFEPOINT;
+            if (returning) { cursor.Advance(); }
+            WatermarkFrameContext call { context, nullptr };
+            owner.process(frame, cursor.RegMap(), &call);
+            if (stackTarget != nullptr) { scan_raw_stack_targets(frame, *stackTarget); }
+            if (!returning) { cursor.Advance(); }
+            return false;
         }
+
         ElfUnloadQuiescence::ReadScope metadataReader;
-        const uintptr_t startPC = reinterpret_cast<uintptr_t>(frame.GetStartProc());
-#ifdef __APPLE__
-        if (MFuncDesc::GetFuncDesc(frame.mFrame.GetFA()) == nullptr) { return; }
+        const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+        const auto entry = descriptor == nullptr ? StackMapEntry(false) :
+            StackMapBuilder::GetFrameEntry(frame, descriptor);
+#if MRT_HAS_RETURN_POLL_CALLER_SP
+        const bool barrier = descriptor != nullptr && descriptor->HasReturnPoll();
 #else
-        if (MFuncDesc::GetFuncDesc(startPC) == nullptr) { return; }
+        const bool barrier = false;
 #endif
-        StackPtrMap pointers = StackMapBuilder(startPC,
-            reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()),
-            reinterpret_cast<uintptr_t>(frame.mFrame.GetFA())).Build<StackPtrMap>();
-        if (!pointers.IsValid()) { return; }
+        const auto base = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
+        auto heapMap = entry.IsValid() ? HeapReferenceMap(true, base, entry) : HeapReferenceMap(base);
+        WatermarkFrameContext call { context, &heapMap };
+        owner.process(frame, cursor.RegMap(), &call);
+        if (stackTarget != nullptr) {
+            scan_raw_stack_targets(frame, *stackTarget);
+            if (entry.IsValid()) {
+                scan_stack_pointers(frame, entry, heapMap, *stackTarget);
+            }
+        }
+        // Next publishes this frame's prologue only after both root passes.
+        cursor.Advance();
+        return barrier;
+    }
+
+    void scan_stack_pointers(const FrameInfo& frame, const StackMapEntry& entry, const HeapReferenceMap& map,
+                             uintptr_t& stackTarget)
+    {
         StackPtrVisitor visit = [&](ObjectRef& slot) {
             const uintptr_t target = raw(slot.LoadPlain());
             if (owner.owner.IsStackAddr(target) && target > stackTarget) { stackTarget = target; }
         };
-        if (!pointers.VisitAllStackPointerRegs(visit, cursor.RegMap())) {
+        if (!map.VisitStackPointers(entry, visit, cursor.RegMap())) {
             LOG(RTLOG_FATAL, "wrong stack pointer register info at %p", frame.mFrame.GetIP());
         }
-        pointers.VisitAllStackPointerSlots(visit);
     }
     // Cangjie passes value-type and closure out-pointers (&(-0x10(%rbp)) in the
     // caller) as plain addrspace(0) words, so StackPtrMap never names them. A callee
@@ -192,23 +205,6 @@ private:
         // A segment ends only after every owner of a pending field had its turn.
         if (owner.has_pending_fields()) { return false; }
         return stackTarget == 0 || cursor.CurrentFrame()->mFrame.GetSP() > stackTarget;
-    }
-    static bool has_barrier(const FrameInfo& frame)
-    {
-#if MRT_HAS_RETURN_POLL_CALLER_SP
-        // HotSpot runtime/stackWatermark.inline.hpp:42-59 queries the compiled
-        // method's barrier property. Cangjie records it in the function descriptor.
-        if (frame.GetFrameType() != FrameType::MANAGED) { return false; }
-        ElfUnloadQuiescence::ReadScope metadataReader;
-#ifdef __APPLE__
-        const auto descriptor = MFuncDesc::GetFuncDesc(frame.mFrame.GetFA());
-#else
-        const auto descriptor = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetStartProc()));
-#endif
-        return descriptor != nullptr && descriptor->HasReturnPoll();
-#else
-        return false;
-#endif
     }
     void set_watermark(uintptr_t sp)
     {
@@ -616,8 +612,10 @@ void ZStackWatermark::start_processing_impl(void* context)
     if (!owner.IsManagedContext()) { close_stack(context); }
 }
 
-void ZStackWatermark::process(const FrameInfo& frame, const RegSlotsMap& registers, void* context)
+void ZStackWatermark::process(const FrameInfo& frame, const RegSlotsMap& registers, void* frameContext)
 {
+    const auto& call = *static_cast<const WatermarkFrameContext*>(frameContext);
+    void* context = call.roots;
     StackWatermarkProcessOopClosure closure(context, prev_frame_color(frame));
     const uintptr_t end = frame.ManagedFrameEnd();
     HealedSlots healed;
@@ -647,7 +645,11 @@ void ZStackWatermark::process(const FrameInfo& frame, const RegSlotsMap& registe
         });
     };
     DerivedPtrVisitor derived = Mutator::MakeDerivedRootVisitor(derivedRoots);
-    StackFrameCursor::ProcessFrame(frame, registers, roots, owner, &derived, false);
+    if (call.heapMap == nullptr) {
+        StackFrameCursor::ProcessFrame(frame, registers, roots, owner, &derived, false);
+    } else if (call.heapMap->IsValid()) {
+        StackFrameCursor::VisitManagedFrameRoots(*call.heapMap, frame, registers, roots, &derived);
+    }
     if (end == 0) { return; }
     // After this frame's derived entries and roots: fields that younger frames
     // or head roots reached inside this frame.

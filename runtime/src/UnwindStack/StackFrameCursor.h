@@ -18,6 +18,7 @@
 namespace MapleRuntime {
 
 class Mutator;
+class HeapReferenceMap;
 
 // Persistent frame stream shared by eager drains and watermark iteration.
 class StackFrameCursor {
@@ -75,6 +76,8 @@ public:
     static void CollectReturnRegisterRoots(const FrameInfo& frame, ReturnRegisterRoots& roots);
     static void ProcessManagedFrame(const RootVisitor& visitor, const DerivedPtrVisitor* derivedPtrVisitor,
                                     const RegSlotsMap& regSlotsMap, const FrameInfo& frame, Mutator& mutator);
+    static void VisitManagedFrameRoots(HeapReferenceMap& map, const FrameInfo& frame, const RegSlotsMap& registers,
+                                       const RootVisitor& visitor, const DerivedPtrVisitor* derivedPtrVisitor);
     static void ProcessFrame(const FrameInfo& frame, const RegSlotsMap& regSlotsMap, const RootVisitor& visitor,
                              Mutator& mutator, const DerivedPtrVisitor* derivedPtrVisitor = nullptr,
                              bool young = false, void* const* interpreterState = nullptr);

@@ -124,7 +124,7 @@ private:
 };
 class CompressedStackMapHead {
 public:
-    explicit CompressedStackMapHead(const Uptr* table) : prologue(table) {}
+    explicit CompressedStackMapHead(const Uptr* table, bool collectRegisters = true) : prologue(table, collectRegisters) {}
     CompressedStackMapHead(CompressedStackMapHead&&) = default;
     ~CompressedStackMapHead() = default;
     PrologueRegisterClosure TakePrologueRegisters() { return prologue.TakeRegisters(); }

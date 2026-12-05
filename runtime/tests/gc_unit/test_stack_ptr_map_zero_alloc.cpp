@@ -616,7 +616,7 @@ struct SlotWatermarkChain {
     Mutator owner;
     Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
 
-    explicit SlotWatermarkChain(uint16_t slotMask)
+    explicit SlotWatermarkChain(uint16_t slotMask, bool saveRegister = false)
     {
         std::memset(&descStorage, 0, sizeof(descStorage));
         descStorage.returnPollFlag = 1;
@@ -629,13 +629,14 @@ struct SlotWatermarkChain {
             reinterpret_cast<char*>(descStorage.bits) -
             reinterpret_cast<char*>(&descStorage.stackMapOffset));
 
-        // FramePrologue: frameSize=0, format=0, savedRegsBit=0.
+        // FramePrologue: frameSize=0, format=0, optionally save RBX at fp-24.
         // StackMapTable (STACK_GROW_ON): RECORD_NUM=1, REG_BITS=0, SLOT_BITS=1,
         // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
         // Row 0 (PC=0): slotIdx=1.
         // SlotTable: 1 entry, baseOffset=-16 (0xf0, fp-16 down to fp-136), 16-bit mask=slotMask.
         MapBits bits;
-        bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Var(0); bits.Var(0); bits.Var(saveRegister ? 1 : 0);
+        if (saveRegister) { bits.Var(3); }
         bits.Var(1); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0);
         bits.Put(0, 32); bits.Put(1, 1);
         bits.Var(0); bits.Var(0); // empty RegTable
@@ -687,6 +688,53 @@ struct SlotWatermarkChain {
 };
 WatermarkDescriptor SlotWatermarkChain::descStorage;
 } // namespace
+
+GC_TEST(StackWatermark, FrameEntryDecodeAllocatesNothing)
+{
+    SlotWatermarkChain chain(0x0005, true);
+    FrameInfo frame(SlotWatermarkChain::descStorage.pc);
+    frame.mFrame = chain.owner.GetUnwindContext().frameInfo.mFrame;
+    ElfUnloadQuiescence::ReadScope reader;
+    const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+    GC_EXPECT_TRUE(descriptor != nullptr);
+
+    g_watermarkTargetSize = 0;
+    g_watermarkNewCalls = 0;
+    g_countWatermarkNew = true;
+    const auto entry = StackMapBuilder::GetFrameEntry(frame, descriptor);
+    g_countWatermarkNew = false;
+    GC_EXPECT_TRUE(entry.IsValid());
+    GC_EXPECT_EQ(g_watermarkNewCalls, size_t(0));
+
+    // The full prologue materializes the saved register and its offset.
+    g_countWatermarkNew = true;
+    const FramePrologue prologue(descriptor->GetStackMap());
+    g_countWatermarkNew = false;
+    GC_EXPECT_EQ(prologue.GetSavedRegisterCount(), size_t(1));
+    GC_EXPECT_TRUE(g_watermarkNewCalls > 0);
+}
+
+GC_TEST(StackWatermark, VisitsExactSlotsAcrossLazySegments)
+{
+    SlotWatermarkChain chain(0x0005); // bits 0 and 2 name fp-16 and fp-32.
+    static std::vector<zaddress_unsafe*> visits;
+    visits.clear();
+    auto record = +[](zaddress_unsafe* slot, uintptr_t) { visits.push_back(slot); };
+    StackWatermarkSet::finish_processing(chain.owner, reinterpret_cast<void*>(record));
+
+    std::vector<zaddress_unsafe*> frameVisits;
+    for (auto* slot : visits) {
+        if (chain.owner.IsStackAddr(reinterpret_cast<uintptr_t>(slot))) { frameVisits.push_back(slot); }
+    }
+    std::vector<zaddress_unsafe*> expected;
+    for (size_t i = 1; i < 14; ++i) {
+        expected.push_back(reinterpret_cast<zaddress_unsafe*>(&chain.frames[i][54]));
+        expected.push_back(reinterpret_cast<zaddress_unsafe*>(&chain.frames[i][52]));
+    }
+    GC_EXPECT_TRUE(chain.owner.GetStackWatermark().IsDone());
+    GC_EXPECT_EQ(frameVisits.size(), expected.size());
+    GC_EXPECT_TRUE(frameVisits == expected);
+}
 
 GC_TEST(StackWatermarkRawOutPointer, UnverifiedSpWithOwnerFaFallsBackToWholeStack)
 {

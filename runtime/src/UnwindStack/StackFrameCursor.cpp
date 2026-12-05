@@ -213,30 +213,24 @@ void StackFrameCursor::ProcessManagedFrame(const RootVisitor& visitor,
                                          const RegSlotsMap& regSlotsMap, const FrameInfo& frame, Mutator& mutator)
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
-    uintptr_t startIP = reinterpret_cast<uintptr_t>(frame.GetStartProc());
-#ifdef __APPLE__
-    if (MFuncDesc::GetFuncDesc(frame.mFrame.GetFA()) == nullptr) {
-#else
-    if (MFuncDesc::GetFuncDesc(startIP) == nullptr) {
-#endif
-        return;
-    }
-    uintptr_t frameIP = reinterpret_cast<uintptr_t>(frame.mFrame.GetIP());
-    uintptr_t frameAddress = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
-    StackMapBuilder builder = StackMapBuilder(startIP, frameIP, frameAddress);
-    HeapReferenceMap heapMap = builder.Build<HeapReferenceMap>(true);
-    SlotDebugVisitor slotDebugFunc = nullptr;
-    RegDebugVisitor regDebugFunc = nullptr;
-    DerivedPtrVisitor derived =
-        derivedPtrVisitor != nullptr ? *derivedPtrVisitor : Mutator::MakeDerivedRootVisitor(visitor);
-    if (heapMap.IsValid()) {
-        heapMap.VisitDerivedPtr(derived, nullptr, regSlotsMap);
-        heapMap.VisitSlotRoots(visitor, slotDebugFunc);
-        if (!heapMap.VisitRegRoots(visitor, regDebugFunc, regSlotsMap)) {
-            LOG(RTLOG_FATAL, "wrong reg info, start ip: %p frame pc: %p", reinterpret_cast<void*>(startIP),
-                reinterpret_cast<void*>(frameIP));
-        }
-    }
-}
+    const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+    if (descriptor == nullptr) { return; }
+    const auto entry = StackMapBuilder::GetFrameEntry(frame, descriptor);
+    if (!entry.IsValid()) { return; }
+    HeapReferenceMap map(true, reinterpret_cast<uintptr_t>(frame.mFrame.GetFA()), entry);
+    VisitManagedFrameRoots(map, frame, regSlotsMap, visitor, derivedPtrVisitor);
 }
 
+void StackFrameCursor::VisitManagedFrameRoots(HeapReferenceMap& map, const FrameInfo& frame,
+                                             const RegSlotsMap& registers, const RootVisitor& visitor,
+                                             const DerivedPtrVisitor* derivedPtrVisitor)
+{
+    const DerivedPtrVisitor derived =
+        derivedPtrVisitor != nullptr ? *derivedPtrVisitor : Mutator::MakeDerivedRootVisitor(visitor);
+    map.VisitDerivedPtr(derived, nullptr, registers);
+    map.VisitSlotRoots(visitor, nullptr);
+    if (!map.VisitRegRoots(visitor, nullptr, registers)) {
+        LOG(RTLOG_FATAL, "wrong reg info, start ip: %p frame pc: %p", frame.GetStartProc(), frame.mFrame.GetIP());
+    }
+}
+}

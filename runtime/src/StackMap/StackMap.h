@@ -144,6 +144,20 @@ public:
         }
     }
 
+    // StackPtrMap also visits the ordinary GC locations. Reuse those already
+    // materialized for the heap walk and read only the additional stack roots.
+    bool VisitStackPointers(const StackMapEntry& entry, const StackPtrVisitor& visitor,
+                            const RegSlotsMap& registers) const
+    {
+        if (!regRoot.VisitGCRoots(visitor, nullptr, registers) ||
+            !entry.BuildStackRegRoot().VisitGCRoots(visitor, nullptr, registers)) {
+            return false;
+        }
+        slotRoot.VisitGCRoots(visitor, nullptr, stackBase);
+        entry.BuildStackSlotRoot().VisitGCRoots(visitor, nullptr, stackBase);
+        return true;
+    }
+
     bool HasRegisterRoots() const
     {
         return regRoot.CountRootSlots() != 0 || oopRegRoot.CountRootSlots() != 0 ||
@@ -291,6 +305,26 @@ public:
     StackMapBuilder(uintptr_t start, uintptr_t frame, uintptr_t base, uint64_t *pFuncDesc)
         : startPC(start), framePC(frame), stackBase(base), funcDesc(pFuncDesc) {}
     ~StackMapBuilder() = default;
+
+    // The caller holds its metadata read scope until both map views have been visited.
+    static FuncDescRef GetFrameDescriptor(const FrameInfo& frame)
+    {
+#ifdef __APPLE__
+        return MFuncDesc::GetFuncDesc(frame.mFrame.GetFA());
+#else
+        return MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetStartProc()));
+#endif
+    }
+
+    static StackMapEntry GetFrameEntry(const FrameInfo& frame, FuncDescRef descriptor)
+    {
+        const auto start = reinterpret_cast<Uptr>(frame.GetStartProc());
+        const auto pc = reinterpret_cast<Uptr>(frame.mFrame.GetIP());
+        const auto table = descriptor->GetStackMap();
+        CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
+                     frame.GetStartProc(), frame.mFrame.GetIP());
+        return CompressedStackMapHead(table, false).GetStackMapEntry(start, pc, true);
+    }
 
     template<class MapType>
     MapType Build(bool countDerivedRows = false) const

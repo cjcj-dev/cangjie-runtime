@@ -220,16 +220,21 @@ struct PrologueRegisterClosure {
 // needs the compiler's saved-register prologue for movable-stack pointers.
 class FramePrologue {
 public:
-    explicit FramePrologue(const Uptr* table) : nextTable(reinterpret_cast<U8*>(const_cast<Uptr*>(table)), 0)
+    explicit FramePrologue(const Uptr* table, bool collectRegisters = true)
+        : nextTable(reinterpret_cast<U8*>(const_cast<Uptr*>(table)), 0)
     {
         CHECK_DETAIL(table != nullptr, "FramePrologue missing stackmap");
         frameSize = Read();
         slotFormat = Read();
         U32 bitmap = Read();
         for (U32 reg = 0; bitmap != 0; ++reg, bitmap >>= 1) {
-            if ((bitmap & 1) != 0) { registers.calleeSaved.push_back(reg); }
+            if ((bitmap & 1) == 0) { continue; }
+            const U32 offset = Read();
+            if (collectRegisters) {
+                registers.calleeSaved.push_back(reg);
+                registers.offset.push_back(offset);
+            }
         }
-        for (size_t i = 0; i < registers.calleeSaved.size(); ++i) { registers.offset.push_back(Read()); }
     }
     U32 GetFrameSize() const { return frameSize; }
     U32 GetSlotFormat() const { return slotFormat; }
