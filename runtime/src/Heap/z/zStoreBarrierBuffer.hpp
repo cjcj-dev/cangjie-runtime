@@ -9,6 +9,9 @@
 
 #include <cstddef>
 #include <mutex>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "Common/TypeDef.h"
 #include "Heap/z/zAddress.hpp"
@@ -72,12 +75,17 @@ public:
 };
 
 // Paired with StoreBarrierBufferABI in LLVM CJBarrierLowering.cpp. current
-// follows std::mutex, whose representation is platform-dependent. Only the
-// x86_64 Linux GNU LP64 target uses this fixed table; other targets continue
-// to load the five exported layout values from CompilerCalls.cpp.
-#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__)
+// follows std::mutex, whose representation is platform-dependent.
+#if !defined(__ILP32__) && ((defined(__linux__) && defined(__GLIBC__) && (defined(__x86_64__) || defined(__aarch64__))) || \
+    (defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX))
 namespace StoreBarrierBufferABI {
+#if defined(__x86_64__)
 constexpr size_t Current = 824;
+#elif defined(__APPLE__)
+constexpr size_t Current = 848;
+#else
+constexpr size_t Current = 832;
+#endif
 constexpr size_t Buffer = 0;
 constexpr size_t EntrySize = 16;
 constexpr size_t EntryP = 0;
