@@ -6,6 +6,7 @@
 #include "Heap/z/accessBarrierSupport.inline.hpp"
 #include "ObjectModel/MArray.h"
 #include <algorithm>
+#include <functional>
 
 namespace MapleRuntime {
 
@@ -447,7 +448,7 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::value_copy_in_h
 
 template<DecoratorSet decorators, typename BarrierSetT>
 inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_arraycopy_in_heap(
-    BaseObject* srcObj, std::byte* src, BaseObject* dstObj, std::byte* dst, size_t length)
+    BaseObject*, std::byte* src, BaseObject*, std::byte* dst, size_t length)
 {
     if (Heap::IsHeapAddress(src) && Heap::IsHeapAddress(dst)) {
         oop_arraycopy_in_heap(reinterpret_cast<zpointer*>(src), reinterpret_cast<zpointer*>(dst), length);

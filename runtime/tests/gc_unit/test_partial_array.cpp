@@ -187,7 +187,7 @@ std::set<size_t> OnSet(GcHeapFixture& fx, Slot* addr, size_t length)
     const auto previous = Heap::GetHeap().old().phase();
     Heap::GetHeap().old().set_phase(ZGenerationPhase::Mark);
     MarkContext context(1, 0, domain.Stripes(), domain.Stacks());
-    domain.follow_array_elements(context, reinterpret_cast<MAddress>(addr), length, false);
+    domain.follow_array_elements(context, reinterpret_cast<zpointer*>(addr), length, false);
     size_t step = 0;
     ExpectPartition(domain, addr, length, original, step);
     while (!domain.Stacks().IsEmpty() || !domain.Stripes().IsEmpty()) {

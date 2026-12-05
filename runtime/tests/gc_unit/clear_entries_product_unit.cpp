@@ -992,15 +992,15 @@ void RunDerivedBaseProducer(bool tagged, bool moving = false, bool expectFailClo
         old.relocate().relocate(&old.relocation_set());
         old.Workers()->set_inactive();
         auto owner = ZGeneration::generation((state.region)->generation_id())->forwarding(to_zaddress_unsafe((state.region)->GetRegionStart()));
-        const MAddress fromAddr = reinterpret_cast<MAddress>(state.from);
-        const MAddress produced = owner ? untype(owner->find(to_zaddress_unsafe(fromAddr))) : 0;
+        const zaddress_unsafe fromAddr = to_zaddress_unsafe(reinterpret_cast<uintptr_t>(state.from));
+        const MAddress produced = owner ? untype(owner->find(fromAddr)) : 0;
         const bool completed = owner && owner->is_done() && owner->_ref_count.load() == 0;
         std::fprintf(stderr, "DERIVED_PAGE_TASK produced=%zx expected=%zx done_released=%d\n",
                      produced, reinterpret_cast<MAddress>(state.to), completed);
         GC_EXPECT_TRUE(completed);
         GC_EXPECT_EQ(produced, reinterpret_cast<MAddress>(state.to));
         ForwardingCursor cursor = 0;
-        GC_EXPECT_TRUE(owner->find_index(owner->index(fromAddr), &cursor).populated());
+        GC_EXPECT_TRUE(owner->find_index(owner->index(ZAddress::offset(fromAddr)), &cursor).populated());
         ForwardingEntry empty;
         __atomic_store(owner->entries() + cursor, &empty, __ATOMIC_RELEASE);
     } else if (moving) {

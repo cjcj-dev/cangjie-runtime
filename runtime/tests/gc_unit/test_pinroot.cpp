@@ -1702,7 +1702,7 @@ static void CheckPromotionRemset1313(bool flip, int referent, bool buffered = fa
         auto& buffer = *mutator->GetGCData().storeBarrierBuffer;
         const size_t pending = buffer.Pending();
         const bool installed = pending == 1 && untype(buffer.basePointers[buffer.Current()]) == reinterpret_cast<uintptr_t>(object);
-        const bool relocatedSlot = StoreBarrierBuffer::is_in(field->AsZPointer());
+        const bool relocatedSlot = StoreBarrierBuffer::is_in(field);
         std::fprintf(stderr, "BUFFER_REMAP1313_TARGET pending=%zu installed=%d relocated_slot=%d target_assertion=executed\n",
             pending, installed, relocatedSlot);
         GC_EXPECT_TRUE(installed && relocatedSlot);

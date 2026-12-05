@@ -246,7 +246,6 @@ GC_TEST(ZForwardingRemembered, RetainedScanRejectsPublication)
 GC_TEST(ZForwardingRemembered, YoungPhaseOwnsPublication)
 {
     GcHeapFixture heap;
-    auto& collector = Heap::GetHeap();
     const ZGenerationPhase youngPhase = (*ZGeneration::young()).GcPhase();
     const ZGenerationPhase oldPhase = (*ZGeneration::old()).GcPhase();
     for (bool marking : { false, true }) {
@@ -381,10 +380,11 @@ struct Remembered1314Relocation {
         old.relocate().relocate(&old.relocation_set());
     }
 
-    MAddress field(size_t i) const
+    volatile zpointer* field(size_t i) const
     {
         // Read the actual product forwarding result, not a fixture destination.
-        return untype(owners[i]->find(to_zaddress_unsafe(objects[i]))) + TYPEINFO_PTR_SIZE;
+        const zaddress target = owners[i]->find(to_zaddress_unsafe(objects[i]));
+        return reinterpret_cast<volatile zpointer*>(untype(target) + TYPEINFO_PTR_SIZE);
     }
 };
 
@@ -397,7 +397,7 @@ GC_COMPONENT_OTHER_VM_TEST(Remembered1314, RegisterNoneAndReject)
     auto* rejectedFwd = fixture.owners[1];
     rejectedFwd->relocated_remembered_fields_notify_concurrent_scan_of();
     fixture.relocate();
-    const MAddress field = fixture.field(0);
+    auto* const field = fixture.field(0);
     const bool stored = fwd->relocated_remembered_fields_published_contains(field);
     const bool rejected = !rejectedFwd->relocated_remembered_fields_published_contains(fixture.field(1));
     fwd->relocated_remembered_fields_notify_concurrent_scan_of();
@@ -417,7 +417,7 @@ GC_COMPONENT_OTHER_VM_TEST(Remembered1314, NotifyPublishedClearsFields)
     Remembered1314Relocation fixture;
     auto* fwd = fixture.owners[0];
     fixture.relocate();
-    const MAddress field = fixture.field(0);
+    auto* const field = fixture.field(0);
     const bool stored = fwd->relocated_remembered_fields_published_contains(field);
     fwd->relocated_remembered_fields_notify_concurrent_scan_of();
     const bool rejected = fwd->relocated_remembered_fields_is_concurrently_scanned();
@@ -444,7 +444,7 @@ GC_COMPONENT_OTHER_VM_TEST(Remembered1314, RegisterAcceptFails)
         fwd->relocated_remembered_fields_after_relocate();
         // Advance the protocol epoch without flipping away the source bits.
         GenerationSequenceFixture::Advance(Heap::GetHeap().young());
-        fwd->relocated_remembered_fields_apply_to_published([](MAddress) {});
+        fwd->relocated_remembered_fields_apply_to_published([](volatile zpointer*) {});
         // The real relocation phase must reject registration in accept state.
         fixture.relocate();
         _exit(0);
@@ -497,7 +497,7 @@ GC_TEST(Remembered1314, ThreeThreadOwnership)
         while (!notified.load(std::memory_order_acquire) || !relocated.load(std::memory_order_acquire)) {
             std::this_thread::yield();
         }
-        fwd->relocated_remembered_fields_apply_to_published([&](MAddress) { ++applied; });
+        fwd->relocated_remembered_fields_apply_to_published([&](volatile zpointer*) { ++applied; });
     });
     oc.join();
     ycNotify.join();

@@ -19,7 +19,7 @@ zpointer RemapInput(BaseObject* object, ZGeneration* generation)
 size_t EntryCount(ZForwarding* forwarding)
 {
     size_t count = 0;
-    forwarding->for_each_from([&](MAddress) { ++count; });
+    forwarding->for_each_from([&](zaddress_unsafe) { ++count; });
     return count;
 }
 
