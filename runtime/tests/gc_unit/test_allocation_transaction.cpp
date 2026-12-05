@@ -394,5 +394,18 @@ GC_COMPONENT_OTHER_VM_TEST(NativePageCache, LastFreeAfterCloseReleasesWholeMappi
     cache.ReleaseSpanToPageCache(span);
     GC_EXPECT_EQ(mincore(base, MRT_PAGE_SIZE, &resident), -1);
     GC_EXPECT_EQ(errno, ENOMEM);
+
+    cache.Open();
+    {
+        ScopedPageCacheMutex lock;
+        span = cache.NewSpan(3);
+        span->isUse = true;
+    }
+    base = reinterpret_cast<void*>(span->pageId << PAGE_SHIFT);
+    cache.ReleaseSpanToPageCache(span);
+    GC_EXPECT_EQ(mincore(base, MRT_PAGE_SIZE, &resident), 0);
+    cache.Close();
+    GC_EXPECT_EQ(mincore(base, MRT_PAGE_SIZE, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
 }
 #endif

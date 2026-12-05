@@ -115,11 +115,8 @@ public:
 
     static void RunMajorMark(Heap& collector)
     {
+        // The young major-roots pause has already started old marking.
         PrepareMajorRoots(collector);
-        auto& cycle = (*ZGeneration::old());
-        Heap::GetHeap().old().Mark().BindWorkers(Heap::GetHeap().old().Workers());
-        Heap::GetHeap().old().Mark().Start();
-
         auto& old = Heap::GetHeap().old();
         old.concurrent_mark();
         while (!old.pause_mark_end()) old.concurrent_mark_continue();
@@ -233,12 +230,15 @@ public:
         // CollectorResources::Init initializes statistics before any phase timer.
         ZStat::Initialize();
         VMThread::create();
+        // The fixture thread publishes roots and runs the collector phases.
+        ThreadLocal::SetThreadType(ThreadType::GC_THREAD);
     }
 
     ~WeakClosureTestRuntime() override
     {
         Heap::GetHeap().StopGCWork();
         VMThread::wait_for_vm_thread_exit();
+        ThreadLocal::SetThreadType(savedThreadType);
         runtime = nullptr;
     }
 
@@ -246,6 +246,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 
 private:
+    const ThreadType savedThreadType = ThreadLocal::GetThreadType();
     Concurrency concurrency;
 };
 
@@ -743,6 +744,7 @@ GC_OTHER_VM_TEST(HeapIterator, StrongAndWeakInclusiveGraphs)
     LoaderManager::GetInstance()->RegisterStaticRoots(reinterpret_cast<Uptr>(roots), 1);
     std::unordered_set<BaseObject*> strong;
     std::unordered_set<BaseObject*> inclusive;
+    ScopedStopTheWorld stw("heap iterator test");
     HeapIterator(false).Iterate([&](BaseObject* object) { strong.insert(object); });
     HeapIterator(true).Iterate([&](BaseObject* object) { inclusive.insert(object); });
     const void* edge = nullptr;
@@ -783,6 +785,7 @@ GC_OTHER_VM_TEST(HeapIterator, WeakRootIsIncludedOnlyInWeakInclusiveMode)
     handle->StoreColoured(StoreGoodPointer(graph.weak));
     std::unordered_set<BaseObject*> strong;
     std::unordered_set<BaseObject*> inclusive;
+    ScopedStopTheWorld stw("heap iterator test");
     HeapIterator(false).Iterate([&](BaseObject* object) { strong.insert(object); });
     HeapIterator(true).Iterate([&](BaseObject* object) { inclusive.insert(object); });
     handle->StoreColoured(zpointer{});
@@ -806,6 +809,7 @@ GC_OTHER_VM_TEST(HeapIterator, ExportRootIsIncludedInStrongMode)
     Heap::GetHeap().old().set_phase(ZGenerationPhase::Relocate);
     const U64 handle = Heap::GetHeap().cross_vm().export_roots().RegisterExportRoot(graph.weak);
     std::unordered_set<BaseObject*> strong;
+    ScopedStopTheWorld stw("heap iterator test");
     HeapIterator(false).Iterate([&](BaseObject* object) { strong.insert(object); });
     Heap::GetHeap().cross_vm().export_roots().RemoveExportRoot(handle);
     std::fprintf(stderr, "EXPORT_STRONG_ROOT_TARGET object=%p root=%zu referent=%zu child=%zu\n",
@@ -857,6 +861,7 @@ struct P82Result {
 
 P82Result P82Traverse(P82Graph& graph, unsigned workers, bool weak, bool verify)
 {
+    ScopedStopTheWorld stw("heap iterator test");
     HeapIterator iter(weak, verify, workers);
     std::mutex lock;
     std::map<BaseObject*, unsigned> seen;
@@ -917,6 +922,7 @@ GC_OTHER_VM_TEST(P82HeapIterator, TerminationAgreement)
     GcHeapFixture fx;
     RelocationReceiptTest::BindCollector(&Heap::GetHeap());
     P82Graph graph(fx, false);
+    ScopedStopTheWorld stw("heap iterator test");
     HeapIterator iter(false, false, 2);
     std::promise<void> held;
     auto heldReady = held.get_future();
@@ -1003,6 +1009,7 @@ GC_OTHER_VM_TEST(P82HeapIterator, ArrayChunks)
     NativeSlot root(StoreGoodPointer(array));
     NativeSlot* roots[] = { &root };
     LoaderManager::GetInstance()->RegisterStaticRoots(reinterpret_cast<Uptr>(roots), 1);
+    ScopedStopTheWorld stw("heap iterator test");
     bool exact = true;
     for (bool weak : {false, true}) {
         HeapIterator iter(weak, false, 2);
@@ -1069,6 +1076,7 @@ GC_OTHER_VM_TEST(P82HeapIterator, OverflowRoots)
     std::unordered_set<BaseObject*> seen;
     auto visitor = [&](BaseObject* object) { seen.insert(object); };
     ZObjectClosure<decltype(visitor)> closure(visitor);
+    ScopedStopTheWorld stw("heap iterator test");
     Heap::GetHeap().object_iterate(&closure, false);
     LoaderManager::GetInstance()->UnregisterStaticRoots(reinterpret_cast<Uptr>(roots.data()), roots.size());
     std::fprintf(stderr, "P82_OVERFLOW_ASSERT seen=%zu expected=%zu\n", seen.size(), expected.size());
@@ -1108,6 +1116,7 @@ GC_OTHER_VM_TEST(HeapIterator, ReferenceArrayChunksInBothModes)
     NativeSlot root(StoreGoodPointer(array));
     NativeSlot* roots[] = { &root };
     LoaderManager::GetInstance()->RegisterStaticRoots(reinterpret_cast<Uptr>(roots), 1);
+    ScopedStopTheWorld stw("heap iterator test");
     for (bool visitWeaks : {false, true}) {
         std::unordered_set<BaseObject*> objects;
         std::vector<size_t> edges(length, 0);

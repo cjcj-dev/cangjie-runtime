@@ -151,6 +151,12 @@ void PageCache::ReleaseMapping(Span* span)
     delete span;
 }
 
+void PageCache::Open()
+{
+    ScopedPageCacheMutex lock;
+    closing = false;
+}
+
 void PageCache::Close()
 {
     ScopedPageCacheMutex lock;

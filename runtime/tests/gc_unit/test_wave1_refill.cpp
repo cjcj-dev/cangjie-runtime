@@ -2,6 +2,7 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Cangjie.h"
+#include "Heap/z/concurrentGCBreakpoints.hpp"
 #include "Mutator/Handshake.h"
 #include "Mutator/Mutator.inline.h"
 #include "Mutator/MutatorManager.h"
@@ -114,7 +115,7 @@ void* CheckCpuSampleHandshake(void* argument)
 {
     auto& manager = MutatorManager::Instance();
     auto* owner = Mutator::GetMutator();
-    owner->SetManagedContext(false);
+    owner->SetManagedContext(true);
     auto previous = manager.GetMainThreadHandle();
     manager.SetMainThreadHandle(nullptr);
     manager.SampleMainThread();
@@ -128,12 +129,24 @@ void* CheckCpuSampleHandshake(void* argument)
     }
     const bool queued = owner->GetHandshakeState().has_operation();
     const bool local = HasPendingSafepoint(ThreadLocal::GetThreadLocalData()) && !GlobalPoll();
-    owner->EnterSaferegion(false);
+    owner->EnterSaferegion(true);
     sampler.join();
+
+    // Keep the owner parked across mark start so the next sample must start
+    // watermark processing on behalf of a managed thread.
+    ConcurrentGCBreakpoints::AcquireControl();
+    const bool marking = ConcurrentGCBreakpoints::RunTo("AFTER MARKING STARTED");
+    auto& watermark = owner->GetStackWatermark();
+    const bool stale = !watermark.processing_started();
+    std::thread parkedSampler([&] { manager.SampleMainThread(); });
+    parkedSampler.join();
+    const bool processed = watermark.processing_started();
+    ConcurrentGCBreakpoints::RunToIdle();
+    ConcurrentGCBreakpoints::ReleaseControl();
     manager.SetMainThreadHandle(previous);
-    *static_cast<bool*>(argument) = idle && queued && local && !owner->GetHandshakeState().has_operation();
+    *static_cast<bool*>(argument) = idle && queued && local && marking && stale && processed &&
+        !owner->GetHandshakeState().has_operation();
     owner->LeaveSaferegion();
-    owner->SetManagedContext(true);
     return nullptr;
 }
 }

@@ -11,6 +11,7 @@
 #include "Heap/z/zStat.hpp"
 #include "gc_heap_fixture.hpp"
 #include "gc_vmthread_fixture.hpp"
+#include "gc_vm_producer.hpp"
 #include "gc_worker_fixture.hpp"
 #include "Mutator/MutatorManager.h"
 #include "Mutator/VMOperation.h"
@@ -197,16 +198,26 @@ GC_RUNTIME_TEST(ConcurrentVM1349, GlobalHandshakeUsesVMThread)
     GC_EXPECT_FALSE(closure.stopped);
 }
 
-GC_RUNTIME_TEST(ConcurrentVM1349, SingleTargetUsesRequester)
+GC_RUNTIME_TEST(ConcurrentVM1349, SingleTargetUsesVMThread)
 {
     VMThreadContainerRuntime container(8);
     RegisteredSafeMutator target;
     VMIdentityClosure closure;
     const auto submitter = std::this_thread::get_id();
     Handshake::execute(&closure, &target.target);
-    std::fprintf(stderr, "VM1349_SINGLE_TARGET vm=%d stopped=%d observed=%d requester=%d\n",
-                 closure.vm, closure.stopped, closure.observed == &target.target, closure.executor == submitter);
-    GC_EXPECT_TRUE(!closure.vm && closure.observed == &target.target && closure.executor == submitter);
+    std::fprintf(stderr, "VM1349_SINGLE_TARGET vm=%d stopped=%d observed=%d separate=%d\n",
+                 closure.vm, closure.stopped, closure.observed == &target.target, closure.executor != submitter);
+    GC_EXPECT_TRUE(closure.vm && closure.observed == &target.target && closure.executor != submitter);
+    GC_EXPECT_FALSE(closure.stopped);
+}
+
+GC_RUNTIME_TEST(ConcurrentVM1349, SingleTargetFromVMOperationRunsInline)
+{
+    VMThreadContainerRuntime container(8);
+    RegisteredSafeMutator target;
+    VMIdentityClosure closure;
+    ProduceOnVMThread([&] { Handshake::execute(&closure, &target.target); });
+    GC_EXPECT_TRUE(closure.vm && closure.observed == &target.target);
     GC_EXPECT_FALSE(closure.stopped);
 }
 

@@ -40,6 +40,7 @@ class SignalAltStack {
 public:
     void install(size_t size)
     {
+        release();
         stack_t stack{};
         stack.ss_sp = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK_DETAIL(stack.ss_sp != MAP_FAILED, "mmap signal stack failed: %d", errno);

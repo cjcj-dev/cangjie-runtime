@@ -176,25 +176,25 @@ void HandshakeState::leave_safe_slow()
 }
 
 namespace {
-void WaitHandshakeOperation(HandshakeOperation& op, const ThreadsListHandle& threads)
-{
-    Mutator* current = ThreadLocal::GetMutator();
-    while (!op.is_completed()) {
-        for (size_t i = 0; i < threads.length(); ++i) {
-            Mutator* target = threads.thread_at(i);
-            if (op.target() != nullptr && target != op.target()) { continue; }
-            if (target == current) {
-                ProcessSafepointIfRequested(ThreadLocal::GetThreadLocalData());
-            } else {
-                (void)target->GetHandshakeState().try_process();
-            }
+// HotSpot handshake.cpp:394-446. A native requester cannot participate in
+// safepoints, so let the VM thread help the target between safepoint operations.
+class VM_HandshakeOneThread final : public VMOperation {
+public:
+    explicit VM_HandshakeOneThread(HandshakeOperation& op) : op_(op) {}
+    const char* name() const override { return op_.closure()->name(); }
+    bool evaluate_at_safepoint() const override { return false; }
+    void doit() override
+    {
+        HandshakeState& state = op_.target()->GetHandshakeState();
+        state.add_operation(&op_);
+        while (!op_.is_completed()) {
+            if (!state.try_process()) { std::this_thread::yield(); }
         }
-        if (!op.is_completed()) { std::this_thread::yield(); }
     }
-}
-} // namespace
+private:
+    HandshakeOperation& op_;
+};
 
-namespace {
 // HotSpot handshake.cpp:245-314: global handshakes are concurrent VM ops.
 class VM_HandshakeAllThreads final : public VMOperation {
 public:
@@ -240,8 +240,12 @@ void Handshake::execute(HandshakeClosure* cl, Mutator* target)
     ThreadsListHandle threads;
     if (!threads.includes(target)) { return; }
     HandshakeOperation op(cl, target);
-    target->GetHandshakeState().add_operation(&op);
-    WaitHandshakeOperation(op, threads);
+    VM_HandshakeOneThread handshake(op);
+    if (VMThread::is_VM_thread()) {
+        handshake.doit();
+    } else {
+        VMThread::execute(&handshake);
+    }
 }
 
 void ArmThreadPoll(ThreadLocalData* tls)

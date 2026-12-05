@@ -21,6 +21,7 @@ public:
     Span* NewSpan(size_t k);
 
     std::mutex& GetPageMutex();
+    void Open();
     void Close();
 
     // Pass in a small fixed-length memory block to obtain the Span object corresponding to the page it is located in.

@@ -446,6 +446,7 @@ GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps
     stack_t saved{};
     GC_EXPECT_EQ(sigaltstack(&prior, &saved), 0);
     MapleRuntime::SignalManager signals;
+    signals.Init(false);
     signals.Init(true);
     stack_t installed{};
     GC_EXPECT_EQ(sigaltstack(nullptr, &installed), 0);

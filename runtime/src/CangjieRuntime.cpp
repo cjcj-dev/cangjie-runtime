@@ -190,6 +190,7 @@ inline T* NewAndInit(A arg)
 // HeapManager must be initialized before HeapManager because of inherited properties of signal handlers.
 void CangjieRuntime::Init()
 {
+    PageCache::GetInstance()->Open();
     OS::InitializeProcessorCount();
 #ifdef CANGJIE_GWPASAN_SUPPORT
     // setup gwpasan before heap initialized
