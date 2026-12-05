@@ -16,6 +16,11 @@ class MFuncDesc {
 public:
     inline Uptr* GetStackMap() const;
     inline U32 GetCodeSize() const;
+    static constexpr U32 FLAG_HAS_RETURN_POLL = 1u << 0;
+    static constexpr U32 FLAG_PRECISE_STACK_PTR_MAP = 1u << 1;
+    static constexpr U32 FLAG_MAY_HOLD_STACK_OUT_PTR = 1u << 2;
+    inline bool HasPreciseStackPtrMap() const;
+    inline bool MayHoldStackOutPtr() const;
     inline bool HasReturnPoll() const;
     inline Uptr* GetEHTable() const;
     inline CString GetFuncName() const;

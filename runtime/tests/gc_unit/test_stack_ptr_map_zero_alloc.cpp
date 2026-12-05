@@ -76,6 +76,13 @@ __attribute__((visibility("default"))) void operator delete(void* ptr, std::size
 
 namespace {
 
+// Standalone GC operations have no running mutator rendezvous.
+struct ScopedGCThreadType {
+    ThreadType saved = ThreadLocal::GetThreadType();
+    ScopedGCThreadType() { ThreadLocal::SetThreadType(ThreadType::GC_THREAD); }
+    ~ScopedGCThreadType() { ThreadLocal::SetThreadType(saved); }
+};
+
 #if defined(__x86_64__)
 struct MapBits {
     U8 data[256] {};
@@ -118,11 +125,10 @@ uintptr_t* StubSavedSlot(uintptr_t* fp, unsigned reg)
     return nullptr;
 }
 
-// Build a compressed stack map where R13 is encoded ONLY in gcRegRoot (regIdx=1)
-// and NOT in stackPtrRegRoot (stackRegIdx=0) on a return-safepoint sender frame
-// (allRegistersSaved=true), exercising ZStackWatermark's VisitAllStackPointerRegs
-// closure over gcRegRoot.
+enum class SenderRoot { GcRegister, StackRegister, DerivedSlot };
+
 struct GcRegOnlyWatermarkChain {
+    ScopedGCThreadType gcThreadScope;
     static WatermarkDescriptor descStorage;
     alignas(16) uintptr_t frames[14][64] {};
     alignas(16) unsigned char scalarTypeStorage[sizeof(TypeInfo)] {};
@@ -132,12 +138,13 @@ struct GcRegOnlyWatermarkChain {
     Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
     uintptr_t target = 0;
 
-    GcRegOnlyWatermarkChain()
+    explicit GcRegOnlyWatermarkChain(SenderRoot root = SenderRoot::GcRegister, U32 flags = 1,
+                                     StackGrowConfig grow = StackGrowConfig::STACK_GROW_ON)
     {
         std::memset(&descStorage, 0, sizeof(descStorage));
-        descStorage.returnPollFlag = 1;
+        descStorage.returnPollFlag = flags;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+        CangjieRuntime::stackGrowConfig = grow;
         descStorage.descriptorOffset = static_cast<int32_t>(
             reinterpret_cast<char*>(&descStorage.stackMapOffset) -
             reinterpret_cast<char*>(&descStorage.descriptorOffset));
@@ -145,22 +152,29 @@ struct GcRegOnlyWatermarkChain {
             reinterpret_cast<char*>(descStorage.bits) -
             reinterpret_cast<char*>(&descStorage.stackMapOffset));
 
-        // FramePrologue: frameSize=0, format=0, savedRegsBit=0 (no callee-saved spill).
-        // StackMapTable (STACK_GROW_ON): RECORD_NUM=2, REG_BITS=1, SLOT_BITS=1,
-        // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
-        // Row 0 (PC=0,  ordinary caller frames): regIdx=0, slotIdx=1
-        // Row 1 (PC=16, return-safepoint sender): regIdx=1 (R13 in gcRegRoot ONLY), slotIdx=1
+        // PC 0 is an ordinary caller with a slot at fp-16. PC 16 is the
+        // stub sender. Its null base at fp-16 has a derived word at fp-24.
         MapBits bits;
-        bits.Var(0); bits.Var(0); bits.Var(0);
-        bits.Var(2); bits.Var(1); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0);
-        bits.Put(0, 32);  bits.Put(0, 1); bits.Put(1, 1);
-        bits.Put(16, 32); bits.Put(1, 1); bits.Put(1, 1);
-        // RegTable: 1 entry, 16-bit mask = (1 << R13)
-        bits.Var(1); bits.Var(16); bits.Put(1u << Register::R13, 16);
-        // SlotTable: 1 entry at fp-16 (zero-valued slot)
-        bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
-        // LineNumTable=0, DerivedPtrTable=0
-        bits.Var(0); bits.Var(0); bits.Var(0);
+        bits.Var(0); bits.Var(0); bits.Var(0); // prologue
+        bits.Var(2); bits.Var(1); bits.Var(2); bits.Var(0); bits.Var(1);
+        if (grow == StackGrowConfig::STACK_GROW_ON) { bits.Var(1); bits.Var(0); }
+        bits.Var(0); // padding
+        for (U32 pc : {0u, 16u}) {
+            bits.Put(pc, 32);
+            bits.Put(pc == 16 && root == SenderRoot::GcRegister, 1);
+            bits.Put(1, 2);
+            bits.Put(pc == 16 && root == SenderRoot::DerivedSlot, 1);
+            if (grow == StackGrowConfig::STACK_GROW_ON) {
+                bits.Put(pc == 16 && root == SenderRoot::StackRegister, 1);
+            }
+        }
+        const auto reg = root == SenderRoot::StackRegister ? Register::RBX : Register::R13;
+        bits.Var(1); bits.Var(16); bits.Put(1u << reg, 16);
+        bits.Var(2); bits.Var(8); bits.Var(1);
+        bits.Put(0xf0, 8); bits.Put(1, 1);
+        bits.Put(0xe8, 8); bits.Put(1, 1);
+        bits.Var(0); bits.Var(0); // line table
+        bits.Var(1); bits.Put(0, 1); bits.Put(2, 2); // derived slot index 2
         std::memcpy(descStorage.bits, bits.data, sizeof(descStorage.bits));
         ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(descStorage.pc));
 
@@ -173,7 +187,6 @@ struct GcRegOnlyWatermarkChain {
 
         // Place a valid headered stack object with ZERO reference fields at frames[8][54],
         // so VisitHeapRootSlots expands 0 fields and leaves pendingFields empty.
-        // Only VisitAllStackPointerRegs visiting gcRegRoot can extend the watermark past frame 8.
         std::memset(scalarTypeStorage, 0, sizeof(scalarTypeStorage));
         auto* scalarType = reinterpret_cast<TypeInfo*>(scalarTypeStorage);
         scalarType->SetType(TypeKind::TYPE_KIND_CLASS);
@@ -186,7 +199,7 @@ struct GcRegOnlyWatermarkChain {
         target = reinterpret_cast<uintptr_t>(&frames[8][54]);
 
         // Frame 0 is a SAFEPOINT stub (allRegistersSaved=true); its sender Frame 1
-        // sits at PC offset 16 (regIdx=1 -> R13 in gcRegRoot) with R13 = target.
+        // sits at PC offset 16, where the selected root names the target.
         const auto* stubBytes = reinterpret_cast<const uint8_t*>(&CJ_MCC_HandleSafepoint);
         const uint32_t* safepointUnwindPC = nullptr;
         for (size_t off = 0; off < 512; ++off) {
@@ -204,11 +217,15 @@ struct GcRegOnlyWatermarkChain {
         stub[1] = reinterpret_cast<uintptr_t>(descStorage.pc + 4);
         *StubSavedSlot(stub, Register::R10) = reinterpret_cast<uintptr_t>(descStorage.pc);
         *StubSavedSlot(stub, Register::R11) = reinterpret_cast<uintptr_t>(descStorage.pc);
-        *StubSavedSlot(stub, Register::R13) = target;
+        if (root == SenderRoot::DerivedSlot) {
+            frames[1][53] = target;
+        } else {
+            *StubSavedSlot(stub, reg) = target;
+        }
         auto& context = owner.GetUnwindContext();
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(stub));
         context.frameInfo.mFrame.SetIP(safepointUnwindPC);
-        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(frames));
+        context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
         context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
         owner.SetManagedContext(true);
         owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
@@ -221,6 +238,13 @@ struct GcRegOnlyWatermarkChain {
         owner.VisitHeapRootSlots(probeRoot, [&](ObjectRef&) { ++expandedSlots; });
         GC_EXPECT_EQ(expandedSlots, size_t(0));
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
+    }
+
+    uintptr_t Walk()
+    {
+        StackWatermarkSet::on_safepoint(owner);
+        GC_EXPECT_FALSE(owner.GetStackWatermark().IsDone());
+        return owner.GetStackWatermark().last_processed_raw();
     }
 
     ~GcRegOnlyWatermarkChain()
@@ -274,14 +298,7 @@ GC_TEST(FixedLoadShift16ABI, ProductSymbolsAndAllFourRemapPhases)
     GC_EXPECT_EQ(g_cjLoadShift, 16u);
 
     GcHeapFixture fixture;
-    // Satisfy z_verify_safepoints_are_blocked() (zVerify.cpp:37-43) in Debug
-    // builds when invoking MCC_WriteRefField / CJ_MCC_ReadRefField without a
-    // registered mutator.
-    struct ScopedGCThreadType {
-        ThreadType saved;
-        ScopedGCThreadType() : saved(ThreadLocal::GetThreadType()) { ThreadLocal::SetThreadType(ThreadType::GC_THREAD); }
-        ~ScopedGCThreadType() { ThreadLocal::SetThreadType(saved); }
-    } gcThreadScope;
+    ScopedGCThreadType gcThreadScope;
     auto* heapField = &fixture.obj1->GetRefField(sizeof(BaseObject));
     GC_EXPECT_TRUE(Heap::IsHeapAddress(heapField));
     new (heapField) RefField<false>(color_null());
@@ -516,6 +533,136 @@ void MakeRawOutPointerChain(GcRegOnlyWatermarkChain& chain, uintptr_t rbx)
 }
 } // namespace
 
+#if defined(__linux__)
+GC_TEST(StackPtrMapZeroAlloc, DerivedRowsAndStackSlotsStreamPlainAndCompressedBitmaps)
+{
+    // Both encodings name slots 0, 62..92 and 94 below fp-8.
+    for (bool compressed : {false, true}) {
+        MapBits bits;
+        bits.Var(1); bits.Var(8); bits.Var(compressed ? 50 : 95);
+        bits.Put(0xf8, 8);
+        if (compressed) {
+            bits.Put(1, 1); bits.Put(1, 31); // literal
+            bits.Put(0, 2); bits.Var(1); // 31 zeros
+            bits.Put(2, 2); bits.Var(1); // 31 ones
+            bits.Put(1, 1); bits.Put(2, 5); // partial final literal
+        } else {
+            bits.Put(1, 32); bits.Put(3u << 30, 32); bits.Put(0x5fffffff, 31);
+        }
+        StackPtrSlotTable slots(bits.data, 0, compressed ? STACKMAP_COMPRESSED_BIT : 0);
+        MapBits regBits;
+        regBits.Var(1); regBits.Var(16); regBits.Put(1u << Register::RBX, 16);
+        RegTable regs(regBits.data, 0);
+        MapBits pairs;
+        pairs.Var(3);
+        pairs.Put(3, 2); // belongs to a different PC
+        pairs.Put(1, 2); // derived register
+        pairs.Put(2, 2); // derived slots
+        DerivedPtrTable derived(BitsManager(pairs.data, 0), 1, 1);
+        IdxSet indices;
+        indices.derivedPtrIdx = 2;
+        indices.stackSlotIdx = 1;
+        StackMapEntry entry(indices, regs, slots, LineNumTable(), derived, 2, true);
+        uintptr_t frame[96] {};
+        const auto fp = reinterpret_cast<Uptr>(frame + 96);
+        RegSlotsMap locations;
+        uintptr_t saved = 0;
+        locations.Insert(Register::RBX, &RootSlotAt(reinterpret_cast<Uptr>(&saved)));
+        HeapReferenceMap heapMap(true, fp, entry);
+        StackPtrMap ptrMap(true, fp, entry, PrologueRegisterClosure());
+        std::vector<Uptr> expectedSlots{fp - sizeof(Uptr)};
+        for (size_t i = 62; i <= 92; ++i) { expectedSlots.push_back(fp - (i + 1) * sizeof(Uptr)); }
+        expectedSlots.push_back(fp - 95 * sizeof(Uptr));
+        std::vector<Uptr> expected{reinterpret_cast<Uptr>(&saved)};
+        expected.insert(expected.end(), expectedSlots.begin(), expectedSlots.end());
+        std::vector<Uptr> observed;
+        observed.reserve(2 * expected.size());
+        StackPtrVisitor record = [&](ObjectRef& slot) { observed.push_back(reinterpret_cast<Uptr>(&slot)); };
+
+        g_watermarkTargetSize = 0;
+        g_watermarkNewCalls = 0;
+        g_countWatermarkNew = true;
+        const bool ptrOk = ptrMap.VisitAllDerivedStackPointers(record, locations);
+        g_countWatermarkNew = false;
+        GC_EXPECT_TRUE(ptrOk && observed == expected);
+        observed.clear();
+        g_countWatermarkNew = true;
+        const bool heapOk = heapMap.VisitStackPointers(entry, record, locations, slots.GetRow(0));
+        g_countWatermarkNew = false;
+        expected.insert(expected.begin(), expectedSlots.begin(), expectedSlots.end());
+        GC_EXPECT_TRUE(heapOk && observed == expected);
+        GC_EXPECT_EQ(g_watermarkNewCalls, size_t(0));
+    }
+}
+#endif
+
+GC_TEST(StackWatermarkPrecise, StackRegisterClosesFrameEightAndIgnoresDeadWords)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::StackRegister, 1 | 2 | 4);
+    const auto dead = reinterpret_cast<uintptr_t>(&chain.frames[12][54]);
+    chain.frames[0][2] = dead; // stub spill area
+    chain.frames[1][48] = dead; // sender local outside the map
+    const auto frontier = chain.Walk();
+    GC_EXPECT_TRUE(frontier > chain.target);
+    GC_EXPECT_TRUE(frontier < dead);
+    // The first segment closes frame 8, then the two guard steps process 9 and 10.
+    GC_EXPECT_EQ(frontier, reinterpret_cast<Uptr>(&chain.frames[9][58]));
+}
+
+GC_TEST(StackWatermarkPrecise, DerivedSlotWithNullBaseClosesFrameEight)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::DerivedSlot, 1 | 2 | 4);
+    GC_EXPECT_EQ(chain.frames[1][54], uintptr_t(0));
+    GC_EXPECT_EQ(chain.frames[1][53], chain.target);
+    const auto start = reinterpret_cast<Uptr>(chain.descStorage.pc);
+    const auto fp = reinterpret_cast<Uptr>(&chain.frames[1][56]);
+    const auto map = StackMapBuilder(start, start + 16, fp).Build<StackPtrMap>();
+    size_t visits = 0;
+    GC_EXPECT_TRUE(map.VisitAllDerivedStackPointers([&](ObjectRef& slot) {
+        GC_EXPECT_EQ(reinterpret_cast<Uptr>(&slot), reinterpret_cast<Uptr>(&chain.frames[1][53]));
+        ++visits;
+    }, RegSlotsMap{}));
+    GC_EXPECT_EQ(visits, size_t(1));
+    const auto dead = reinterpret_cast<uintptr_t>(&chain.frames[12][54]);
+    chain.frames[1][48] = dead;
+    const auto frontier = chain.Walk();
+    GC_EXPECT_TRUE(frontier > chain.target);
+    GC_EXPECT_TRUE(frontier < dead);
+}
+
+GC_TEST(StackWatermarkPrecise, NoOutPointersSkipsMappedRegisterAndRawWords)
+{
+    // A deliberately stale RBX entry makes an accidental map visit observable.
+    GcRegOnlyWatermarkChain chain(SenderRoot::StackRegister, 1 | 2);
+    chain.frames[1][48] = reinterpret_cast<uintptr_t>(&chain.frames[12][54]);
+    GC_EXPECT_TRUE(chain.Walk() < chain.target);
+}
+
+GC_TEST(StackWatermarkPrecise, LegacyFrameScansUnmappedLocal)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::GcRegister, 1);
+    MakeRawOutPointerChain(chain, 0);
+    chain.frames[1][48] = chain.target;
+    GC_EXPECT_TRUE(chain.Walk() > chain.target);
+}
+
+GC_TEST(StackWatermarkPrecise, GrowOffScansUnmappedLocal)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::GcRegister, 1 | 2 | 4, StackGrowConfig::STACK_GROW_OFF);
+    MakeRawOutPointerChain(chain, 0);
+    chain.frames[1][48] = chain.target;
+    GC_EXPECT_TRUE(chain.Walk() > chain.target);
+}
+
+GC_TEST(StackWatermarkPrecise, MissingSenderEntryScansUnmappedLocal)
+{
+    GcRegOnlyWatermarkChain chain(SenderRoot::GcRegister, 1 | 2 | 4);
+    MakeRawOutPointerChain(chain, 0);
+    chain.frames[0][57] = reinterpret_cast<uintptr_t>(chain.descStorage.pc + 3); // no row at PC 12
+    chain.frames[1][48] = chain.target;
+    GC_EXPECT_TRUE(chain.Walk() > chain.target);
+}
+
 GC_TEST(StackWatermarkRawOutPointer, SafepointClosesFrameNamedOnlyByRawRegister)
 {
     GcRegOnlyWatermarkChain chain;
@@ -609,6 +756,7 @@ GC_TEST(StackPtrMapZeroAlloc, WatermarkClosesDistantFrameFromGcRegRootWithoutRaw
 #if defined(__linux__)
 namespace {
 struct SlotWatermarkChain {
+    ScopedGCThreadType gcThreadScope;
     static WatermarkDescriptor descStorage;
     alignas(16) uintptr_t frames[14][64] {};
     StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;

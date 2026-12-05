@@ -8,6 +8,7 @@
 #ifndef MRT_STACKMAP_H
 #define MRT_STACKMAP_H
 #include "Base/InlineBuffer.h"
+#include <type_traits>
 #include <unordered_set>
 #include "StackMap/CompressedStackMap.h"
 #include "Loader/ElfUnloadQuiescence.h"
@@ -147,15 +148,15 @@ public:
     // StackPtrMap also visits the ordinary GC locations. Reuse those already
     // materialized for the heap walk and read only the additional stack roots.
     bool VisitStackPointers(const StackMapEntry& entry, const StackPtrVisitor& visitor,
-                            const RegSlotsMap& registers) const
+                            const RegSlotsMap& registers, const StackPtrSlotRow& stackSlots) const
     {
         if (!regRoot.VisitGCRoots(visitor, nullptr, registers) ||
             !entry.BuildStackRegRoot().VisitGCRoots(visitor, nullptr, registers)) {
             return false;
         }
         slotRoot.VisitGCRoots(visitor, nullptr, stackBase);
-        entry.BuildStackSlotRoot().VisitGCRoots(visitor, nullptr, stackBase);
-        return true;
+        stackSlots.Visit(visitor, stackBase);
+        return derivedPtr.VisitAllDerivedSlots(visitor, registers, stackBase);
     }
 
     bool HasRegisterRoots() const
@@ -249,6 +250,11 @@ public:
             stackPtrRegRoot.VisitGCRoots(visitor, debugFunc, regSlotsMap);
     }
 
+    bool VisitAllDerivedStackPointers(const StackPtrVisitor& visitor, const RegSlotsMap& registers) const
+    {
+        return derivedPtr.VisitAllDerivedSlots(visitor, registers, stackBase);
+    }
+
     bool HasGCRegisterRoots() const
     {
         return gcRegRoot.CountRootSlots() != 0 || derivedPtr.CountRootSlots().derivedRegs != 0;
@@ -309,34 +315,64 @@ public:
     // The caller holds its metadata read scope until both map views have been visited.
     static FuncDescRef GetFrameDescriptor(const FrameInfo& frame)
     {
-#ifdef __APPLE__
-        return MFuncDesc::GetFuncDesc(frame.mFrame.GetFA());
-#else
-        return MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetStartProc()));
-#endif
+        return LookupDescriptor(reinterpret_cast<Uptr>(frame.GetStartProc()), reinterpret_cast<Uptr>(frame.mFrame.GetFA()));
     }
 
-    static StackMapEntry GetFrameEntry(const FrameInfo& frame, FuncDescRef descriptor)
+    static StackMapEntry GetFrameEntry(const FrameInfo& frame, FuncDescRef descriptor,
+                                       StackPtrSlotRow* stackSlots = nullptr)
     {
         const auto start = reinterpret_cast<Uptr>(frame.GetStartProc());
         const auto pc = reinterpret_cast<Uptr>(frame.mFrame.GetIP());
         const auto table = descriptor->GetStackMap();
         CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                      frame.GetStartProc(), frame.mFrame.GetIP());
-        return CompressedStackMapHead(table, false).GetStackMapEntry(start, pc, true);
+        return DecodeEntry(FramePrologue(table, false), start, pc, true, stackSlots);
     }
 
+private:
+    static FuncDescRef LookupDescriptor(Uptr start, Uptr base)
+    {
+#ifdef __APPLE__
+        return MFuncDesc::GetFuncDesc(reinterpret_cast<FrameAddress*>(base));
+#else
+        return MFuncDesc::GetFuncDesc(start);
+#endif
+    }
+
+    static StackMapEntry DecodeEntry(const FramePrologue& prologue, Uptr start, Uptr pc, bool countDerivedRows,
+                                     StackPtrSlotRow* stackSlots)
+    {
+        const U32 format = prologue.GetSlotFormat();
+        StackMapTable frames(prologue.GetNextTable(), format);
+        if (frames.GetLookupResult(start, pc) != StackMapLookupResult::FOUND) { return StackMapEntry(false); }
+        const auto indices = frames.GetIdxSet(start, pc);
+        RegTable regs(frames.GetNextTable());
+        StackPtrSlotTable slots(regs.GetNextTable(), format);
+        LineNumTable lines(slots.GetNextTable());
+        DerivedPtrTable derived(lines.GetNextTable(), frames.GetRegBitsLen(), frames.GetSlotBitsLen());
+        if (stackSlots != nullptr) {
+            *stackSlots = indices.stackSlotIdx == 0 ? StackPtrSlotRow{} : slots.GetRow(indices.stackSlotIdx - 1);
+        }
+        const U32 rows = countDerivedRows && indices.derivedPtrIdx != 0
+            ? frames.GetDerivedPtrRows(start, pc, derived.GetRecordNum()) : 0;
+        return StackMapEntry(indices, regs, slots, lines, derived, rows, true);
+    }
+
+public:
     template<class MapType>
-    MapType Build(bool countDerivedRows = false) const
+    MapType Build(bool countDerivedRows = std::is_same<MapType, StackPtrMap>::value) const
     {
         ElfUnloadQuiescence::ReadScope metadataReader;
-#ifdef __APPLE__
-        auto head = CompressedStackMapHead::GetStackMapHead(stackBase, funcDesc, framePC);
-#else
-        auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
-#endif
-        auto closure = head.TakePrologueRegisters();
-        auto entry = head.GetStackMapEntry(startPC, framePC, countDerivedRows);
+        const auto desc = funcDesc != nullptr ? reinterpret_cast<FuncDescRef>(funcDesc) :
+            LookupDescriptor(startPC, stackBase);
+        CHECK_DETAIL(desc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
+                     reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(framePC));
+        const auto table = desc->GetStackMap();
+        CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
+                     reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(framePC));
+        FramePrologue prologue(table);
+        auto entry = DecodeEntry(prologue, startPC, framePC, countDerivedRows, nullptr);
+        auto closure = prologue.TakeRegisters();
         if (!entry.IsValid()) {
             return MapType(stackBase, std::move(closure));
         }

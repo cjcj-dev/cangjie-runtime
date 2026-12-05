@@ -87,21 +87,29 @@ private:
     // caller frame: close over those live stack pointers before exposing it.
     bool process_frame(const FrameInfo& frame, void* context, uintptr_t* stackTarget)
     {
-        if (frame.GetFrameType() != FrameType::MANAGED) {
-            // A return stub publishes its saved registers before scanning its targets.
-            const bool returning = frame.GetFrameType() == FrameType::RETURN_SAFEPOINT;
+        const FrameType type = frame.GetFrameType();
+        if (type != FrameType::MANAGED) {
+            // A return stub publishes its saved registers before root processing.
+            const bool returning = type == FrameType::RETURN_SAFEPOINT;
             if (returning) { cursor.Advance(); }
             WatermarkFrameContext call { context, nullptr };
             owner.process(frame, cursor.RegMap(), &call);
-            if (stackTarget != nullptr) { scan_raw_stack_targets(frame, *stackTarget); }
+            // These stubs publish their register locations to the managed sender.
+            const bool savesRegisters = returning || type == FrameType::SAFEPOINT || type == FrameType::STACKGROW ||
+                type == FrameType::C2R_STUB || type == FrameType::C2N_STUB || type == FrameType::EXSLUSIVE;
+            if (stackTarget != nullptr && !savesRegisters) { scan_raw_stack_targets(frame, *stackTarget); }
             if (!returning) { cursor.Advance(); }
             return false;
         }
 
         ElfUnloadQuiescence::ReadScope metadataReader;
         const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+        const bool precise = descriptor != nullptr && descriptor->HasPreciseStackPtrMap() &&
+            CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON;
+        const bool visitTargets = stackTarget != nullptr && (!precise || descriptor->MayHoldStackOutPtr());
+        StackPtrSlotRow stackSlots;
         const auto entry = descriptor == nullptr ? StackMapEntry(false) :
-            StackMapBuilder::GetFrameEntry(frame, descriptor);
+            StackMapBuilder::GetFrameEntry(frame, descriptor, visitTargets ? &stackSlots : nullptr);
 #if MRT_HAS_RETURN_POLL_CALLER_SP
         const bool barrier = descriptor != nullptr && descriptor->HasReturnPoll();
 #else
@@ -111,10 +119,10 @@ private:
         auto heapMap = entry.IsValid() ? HeapReferenceMap(true, base, entry) : HeapReferenceMap(base);
         WatermarkFrameContext call { context, &heapMap };
         owner.process(frame, cursor.RegMap(), &call);
-        if (stackTarget != nullptr) {
-            scan_raw_stack_targets(frame, *stackTarget);
+        if (visitTargets) {
+            if (!precise || !entry.IsValid()) { scan_raw_stack_targets(frame, *stackTarget); }
             if (entry.IsValid()) {
-                scan_stack_pointers(frame, entry, heapMap, *stackTarget);
+                scan_stack_pointers(frame, entry, heapMap, stackSlots, *stackTarget);
             }
         }
         // Next publishes this frame's prologue only after both root passes.
@@ -123,37 +131,20 @@ private:
     }
 
     void scan_stack_pointers(const FrameInfo& frame, const StackMapEntry& entry, const HeapReferenceMap& map,
-                             uintptr_t& stackTarget)
+                             const StackPtrSlotRow& stackSlots, uintptr_t& stackTarget)
     {
         StackPtrVisitor visit = [&](ObjectRef& slot) {
             const uintptr_t target = raw(slot.LoadPlain());
             if (owner.owner.IsStackAddr(target) && target > stackTarget) { stackTarget = target; }
         };
-        if (!map.VisitStackPointers(entry, visit, cursor.RegMap())) {
+        if (!map.VisitStackPointers(entry, visit, cursor.RegMap(), stackSlots)) {
             LOG(RTLOG_FATAL, "wrong stack pointer register info at %p", frame.mFrame.GetIP());
         }
     }
-    // Cangjie passes value-type and closure out-pointers (&(-0x10(%rbp)) in the
-    // caller) as plain addrspace(0) words, so StackPtrMap never names them. A callee
-    // such as LookupExprHandler$g keeps that pointer in a callee-saved register and
-    // stores a current-epoch object through it (mov %rax,(%rbx)); if the caller frame
-    // is still above the frontier, its later lazy turn heals the new value with the
-    // previous frame colour and make_load_good() yields null. HotSpot
-    // stackWatermark.cpp:96-110 only exposes a frame and its caller because compiled
-    // Java frames are written only by their own code. Here every saved register
-    // value and every word in [SP, FA) is a candidate out-pointer: one that names an
-    // ancestor frame on this stack extends stackTarget, and covers_stack_target()
-    // keeps processing until that frame is done. The saved FP chain ([FA], RBP/X29)
-    // is skipped, so frames without such a pointer keep the lazy frontier.
-    // Every read is bounded by this mutator's stack: a register save slot is read
-    // only when the whole aligned word lies on the stack, and the linear scan reads
-    // only full words inside [SP, FA) with both ends on the stack. A managed (or
-    // located return-safepoint) frame on this stack whose [SP, FA) cannot be
-    // bounded may still hold an out-pointer: close the whole stack
-    // (kCloseWholeStack) instead of skipping it. A frame whose FA is not on this
-    // stack cannot own a slot that consider() accepts. A return-safepoint stub at
-    // the top has no sender SP; its save area is published through the register
-    // map read above.
+    // Legacy maps can omit an addrspace(0) out-pointer to an ancestor's stack.
+    // Scan saved registers and full words in [SP, FA), excluding the FP chain.
+    // A managed frame on this stack whose bounds cannot be verified must close
+    // the whole stack before exposing a callee that might write through it.
     static constexpr uintptr_t kMaxRawFrameScanBytes = uintptr_t(1) << 20;
     static constexpr uintptr_t kCloseWholeStack = ~uintptr_t(0);
     void scan_raw_stack_targets(const FrameInfo& frame, uintptr_t& stackTarget)
@@ -162,12 +153,10 @@ private:
         if (StackWatermark::rawStackScanDisabledForTest) { return; }
 #endif
         constexpr uintptr_t kWord = sizeof(uintptr_t);
-        const FrameType type = frame.GetFrameType();
         const uintptr_t fa = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
         const uintptr_t sp = frame.mFrame.GetSP();
         if (fa < kWord) { return; }
-        const bool mustCover = owner.owner.IsStackAddr(fa) &&
-            (type == FrameType::MANAGED || (type == FrameType::RETURN_SAFEPOINT && sp != 0));
+        const bool mustCover = frame.GetFrameType() == FrameType::MANAGED && owner.owner.IsStackAddr(fa);
         auto consider = [&](uintptr_t target) {
             if (target > fa && target > stackTarget && (target & (kWord - 1)) == 0 &&
                 owner.owner.IsStackAddr(target)) {

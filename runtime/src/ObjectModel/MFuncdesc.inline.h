@@ -24,7 +24,17 @@ inline bool MFuncDesc::HasReturnPoll() const
 #else
     static_assert(offsetof(MFuncDesc, returnPollFlag) == 28, "compiler layout FuncDescReturnPollOffsetELF");
 #endif
-    return (returnPollFlag & 1u) != 0;
+    return (returnPollFlag & FLAG_HAS_RETURN_POLL) != 0;
+}
+
+inline bool MFuncDesc::HasPreciseStackPtrMap() const
+{
+    return (returnPollFlag & FLAG_PRECISE_STACK_PTR_MAP) != 0;
+}
+
+inline bool MFuncDesc::MayHoldStackOutPtr() const
+{
+    return (returnPollFlag & FLAG_MAY_HOLD_STACK_OUT_PTR) != 0;
 }
 
 inline Uptr* MFuncDesc::GetEHTable() const
