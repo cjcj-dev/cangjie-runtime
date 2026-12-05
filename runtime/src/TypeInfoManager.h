@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -52,9 +53,8 @@ public:
     TypeInfo* GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     void InvalidateGenericTypeInfoFastMap();
     void AddTypeInfo(TypeInfo* ti);
-    // Registers `ti` and returns its UUID. For a same-key static alias met by
-    // the creator of an INITING key, returns the canonical UUID without
-    // publishing it on the alias; the alias is bound at INITED.
+    // Registers ti and returns its UUID. A recursive creator or cycle partner
+    // can resolve a reserved identity. The static alias is bound at publication.
     U32 ResolveTypeInfoUUID(TypeInfo* ti);
     void RemoveTypeInfosInRange(uintptr_t begin, size_t size);
     void RemoveTypeInfosForImage(uintptr_t begin, size_t size, uintptr_t imageAddress);
@@ -128,6 +128,8 @@ private:
         TYPEINFO_INITING,
         TYPEINFO_INITED,
     };
+    class GenericTiDesc;
+    using Cohort = std::vector<GenericTiDesc*>;
     class GenericTiDesc {
     public:
         GenericTiDesc(TypeTemplate* pTypeTemplate, U32 pArgSize, TypeInfo* pArgs[])
@@ -145,7 +147,6 @@ private:
             extraUUIDs = desc.extraUUIDs;
             argsVector.assign(desc.args, desc.args + desc.argSize);
             args = argsVector.data();
-            tid.store(GetTid());
         }
         ~GenericTiDesc() { delete pendingAliases; }
 
@@ -160,14 +161,19 @@ private:
         bool IsInited() { return status.load(std::memory_order_acquire) == TypeInfoStatus::TYPEINFO_INITED; }
         void SetTypeInfoStatus(TypeInfoStatus tiStatus) { status.store(tiStatus, std::memory_order_release); }
         TypeInfoStatus GetTypeInfoStatus() { return status.load(std::memory_order_acquire); }
-        std::atomic<U32> tid = { 0 };
+        // Immutable from the INITING release store until descriptor retirement.
+        U64 owner { 0 };
+        std::atomic<bool> layoutDone { false };
+        std::atomic<bool> fillDone { false };
+        // Only dereference under waitGraphMutex. Owners can cheaply test for membership.
+        std::atomic<Cohort*> cohort { nullptr };
         TypeTemplate* tt;
         U32 argSize;
         TypeInfo** args;
         U32 hash;
-        // Reserved at claim; visible to recursive owner lookups until publication.
+        // Reserved at claim for recursive and cohort-local UUID resolution.
         U32 pendingUuid { 0 };
-        // Same-key static aliases registered by the creator while INITING.
+        // Same-key static aliases awaiting publication of the canonical.
         // Guarded by tiMutex; allocated only on that re-entrant path.
         std::vector<TypeInfo*>* pendingAliases { nullptr };
     private:
@@ -180,6 +186,41 @@ private:
         std::vector<TypeInfo*> argsVector = { };
         std::atomic<TypeInfoStatus> status { TypeInfoStatus::TYPEINFO_NOT_CREATED };
     };
+    struct CreationFrame {
+        GenericTiDesc* desc;
+        const CreationFrame* parent;
+    };
+    struct OwnedCreation {
+        explicit OwnedCreation(GenericTiDesc* desc);
+        ~OwnedCreation();
+        OwnedCreation(const OwnedCreation&) = delete;
+        OwnedCreation& operator=(const OwnedCreation&) = delete;
+        const CreationFrame frame;
+        static thread_local const CreationFrame* current;
+    };
+    enum class WaitKind { POINTER_ONLY, UUID };
+    enum class WaitResult { PUBLISHED, CYCLE_BROKEN };
+    struct WaitEdge {
+        GenericTiDesc* target;
+        const CreationFrame* stack;
+        WaitKind kind;
+        bool released { false };
+    };
+    static U64 OwnerToken();
+    static void JoinCohort(Cohort& cohort, GenericTiDesc* desc);
+    static bool InCohort(const WaitEdge& edge);
+    static U64 BlockingOwner(const WaitEdge& edge);
+    void BreakWaitCycle(U64 caller);
+    WaitResult WaitOrBreakCycle(GenericTiDesc* target, WaitKind kind);
+    void FinishCreation(GenericTiDesc* desc);
+    void WakePublicationWaiters();
+
+    // Leaf lock. Frames are exposed to other threads only while their owner
+    // has installed a wait edge and cannot unwind its stack.
+    std::mutex waitGraphMutex;
+    std::condition_variable waitGraphCv;
+    std::atomic<unsigned> waiterCount { 0 };
+    std::unordered_map<U64, WaitEdge*> waitingOn;
     class GenericTiDescHashMap {
     public:
         explicit GenericTiDescHashMap(size_t numBuckets)
@@ -266,7 +307,7 @@ private:
     void CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src);
     // Bind `alias` to the completed canonical; the UUID is release-stored last.
     void BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical);
-    void CompleteTypeInfoNoLock(GenericTiDesc* tiDesc);
+    void CompleteTypeInfosNoLock(GenericTiDesc* const* members, size_t count);
     // Called under tiMutex after publishing INITED.
     void BindPendingAliasesNoLock(GenericTiDesc* tiDesc);
     void CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);

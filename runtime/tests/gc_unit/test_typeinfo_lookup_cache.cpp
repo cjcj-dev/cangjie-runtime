@@ -26,6 +26,7 @@
 #include <cstring>
 #include <thread>
 #include <future>
+#include <initializer_list>
 
 using namespace MapleRuntime;
 
@@ -33,6 +34,32 @@ using namespace MapleRuntime;
 namespace MapleRuntime {
 class GenericPublicationTestAccess {
 public:
+    using Desc = TypeInfoManager::GenericTiDesc;
+    using Cohort = TypeInfoManager::Cohort;
+    using Frame = TypeInfoManager::CreationFrame;
+    using Edge = TypeInfoManager::WaitEdge;
+    using Kind = TypeInfoManager::WaitKind;
+    static constexpr auto initing = TypeInfoManager::TYPEINFO_INITING;
+
+    static void Detect(TypeInfoManager& manager, U64 caller, std::initializer_list<Edge*> edges)
+    {
+        std::lock_guard<std::mutex> lock(manager.waitGraphMutex);
+        for (auto* edge : edges) {
+            manager.waitingOn.emplace(edge->stack->desc->owner, edge);
+        }
+        manager.BreakWaitCycle(caller);
+        for (auto* edge : edges) {
+            manager.waitingOn.erase(edge->stack->desc->owner);
+        }
+    }
+    static void Finish(TypeInfoManager& manager, Desc& desc) { manager.FinishCreation(&desc); }
+    static bool HasWaiter(TypeInfoManager& manager) { return manager.waiterCount.load() != 0; }
+    static bool WaitPublished(TypeInfoManager& manager, Desc& desc)
+    {
+        return manager.WaitOrBreakCycle(&desc, Kind::POINTER_ONLY) == TypeInfoManager::WaitResult::PUBLISHED &&
+            desc.IsInited();
+    }
+
     static auto ObserveState(TypeTemplate* tt, TypeInfo** args)
     {
         ElfUnloadQuiescence::ReadScope reader;
@@ -78,6 +105,124 @@ struct TemplateLayout {
 };
 static_assert(sizeof(TemplateLayout) == sizeof(TypeTemplate));
 
+// Exercise the coordinator with detached descriptors. No compiler callbacks or
+// scheduling assumptions are needed to select which edge closes a cycle.
+struct GraphType {
+    using Access = GenericPublicationTestAccess;
+    GraphType(TypeTemplate* tt, const char* name, I8 kind, U64 owner)
+        : desc(tt, 0, nullptr), frame {&desc, nullptr}
+    {
+        image.typeInfoName = name;
+        image.type = kind;
+        desc.typeInfo = reinterpret_cast<TypeInfo*>(&image);
+        desc.pendingUuid = static_cast<U32>(owner);
+        desc.owner = owner;
+        desc.SetTypeInfoStatus(Access::initing);
+    }
+    DYN_TypeInfo image {};
+    Access::Desc desc;
+    Access::Frame frame;
+};
+} // namespace
+
+GC_TEST(TypeInfoLookupCache, WaitGraphSelectsOnlySafePointerEdges)
+{
+    using Access = GenericPublicationTestAccess;
+    TypeInfoManager manager;
+    TemplateLayout layout {};
+    layout.uuid.store(1);
+    auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
+    GraphType ref(tt, "graph:Ref", TypeKind::TYPE_KIND_CLASS, 1);
+    GraphType value(tt, "graph:Value", TypeKind::TYPE_KIND_STRUCT, 2);
+    GraphType next(tt, "graph:Next", TypeKind::TYPE_KIND_STRUCT, 3);
+    GraphType outer(tt, "graph:Outer", TypeKind::TYPE_KIND_CLASS, ref.desc.owner);
+    ref.frame.parent = &outer.frame;
+    Access::Edge toValue {&value.desc, &ref.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge toNext {&next.desc, &value.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge toRef {&ref.desc, &next.frame, Access::Kind::UUID};
+
+    Access::Detect(manager, ref.desc.owner, {&toValue, &toNext});
+    GC_EXPECT_FALSE(toValue.released || toNext.released);
+    Access::Detect(manager, ref.desc.owner, {&toValue, &toNext, &toRef});
+    GC_EXPECT_FALSE(toValue.released || toNext.released || toRef.released);
+    toRef.kind = Access::Kind::POINTER_ONLY;
+    Access::Detect(manager, ref.desc.owner, {&toValue, &toNext, &toRef});
+    std::unique_ptr<Access::Cohort> cohort(ref.desc.cohort.load());
+    GC_EXPECT_TRUE(cohort && cohort->size() == 4 && outer.desc.cohort.load() == cohort.get());
+    GC_EXPECT_TRUE(toRef.released && !toValue.released && !toNext.released);
+}
+
+GC_TEST(TypeInfoLookupCache, WaitGraphAcceptsReadyValueLayout)
+{
+    using Access = GenericPublicationTestAccess;
+    TypeInfoManager manager;
+    TemplateLayout layout {};
+    layout.uuid.store(1);
+    auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
+    GraphType a(tt, "graph:A", TypeKind::TYPE_KIND_STRUCT, 1);
+    GraphType b(tt, "graph:B", TypeKind::TYPE_KIND_STRUCT, 2);
+    Access::Edge ab {&b.desc, &a.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge ba {&a.desc, &b.frame, Access::Kind::POINTER_ONLY};
+    b.desc.layoutDone.store(true, std::memory_order_release);
+    Access::Detect(manager, a.desc.owner, {&ab, &ba});
+    std::unique_ptr<Access::Cohort> cohort(b.desc.cohort.load());
+    GC_EXPECT_TRUE(ab.released && !ba.released);
+    GC_EXPECT_FALSE(b.desc.fillDone.load() || b.desc.IsInited());
+    GC_EXPECT_TRUE(cohort && cohort.get() == a.desc.cohort.load());
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, WaitGraphMergedCohortPublishesAfterLastFill)
+{
+    using Access = GenericPublicationTestAccess;
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    TemplateLayout layout {};
+    layout.uuid.store(1);
+    auto* tt = reinterpret_cast<TypeTemplate*>(&layout);
+    GraphType a(tt, "graph:A", TypeKind::TYPE_KIND_CLASS, 901);
+    GraphType b(tt, "graph:B", TypeKind::TYPE_KIND_CLASS, 902);
+    GraphType c(tt, "graph:C", TypeKind::TYPE_KIND_CLASS, 903);
+    Access::Edge ab {&b.desc, &a.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge ba {&a.desc, &b.frame, Access::Kind::POINTER_ONLY};
+    Access::Detect(manager, a.desc.owner, {&ab, &ba});
+    GC_EXPECT_TRUE(ab.released && !ba.released);
+    DYN_TypeInfo alias {};
+    alias.type = a.image.type;
+    a.desc.pendingAliases = new std::vector<TypeInfo*> {reinterpret_cast<TypeInfo*>(&alias)};
+    Access::Finish(manager, a.desc);
+    GC_EXPECT_TRUE(a.desc.fillDone.load() && !a.desc.IsInited());
+
+    // C needs the finished A; publication of A still depends on B. B's
+    // request for C closes this second cycle after A has left its owner.
+    Access::Edge ca {&a.desc, &c.frame, Access::Kind::POINTER_ONLY};
+    Access::Edge bc {&c.desc, &b.frame, Access::Kind::UUID};
+    Access::Detect(manager, b.desc.owner, {&bc, &ca});
+    GC_EXPECT_TRUE(ca.released && !bc.released);
+    GC_EXPECT_EQ(a.desc.cohort.load()->size(), 3U);
+    Access::Finish(manager, c.desc);
+    GC_EXPECT_TRUE(a.image.uuid == 0 && b.image.uuid == 0 && c.image.uuid == 0 && alias.uuid == 0);
+    GC_EXPECT_FALSE(a.desc.IsInited() || b.desc.IsInited() || c.desc.IsInited());
+
+    auto observer = std::async(std::launch::async, [&] {
+        return Access::WaitPublished(manager, a.desc) &&
+            a.image.uuid == 901 && b.image.uuid == 902 && c.image.uuid == 903;
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!Access::HasWaiter(manager) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool waiting = Access::HasWaiter(manager);
+    Access::Finish(manager, b.desc);
+    GC_EXPECT_TRUE(waiting && observer.get());
+    GC_EXPECT_EQ(alias.uuid, a.image.uuid);
+    GC_EXPECT_TRUE(a.desc.IsInited() && b.desc.IsInited() && c.desc.IsInited());
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
 #if defined(MRT_TESTABLE_INTERNALS)
 TypeInfo* FirstArgument(TypeInfo** args) { return args[0]; }
 

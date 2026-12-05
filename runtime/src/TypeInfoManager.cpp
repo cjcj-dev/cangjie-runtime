@@ -346,22 +346,20 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         ti->SetUUID(tiMaxUUID.fetch_add(1));
         return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
     }
-    const U32 currentTid = static_cast<U32>(GetTid());
     // A non-creator must not bind fields of an in-progress instance. Release
     // tiMutex while waiting so the creator can finish and publish INITED.
-    if (tiDesc->IsIniting() && tiDesc->tid.load(std::memory_order_acquire) != currentTid) {
+    if (tiDesc->IsIniting() &&
+        (tiDesc->owner != OwnerToken() || tiDesc->fillDone.load(std::memory_order_acquire))) {
         lock.unlock();
-        while (!tiDesc->IsInited()) {
-            sched_yield();
-        }
+        WaitOrBreakCycle(tiDesc, WaitKind::UUID);
         lock.lock();
         if (!ti->IsInitialUUID()) {
             return __atomic_load_n(&ti->uuid, __ATOMIC_ACQUIRE);
         }
     }
     if (tiDesc->IsIniting()) {
-        // Only the creator of this key gets here (see zForwarding.inline.hpp:338:
-        // the owner of an in-progress copy is the only reader of its contents).
+        // Recursive owner or cohort participant. Only the reserved identity
+        // is available on an alias until coordinated publication.
         TypeInfo* canonical = tiDesc->typeInfo;
         CHECK(canonical != nullptr);
         if (canonical == ti) {
@@ -400,33 +398,257 @@ U32 TypeInfoManager::ResolveTypeInfoUUID(TypeInfo* ti)
         // Claim the key, then run the compiler field callbacks without tiMutex:
         // they may wait for another creator that needs tiMutex to publish
         // (zForwarding.cpp:285: never hold what the completing party needs).
-        tiDesc->tid.store(currentTid, std::memory_order_release);
+        tiDesc->owner = OwnerToken();
         tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
         lock.unlock();
         {
             TypeInfoLookupCache::ConstructionScope construction;
+            OwnedCreation creation(tiDesc);
             FillOffsets(ti, tt, ti->GetTypeArgNum(), ti->GetTypeArgs());
             CalculateGCTib(ti);
+            tiDesc->layoutDone.store(true, std::memory_order_release);
             // Static class images already name their instantiated superclass.
             if (!ti->IsEnum() && !ti->IsTempEnum() && ti->ReflectInfoIsNull() &&
                 tt != nullptr && !tt->ReflectInfoIsNull()) {
                 FillReflectInfo(tt, ti);
             }
+            FinishCreation(tiDesc);
         }
-        lock.lock();
+        if (!tiDesc->IsInited()) {
+            WaitOrBreakCycle(tiDesc, WaitKind::UUID);
+        }
+        return tiDesc->pendingUuid;
     }
-    CompleteTypeInfoNoLock(tiDesc);
+    CompleteTypeInfosNoLock(&tiDesc, 1);
     return tiDesc->pendingUuid;
 }
 
-void TypeInfoManager::CompleteTypeInfoNoLock(GenericTiDesc* tiDesc)
+thread_local const TypeInfoManager::CreationFrame* TypeInfoManager::OwnedCreation::current = nullptr;
+
+TypeInfoManager::OwnedCreation::OwnedCreation(GenericTiDesc* desc) : frame {desc, current}
 {
-    TypeInfo* canonical = tiDesc->typeInfo;
-    canonical->TryInitMTableNoLock(tiDesc->pendingUuid);
-    canonical->SetUUID(tiDesc->pendingUuid);
-    LoaderManager::GetInstance()->RecordTypeInfo(canonical);
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
-    BindPendingAliasesNoLock(tiDesc);
+    current = &frame;
+}
+
+TypeInfoManager::OwnedCreation::~OwnedCreation()
+{
+    current = frame.parent;
+}
+
+U64 TypeInfoManager::OwnerToken()
+{
+    static std::atomic<U64> next { 1 };
+    static thread_local const U64 token = next.fetch_add(1, std::memory_order_relaxed);
+    CHECK(token != 0);
+    return token;
+}
+
+void TypeInfoManager::JoinCohort(Cohort& cohort, GenericTiDesc* desc)
+{
+    Cohort* old = desc->cohort.load(std::memory_order_relaxed);
+    if (old == &cohort) {
+        return;
+    }
+    if (old == nullptr) {
+        cohort.push_back(desc);
+        desc->cohort.store(&cohort, std::memory_order_release);
+        return;
+    }
+    for (auto* member : *old) {
+        cohort.push_back(member);
+        member->cohort.store(&cohort, std::memory_order_release);
+    }
+    delete old;
+}
+
+bool TypeInfoManager::InCohort(const WaitEdge& edge)
+{
+    Cohort* cohort = edge.target->cohort.load(std::memory_order_relaxed);
+    if (cohort != nullptr) {
+        for (auto* frame = edge.stack; frame != nullptr; frame = frame->parent) {
+            if (frame->desc->cohort.load(std::memory_order_relaxed) == cohort) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+U64 TypeInfoManager::BlockingOwner(const WaitEdge& edge)
+{
+    auto* target = edge.target;
+    if (edge.released || target->IsInited()) {
+        return 0;
+    }
+    if (!target->fillDone.load(std::memory_order_acquire)) {
+        return target->owner;
+    }
+    Cohort* cohort = target->cohort.load(std::memory_order_relaxed);
+    if (cohort != nullptr && !InCohort(edge)) {
+        // A finished member no longer depends on its original thread. Its
+        // publication still depends on every unfinished member. Following one
+        // suffices: finishing it wakes waiters to select the next blocker.
+        for (auto* member : *cohort) {
+            if (!member->fillDone.load(std::memory_order_relaxed)) {
+                return member->owner;
+            }
+        }
+    }
+    return 0;
+}
+
+void TypeInfoManager::BreakWaitCycle(U64 caller)
+{
+    U64 owner = caller;
+    std::vector<WaitEdge*> path;
+    WaitEdge* safe = nullptr;
+    do {
+        auto it = waitingOn.find(owner);
+        if (it == waitingOn.end() || path.size() == waitingOn.size()) {
+            return;
+        }
+        WaitEdge* edge = it->second;
+        owner = BlockingOwner(*edge);
+        if (owner == 0) {
+            return;
+        }
+        path.push_back(edge);
+        auto* target = edge->target;
+        if (safe == nullptr && (target->fillDone.load(std::memory_order_acquire) ||
+            (edge->kind == WaitKind::POINTER_ONLY &&
+             (target->typeInfo->IsRef() || target->layoutDone.load(std::memory_order_acquire))))) {
+            safe = edge;
+        }
+    } while (owner != caller);
+
+    // Preserve recursive owner lookups of an ancestor, including value types
+    // whose compiler callback historically receives the owner's own header.
+    if (path.size() == 1 && path.front()->target->owner == caller &&
+        !path.front()->target->fillDone.load(std::memory_order_acquire)) {
+        safe = path.front();
+    }
+    if (safe == nullptr) {
+        return;
+    }
+    auto* cohort = safe->target->cohort.load(std::memory_order_relaxed);
+    if (cohort == nullptr) {
+        cohort = new Cohort;
+    }
+    for (WaitEdge* edge : path) {
+        JoinCohort(*cohort, edge->target);
+        // Include suspended outer creations. A nested fill can then return
+        // to its caller while an outside observer still waits for the cohort.
+        for (auto* frame = edge->stack; frame != nullptr; frame = frame->parent) {
+            JoinCohort(*cohort, frame->desc);
+        }
+    }
+    safe->released = true;
+    waitGraphCv.notify_all();
+}
+
+TypeInfoManager::WaitResult TypeInfoManager::WaitOrBreakCycle(GenericTiDesc* target, WaitKind kind)
+{
+    if (target->IsInited()) {
+        return WaitResult::PUBLISHED;
+    }
+    auto* stack = OwnedCreation::current;
+    const U64 caller = OwnerToken();
+    if (stack != nullptr && stack->desc == target) {
+        return WaitResult::CYCLE_BROKEN;
+    }
+
+    std::unique_lock<std::mutex> lock(waitGraphMutex);
+    // Pair with the post-publication RMW. Either the publisher takes this
+    // mutex before notifying, or our recheck observes its INITED store.
+    waiterCount.fetch_add(1, std::memory_order_acq_rel);
+    WaitEdge edge {target, stack, kind};
+    if (stack != nullptr) {
+        waitingOn.emplace(caller, &edge);
+    }
+    // A new UUID request from an existing participant can use the reserved
+    // identity. The public UUID and any alias binding still await publication.
+    const bool reservedUuid = kind == WaitKind::UUID && InCohort(edge);
+    while (!target->IsInited() && !edge.released) {
+        if (reservedUuid || (target->fillDone.load(std::memory_order_acquire) && InCohort(edge))) {
+            auto* cohort = target->cohort.load(std::memory_order_relaxed);
+            for (auto* frame = stack; frame != nullptr; frame = frame->parent) {
+                JoinCohort(*cohort, frame->desc);
+            }
+            edge.released = true;
+            break;
+        }
+        if (stack != nullptr) {
+            BreakWaitCycle(caller);
+        }
+        if (!edge.released) {
+            waitGraphCv.wait(lock);
+        }
+    }
+    if (stack != nullptr) {
+        waitingOn.erase(caller);
+    }
+    waiterCount.fetch_sub(1, std::memory_order_acq_rel);
+    return edge.released ? WaitResult::CYCLE_BROKEN : WaitResult::PUBLISHED;
+}
+
+void TypeInfoManager::WakePublicationWaiters()
+{
+    if (waiterCount.fetch_add(0, std::memory_order_release) != 0) {
+        std::lock_guard<std::mutex> lock(waitGraphMutex);
+        waitGraphCv.notify_all();
+    }
+}
+
+void TypeInfoManager::FinishCreation(GenericTiDesc* desc)
+{
+    std::unique_ptr<Cohort> completed;
+    // A creator can first join a cohort only while its stack is waiting.
+    // Once enrolled, all fill transitions and group merges use the leaf lock.
+    if (desc->cohort.load(std::memory_order_acquire) != nullptr) {
+        std::lock_guard<std::mutex> lock(waitGraphMutex);
+        Cohort* cohort = desc->cohort.load(std::memory_order_relaxed);
+        desc->fillDone.store(true, std::memory_order_release);
+        if (!std::all_of(cohort->begin(), cohort->end(), [](GenericTiDesc* member) {
+                return member->fillDone.load(std::memory_order_acquire);
+            })) {
+            waitGraphCv.notify_all();
+            return;
+        }
+        completed.reset(cohort);
+        for (auto* member : *completed) {
+            member->cohort.store(nullptr, std::memory_order_release);
+        }
+    } else {
+        desc->fillDone.store(true, std::memory_order_release);
+    }
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(tiMutex);
+        if (completed == nullptr) {
+            CompleteTypeInfosNoLock(&desc, 1);
+        } else {
+            CompleteTypeInfosNoLock(completed->data(), completed->size());
+        }
+    }
+    WakePublicationWaiters();
+}
+
+void TypeInfoManager::CompleteTypeInfosNoLock(GenericTiDesc* const* members, size_t count)
+{
+    // Name, UUID and cache hits can bypass tiMutex. Finish every method table
+    // before exposing any UUID, and every identity before releasing a lookup.
+    for (size_t i = 0; i < count; ++i) {
+        members[i]->typeInfo->TryInitMTableNoLock(members[i]->pendingUuid);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        members[i]->typeInfo->SetUUID(members[i]->pendingUuid);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        auto* member = members[i];
+        LoaderManager::GetInstance()->RecordTypeInfo(member->typeInfo);
+        member->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITED);
+        BindPendingAliasesNoLock(member);
+    }
 }
 
 bool TypeInfoManager::ContainsTypeInfo(TypeInfo* ti)
@@ -947,8 +1169,8 @@ TypeInfo* TypeInfoManager::GetOrCreateTypeInfo(TypeTemplate* tt, U32 argSize, Ty
     return GetOrCreateTypeInfoSlow(tt, argSize, args);
 }
 
-// Only published (INITED) instantiations are remembered per thread; the owner
-// of an in-progress creation still gets its unpublished TypeInfo uncached.
+// Cache only INITED instantiations. A recursive or cycle-breaking lookup
+// returns its dependency directly to the construction callback.
 ATTR_NO_INLINE TypeInfo* TypeInfoManager::GetOrCreateTypeInfoSlow(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
     MRT_TYPEINFO_LOOKUP_SLOW_PATH(GENERIC);
@@ -962,36 +1184,16 @@ ATTR_NO_INLINE TypeInfo* TypeInfoManager::GetOrCreateTypeInfoSlow(TypeTemplate* 
         return fastTypeInfoDesc->typeInfo;
     }
     auto typeInfoDesc = GetTypeInfo(tt, argSize, args);
-    if (typeInfoDesc->IsInited()) {
-        genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
-        TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
-        return typeInfoDesc->typeInfo;
-    }
-    const U32 currentTid = static_cast<U32>(GetTid());
-    // NOTE: currentTid is used as a "who owns this creation" token. GetTid() returns the OS
-    // thread id, which the OS can recycle after a thread exits; in principle a recycled id could
-    // match the `IsIniting() && tid == currentTid` branch for an unrelated new thread and let it
-    // observe a half-initialized typeInfo (offsets/fieldAddr not yet filled). This is not
-    // reachable under the current model because runtime creation aborts on failure and threads
-    // are never force-killed. If this is ever hardened, replace the token with a non-recyclable
-    // one (a thread-local monotonic id, or the Mutator*).
-    do {
-        if (typeInfoDesc->IsInited()) {
-            genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
-            TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
-            return typeInfoDesc->typeInfo;
-        }
-        if (typeInfoDesc->IsIniting() && typeInfoDesc->tid.load() == currentTid) {
-            return typeInfoDesc->typeInfo;
-        }
-        if (typeInfoDesc->tid.load() == currentTid && typeInfoDesc->IsNotCreated()) {
+    while (!typeInfoDesc->IsInited()) {
+        if (typeInfoDesc->IsNotCreated()) {
             CreatedTypeInfo(typeInfoDesc, tt, argSize, args);
-            continue;
+        } else if (WaitOrBreakCycle(typeInfoDesc, WaitKind::POINTER_ONLY) == WaitResult::CYCLE_BROKEN) {
+            return typeInfoDesc->typeInfo;
         }
-        // Only the owning thread reads an unpublished typeInfo. Other threads
-        // wait for the release/acquire INITED publication without busy-spinning.
-        sched_yield();
-    } while (true);
+    }
+    genericTypeInfoFastMap.Insert(tt, argSize, args, typeInfoDesc, fastMapGeneration);
+    TypeInfoLookupCache::FillGeneric(tt, argSize, args, typeInfoDesc->typeInfo, lookupEpoch);
+    return typeInfoDesc->typeInfo;
 }
 
 void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
@@ -1016,7 +1218,6 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
     registeredTypeInfos.insert(newTypeInfo);
     tiDesc->pendingUuid = tiMaxUUID.fetch_add(1);
     tiDesc->typeInfo = newTypeInfo;
-    tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
 
     U16 fieldNum = tt->GetFieldNum();
     U16 typeArgNum = tt->GetTypeArgNum();
@@ -1064,6 +1265,7 @@ void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* t
     TypeInfo* newTypeInfo = tiDesc->typeInfo;
     FillOffsets(newTypeInfo, tt, argSize, args);
     CalculateGCTib(newTypeInfo);
+    tiDesc->layoutDone.store(true, std::memory_order_release);
     TypeInfo* super = tt->GetSuperTypeInfo(argSize, args);
     PublishSuperTypeInfo(newTypeInfo, super);
     AddMTable(tt, newTypeInfo, argSize, args);
@@ -1173,19 +1375,20 @@ void TypeInfoManager::CreatedTypeInfo(GenericTiDesc* &tiDesc, TypeTemplate* tt, 
     // Subtype answers involving the unpublished TypeInfo are not remembered.
     TypeInfoLookupCache::ConstructionScope construction;
     {
-        // A static registration can claim the key before the creator installs
-        // its header; then the caller waits for that registration's INITED.
+        // Static and dynamic creators race to install the canonical header.
         std::lock_guard<std::recursive_mutex> lock(tiMutex);
         if (!tiDesc->IsNotCreated()) {
             return;
         }
         CreatedTypeInfoImpl(tiDesc, tt, argSize, args);
+        tiDesc->owner = OwnerToken();
+        tiDesc->SetTypeInfoStatus(TypeInfoStatus::TYPEINFO_INITING);
     }
+    OwnedCreation creation(tiDesc);
     if (!tt->IsArrayType() && !tt->IsCPointer() && !tt->IsCFunc()) {
         FillRemainingField(tiDesc, tt, argSize, args);
     }
-    std::lock_guard<std::recursive_mutex> lock(tiMutex);
-    CompleteTypeInfoNoLock(tiDesc);
+    FinishCreation(tiDesc);
 }
 
 bool TypeInfoManager::IsEnumInfoReady(TypeTemplate* tt, TypeInfo* ti)
