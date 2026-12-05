@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeSync } from 'node:fs';
+import { Worker, workerData } from 'node:worker_threads';
+import { WASI } from 'node:wasi';
+
+const { module, memory, tid, arg } = workerData ?? {
+  module: await WebAssembly.compile(readFileSync(process.argv[2])),
+  memory: new WebAssembly.Memory({ initial: 32, maximum: 512, shared: true })
+};
+const wasi = new WASI({ version: 'preview1', env: { CJ_WASM_GC_EVERY: '1' } });
+const workers = [];
+let next = 1;
+function spawn(arg) {
+  const tid = ++next;
+  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, tid, arg } });
+  workers.push(new Promise((resolve, reject) => {
+    worker.on('error', reject);
+    worker.on('exit', code => code ? reject(new Error('worker exit ' + code)) : resolve());
+  }));
+  return tid;
+}
+const { exports: e } = await WebAssembly.instantiate(module, {
+  ...wasi.getImportObject(), env: { memory }, wasi: { 'thread-spawn': spawn },
+  cangjie_threads: { spawn, is_main_thread: () => Number(process.argv[3] === 'browser') }
+});
+// Only the owning instance runs constructors. Workers reuse the initialized
+// memory and enter wasi-libc through the stack/TLS bootstrap.
+if (workerData) wasi.initialize({ exports: { memory } });
+else wasi.initialize({ exports: e });
+if (workerData) {
+  try {
+    e.wasi_thread_start(tid, arg);
+  } catch (error) {
+    // The caller may be inside Future.wait and unable to dispatch JS errors.
+    writeSync(2, `worker ${tid}: ${error.stack}\n`);
+    throw error;
+  }
+} else if (process.argv[3] === 'browser') {
+  assert.throws(e.browser_wait_test, /unreachable|blocking|exit/i);
+  console.log('PASS browser main-thread wait guard');
+} else {
+  const imports = WebAssembly.Module.imports(module);
+  const jsPool = imports.some(i => i.module === 'cangjie_threads' && i.name === 'spawn');
+  const wasiSpawn = imports.some(i => i.module === 'wasi' && i.name === 'thread-spawn');
+  assert.equal(jsPool, process.argv[3] === 'js-threads');
+  assert.equal(wasiSpawn, !jsPool);
+  e.threads_test();
+  assert.equal(workers.length, 4);
+  await Promise.all(workers);
+  console.log('PASS four pthread workers, STW, Mutex, Monitor, Future, GC_EVERY and heap verification');
+}

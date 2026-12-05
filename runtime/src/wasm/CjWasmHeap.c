@@ -1,5 +1,5 @@
 // Managed heap and non-moving mark-sweep collector for wasm32-wasi. See CjWasmHeap.h.
-#include "CjWasmHeap.h"
+#include "CjWasmSync.h"
 #include "CjWasmObjectModel.h"
 #include "CjWasmRuntime.h"
 #include <stdarg.h>
@@ -55,7 +55,7 @@ static CjwGcStats g_stats;
 static CjwGcHook g_hook = NULL;
 static void* g_hookArg = NULL;
 
-CjwRootFrame* __cj_root_top = NULL;
+
 
 typedef struct { void** const* entries; size_t count; } CjwRootTable;
 static CjwRootTable* g_tables = NULL;
@@ -287,11 +287,38 @@ static int CarveBlock(uint32_t cls)
     return 0;
 }
 
+void cjw_tlab_return(CjwExecContext* ctx)
+{
+    while (ctx->tlab) {
+        void** p = ctx->tlab;
+        ctx->tlab = *p;
+        *p = g_freeList[ctx->tlabClass];
+        g_freeList[ctx->tlabClass] = p;
+    }
+}
+
 static void* TryAllocSmall(uint32_t cls)
 {
+#ifdef __wasm_atomics__
+    CjwExecContext* ctx = cjw_context();
+    if (ctx->tlabClass != cls) { cjw_tlab_return(ctx); }
+    if (!ctx->tlab) {
+        if (!g_freeList[cls] && !CarveBlock(cls)) { return NULL; }
+        ctx->tlabClass = cls;
+        for (unsigned i = 0; i < 8 && g_freeList[cls]; ++i) {
+            void** cell = g_freeList[cls];
+            g_freeList[cls] = *cell;
+            *cell = ctx->tlab;
+            ctx->tlab = cell;
+        }
+    }
+    void** p = ctx->tlab;
+    ctx->tlab = *p;
+#else
     if (g_freeList[cls] == NULL && !CarveBlock(cls)) { return NULL; }
     void** p = (void**)g_freeList[cls];
     g_freeList[cls] = *p;
+#endif
     uintptr_t a = (uintptr_t)p;
     CjwChunk* c = FindChunk(a);
     size_t g = GranuleOf(c, a);
@@ -339,6 +366,7 @@ static void* TryAlloc(size_t size)
 
 void* cjw_heap_alloc(size_t size)
 {
+    CJW_HEAP_GUARD();
     if (size == 0) { size = CJW_GRANULE; }
     if (size > ((size_t)1 << 31)) { OutOfMemory(size); }
     if (g_inGc) { GcIntegrity("managed allocation of %zu bytes during a collection", size); }
@@ -377,15 +405,21 @@ static size_t ObjectBytesIn(const CjwChunk* c, uintptr_t a)
 
 int cjw_heap_is_object(const void* p)
 {
+    CJW_HEAP_GUARD();
     uintptr_t a = (uintptr_t)p;
     CjwChunk* c = FindChunk(a);
     return c != NULL && (a & (CJW_GRANULE - 1)) == 0 && TestBit(c->allocBits, GranuleOf(c, a));
 }
 
-int cjw_heap_contains(const void* p) { return FindChunk((uintptr_t)p) != NULL; }
+int cjw_heap_contains(const void* p)
+{
+    CJW_HEAP_GUARD();
+    return FindChunk((uintptr_t)p) != NULL;
+}
 
 size_t cjw_heap_object_bytes(const void* p)
 {
+    CJW_HEAP_GUARD();
     if (!cjw_heap_is_object(p)) { return 0; }
     uintptr_t a = (uintptr_t)p;
     return ObjectBytesIn(FindChunk(a), a);
@@ -395,6 +429,7 @@ size_t cjw_heap_object_bytes(const void* p)
 // Roots
 void cjw_static_root_table_register(void** const* entries, size_t count)
 {
+    CJW_HEAP_GUARD();
     if (count == 0) { return; }
     if (entries == NULL) { GcIntegrity("static root table of %zu entries is NULL", count); }
     for (size_t i = 0; i < count; ++i) {
@@ -402,6 +437,9 @@ void cjw_static_root_table_register(void** const* entries, size_t count)
             GcIntegrity("static root table %p entry %zu (%p) is NULL or inside the managed heap", (const void*)entries, i,
                         (void*)entries[i]);
         }
+    }
+    for (size_t t = 0; t < g_ntables; ++t) {
+        if (g_tables[t].entries == entries && g_tables[t].count == count) { return; }
     }
     if (g_ntables == g_capTables) {
         g_capTables = g_capTables ? g_capTables * 2 : 16;
@@ -414,6 +452,7 @@ void cjw_static_root_table_register(void** const* entries, size_t count)
 
 void cjw_add_root(void** slot)
 {
+    CJW_HEAP_GUARD();
     if (g_ninternal == g_capInternal) {
         g_capInternal = g_capInternal ? g_capInternal * 2 : 16;
         g_internal = (void***)XRealloc(g_internal, g_capInternal * sizeof(void**));
@@ -423,6 +462,7 @@ void cjw_add_root(void** slot)
 
 void cjw_remove_root(void** slot)
 {
+    CJW_HEAP_GUARD();
     for (size_t i = g_ninternal; i > 0; --i) {
         if (g_internal[i - 1] == slot) {
             g_internal[i - 1] = g_internal[--g_ninternal];
@@ -542,7 +582,11 @@ static const CjwGCTib* EnsureGCTib(const uint8_t* ti, int depth)
     return tib;
 }
 
-const void* cjw_ti_ensure_gctib(const void* typeInfo) { return EnsureGCTib((const uint8_t*)typeInfo, 0); }
+const void* cjw_ti_ensure_gctib(const void* typeInfo)
+{
+    CJW_HEAP_GUARD();
+    return EnsureGCTib((const uint8_t*)typeInfo, 0);
+}
 
 static int TibMarks(const CjwGCTib* gctib, size_t slot)
 {
@@ -713,18 +757,10 @@ static void MarkFrameWord(void* v, const void* where)
     MarkRef((void*)start, "shadow frame word", where);
 }
 
-void* cjw_inflight_exception(void); // CjWasmRuntime.c: the exception between throw and handler
-static void* g_inFlightWhere = NULL;
-
-static void MarkRoots(void)
+static void MarkChain(CjwRootFrame* top)
 {
     size_t frames = 0;
-    // The in-flight exception is reachable only from the runtime while a cleanup or handler runs.
-    g_inFlightWhere = cjw_inflight_exception();
-    if (g_inFlightWhere != NULL) { MarkFrameWord(g_inFlightWhere, &g_inFlightWhere); }
-    // MarkRoots order follows the ZGC root task split (zMark.cpp root tasks):
-    // stack frames, then static tables, then runtime-internal roots.
-    for (CjwRootFrame* f = __cj_root_top; f != NULL; f = f->prev) {
+    for (CjwRootFrame* f = top; f != NULL; f = f->prev) {
         // I-FRAME diagnostics: frames live on the wasm stack (not the heap), the
         // chain ascends strictly in stack address and every length is bounded.
         if (FindChunk((uintptr_t)f) != NULL) { GcIntegrity("root frame %p lies inside the managed heap", (void*)f); }
@@ -753,6 +789,18 @@ static void MarkRoots(void)
             }
         }
     }
+}
+
+static void MarkStrongRoot(void* value, const void* slot)
+{
+    MarkRef(value, "runtime root", slot);
+}
+
+static void MarkRoots(void)
+{
+    cjw_trace_contexts(MarkChain, MarkStrongRoot);
+    cjw_trace_suspended(MarkChain, MarkStrongRoot);
+    cjw_trace_handles(MarkStrongRoot);
     for (size_t t = 0; t < g_ntables; ++t) {
         for (size_t i = 0; i < g_tables[t].count; ++i) {
             void** slot = g_tables[t].entries[i];
@@ -819,11 +867,26 @@ static size_t Sweep(void)
 
 // ---------------------------------------------------------------------------
 // Collection
-void cjw_gc_enable(void) { g_collecting = 1; }
-int cjw_gc_enabled(void) { return g_collecting; }
-void cjw_gc_set_auto_threshold(size_t bytes) { g_autoThreshold = bytes; }
+void cjw_gc_enable(void)
+{
+    CJW_HEAP_GUARD();
+    const char* every = getenv("CJ_WASM_GC_EVERY");
+    g_gcEvery = every && every[0] == '1';
+    g_collecting = 1;
+}
+int cjw_gc_enabled(void)
+{
+    CJW_HEAP_GUARD();
+    return g_collecting;
+}
+void cjw_gc_set_auto_threshold(size_t bytes)
+{
+    CJW_HEAP_GUARD();
+    g_autoThreshold = bytes;
+}
 void cjw_gc_set_hook(CjwGcHook hook, void* arg)
 {
+    CJW_HEAP_GUARD();
     g_hook = hook;
     g_hookArg = arg;
 }
@@ -832,8 +895,10 @@ static void RedzonesAfterCollect(void);
 
 size_t cjw_gc_collect(void)
 {
+    CJW_HEAP_GUARD();
     if (!g_collecting) { return 0; }   // before CJ_MRT_CjRuntimeStart: nothing collects (I-BOOT)
     if (g_inGc) { GcIntegrity("re-entrant collection"); }
+    cjw_world_stop();
     g_inGc = 1;
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_BEGIN, &g_stats, g_hookArg); }
     g_stats.lastMarkedObjects = 0;
@@ -852,14 +917,21 @@ size_t cjw_gc_collect(void)
     RedzonesAfterCollect();   // drop records of reclaimed objects before their cells can be reused
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_END, &g_stats, g_hookArg); }
     g_inGc = 0;
+    cjw_world_resume();
     return freed;
 }
 
-void cjw_gc_get_stats(CjwGcStats* out) { *out = g_stats; }
+void cjw_gc_get_stats(CjwGcStats* out)
+{
+    CJW_HEAP_GUARD();
+    *out = g_stats;
+}
 
 void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
 {
+    CJW_HEAP_GUARD();
     if (g_inGc) { GcIntegrity("heap verification during a collection"); }
+    cjw_world_stop();
     g_inGc = 1;
     g_verify = 1;
     memset(&g_vstats, 0, sizeof(g_vstats));
@@ -884,6 +956,7 @@ void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
     }
     g_verify = 0;
     g_inGc = 0;
+    cjw_world_resume();
     *out = g_vstats;
 }
 
@@ -893,6 +966,7 @@ void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
 static int g_statsAtExit = 0;
 static void PrintStatsAtExit(void)
 {
+    CJW_HEAP_GUARD();
     cjw_diag("cangjie wasm32 runtime: gc stats: heap=%zu live=%zu allocated=%zu freed=%zu collections=%u chunks=%u "
             "collecting=%d\n",
             g_stats.heapBytes, g_stats.liveBytes, g_stats.allocatedBytesTotal, g_stats.freedBytesTotal,
@@ -901,6 +975,7 @@ static void PrintStatsAtExit(void)
 
 static void VerifyAtExit(void)
 {
+    CJW_HEAP_GUARD();
     CjwHeapVerifyStats v;
     cjw_gc_verify_heap(&v);
     cjw_diag("cangjie wasm32 runtime: gc verify: objects=%zu heap_refs=%zu nonheap_refs=%zu untraceable=%zu "
@@ -940,7 +1015,11 @@ static void CheckRedzones(void)
     g_nrz = keep;
 }
 
-static void RedzonesAtExit(void) { CheckRedzones(); }
+static void RedzonesAtExit(void)
+{
+    CJW_HEAP_GUARD();
+    CheckRedzones();
+}
 static void RedzonesAfterCollect(void)
 {
     if (g_redzone) { CheckRedzones(); }   // reclaimed objects fail cjw_heap_is_object and are dropped here
@@ -948,13 +1027,12 @@ static void RedzonesAfterCollect(void)
 
 void* cjw_alloc(size_t size, size_t align)
 {
+    CJW_HEAP_GUARD();
     if (align > CJW_GRANULE) { cjw_unsupported("managed allocation aligned above 8 bytes", CJW_RC_UNSUPPORTED); }
     if (!g_statsAtExit) {
         g_statsAtExit = 1;
         const char* s = getenv("CJ_WASM_GC_STATS");
         if (s != NULL && s[0] == '1') { atexit(PrintStatsAtExit); }
-        const char* every = getenv("CJ_WASM_GC_EVERY");
-        if (every != NULL && every[0] == '1') { g_gcEvery = 1; }
         const char* rz = getenv("CJ_WASM_HEAP_REDZONE");
         if (rz != NULL && rz[0] == '1') {
             g_redzone = 1;
@@ -981,4 +1059,8 @@ void* cjw_alloc(size_t size, size_t align)
 
 void cjw_collect(void) { (void)cjw_gc_collect(); }
 
-size_t cjw_arena_bytes(void) { return g_stats.liveBytes; }
+size_t cjw_arena_bytes(void)
+{
+    CJW_HEAP_GUARD();
+    return g_stats.liveBytes;
+}

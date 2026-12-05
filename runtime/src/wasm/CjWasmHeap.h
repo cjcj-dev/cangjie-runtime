@@ -1,5 +1,5 @@
 // Managed heap, root registry and non-moving mark-sweep collector for the
-// wasm32-wasi Cangjie runtime (single instance, single thread).
+// wasm32 Cangjie runtime.
 //
 // What this provides (M1 foundation):
 //   * an arena carved from WebAssembly linear memory with memory.grow
@@ -7,7 +7,7 @@
 //     large objects as block runs, side alloc/mark bitmaps per 8-byte granule);
 //   * a shadow root stack ABI for compiled code, a static root registry and
 //     runtime-internal root slots;
-//   * a non-moving, single-threaded stop-the-world mark-sweep collector. Heap
+//   * a non-moving stop-the-world mark-sweep collector. Heap
 //     objects are traced precisely with the TypeInfo/GCTib metadata emitted by
 //     cjcj + the Cangjie LLVM for 32-bit targets (see CjWasmObjectModel.h);
 //     static roots are precise slot addresses; stack roots are the words that
@@ -43,7 +43,12 @@ _Static_assert(sizeof(void*) == 4, "wasm32 root frame layout");
 _Static_assert(__builtin_offsetof(CjwRootFrame, nslots) == 8, "root frame: nslots at 8");
 _Static_assert(__builtin_offsetof(CjwRootFrame, slots) == 12, "root frame: slots at 12");
 
-extern CjwRootFrame* __cj_root_top;
+#ifdef __wasm_atomics__
+#define CJW_TLS _Thread_local
+#else
+#define CJW_TLS
+#endif
+extern CJW_TLS CjwRootFrame* __cj_root_top;
 // Stack ranges are scanned byte by byte; candidate addresses found in these
 // bytes can conservatively retain extra allocations.
 typedef struct {
@@ -63,8 +68,7 @@ _Static_assert(sizeof(CjwFrameRange) == 8, "frame range is 8 bytes");
 // reference slot outside the heap), for non-contiguous globals: the form a
 // compiler can emit per package and register from the package initializer.
 // Entries must be non-NULL and outside the heap (GC integrity failure otherwise).
-// (A linker-collected section is not used: the wasm-ld of this toolchain does not
-// define __start_/__stop_ symbols for data sections.)
+// Startup also registers the linker-collected cjmetadata_gcroots range.
 void cjw_static_root_table_register(void** const* entries, size_t count);
 // A runtime-internal root is one slot owned by runtime C code that holds a
 // managed reference across an allocation (exception in flight, init state).
@@ -160,9 +164,8 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg);
 #define CJW_RC_GC_INTEGRITY 139
 
 // ---- unsupported in this M1 foundation (explicit, not silent) --------------
-// * Collection in compiled Cangjie programs: needs the shadow-stack lowering
-//   in the compiler and a static root table; before cjw_gc_enable cjw_collect() does nothing.
-// * Interior/derived pointers as roots or fields: integrity failure.
+// * Compiled programs publish roots using the compiler shadow-frame ABI.
+//   The collector accepts interior stack words and requires exact field references.
 // * References stored inside non-heap memory (data segment, malloc) are not
 //   traced unless the slot is registered as a static or internal root.
 // * TypeInfos with reference fields but no GCTib that are not runtime
@@ -171,5 +174,5 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg);
 // * Weak references are traced as strong references; finalizers never run;
 //   VArray-of-reference array components exit 135.
 // * No moving/compaction, no generations, no incremental or concurrent work,
-//   no threads; memory is never returned to the host (wasm cannot shrink).
+//   memory is never returned to the host (wasm cannot shrink).
 #endif

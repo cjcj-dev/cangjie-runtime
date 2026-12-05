@@ -1,0 +1,103 @@
+#include "CjWasmSync.h"
+#include "CjWasmObjectModel.h"
+#include <assert.h>
+
+enum { N = 4, ITERATIONS = 40 };
+typedef struct { _Alignas(8) unsigned char bytes[168]; } SyncStorage;
+static SyncStorage mutex, monitor;
+static _Alignas(8) uint8_t ti[56] = { [CJW_TI_KIND_OFFSET] = 128, [CJW_TI_SIZE_OFFSET] = 16 };
+static void* futures[N];
+static _Atomic unsigned arrived;
+static unsigned counter, waiting, notified;
+extern void CJ_MCC_SetCurrentCJThreadObject(void* obj);
+extern void* CJ_MCC_GetCurrentCJThreadObject(void);
+extern void* CJ_MRT_GetCurrentCJThread(void);
+
+static void* New(size_t n)
+{
+    void* p = cjw_alloc(n, 8);
+    *(void**)p = ti;
+    return p;
+}
+
+static void Worker(void* unit, void* future, void* type)
+{
+    (void)unit;
+    assert(type == ti);
+    void* self = New(16);
+    CJ_MCC_SetCurrentCJThreadObject(self);
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t count; void* root; } f =
+        { NULL, NULL, 1, New(16) };
+    __cj_root_top = (CjwRootFrame*)&f;
+    atomic_fetch_add(&arrived, 1);
+    while (atomic_load(&arrived) < N) { cjw_safepoint(); }
+
+    // Every worker parks inside MonitorWait with a live, independent shadow
+    // stack. The last arrival wakes its peers with the mutex held recursively.
+    CJ_MCC_MutexLock(&mutex);
+    CJ_MCC_MutexLock(&mutex);
+    if (++waiting == N) {
+        CJ_MCC_MonitorNotifyAll(&monitor);
+    } else {
+        while (waiting < N) { assert(CJ_MCC_MonitorWait(&monitor, INT64_MAX)); }
+        ++notified;
+    }
+    CJ_MCC_MutexUnlock(&mutex);
+    assert(CJ_MCC_MutexCheckStatus(&mutex));
+    CJ_MCC_MutexUnlock(&mutex);
+
+    for (unsigned i = 0; i < ITERATIONS; ++i) {
+        f.root = New(16);
+        CJ_MCC_MutexLock(&mutex);
+        ++counter;
+        CJ_MCC_MutexUnlock(&mutex);
+        if (!(i % 8)) {
+            CjwHeapVerifyStats v;
+            cjw_gc_verify_heap(&v);
+            assert(v.objects >= 2 && !v.untraceable);
+        }
+        assert(cjw_heap_is_object(f.root) && cjw_heap_is_object(self));
+        assert(CJ_MCC_GetCurrentCJThreadObject() == self);
+    }
+    assert(CJ_MRT_GetCurrentCJThread() != NULL);
+    __cj_root_top = NULL;
+    *(uint32_t*)((uint8_t*)future + CJW_OBJECT_HEADER_SIZE + 4) = ITERATIONS;
+    CJ_MCC_FutureNotifyAll(future);
+}
+
+void threads_test(void)
+{
+    cjw_reactor_check_ready();
+    CJ_MCC_MutexInit(&mutex);
+    *(void**)(monitor.bytes + CJW_OBJECT_HEADER_SIZE) = &mutex;
+    CJ_MCC_WaitQueueForMonitorInit(&monitor);
+    CJ_MCC_MutexLock(&mutex);
+    assert(!CJ_MCC_MonitorWait(&monitor, 10000) && CJ_MCC_MutexCheckStatus(&mutex));
+    CJ_MCC_MutexUnlock(&mutex);
+    for (unsigned i = 0; i < N; ++i) {
+        cjw_add_root(&futures[i]);
+        futures[i] = New(168);
+        CJ_MCC_FutureInit(futures[i]);
+        assert(CJ_MCC_NewCJThread(Worker, futures[i], NULL));
+    }
+    for (unsigned i = 0; i < N; ++i) {
+        CJ_MCC_FutureWait(futures[i], INT64_MAX);
+        assert(CJ_MCC_FutureIsComplete(futures[i]));
+        assert(*(uint32_t*)((uint8_t*)futures[i] + CJW_OBJECT_HEADER_SIZE + 4) == ITERATIONS);
+        cjw_remove_root(&futures[i]);
+    }
+    assert(counter == N * ITERATIONS && notified == N - 1);
+    cjw_collect();
+    CjwGcStats s;
+    cjw_gc_get_stats(&s);
+    assert(s.collections >= N * ITERATIONS);
+    cjw_thread_detach();
+}
+
+void browser_wait_test(void)
+{
+    cjw_reactor_check_ready();
+    SyncStorage f;
+    CJ_MCC_FutureInit(&f);
+    CJ_MCC_FutureWait(&f, INT64_MAX);
+}

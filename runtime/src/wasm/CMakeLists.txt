@@ -10,7 +10,30 @@ if(NOT WASI_SYSROOT)
   message(FATAL_ERROR "WASI_SYSROOT (the pinned wasi-sysroot) is required")
 endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-add_library(cangjie-runtime STATIC CjWasmRuntime.c CjWasmHeap.c)
-target_compile_options(cangjie-runtime PRIVATE --target=wasm32-wasi --sysroot=${WASI_SYSROOT}
-  -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh)
+option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
+set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
+    CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c)
+foreach(host wasi js)
+  set(target cangjie-runtime)
+  if(host STREQUAL "js")
+    set(target cangjie-runtime-js)
+  endif()
+  add_library(${target} STATIC ${CJW_SOURCES})
+  if(host STREQUAL "js")
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME cangjie-runtime
+      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/js")
+  endif()
+  target_compile_options(${target} PRIVATE --target=wasm32-wasi --sysroot=${WASI_SYSROOT}
+    -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh)
+  if(CJW_THREADS)
+    # Clang driver spelling of the LLVM features -mattr=+atomics,+bulk-memory.
+    target_compile_options(${target} PRIVATE -matomics -mbulk-memory -pthread)
+    target_compile_definitions(${target} PRIVATE CJW_THREADS=1)
+  endif()
+  if(host STREQUAL "js")
+    target_compile_definitions(${target} PRIVATE CJW_JS=1)
+  endif()
+  install(TARGETS ${target} ARCHIVE DESTINATION runtime/lib/wasm32_${host}_cjnative)
+endforeach()
+# Older SDK drivers still search this directory.
 install(TARGETS cangjie-runtime ARCHIVE DESTINATION runtime/lib/wasi_wasm32_cjnative)

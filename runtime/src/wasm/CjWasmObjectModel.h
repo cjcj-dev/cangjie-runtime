@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include "CjWasmRuntime.h"
 
+_Static_assert(CJW_OBJECT_HEADER_SIZE == 8 && CJW_ARRAY_LENGTH_OFFSET == 8 &&
+    CJW_ARRAY_HEADER_SIZE == 16, "wasm object and array alignment");
+
 #define CJW_TI_FLAG_OFFSET 5u
 #define CJW_TI_FIELDNUM_OFFSET 6u        // u16
 #define CJW_TI_GCTIB_OFFSET 12u
@@ -32,7 +35,7 @@
 // (Cangjie LLVM lib/IR/CJStructTypeGCInfo.cpp:152-212: the inline 64-bit word form is
 // only used when !isArch32Bit()). Bit i (LSB first within each byte) marks the
 // reference slot at byte offset 4*i of the traced region: the payload after the
-// TypeInfo pointer for objects, each element for struct arrays.
+// eight-byte header for objects, each element for struct arrays.
 typedef struct {
     uint32_t nBytes;
     uint8_t bits[];

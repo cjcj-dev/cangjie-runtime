@@ -1,7 +1,7 @@
 // Cangjie runtime entry points for wasm32-wasi (M0 subset). See CjWasmRuntime.h.
 #define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
 #include "CjWasmRuntime.h"
-#include "CjWasmHeap.h"
+#include "CjWasmSync.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,19 +30,6 @@ _Noreturn void cjw_unsupported(const char* feature, int code)
 
 // ---------------------------------------------------------------------------
 // Allocation entry points used by compiled code
-void* CJ_MCC_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused)
-{
-    (void)unused;
-    if (nElems < 0) { cjw_unsupported("negative array length", CJW_RC_UNSUPPORTED); }
-    uint8_t* obj = (uint8_t*)cjw_alloc(CJW_ARRAY_HEADER_SIZE + (size_t)nElems, 8);
-    *(const void**)obj = arrayInfo;
-    *(int64_t*)(obj + CJW_ARRAY_LENGTH_OFFSET) = nElems;
-    return obj;
-}
-
-void* CJ_MCC_NewArray16(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* CJ_MCC_NewArray32(const void* arrayInfo, int64_t nElems, int64_t unused);
-
 static void* NewArrayOf(const void* arrayInfo, int64_t nElems, size_t elemBytes)
 {
     if (nElems < 0) { cjw_unsupported("negative array length", CJW_RC_UNSUPPORTED); }
@@ -72,6 +59,7 @@ static size_t ArrayElemBytes(const void* arrayInfo)
     return TiSize(component);
 }
 
+void* CJ_MCC_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 1); }
 void* CJ_MCC_NewArray16(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 2); }
 void* CJ_MCC_NewArray32(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 4); }
 void* CJ_MCC_NewArray64(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 8); }
@@ -92,13 +80,13 @@ void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MC
 void* CJ_MCC_OnFinalizerCreated(void* obj) { return obj; }
 
 // ---------------------------------------------------------------------------
-// Heap barriers: the arena is non-moving and single threaded, so every barrier is
-// the plain memory operation it guards.
+// The non-moving collector needs no relocation barrier. Atomic reference
+// entry points still synchronize concurrent mutators.
 void* CJ_MCC_ReadRefField(void* obj, void** field) { (void)obj; return *field; }
 void CJ_MCC_WriteRefField(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
 void CJ_MCC_WriteRefField_Strong(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
-void* CJ_MCC_AtomicReadReference(void* obj, void** field, int32_t order) { (void)obj; (void)order; return *field; }
-void CJ_MCC_AtomicWriteReference(void* ref, void* obj, void** field, int32_t order) { (void)obj; (void)order; *field = ref; }
+void* CJ_MCC_AtomicReadReference(void* obj, void** field, int32_t order) { (void)obj; (void)order; return __atomic_load_n(field, __ATOMIC_SEQ_CST); }
+void CJ_MCC_AtomicWriteReference(void* ref, void* obj, void** field, int32_t order) { (void)obj; (void)order; __atomic_store_n(field, ref, __ATOMIC_SEQ_CST); }
 void CJ_MCC_WriteStructField(void* obj, void* dst, size_t dstLen, const void* src, size_t srcLen, const void* gctib)
 {
     (void)obj; (void)gctib;
@@ -284,6 +272,7 @@ static char* InstName(const CjwTT* tt, uint32_t argc, CjwTI** args)
 // reflection/enum debug info (reflection is disabled for wasm32).
 void* CJ_MCC_GetOrCreateTypeInfo(const void* typeTemplate, uint32_t argSize, void** typeArgs)
 {
+    CJW_HEAP_GUARD();
     const CjwTT* tt = (const CjwTT*)typeTemplate;
     CjwTI** args = (CjwTI**)typeArgs;
     CjwTI* found = FindInst(tt, argSize, args);
@@ -359,6 +348,7 @@ static int ImplementsInterface(const CjwTI* t, const CjwTI* itf); // interface d
 // ExtensionData tables (FindExtensionData), Any always; function and tuple subtyping still trap.
 uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
 {
+    CJW_HEAP_GUARD();
     const CjwTI* t = (const CjwTI*)typeInfo;
     const CjwTI* sup = (const CjwTI*)superTypeInfo;
     if (SameType(t, sup)) { return 1; }
@@ -468,7 +458,11 @@ static uint32_t g_extDefTableNum;
 
 void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count)
 {
+    CJW_HEAP_GUARD();
     if (defs == NULL || count == 0) { return; }
+    for (uint32_t i = 0; i < g_extDefTableNum; ++i) {
+        if (g_extDefTables[i].defs == defs && g_extDefTables[i].count == count) { return; }
+    }
     if (g_extDefTableNum >= CJW_EXTDEF_TABLES_MAX) {
         cjw_unsupported("more extension def tables than the wasm32 registry holds", CJW_RC_TYPEQUERY);
     }
@@ -530,11 +524,13 @@ static void TryUpdateExtData(const CjwTI* ti, const CjwTI* itf, CjwExtData* ed)
 
 void CJ_MCC_UpdateVMT(void* ti, void* itf, void* extensionData)
 {
+    CJW_HEAP_GUARD();
     TryUpdateExtData((const CjwTI*)ti, (const CjwTI*)itf, (CjwExtData*)extensionData);
 }
 
 void* CJ_MCC_GetMTable(const void* ti, const void* itf)
 {
+    CJW_HEAP_GUARD();
     const CjwTI* t = (const CjwTI*)ti;
     if (t->kind == K_TEMP_ENUM && t->super != NULL) { t = t->super; }
     CjwExtData* ed = FindExtData(t, (const CjwTI*)itf);
@@ -572,6 +568,7 @@ void* CJ_MCC_GetMTable(const void* ti, const void* itf)
 // table (OuterTiUnion array); otherwise walk the supers for the same function pointer, else `ti`.
 void* CJ_MCC_GetMethodOuterTI(const void* ti, const void* itf, uint64_t index)
 {
+    CJW_HEAP_GUARD();
     const CjwTI* t = (const CjwTI*)ti;
     if (ti == itf) { return (void*)ti; }
     if (t->kind == K_TEMP_ENUM && t->super != NULL) { return CJ_MCC_GetMethodOuterTI(t->super, itf, index); }
@@ -616,48 +613,6 @@ uint8_t CJ_MCC_IsTupleTypeOf(const void* obj, const void* typeInfo, const void* 
 }
 
 // ---------------------------------------------------------------------------
-// Threads and monitors: one wasm instance runs one Cangjie thread. Locks can never
-// be contended; waiting would block forever and is reported instead.
-// Sync.cpp MCC_MutexInit / MCC_WaitQueueForMonitorInit: int status, 0 = success.
-int32_t CJ_MCC_MutexInit(void* mutex) { (void)mutex; return 0; }
-void CJ_MCC_MutexLock(void* mutex) { (void)mutex; }
-void CJ_MCC_MutexUnlock(void* mutex) { (void)mutex; }
-// Sync.cpp MCC_MutexTryLock: an uncontended lock always succeeds.
-bool CJ_MCC_MutexTryLock(void* mutex) { (void)mutex; return true; }
-// Sync.cpp MCC_MutexCheckStatus: "held by the current thread". Lock/unlock keep no owner state in a
-// single-threaded instance, so the only thread is always reported as the holder.
-bool CJ_MCC_MutexCheckStatus(const void* mutex) { (void)mutex; return true; }
-int32_t CJ_MCC_WaitQueueForMonitorInit(void* monitor) { (void)monitor; return 0; }
-// Cangjie threads (spawn) need wasm threads or a cooperative scheduler (M1+).
-void* CJ_MCC_NewCJThread(void* entry, void* closure, void* typeInfo)
-{
-    (void)entry; (void)closure; (void)typeInfo;
-    cjw_unsupported("spawning a Cangjie thread", CJW_RC_THREADS);
-}
-void CJ_MCC_FutureInit(void* future) { (void)future; } // Sync.cpp MCC_FutureInit: no runtime state here
-void CJ_MCC_FutureNotifyAll(void* future) { (void)future; }
-uint8_t CJ_MCC_FutureIsComplete(const void* future)
-{
-    (void)future;
-    cjw_unsupported("querying a Future (no spawned threads)", CJW_RC_THREADS);
-}
-void CJ_MCC_FutureWait(void* future, int64_t timeoutNs)
-{
-    (void)future; (void)timeoutNs;
-    cjw_unsupported("waiting on a Future (no spawned threads)", CJW_RC_THREADS);
-}
-static void* g_currentThreadObject = NULL;
-void CJ_MCC_SetCurrentCJThreadObject(void* thread)
-{
-    static int rooted = 0;   // runtime-held managed reference: an internal GC root (CjWasmHeap.h)
-    if (!rooted) { cjw_add_root(&g_currentThreadObject); rooted = 1; }
-    g_currentThreadObject = thread;
-}
-bool CJ_MCC_IsThreadObjectInited(void) { return g_currentThreadObject != NULL; }
-void* CJ_MCC_GetCurrentCJThreadObject(void) { return g_currentThreadObject; }
-// Opaque handle of the only Cangjie thread; CJ_MRT_GetCJThreadId maps every handle to 1.
-void* CJ_MRT_GetCurrentCJThread(void) { return (void*)&g_currentThreadObject; }
-int64_t CJ_MRT_GetCJThreadId(void* handle) { (void)handle; return 1; } // the only Cangjie thread
 void CJ_MRT_Sleep(int64_t ns)
 {
     if (ns <= 0) { return; }
@@ -669,16 +624,9 @@ void CJ_MRT_Sleep(int64_t ns)
     sub.u.u.clock.timeout = (__wasi_timestamp_t)ns;
     __wasi_event_t ev;
     __wasi_size_t n = 0;
+    cjw_park();
     (void)__wasi_poll_oneoff(&sub, &ev, 1, &n);
-}
-
-// Nobody else can be waiting, so notification has no one to wake.
-void CJ_MCC_MonitorNotify(void* monitor) { (void)monitor; }
-void CJ_MCC_MonitorNotifyAll(void* monitor) { (void)monitor; }
-uint8_t CJ_MCC_MonitorWait(void* monitor, int64_t timeoutNs)
-{
-    (void)monitor; (void)timeoutNs;
-    cjw_unsupported("waiting on a monitor in a single-threaded instance", CJW_RC_THREADS);
+    cjw_resume();
 }
 
 // ---------------------------------------------------------------------------
@@ -773,21 +721,22 @@ uint32_t cjw_truncsfhf2(float f)
 }
 
 // ---------------------------------------------------------------------------
-// Static references: no barriers are needed for a non-moving, single-threaded
-// arena; reads and writes are plain loads/stores.
+// Static reference slots are traced while mutators are parked.
 void CJ_MCC_WriteStaticRef(void* ref, void** field) { *field = ref; }
 void* CJ_MCC_ReadStaticRef(void** field) { return *field; }
 
-// No per-thread data, no stack growth: the wasm engine bounds the native stack.
+// The Wasm engine bounds the native stack. Poll on compiler stack checks.
 void CJ_MCC_CheckThreadLocalDataOffset(void) {}
-void CJ_MCC_StackCheck(void) {}
+void CJ_MCC_StackCheck(void) { cjw_safepoint(); }
 
 // ---------------------------------------------------------------------------
-// Package initialization (single thread). Results mirror the native
+// Package initialization. Results mirror the native
 // PackageInitResult: Execute=0, Ready=1, Failed=2, Reentrant=3.
 enum { CJW_PI_EXECUTE = 0, CJW_PI_READY = 1, CJW_PI_FAILED = 2, CJW_PI_REENTRANT = 3 };
 enum { CJW_ST_RUNNING = 1, CJW_ST_DONE = 2, CJW_ST_FAILED = 3 };
-typedef struct { const void* pkg; const void* unit; uint32_t phase; uint32_t state; } CjwInitSlot;
+typedef struct CjwInitSlot { const void* pkg; const void* unit; uint32_t phase; _Atomic uint32_t state;
+    CjwExecContext* owner;
+} CjwInitSlot;
 #define CJW_MAX_INIT_SLOTS 4096
 static CjwInitSlot g_initSlots[CJW_MAX_INIT_SLOTS];
 static uint32_t g_initSlotCount = 0;
@@ -808,20 +757,47 @@ static CjwInitSlot* FindInitSlot(const void* pkg, const void* unit, uint32_t pha
 uint32_t CJ_MCC_PackageInitBegin(const void* pkg, const void* unit, uint32_t phase, void** ownerToken)
 {
     *ownerToken = NULL;
-    CjwInitSlot* s = FindInitSlot(pkg, unit, phase, 1);
-    switch (s->state) {
-        case CJW_ST_DONE: return CJW_PI_READY;
-        case CJW_ST_FAILED: return CJW_PI_FAILED;
-        case CJW_ST_RUNNING: return CJW_PI_REENTRANT;
-        default: break;
+    CjwExecContext* ctx = cjw_context();
+    CjwInitSlot* slot;
+    {
+        CJW_HEAP_GUARD();
+        slot = FindInitSlot(pkg, unit, phase, 1);
+        switch (atomic_load(&slot->state)) {
+            case CJW_ST_DONE: return CJW_PI_READY;
+            case CJW_ST_FAILED: return CJW_PI_FAILED;
+            case CJW_ST_RUNNING: break;
+            default:
+                slot->owner = ctx;
+                atomic_store(&slot->state, CJW_ST_RUNNING);
+                *ownerToken = slot;
+                return CJW_PI_EXECUTE;
+        }
+#ifdef __wasm_atomics__
+        for (CjwExecContext* c = slot->owner; c; c = c->waitingForInit ? c->waitingForInit->owner : NULL) {
+            if (c == ctx) { return CJW_PI_REENTRANT; }
+        }
+        ctx->waitingForInit = slot;
+#else
+        return CJW_PI_REENTRANT;
+#endif
     }
-    s->state = CJW_ST_RUNNING;
-    *ownerToken = s;
-    return CJW_PI_EXECUTE;
+    while (atomic_load(&slot->state) == CJW_ST_RUNNING) {
+        cjw_wait_word(&slot->state, CJW_ST_RUNNING, -1);
+    }
+    CJW_HEAP_GUARD();
+    ctx->waitingForInit = NULL;
+    return atomic_load(&slot->state) == CJW_ST_DONE ? CJW_PI_READY : CJW_PI_FAILED;
 }
 
-void CJ_MCC_PackageInitComplete(void* ownerToken) { ((CjwInitSlot*)ownerToken)->state = CJW_ST_DONE; }
-void CJ_MCC_PackageInitFail(void* ownerToken, uint32_t code) { (void)code; ((CjwInitSlot*)ownerToken)->state = CJW_ST_FAILED; }
+static void FinishPackageInit(CjwInitSlot* slot, uint32_t state)
+{
+    CJW_HEAP_GUARD();
+    slot->owner = NULL;
+    atomic_store(&slot->state, state);
+    cjw_notify_word(&slot->state, INT32_MAX);
+}
+void CJ_MCC_PackageInitComplete(void* token) { FinishPackageInit(token, CJW_ST_DONE); }
+void CJ_MCC_PackageInitFail(void* token, uint32_t code) { (void)code; FinishPackageInit(token, CJW_ST_FAILED); }
 _Noreturn void CJ_MCC_PackageInitAbort(const void* pkg, const void* unit, uint32_t phase, uint32_t result)
 {
     (void)pkg; (void)unit;
@@ -833,28 +809,26 @@ _Noreturn void CJ_MCC_PackageInitAbort(const void* pkg, const void* unit, uint32
 // Exceptions (wasm exception handling, M1). Every Cangjie exception is thrown with the one wasm tag
 // at index 0 (the C++ tag the LLVM wasm backend defines weakly in each throwing object). Cangjie
 // handlers are catch_all funclets (llvm WebAssemblyCJLowerLandingPads), so the payload is never read
-// back from the wasm exception: the in-flight object stays in g_cjwInFlight, which the collector marks
-// (cjw_inflight_exception) while cleanups and handlers run.
-static void* g_cjwInFlight = NULL;
-void* cjw_inflight_exception(void) { return g_cjwInFlight; }
+// back from the wasm exception. The active context roots it throughout unwinding.
+void* cjw_inflight_exception(void) { return cjw_context()->inFlightException; }
 
 _Noreturn void CJ_MCC_ThrowException(void* exception)
 {
-    g_cjwInFlight = exception;
+    cjw_context()->inFlightException = exception;
     __builtin_wasm_throw(0, exception);
     __builtin_unreachable();
 }
 // `resume` of a cleanup landingpad: propagate the exception that is still in flight.
 _Noreturn void CJ_MCC_WasmRethrow(void)
 {
-    __builtin_wasm_throw(0, g_cjwInFlight);
+    __builtin_wasm_throw(0, cjw_context()->inFlightException);
     __builtin_unreachable();
 }
 // landingpad body: wrapper -> exception object (CJ_MCC_PostThrowException).
-void* CJ_MCC_GetExceptionWrapper(void) { return &g_cjwInFlight; }
+void* CJ_MCC_GetExceptionWrapper(void) { return &cjw_context()->inFlightException; }
 void* CJ_MCC_PostThrowException(void* wrapper) { return *(void**)wrapper; }
 void* CJ_MCC_BeginCatch(void* wrapper) { return CJ_MCC_PostThrowException(wrapper); }
-void CJ_MCC_EndCatch(void) { g_cjwInFlight = NULL; }
+void CJ_MCC_EndCatch(void) { cjw_context()->inFlightException = NULL; }
 
 // ---------------------------------------------------------------------------
 // Process entry. wasi-libc crt1-command.o: _start -> __main_argc_argv(argc, argv).
@@ -863,13 +837,12 @@ void CJ_MCC_EndCatch(void) { g_cjwInFlight = NULL; }
 static int g_argc = 0;
 static const char** g_argv = NULL;
 
-void CJ_MRT_CjRuntimeInit(void) {}
 void CJ_MRT_SetCommandLineArgs(int argc, const char** argv) { g_argc = argc; g_argv = argv; }
 int cjw_argc(void) { return g_argc; }
 const char** cjw_argv(void) { return g_argv; }
 // std.core getCommandLineArgs / std.process: the NULL-terminated argv wasi-libc built from args_get.
 const char** CJ_MRT_GetCommandLineArgs(void) { return g_argv; }
-void CJ_MRT_PreInitializePackage(void* packageInfo) { (void)packageInfo; }
+
 
 void CJ_MRT_CjRuntimeStart(int (*entry)(void))
 {

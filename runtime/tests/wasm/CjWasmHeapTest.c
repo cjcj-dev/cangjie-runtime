@@ -9,9 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The heap unit is linked without CjWasmRuntime.c here; no Cangjie exception is ever in flight.
-void* cjw_inflight_exception(void) { return NULL; }
-
 _Noreturn void cjw_unsupported(const char* feature, int code)
 {
     fprintf(stderr, "cangjie wasm32 runtime: %s is not supported on the wasm32-wasi target yet\n", feature);
@@ -72,15 +69,15 @@ static void RtLayout(TestTI* t, uint16_t n, uint32_t* offs, const void** fields)
 
 static void InitTypes(void)
 {
-    TiInit(&tiLeaf, KIND_CLASS, 0, 4 + 8, NULL, NULL);
-    TiInit(&tiNode, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, 4 + 12, &kNodeTib, NULL);
+    TiInit(&tiLeaf, KIND_CLASS, 0, CJW_OBJECT_HEADER_SIZE + 8, NULL, NULL);
+    TiInit(&tiNode, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, CJW_OBJECT_HEADER_SIZE + 12, &kNodeTib, NULL);
     TiInit(&tiRefArr, CJW_KIND_RAWARRAY, 0, 4, NULL, &tiLeaf);
     TiInit(&tiStruct, CJW_KIND_STRUCT, CJW_FLAG_HAS_REF_FIELD_BIT, 8, &kStructTib, NULL);
     TiInit(&tiStructArr, CJW_KIND_RAWARRAY, 0, 8, NULL, &tiStruct);
     TiInit(&tiU32, KIND_UINT32, 0, 4, NULL, NULL);
     TiInit(&tiU32Arr, CJW_KIND_RAWARRAY, 0, 4, NULL, &tiU32);
-    TiInit(&tiNoTib, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, 4 + 8, NULL, NULL);
-    TiInit(&tiBeyond, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, 4 + 8, &kBeyondTib, NULL);
+    TiInit(&tiNoTib, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, CJW_OBJECT_HEADER_SIZE + 8, NULL, NULL);
+    TiInit(&tiBeyond, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, CJW_OBJECT_HEADER_SIZE + 8, &kBeyondTib, NULL);
     // struct S<T> { ref @0; u32 @4 } and class C<T> { ref @0; u32 @4; S<T> @8 } instantiated at run time
     TiInit(&tiRtStruct, CJW_KIND_STRUCT, CJW_FLAG_HAS_REF_FIELD_BIT, 8, NULL, NULL);
     kRtStructFields[0] = &tiLeaf; kRtStructFields[1] = &tiU32;
@@ -169,6 +166,18 @@ static void TestAllocBasic(void)
     Report("alloc_basic", ok);
 }
 
+static void TestAtomicAlignment(void)
+{
+    int ok = 1;
+    uint8_t* obj = NewObj(&tiLeaf);
+    CHECK(CJW_OBJECT_HEADER_SIZE == 8 && ((uintptr_t)Slot(obj, 0) & 7) == 0);
+    uint8_t* arr = NewArr(&tiU32Arr, 2, 4);
+    CHECK(CJW_ARRAY_LENGTH_OFFSET == 8 && CJW_ARRAY_HEADER_SIZE == 16);
+    CHECK(((uintptr_t)ArrSlot(arr, 0) & 7) == 0);
+    CHECK(*(int64_t*)(arr + CJW_ARRAY_LENGTH_OFFSET) == 2);
+    Report("object_array_alignment", ok);
+}
+
 static void TestUnrootedReclaimed(void)
 {
     int ok = 1;
@@ -198,10 +207,10 @@ static void TestFrameRoot(void)
     FrameStore fs; CjwRootFrame* f = Frame(&fs, 2);
     TestLinkFrame(f);
     void* a = NewObj(&tiLeaf);
-    *(uint64_t*)((uint8_t*)a + 4) = 0x1122334455667788ull;
+    *(uint64_t*)((uint8_t*)a + CJW_OBJECT_HEADER_SIZE) = 0x1122334455667788ull;
     f->slots[0] = a;
     (void)cjw_gc_collect();
-    CHECK(Alive(a) && *(const void**)a == &tiLeaf && *(uint64_t*)((uint8_t*)a + 4) == 0x1122334455667788ull);
+    CHECK(Alive(a) && *(const void**)a == &tiLeaf && *(uint64_t*)((uint8_t*)a + CJW_OBJECT_HEADER_SIZE) == 0x1122334455667788ull);
     CHECK(Stats().lastMarkedObjects == 1);
     TestUnlinkFrame(f);
     (void)cjw_gc_collect();
@@ -424,12 +433,12 @@ static void TestAutoThreshold(void)
     FrameStore fs; CjwRootFrame* f = Frame(&fs, 1);
     TestLinkFrame(f);
     void* keep = NewObj(&tiLeaf); f->slots[0] = keep;
-    *(uint64_t*)((uint8_t*)keep + 4) = 0xC0FFEEull;
+    *(uint64_t*)((uint8_t*)keep + CJW_OBJECT_HEADER_SIZE) = 0xC0FFEEull;
     for (int i = 0; i < (64 << 20) / 64; ++i) { (void)NewBlob(60); }
     CjwGcStats s1 = Stats();
     CHECK(s1.collections - s0.collections >= 32);
     CHECK(s1.heapBytes - s0.heapBytes <= (4u << 20));
-    CHECK(Alive(keep) && *(uint64_t*)((uint8_t*)keep + 4) == 0xC0FFEEull);
+    CHECK(Alive(keep) && *(uint64_t*)((uint8_t*)keep + CJW_OBJECT_HEADER_SIZE) == 0xC0FFEEull);
     TestUnlinkFrame(f);
     cjw_gc_set_auto_threshold(CJW_GC_DEFAULT_AUTO_THRESHOLD);
     Report("auto_threshold", ok);
@@ -504,7 +513,7 @@ static void TestRuntimeTypeInfoTib(void)
     FrameStore fs; CjwRootFrame* f = Frame(&fs, 1);
     TestLinkFrame(f);
     // instance size 16 + header: payload {ref a @0, u32 @4 = &c, S{ref b @8, u32 @12}}
-    void* o = cjw_heap_alloc(4 + 16); *(const void**)o = &tiRtClass; f->slots[0] = o;
+    void* o = cjw_heap_alloc(CJW_OBJECT_HEADER_SIZE + 16); *(const void**)o = &tiRtClass; f->slots[0] = o;
     void* a = NewObj(&tiLeaf); void* b = NewObj(&tiLeaf); void* c = NewObj(&tiLeaf);
     *Slot(o, 0) = a; *(uint32_t*)Slot(o, 1) = (uint32_t)(uintptr_t)c; *Slot(o, 2) = b; *(uint32_t*)Slot(o, 3) = 9;
     (void)cjw_gc_collect();
@@ -626,7 +635,7 @@ int main(int argc, char** argv)
     }
     cjw_gc_enable();
     if (strcmp(mode, "all") == 0) {
-        TestAllocBasic(); TestUnrootedReclaimed(); TestFrameRoot(); TestGctibFields(); TestRefArray();
+        TestAllocBasic(); TestAtomicAlignment(); TestUnrootedReclaimed(); TestFrameRoot(); TestGctibFields(); TestRefArray();
         TestStructArray(); TestRuntimeStructArray(); TestPrimArray(); TestCycles(); TestStaticRoots(); TestStaticRootTable(); TestInternalRoots();
         TestDeepChain(); TestLargeReuse(); TestAutoThreshold(); TestMallocCoexist(); TestHooks(); TestM0Boundary(); TestVerifyHeap(); TestRuntimeTypeInfoTib(); TestCompleteFrame();
         // Every object the suite left behind (live or garbage) must satisfy the TypeInfo contract.
@@ -649,7 +658,7 @@ int main(int argc, char** argv)
         cjw_static_root_table_register((void** const*)entries, 1);
         return 0;
     } else if (strcmp(mode, "rt_varray") == 0) {
-        void* o = cjw_heap_alloc(4 + 8); *(const void**)o = &tiRtVArrClass;
+        void* o = cjw_heap_alloc(CJW_OBJECT_HEADER_SIZE + 8); *(const void**)o = &tiRtVArrClass;
         f->slots[0] = o;
     } else if (strcmp(mode, "no_gctib") == 0) {
         f->slots[0] = NewObj(&tiNoTib);

@@ -1,7 +1,5 @@
-// Runtime-held root test: links CjWasmRuntime.c + CjWasmHeap.c (the full archive contents) and supplies the
-// Cangjie entry symbol `main` itself. Checks that the managed Thread object CjWasmRuntime.c keeps in a C static
-// (CJ_MCC_SetCurrentCJThreadObject) is an internal GC root. Exit status = number of failed checks.
-#include "CjWasmHeap.h"
+// Exercise the current thread and startup metadata roots through the command ABI.
+#include "CjWasmSync.h"
 #include "CjWasmObjectModel.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +10,10 @@ void CJ_MCC_SetCurrentCJThreadObject(void* thread);
 
 typedef struct { _Alignas(8) uint8_t b[56]; } TestTI;
 static TestTI tiLeaf;
+static void* metadataRoot;
+// Stock wasm-ld needs explicit retention. W1 retains cjmetadata_* sections.
+__attribute__((retain, used, section("cjmetadata_gcroots")))
+static void** const rootSlot = &metadataRoot;
 
 void cjw_root_test_main(int argc, char** argv) __asm__("main");
 void cjw_root_test_main(int argc, char** argv)
@@ -24,8 +26,16 @@ void cjw_root_test_main(int argc, char** argv)
     void* thread = CJ_MCC_NewObject(&tiLeaf, 12);
     void* control = CJ_MCC_NewObject(&tiLeaf, 12);              // only a C local: not a root
     CJ_MCC_SetCurrentCJThreadObject(thread);
+    metadataRoot = CJ_MCC_NewObject(&tiLeaf, 12);
+    CJ_MRT_CjRuntimeInit();
+    CJ_MRT_PreInitializePackage(0);
+    if (__CJMetadataStart.tables[CJW_GCROOTS].begin != (uintptr_t)&rootSlot) {
+        puts("metadata header is missing the test root slot");
+        fails++;
+    }
     cjw_gc_enable();
     cjw_collect();
+    if (!cjw_heap_is_object(metadataRoot)) { puts("metadata root was freed"); fails++; }
     if (!cjw_heap_is_object(thread)) { puts("check failed: thread object freed while it is the current thread"); fails++; }
     if (cjw_heap_is_object(control)) { puts("check failed: unrooted control object survived"); fails++; }
     CJ_MCC_SetCurrentCJThreadObject(NULL);

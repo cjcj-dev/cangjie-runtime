@@ -14,9 +14,14 @@ mkdir -p "$OUT"; cd "$OUT" || exit 99
 # Same compile options as the product library (runtime/src/wasm/CMakeLists.txt), including wasm EH.
 FLAGS="--target=wasm32-wasi --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh -I$SRC"
 FAILS=0
+COMMON=()
+for name in CjWasmThreads CjWasmJspi CjWasmHandles; do
+  "$CC" $FLAGS -c "$SRC/$name.c" -o "$name.o" || exit 99
+  COMMON+=("$name.o")
+done
 "$CC" $FLAGS -c "$HEAPC" -o heap.o; c1=$?
 "$CC" $FLAGS -c "$HERE/CjWasmHeapTest.c" -o heap_test.o; c2=$?
-"$LD" -o heap_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" heap.o heap_test.o -L"$SR/lib/wasm32-wasi" -lc; c3=$?
+"$LD" -o heap_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" heap.o heap_test.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c3=$?
 echo "build cc_heap=$c1 cc_test=$c2 ld=$c3"
 if [ $c1 -ne 0 ] || [ $c2 -ne 0 ] || [ $c3 -ne 0 ]; then echo "HEAP_TEST_FAILS=99"; exit 99; fi
 sha256sum heap_test.wasm; echo "node=$("$NODE" --version) flags=$NODE_FLAGS"
@@ -47,8 +52,8 @@ verify_interior 139 not at the start of a live object
 MODES
 # Runtime-held roots: full runtime (CjWasmRuntime.c + heap) with a test-supplied Cangjie entry.
 RTC=${7:-$SRC/CjWasmRuntime.c}
-"$CC" $FLAGS -c "$RTC" -o rt.o && "$CC" $FLAGS -c "$HERE/CjWasmRuntimeRootTest.c" -o rt_root_test.o && \
-  "$LD" -o rt_root_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o rt_root_test.o -L"$SR/lib/wasm32-wasi" -lc; c4=$?
+"$CC" $FLAGS -c "$SRC/CjstartWasm.c" -o start.o && "$CC" $FLAGS -c "$RTC" -o rt.o && "$CC" $FLAGS -c "$HERE/CjWasmRuntimeRootTest.c" -o rt_root_test.o && \
+  "$LD" -o rt_root_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o rt_root_test.o start.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c4=$?
 r=NA; [ $c4 -eq 0 ] && { "$NODE" $NODE_FLAGS "$RUN" rt_root_test.wasm > rt_root.out 2> rt_root.err; r=$?; }
 v=FAIL; [ "$r" = 0 ] && grep -q '^THREAD_ROOT_FAILS=0$' rt_root.out && v=PASS
 [ $v = PASS ] || FAILS=$((FAILS+1))

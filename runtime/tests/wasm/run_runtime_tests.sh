@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# run_runtime_tests.sh <clang> <wasm-ld> <multi-target WASI sysroot> <output directory> [installed archives parent]
+set -euo pipefail
+cc=$1 ld=$2 sr=$3 out=$4
+node=${NODE:-node}
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/../../src/wasm" && pwd)
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+flags=(--target=wasm32-wasi "--sysroot=$sr" -std=c11 -O2 -Wall -Wextra -Werror
+       -mexception-handling -mllvm -wasm-enable-eh "-I$src")
+for mode in default wasi-threads js-threads; do
+    dir="$out/$mode"
+    mkdir -p "$dir"
+    modeflags=()
+    lib="$sr/lib/wasm32-wasi"
+    testfile=CjWasmReactorTest
+    exports=(metadata_test handles_test stale_test kind_test cooperative_test suspend_test reenter_test
+             _initialize cjw_reactor_check_ready cjw_reactor_state)
+    linkflags=()
+    if [[ $mode != default ]]; then
+        modeflags+=(-matomics -mbulk-memory -pthread -DCJW_THREADS=1)
+        if [[ $mode == js-threads ]]; then modeflags+=(-DCJW_JS=1); fi
+        lib="$sr/lib/wasm32-wasi-threads"
+        testfile=CjWasmThreadsTest
+        exports=(_initialize threads_test browser_wait_test wasi_thread_start)
+        linkflags=(--shared-memory --import-memory --initial-memory=2097152 --max-memory=33554432)
+    fi
+    objects=()
+    for f in "$src"/*.c "$here/$testfile.c"; do
+        obj="$dir/$(basename "${f%.c}").o"
+        "$cc" "${flags[@]}" "${modeflags[@]}" -c "$f" -o "$obj"
+        objects+=("$obj")
+    done
+    echo "PASS $mode cross-compile ${#objects[@]} units with -Werror"
+    for symbol in "${exports[@]}"; do linkflags+=("--export=$symbol"); done
+    if (( $# >= 5 )); then
+        host=wasi threads=ON
+        if [[ $mode == js-threads ]]; then host=js; fi
+        if [[ $mode == default ]]; then threads=OFF; fi
+        objects=("$dir/$testfile.o" "$5/install-$threads/runtime/lib/wasm32_${host}_cjnative/libcangjie-runtime.a")
+    fi
+    "$ld" --no-entry --export-memory "${linkflags[@]}" "${objects[@]}" -L"$lib" -lc -o "$dir/test.wasm"
+    if [[ $mode == default ]]; then
+        "$node" --experimental-wasm-jspi "$here/reactor_test.mjs" "$dir/test.wasm"
+    else
+        timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode"
+        if [[ $mode == js-threads ]]; then
+            "$node" "$here/threads_test.mjs" "$dir/test.wasm" browser
+        fi
+    fi
+done
