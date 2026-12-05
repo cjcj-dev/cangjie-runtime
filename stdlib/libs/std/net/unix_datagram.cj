@@ -209,8 +209,8 @@ public class UnixDatagramSocket <: DatagramSocket {
      * In other aspects, it works the same as regular `sendTo(recipient,payload).
      */
     public func send(payload: Array<Byte>): Unit {
+        checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
         if (OS == "macOS") {
-            checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
             impl.write(payload)
         } else {
             sendTo(impl.remoteAddress ?? SocketException.notYetConnected(), payload)
@@ -521,8 +521,8 @@ public class UnixDatagramSocket <: DatagramSocket {
      * In other aspects, it works the same as regular `sendTo(recipient,payload).
      */
     public func send(payload: Array<Byte>): Unit {
+        checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
         if (OS == "macOS") {
-            checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
             this.impl.write(payload)
         } else {
             sendTo(this.impl.remoteAddress ?? SocketException.notYetConnected(), payload)

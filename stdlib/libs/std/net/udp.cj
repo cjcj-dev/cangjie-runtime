@@ -229,9 +229,9 @@ public class UdpSocket <: DatagramSocket {
      * @throws SocketException if connect was preliminary called and abnormal ICMP was received.
      */
     public func send(payload: Array<Byte>): Unit {
+        checkDatagramSingleSendSize(payload.size,
+            if ((remoteAddress ?? localAddress).family == AddressFamily.INET6) { MAX_PAYLOAD_INET6 } else { MAX_PAYLOAD_INET })
         if (OS == "macOS") {
-            checkDatagramSingleSendSize(payload.size,
-                if (impl.kind == AddressFamily.INET6) { MAX_PAYLOAD_INET6 } else { MAX_PAYLOAD_INET })
             impl.write(payload)
         } else {
             sendTo(remoteAddress ?? SocketException.notYetConnected(), payload)
