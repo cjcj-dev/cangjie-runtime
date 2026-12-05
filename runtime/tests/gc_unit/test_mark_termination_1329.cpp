@@ -9,6 +9,7 @@
 #include <array>
 #include "Base/TimeUtils.h"
 #include "Heap/z/zDriverPort.hpp"
+#include "Heap/z/zLock.inline.hpp"
 #include "Heap/z/zMetronome.hpp"
 #include "Heap/z/zRelocationSetSelector.hpp"
 #include "Heap/z/zThread.hpp"
@@ -126,4 +127,26 @@ GC_OTHER_VM_TEST(MarkTermination1329, OldTaskPublishesYoungPrivateStack)
                  before, after, publicBefore, publicAfter);
     GC_EXPECT_TRUE(before == 1 && publicBefore == 0 && after == 0 && publicAfter == 1);
     heap.young().Mark().MarkFollow();
+}
+
+
+GC_TEST(ZConditionLock, WaitReportsTimeoutAndNotification)
+{
+    MapleRuntime::ZConditionLock lock;
+    lock.lock();
+    const bool timeoutResult = lock.wait(5);
+    bool notified = false;
+    std::thread notifier([&] {
+        MapleRuntime::ZLocker<MapleRuntime::ZConditionLock> held(&lock);
+        notified = true;
+        lock.notify();
+    });
+    bool signaled;
+    do {
+        signaled = lock.wait(5000);
+    } while (signaled && !notified);
+    lock.unlock();
+    notifier.join();
+    GC_EXPECT_FALSE(timeoutResult);
+    GC_EXPECT_TRUE(signaled && notified);
 }

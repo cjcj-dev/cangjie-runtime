@@ -122,12 +122,12 @@ public:
                 }
                 spinMaster = {};
             }
-            const bool timedOut = blocker.wait(1);
+            const bool signaled = blocker.wait(1);
             if (offeredTermination == nthreads) {
                 prepare_for_return(self);
                 assert_queue_set_empty();
                 return true;
-            } else if (!timedOut) {
+            } else if (signaled) {
                 prepare_for_return(self, 0);
                 --offeredTermination;
                 return false;
