@@ -4,12 +4,12 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include "Heap/z/zUtils.inline.hpp"
 #include "Heap/z/zForwarding.hpp"
 
 #include "Heap/z/zPage.hpp"
 #include "Heap/z/zAddress.hpp"
 #include "Heap/z/zRelocate.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -220,8 +220,7 @@ void ZForwarding::verify() const
         CHECK_DETAIL(uniqueSources.insert(from).second, "Duplicate forwarding source");
         const MAddress to = find(from);
         CHECK_DETAIL(to != 0 && destinations.insert(to).second, "Duplicate or null forwarding destination");
-        BaseObject* object = reinterpret_cast<BaseObject*>(to);
-        bytes += AlignUp(object->GetSize(), _page->object_alignment());
+        bytes += AlignUp(ZUtils::object_size(to_zaddress(to)), _page->object_alignment());
     }
     _page->verify_live(static_cast<uint32_t>(sources.size()), bytes, in_place());
 }

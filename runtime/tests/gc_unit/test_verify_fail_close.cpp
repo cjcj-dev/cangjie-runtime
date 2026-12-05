@@ -1,5 +1,6 @@
 #define MRT_USE_CJTHREAD_RENAME 1
 // Observe the existing product pool getter without adding a runtime hook.
+#include "Heap/z/zUtils.inline.hpp"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -35,7 +36,6 @@
 #include <unistd.h>
 #include <unordered_set>
 
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zVerify.hpp"
 #include "Heap/z/concurrentGCBreakpoints.hpp"
 #include "ObjectModel/MObject.h"
@@ -144,12 +144,12 @@ GC_OTHER_VM_TEST(ZVerify, ForwardingTableChecksLiveAccounting)
     GC_EXPECT_TRUE(static_cast<bool>(owner));
     owner->verify();
     ExpectSceneAbort("Invalid number of live objects", [&] {
-        fixture.region0()->inc_live(1, RegionSpace::GetAllocSize(*fixture.obj0));
+        fixture.region0()->inc_live(1, ZUtils::object_size(from_object(fixture.obj0)));
         owner->verify();
     });
     owner->verify();
     ExpectSceneAbort("Invalid number of live bytes", [&] {
-        fixture.region0()->inc_live(0, RegionSpace::GetAllocSize(*fixture.obj0));
+        fixture.region0()->inc_live(0, ZUtils::object_size(from_object(fixture.obj0)));
         owner->verify();
     });
     owner->verify();
@@ -200,7 +200,7 @@ GC_OTHER_VM_TEST(ZVerify, RelocationEntryRejectsBadLiveAccounting)
     GcVerifyFixture fixture;
     fixture.PrepareOldSource();
     ExpectSceneAbort("Invalid number of live objects", [&] {
-        fixture.region0()->inc_live(1, RegionSpace::GetAllocSize(*fixture.obj0));
+        fixture.region0()->inc_live(1, ZUtils::object_size(from_object(fixture.obj0)));
         auto& old = Heap::GetHeap().old();
         if (old.Workers() == nullptr) { MapleRuntime::GcUnit::InitializeGenerationWorkers(old, 1); }
         old.Workers()->set_active_workers(1);
@@ -989,7 +989,7 @@ GC_OTHER_VM_TEST(ZVerifyReferent, RelocationChecksSourceReferent)
     ReferenceLayoutFixture reference;
     reference.Place(reinterpret_cast<MAddress>(fixture.obj0), nullptr);
     fixture.region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(fixture.obj0) +
-                                        RegionSpace::GetAllocSize(*fixture.obj0));
+                                        ZUtils::object_size(from_object(fixture.obj0)));
     fixture.PrepareOldSource();
     const MAddress slot = reinterpret_cast<MAddress>(fixture.obj0) + TYPEINFO_PTR_SIZE;
     HeapSlotAt<>(slot).StoreColoured(StoreGoodPointer(fixture.obj1));

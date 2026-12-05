@@ -13,7 +13,7 @@
 #include <cmath>
 #include <cstdio>
 
-#include "Heap/Allocator/RegionSpace.h"
+#include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zHeuristics.hpp"
 #include "Base/Globals.h"
 #include "Common/ScopedObjectAccess.h"

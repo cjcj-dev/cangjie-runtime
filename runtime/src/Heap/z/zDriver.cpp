@@ -23,7 +23,6 @@
 #include "Base/SysCall.h"
 #include "CangjieRuntime.h"
 #include "Heap/z/zMark.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Common/Runtime.h"
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/zServiceability.hpp"

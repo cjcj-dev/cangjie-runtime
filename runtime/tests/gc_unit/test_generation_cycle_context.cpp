@@ -15,7 +15,6 @@
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zObjectAllocator.hpp"
 #include "Heap/z/zAddress.inline.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Cangjie.h"
 #include "Common/Runtime.h"
 #include "Concurrency/Concurrency.h"

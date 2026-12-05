@@ -29,7 +29,8 @@
 // need them to Init FDM without Heap::Init / InitCJRuntime.
 #define private public
 #include "Heap/z/zPage.hpp"
-#include "Heap/Allocator/RegionSpace.h"
+#include "Heap/z/zPageAllocator.hpp"
+#include "Heap/z/zHeap.hpp"
 #undef private
 #include "zunittest.hpp"
 #include "Heap/z/zLiveMap.inline.hpp"

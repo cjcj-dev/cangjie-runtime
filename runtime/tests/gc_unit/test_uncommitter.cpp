@@ -19,7 +19,6 @@
 #include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zVirtualMemoryManager.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "zunittest.hpp"
 #include "Heap/z/zUncommitter.hpp"
 #include "Heap/z/z_globals.hpp"

@@ -75,7 +75,7 @@ GC_OTHER_VM_TEST(GenerationMark, YoungMarkWorkDoesNotConsumeOldStripes)
     GC_EXPECT_EQ(live, fx.obj1->GetSize());
     GC_EXPECT_EQ(mark.YoungPending(), 0u);
     // Completing/cleaning young work must leave old's object and carrier intact.
-    GC_EXPECT_TRUE(RegionSpace::IsMarkedObject<Generation::Young>(fx.obj1));
+    GC_EXPECT_TRUE(fx.region1()->is_object_strongly_live(from_object(fx.obj1)));
     GC_EXPECT_EQ(mark.OldPending(), 1u);
     std::vector<BaseObject*> oldObjects;
     mark.DrainOld([&](BaseObject* object, bool) { oldObjects.push_back(object); });

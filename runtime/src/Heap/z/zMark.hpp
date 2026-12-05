@@ -34,7 +34,7 @@ enum class MarkingGeneration : uint8_t { MAJOR, YOUNG };
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include "Heap/Allocator/RegionSpace.h"
+#include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zForwardingTable.hpp"
 
 #include "Heap/z/zMarkStack.hpp"
@@ -173,7 +173,6 @@ private:
 #include "Heap/z/zCollectedHeap.hpp"
 
 #include "Heap/z/zDriver.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zMarkStackEntry.hpp"
 #include "Mutator/MutatorManager.h"
 

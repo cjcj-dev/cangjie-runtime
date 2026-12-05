@@ -7,7 +7,6 @@
 #include "Base/Panic.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Common/Mutex.h"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zPage.hpp"
 #include "Base/TimeUtils.h"

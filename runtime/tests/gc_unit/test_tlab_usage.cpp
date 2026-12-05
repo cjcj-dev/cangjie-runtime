@@ -15,7 +15,6 @@
 #include "Common/ScopedObjectAccess.h"
 #include "gc_heap_fixture.hpp"
 #include "mark_consumer_fixture.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/shared/collectedHeap.hpp"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/z/zMark.hpp"

@@ -23,7 +23,6 @@
 #include "Common/StateWord.h"
 #include "Heap/z/zForwardingTable.hpp"
 #include "Heap/z/zPage.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zAbort.inline.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zDriver.hpp"

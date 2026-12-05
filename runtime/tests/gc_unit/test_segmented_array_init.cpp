@@ -40,7 +40,6 @@ extern "C" void CJ_ScheduleAllCJThreadVisit(void (*visitor)(void*, void*), void*
 #include "Heap/z/zIterator.inline.hpp"
 #include "Heap/z/zHeapIterator.hpp"
 #include "Heap/z/zHeap.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
 #include "Mutator/VMOperation.h"

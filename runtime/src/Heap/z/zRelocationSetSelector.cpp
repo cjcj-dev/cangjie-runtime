@@ -21,7 +21,6 @@
 #include <processthreadsapi.h>
 #endif
 
-#include "Heap/Allocator/RegionSpace.h"
 #include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"

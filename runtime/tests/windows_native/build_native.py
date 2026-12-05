@@ -45,7 +45,7 @@ def run(command, name):
 # This is a native compilation contract, not a GC behavioral test.
 cut_targets = {
     "cut-compiler": ("build/cmake/CMakeLists.txt", "memset_s.c.obj", "x86_64-w64-mingw32-gcc"),
-    "cut-region": ("src/Heap/Allocator/RegionSpace.h", "BaseObject.cpp.obj", "sys/mman.h"),
+    "cut-region": ("src/Heap/z/zPage.hpp", "BaseObject.cpp.obj", "sys/mman.h"),
     "cut-filler": ("src/Heap/shared/collectedHeap.cpp", "collectedHeap.cpp.obj", "sys/mman.h"),
     "cut-limit": ("src/Heap/z/zAddressSpaceLimit.cpp", "zAddressSpaceLimit.cpp.obj", "sys/resource.h"),
 }
@@ -56,7 +56,7 @@ if arm in cut_targets:
     if arm == 'cut-compiler':
         after = before.replace('if(NOT CMAKE_HOST_WIN32)', 'if(TRUE)')
     elif arm == 'cut-region':
-        after = before.replace('#include <memory>\n', '#include <memory>\n#include <sys/mman.h>\n')
+        after = before.replace('#include <limits>\n', '#include <limits>\n#include <sys/mman.h>\n')
     elif arm == 'cut-filler':
         after = before.replace('#ifdef _WIN64\n#include <memoryapi.h>\n#else\n#include <sys/mman.h>\n#endif', '#include <sys/mman.h>')
     else:

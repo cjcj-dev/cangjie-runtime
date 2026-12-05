@@ -45,7 +45,6 @@
 #include "Heap/z/zRelocate.hpp"
 #include "Heap/z/zJNICritical.hpp"
 #include "Heap/z/zPageTable.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zWeakRootsProcessor.hpp"
 #include "Common/SuspendibleThreadSet.h"
@@ -683,7 +682,6 @@ namespace MapleRuntime {
 #include "Common/StateWord.h"
 #include "Heap/z/zForwardingTable.hpp"
 #include "Heap/z/zPage.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zDriver.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Mutator/Mutator.h"
@@ -1361,7 +1359,6 @@ namespace MapleRuntime {
 
 #include "Base/GcLog.h"
 #include "Heap/z/zStat.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zDirector.hpp"
 #include "Common/Runtime.h"
 #include "Mutator/MutatorManager.h"

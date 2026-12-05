@@ -20,9 +20,7 @@ public:
     static uintptr_t alloc_aligned_unfreeable(size_t alignment, size_t size);
 
     // Object
-    // I2 (PLAN §5): object sizes are bytes from TypeInfo/GCTib (BaseObject::GetSize);
-    // there is no HeapWord layer, so bytes_to_words/words_to_bytes/object_size are
-    // not part of this unit (zUtils.inline.hpp:52-63).
+    static size_t object_size(zaddress address);
     static void object_copy_disjoint(zaddress from, zaddress to, size_t size);
     static void object_copy_conjoint(zaddress from, zaddress to, size_t size);
     static void object_copy_disjoint_atomic(zaddress from, zaddress to, size_t offset, size_t size);

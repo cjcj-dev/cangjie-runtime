@@ -108,7 +108,7 @@ GC_OTHER_VM_TEST(ReferenceProcessor, StrongUpgradeDropsFinalReference)
     BaseObject* pending = fixture.Process();
     GC_EXPECT_TRUE(pending == nullptr);
     GC_EXPECT_TRUE(MReference::next(fixture.reference) == nullptr);
-    GC_EXPECT_FALSE(RegionSpace::IsResurrectedObject(fixture.heap.obj1));
+    GC_EXPECT_TRUE(fixture.heap.region1()->is_object_strongly_live(from_object(fixture.heap.obj1)));
     GC_EXPECT_EQ(fixture.processor.Enqueued(ReferenceType::FINAL), size_t(0));
     GC_EXPECT_TRUE(fixture.processor.Empty());
 }

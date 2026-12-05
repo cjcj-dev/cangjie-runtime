@@ -5,6 +5,7 @@
 #define MRT_GC_VERIFY_FIXTURE_HPP
 
 #include "gc_heap_fixture.hpp"
+#include "Heap/z/zUtils.inline.hpp"
 #include "Heap/z/zAccess.hpp"
 #include "Heap/z/zReferenceProcessor.hpp"
 #include "Heap/z/zVerify.hpp"
@@ -42,8 +43,8 @@ struct GcVerifyFixture : GcHeapFixture {
         // Use a dense one-object page, without the shared fixture's empty prefix.
         obj0 = PlaceObject(region0()->GetRegionStart());
         obj1 = PlaceObject(region1()->GetRegionStart());
-        region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(obj0) + RegionSpace::GetAllocSize(*obj0));
-        region1()->SetRegionAllocPtr(reinterpret_cast<MAddress>(obj1) + RegionSpace::GetAllocSize(*obj1));
+        region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(obj0) + ZUtils::object_size(from_object(obj0)));
+        region1()->SetRegionAllocPtr(reinterpret_cast<MAddress>(obj1) + ZUtils::object_size(from_object(obj1)));
     }
 
     void VerifyRoot(BaseObject* object)
@@ -61,7 +62,7 @@ struct GcVerifyFixture : GcHeapFixture {
         auto& storage = Heap::GetHeap().GetFinalizerProcessor().StrongRootStorage();
         NativeSlot* root = storage.Allocate();
         root->StoreColoured(StoreGoodPointer(object));
-        (void)RegionSpace::MarkObject<Generation::Old>(object);
+        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(object)), object);
         (*ZGeneration::old()).set_phase(ZGenerationPhase::MarkComplete);
         if (weak) { ZVerify::AfterWeakProcessing(); }
         else { ZVerify::AfterMark(); }
@@ -73,13 +74,13 @@ struct GcVerifyFixture : GcHeapFixture {
     {
         region0()->reset(PageAge::old);
         region1()->reset(PageAge::old);
-        (void)RegionSpace::MarkObject<Generation::Old>(obj0);
+        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(obj0)), obj0);
         (*ZGeneration::old())
             .set_phase(ZGenerationPhase::MarkComplete);
         // zRelocationSet.cpp:110-118: select pages and install the arena before
         // preparing a source page or verifying its forwarding entries.
         // A second actual live page permits the selector to reclaim one page.
-        (void)RegionSpace::MarkObject<Generation::Old>(obj1);
+        (void)MarkStrong(Heap::page(reinterpret_cast<MAddress>(obj1)), obj1);
         CHECK(BeginForwardingArena(Generation::Old, {region0(), region1()}));
     }
 };

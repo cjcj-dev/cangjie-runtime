@@ -24,7 +24,6 @@
 #include <processthreadsapi.h>
 #endif
 
-#include "Heap/Allocator/RegionSpace.h"
 #include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"
@@ -152,7 +151,6 @@ void ZPage::verify_live(uint32_t liveObjects, size_t liveBytes, bool inPlace) co
 
 #include "Base/ImmortalWrapper.h"
 #include "Heap/z/zPage.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Heap/z/zLiveMap.inline.hpp"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zGlobals.hpp"

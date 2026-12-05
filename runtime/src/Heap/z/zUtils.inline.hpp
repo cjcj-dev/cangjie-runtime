@@ -6,6 +6,7 @@
 
 // gc/z/zUtils.inline.hpp:24-112
 #pragma once
+#include "Heap/z/zUtils.inline.hpp"
 #include "Heap/z/zUtils.hpp"
 
 #include <cassert>
@@ -14,6 +15,7 @@
 #include <new>
 
 #include "Base/Copy.h"
+#include "Common/BaseObject.h"
 #include "Base/Globals.h"
 #include "Base/Log.h"
 #include "Heap/z/zAddress.inline.hpp"
@@ -34,6 +36,12 @@ inline uintptr_t ZUtils::alloc_aligned_unfreeable(size_t alignment, size_t size)
     memset(aligned_addr, 0, size);
     // As in ZGC, the aligned interior pointer is intentionally not freeable.
     return reinterpret_cast<uintptr_t>(aligned_addr);
+}
+
+// zUtils.inline.hpp:61-63. GetSize includes the runtime's object padding.
+inline size_t ZUtils::object_size(zaddress address)
+{
+    return to_object(address)->GetSize();
 }
 
 // zUtils.inline.hpp:65-67 (Copy::aligned_disjoint_words)

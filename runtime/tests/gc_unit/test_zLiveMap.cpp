@@ -299,7 +299,6 @@ GC_TEST(ZLiveMapPage, resurrect_is_live_not_strong)
     GC_EXPECT_FALSE(region->is_object_strongly_live(from_object(fx.obj0)));
     GC_EXPECT_TRUE(region->is_object_marked(from_object(fx.obj0), true));
     GC_EXPECT_FALSE(region->is_object_marked(from_object(fx.obj0), false));
-    GC_EXPECT_TRUE(RegionSpace::IsResurrectedObject(fx.obj0));
     GC_EXPECT_EQ(region->live_bytes(), fx.obj0->GetSize());
 
     // The strong mark completes the pair without another live claim.
@@ -309,7 +308,6 @@ GC_TEST(ZLiveMapPage, resurrect_is_live_not_strong)
         consumer.context.Cache().Flush();
     }
     GC_EXPECT_TRUE(region->is_object_strongly_live(from_object(fx.obj0)));
-    GC_EXPECT_FALSE(RegionSpace::IsResurrectedObject(fx.obj0));
     GC_EXPECT_EQ(region->live_objects(), 1u);
     GC_EXPECT_EQ(region->live_bytes(), fx.obj0->GetSize());
 }

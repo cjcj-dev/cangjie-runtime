@@ -60,7 +60,6 @@
 #if defined(_WIN64)
 #include <processthreadsapi.h>
 #endif
-#include "Heap/Allocator/RegionSpace.h"
 #include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"
@@ -204,7 +203,7 @@ BaseObject* ZRelocate::relocate_object_inner(ZForwarding* forwarding, BaseObject
 {
     // ZGC zRelocate.cpp:354-380: allocation, disjoint copy, insert, undo.
     assert(Heap::GetHeap().IsSurvivedObject(obj) && "Should be live");
-    const size_t size = RegionSpace::GetAllocSize(*obj);
+    const size_t size = ZUtils::object_size(from_object(obj));
     const PageAge toAge = forwarding->to_age();
     BaseObject* toObj = reinterpret_cast<BaseObject*>(
         Heap::GetHeap().object_allocator().alloc_for_relocation(size, toAge));
@@ -375,7 +374,7 @@ public:
         ZPage* const fromPage = forwarding->page();
         ZPage* const toPage = Heap::page(reinterpret_cast<MAddress>(to));
         const uintptr_t fromLocal = fromPage->local_offset(reinterpret_cast<MAddress>(from));
-        const size_t size = RegionSpace::GetAllocSize(*to);
+        const size_t size = ZUtils::object_size(from_object(to));
         const bool iterateCurrent = ZGeneration::old()->active_remset_is_current() && !forwarding->in_place();
         auto iter = iterateCurrent
             ? fromPage->remset_iterator_limited_current(fromLocal, size)

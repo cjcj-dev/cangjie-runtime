@@ -1,4 +1,3 @@
-#include "Heap/z/zAbort.inline.hpp"
 // Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
@@ -6,7 +5,8 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 #include "Heap/z/zRemembered.hpp"
-#include "Heap/z/zAbort.hpp"
+#include "Heap/z/zAbort.inline.hpp"
+#include "Heap/z/zUtils.inline.hpp"
 #include "Heap/z/zRemembered.inline.hpp"
 #include "Heap/z/zBarrier.inline.hpp"
 #include "Heap/z/zForwarding.hpp"
@@ -23,7 +23,6 @@
 #include "Heap/z/zVerify.hpp"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zRelocate.hpp"
-#include "Heap/Allocator/RegionSpace.h"
 #include "Common/BaseObject.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Mutator/ThreadLocal.h"
@@ -103,7 +102,7 @@ void ZRemembered::oops_do_forwarded_via_containing(const std::vector<ZRemembered
             BaseObject* to = ZGeneration::old()->relocate_or_remap_object(
                 reinterpret_cast<BaseObject*>(from_addr));
             to_addr = reinterpret_cast<MAddress>(to);
-            object_size = RegionSpace::GetAllocSize(*to);
+            object_size = ZUtils::object_size(from_object(to));
         }
         const uintptr_t field_offset = containing._field_addr - from_addr;
         if (field_offset < object_size) {

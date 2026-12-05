@@ -23,7 +23,6 @@
 #include <processthreadsapi.h>
 #endif
 
-#include "Heap/Allocator/RegionSpace.h"
 #include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"
@@ -267,7 +266,6 @@ void ZObjectAllocator::retire_pages(PageAgeRange ages)
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
-#include "Allocator/RegionSpace.h"
 
 #include <atomic>
 #include <cstdlib>

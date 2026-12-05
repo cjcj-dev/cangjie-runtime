@@ -14,6 +14,11 @@
 #include <unistd.h>
 #endif
 
+#include <mutex>
+#define private public
+#include "Heap/z/zStoreBarrierBuffer.hpp"
+#undef private
+
 // Enable the existing mark-publication test peer after heap layout is fixed.
 // Parse value-owned heap resources with the product macro configuration before
 // enabling the existing test peers; their member offsets must match the SO.
@@ -34,7 +39,6 @@
 
 #define private public
 #include "Heap/z/zRememberedSet.hpp"
-#include "Heap/z/zStoreBarrierBuffer.hpp"
 #undef private
 #include "Heap/z/zGeneration.inline.hpp"
 

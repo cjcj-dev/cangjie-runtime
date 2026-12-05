@@ -5,6 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 #include "Heap/z/zAccess.hpp"
+#include "ExceptionManager.h"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zGeneration.inline.hpp"
 #include "Common/RunType.h"
@@ -48,7 +49,6 @@
 #include <processthreadsapi.h>
 #endif
 
-#include "Heap/Allocator/RegionSpace.h"
 #include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"

@@ -2,8 +2,7 @@
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
 #include <cmath>
-#include "Heap/Allocator/RegionSpace.h"
-#include "Base/MemUtils.h"
+#include "Heap/z/zPageAllocator.hpp"
 #include "Base/TimeUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/shared/collectedHeap.hpp"
