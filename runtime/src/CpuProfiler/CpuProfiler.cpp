@@ -53,6 +53,7 @@ void CpuProfiler::TryStopSampling()
     // Set false to break the sampling loop.
     generator.SetIsStart(false);
     if (tid.joinable()) {
+        MutatorManager::Instance().WakeCpuProfileLockWaiter();
         tid.join();
     }
 }

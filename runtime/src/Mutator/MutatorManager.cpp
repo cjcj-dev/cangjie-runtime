@@ -384,45 +384,107 @@ void MutatorManager::AcquireMutatorManagementRLockForMutator(Mutator& mutator)
     }
 }
 
-void MutatorManager::AcquireMutatorManagementWLock()
+bool MutatorManager::TryAcquireMutatorManagementWLock()
 {
-    // Announce the pending writer so readers back off (writer-preference), then spin on
-    // the non-blocking write-lock acquisition. Without this, sustained mutator-list
-    // reader churn (many cjthreads registering/unregistering under heavy parallel
-    // compilation) keeps the lock count above zero and starves this acquisition until
-    // the watchdog below fires a false-positive "deadlock".
-    AnnounceMgmtWriterPending();
-    uint64_t start = TimeUtil::NanoSeconds();
-    bool acquired = TryAcquireMutatorManagementWLock();
-    while (!acquired) {
-        TimeUtil::SleepForNano(WAIT_LOCK_INTERVAL);
-        acquired = TryAcquireMutatorManagementWLock();
-        uint64_t now = TimeUtil::NanoSeconds();
-        if (!acquired && ((now - start) / SECOND_TO_NANO_SECOND > GetWaitLockTimeoutSec())) {
-            LOG(RTLOG_FATAL, "Wait mutator list lock timeout");
+    std::unique_lock<std::mutex> lock(managementMutex, std::try_to_lock);
+    if (!lock || managementWriter || managementReaders != 0) { return false; }
+    managementWriter = true;
+    return true;
+}
+
+bool MutatorManager::TryAcquireMutatorManagementRLock()
+{
+    std::unique_lock<std::mutex> lock(managementMutex, std::try_to_lock);
+    if (!lock || managementWriter || mgmtWritersWaiting != 0) { return false; }
+    ++managementReaders;
+    return true;
+}
+
+void MutatorManager::MutatorManagementRLock()
+{
+    std::unique_lock<std::mutex> lock(managementMutex);
+    managementChanged.wait(lock, [&] { return !managementWriter && mgmtWritersWaiting == 0; });
+    ++managementReaders;
+}
+
+void MutatorManager::MutatorManagementRUnlock()
+{
+    std::lock_guard<std::mutex> lock(managementMutex);
+    CHECK(managementReaders > 0);
+    if (--managementReaders == 0 && mgmtWritersWaiting != 0) { managementChanged.notify_all(); }
+}
+
+void MutatorManager::MutatorManagementWUnlock()
+{
+    std::lock_guard<std::mutex> lock(managementMutex);
+    CHECK(managementWriter);
+    managementWriter = false;
+    managementChanged.notify_all();
+}
+
+void MutatorManager::AnnounceMgmtWriterPending()
+{
+    std::lock_guard<std::mutex> lock(managementMutex);
+    ++mgmtWritersWaiting;
+}
+
+void MutatorManager::WithdrawMgmtWriterPending()
+{
+    std::lock_guard<std::mutex> lock(managementMutex);
+    if (--mgmtWritersWaiting == 0) { managementChanged.notify_all(); }
+}
+
+void MutatorManager::WakeCpuProfileLockWaiter()
+{
+    // Serialize with the predicate check before sleeping, even when the
+    // sampler is canceled while another thread still owns the list lock.
+    std::lock_guard<std::mutex> lock(managementMutex);
+    managementChanged.notify_all();
+}
+
+bool MutatorManager::WaitForManagementWriter(bool profiling, bool watchdog)
+{
+    std::unique_lock<std::mutex> lock(managementMutex);
+    ++mgmtWritersWaiting;
+    auto available = [&] { return !managementWriter && managementReaders == 0; };
+    auto ready = [&] {
+        return available() || (profiling && !CpuProfiler::GetInstance().GetGenerator().GetIsStart());
+    };
+    if (!ready()) {
+        if (watchdog) {
+            using Clock = std::chrono::steady_clock;
+            const auto now = Clock::now();
+            const auto limit = std::chrono::duration_cast<std::chrono::seconds>(Clock::time_point::max() - now);
+            const auto seconds = std::min<uint64_t>(GetWaitLockTimeoutSec(), limit.count());
+            if (!managementChanged.wait_until(lock, now + std::chrono::seconds(seconds), ready)) {
+                LOG(RTLOG_FATAL, "Wait mutator list lock timeout");
+            }
+        } else {
+            managementChanged.wait(lock, ready);
         }
     }
-    WithdrawMgmtWriterPending();
+    --mgmtWritersWaiting;
+    if (!available()) {
+        if (mgmtWritersWaiting == 0) { managementChanged.notify_all(); }
+        return false;
+    }
+    managementWriter = true;
+    return true;
+}
+
+void MutatorManager::MutatorManagementWLock()
+{
+    (void)WaitForManagementWriter(false, false);
+}
+
+void MutatorManager::AcquireMutatorManagementWLock()
+{
+    (void)WaitForManagementWriter(false, true);
 }
 
 bool MutatorManager::AcquireMutatorManagementWLockForCpuProfile()
 {
-    AnnounceMgmtWriterPending();
-    uint64_t start = TimeUtil::NanoSeconds();
-    bool acquired = TryAcquireMutatorManagementWLock();
-    while (!acquired) {
-        TimeUtil::SleepForNano(WAIT_LOCK_INTERVAL);
-        acquired = TryAcquireMutatorManagementWLock();
-        uint64_t now = TimeUtil::NanoSeconds();
-        if (!acquired && ((now - start) / SECOND_TO_NANO_SECOND > GetWaitLockTimeoutSec())) {
-            LOG(RTLOG_FATAL, "Wait mutator list lock timeout");
-        }
-        if (!CpuProfiler::GetInstance().GetGenerator().GetIsStart()) {
-            break;
-        }
-    }
-    WithdrawMgmtWriterPending();
-    return acquired;
+    return WaitForManagementWriter(true, true);
 }
 
 // ThreadsListHandle protects every callback without holding registration locks.
