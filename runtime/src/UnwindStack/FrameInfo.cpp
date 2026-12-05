@@ -40,10 +40,12 @@ void SigAppend(char* buf, size_t cap, const char* fmt, ...)
 // guessed frame size at an already dismantled return site.
 uintptr_t FrameInfo::CallerSP() const
 {
+#if !MRT_HAS_RETURN_POLL_CALLER_SP
+    return 0;
+#elif defined(__x86_64__)
+    return reinterpret_cast<uintptr_t>(mFrame.GetFA()) + sizeof(FrameAddress);
+#else
     const uintptr_t fp = reinterpret_cast<uintptr_t>(mFrame.GetFA());
-#if defined(__x86_64__) && !defined(_WIN64)
-    return fp + sizeof(FrameAddress);
-#elif defined(__aarch64__) && !defined(__APPLE__)
     switch (GetFrameType()) {
         case FrameType::RETURN_SAFEPOINT:
         case FrameType::SAFEPOINT:
@@ -62,9 +64,6 @@ uintptr_t FrameInfo::CallerSP() const
         }
         default: return 0;
     }
-#else
-    // No return poll ABI has been supplied for these compiler targets.
-    return 0;
 #endif
 }
 

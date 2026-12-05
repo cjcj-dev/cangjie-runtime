@@ -17,6 +17,13 @@
 #include "TypeDef.h"
 #include "Interpreter/Options.h"
 
+// A return poll can bound a stack scan only when the unwinder can recover its caller's SP.
+#if (defined(__x86_64__) && !defined(_WIN64)) || (defined(__aarch64__) && !defined(__APPLE__))
+#define MRT_HAS_RETURN_POLL_CALLER_SP 1
+#else
+#define MRT_HAS_RETURN_POLL_CALLER_SP 0
+#endif
+
 namespace MapleRuntime {
 // Since the linker interface has not been enabled, some functions are first replaced by the
 // unwind library interface. The libunwind library can be installed by the following command.

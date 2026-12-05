@@ -195,8 +195,7 @@ private:
     }
     static bool has_barrier(const FrameInfo& frame)
     {
-#if ((defined(__linux__) || defined(__APPLE__)) && (defined(__x86_64__) || defined(__aarch64__))) || \
-    (defined(_WIN64) && defined(__x86_64__))
+#if MRT_HAS_RETURN_POLL_CALLER_SP
         // HotSpot runtime/stackWatermark.inline.hpp:42-59 queries the compiled
         // method's barrier property. Cangjie records it in the function descriptor.
         if (frame.GetFrameType() != FrameType::MANAGED) { return false; }
