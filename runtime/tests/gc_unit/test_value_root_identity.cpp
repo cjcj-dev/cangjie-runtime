@@ -7,6 +7,7 @@
 #include "Common/Handle.h"
 #include "Heap/z/zCrossVM.hpp"
 #include "Heap/z/zAbort.inline.hpp"
+#include "Heap/z/zBarrier.inline.hpp"
 #include "Heap/z/zDriver.hpp"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zForwarding.hpp"
@@ -20,6 +21,7 @@
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zMarkStack.hpp"
 #include "Mutator/Handshake.h"
+#include <sys/mman.h>
 #include <thread>
 
 using namespace MapleRuntime;
@@ -174,6 +176,52 @@ void* AllocateSparseExportRoot(void* argument)
     return nullptr;
 }
 }
+
+#if defined(__linux__) && defined(MRT_DEBUG) && MRT_DEBUG == 1
+GC_OTHER_VM_TEST(ZValueRoot, PublishedForwardingWithInaccessibleSource)
+{
+    if (!ZVerifyOops) {
+        return;
+    }
+
+    GcHeapFixture heap;
+    auto& cross = Heap::GetHeap().cross_vm();
+    cross.ResurrectExportObject(heap.obj0);
+    const zpointer input = StoreGoodPointer(heap.obj0);
+    const zaddress source = from_object(heap.obj0);
+    const zaddress destination = from_object(heap.obj1);
+    heap.InstallPageOwner(heap.region0());
+    ZGeneration* generation = heap.region0()->generation();
+    ZForwarding* forwarding = generation->forwarding(unsafe(source));
+    GC_EXPECT_TRUE(forwarding != nullptr);
+    ForwardingCursor cursor = 0;
+    forwarding->find(unsafe(source), &cursor);
+    GC_EXPECT_EQ(forwarding->insert(source, destination, &cursor), destination);
+
+    if (generation->id() == ZGenerationId::young) {
+        ZGlobalsPointers::flip_young_relocate_start();
+    } else {
+        ZGlobalsPointers::flip_old_relocate_start();
+    }
+    GC_EXPECT_FALSE(ZPointer::is_load_good(input));
+    GC_EXPECT_TRUE(ZBarrier::remap_generation(input) == generation);
+
+    // Protect the source after publishing forwarding, as after from-space is released.
+    GC_EXPECT_EQ(mprotect(heap.mapping, ZGranuleSize, PROT_NONE), 0);
+    std::fprintf(stderr, "VALUE_ROOT_INACCESSIBLE_SOURCE from=%#zx to=%#zx ZVerifyOops=1\n",
+                 raw(source), raw(destination));
+    std::vector<BaseObject*> visited;
+    cross.VisitMinorValueRoots([&](BaseObject* object) { visited.push_back(object); });
+    const zaddress relocated = ZBarrier::make_load_good(input);
+    const zaddress remapped = ZBarrier::make_load_good_no_relocate(input);
+    GC_EXPECT_EQ(mprotect(heap.mapping, ZGranuleSize, PROT_READ | PROT_WRITE), 0);
+
+    GC_EXPECT_EQ(visited.size(), 1U);
+    GC_EXPECT_TRUE(visited.front() == heap.obj1);
+    GC_EXPECT_EQ(relocated, destination);
+    GC_EXPECT_EQ(remapped, destination);
+}
+#endif
 
 // zUncoloredRoot.inline.hpp:62-69: a barrier-produced address retains its
 // load-good identity when published in a value root. Stop at the real phase
