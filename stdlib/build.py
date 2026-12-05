@@ -551,7 +551,8 @@ def main():
         type=str,
         dest="build_args",
         action='append', default=[],
-        help="ther arguments directly passed to cjc"
+        help=("cjc arguments split using shell quoting rules. Use "
+              "--build-args=--cfg=arkts_interop=on to enable std.interop.arkts"),
     )
     parser_build.add_argument(
         "--gcc-toolchain", dest="gcc_toolchain", help="Specify GCC toolchain for Clang to use"

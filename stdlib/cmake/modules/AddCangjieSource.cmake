@@ -35,6 +35,47 @@ endif()
 
 option(CANGJIE_STDLIB_DEBUG_INFO "Emit debug info (-g) when building stdlib" ON)
 option(CANGJIE_STDLIB_BUILD_LTO_BC "Build LTO bitcode (.bc) alongside native archives" ON)
+option(CANGJIE_ENABLE_ARKTS_INTEROP "Compile the experimental std.interop.arkts package" OFF)
+
+# Each build.py --build-args value is one CMake list element and may contain
+# several compiler options. Split each value using the host's shell rules.
+function(cangjie_split_build_args out_var)
+    set(tokens)
+    foreach(build_arg IN LISTS CANGJIE_BUILD_ARGS)
+        separate_arguments(build_tokens NATIVE_COMMAND "${build_arg}")
+        list(APPEND tokens ${build_tokens})
+    endforeach()
+    set(${out_var} "${tokens}" PARENT_SCOPE)
+endfunction()
+
+function(cangjie_build_args_has_arkts_interop out_var)
+    cangjie_split_build_args(tokens)
+    set(previous_token "")
+    foreach(token IN LISTS tokens)
+        if(token STREQUAL "--cfg=arkts_interop=on" OR
+            (previous_token STREQUAL "--cfg" AND token STREQUAL "arkts_interop=on"))
+            set(${out_var} ON PARENT_SCOPE)
+            return()
+        endif()
+        set(previous_token "${token}")
+    endforeach()
+    set(${out_var} OFF PARENT_SCOPE)
+endfunction()
+
+# An explicit value for the whole key suppresses the injected default.
+function(cangjie_build_args_has_arkts_interop_key out_var)
+    cangjie_split_build_args(tokens)
+    set(previous_token "")
+    foreach(token IN LISTS tokens)
+        if(token MATCHES "^--cfg=arkts_interop=" OR
+            (previous_token STREQUAL "--cfg" AND token MATCHES "^arkts_interop="))
+            set(${out_var} ON PARENT_SCOPE)
+            return()
+        endif()
+        set(previous_token "${token}")
+    endforeach()
+    set(${out_var} OFF PARENT_SCOPE)
+endfunction()
 
 # Resolve a list of CMake target names / plain file paths to the actual output
 # files those targets produce, so that add_custom_command(OUTPUT) DEPENDS can
@@ -85,7 +126,7 @@ endfunction()
 #     [OUTPUT_DIR]                # Specify the lib name, and will install to the directory with this name
 #     [PACKAGE_NAME]              # Package name of target cangjie source file
 #     [MODULE_NAME]               # Module name of target cangjie source file and we will generate product to a directory with this name
-#     [BACKEND_OPTS]              # This argument is backend-options passed to backend
+#     [BACKEND_OPTS]              # cjc options for both normal and LTO compilation
 #     [WHEN_CONFIG_NAME_OPTS]     # This argument is other options passed to cjc
 #     [WHEN_CONFIG_VALUES_OPTS]   # This argument is other options passed to cjc
 #     [CONFIG_OPTS]               # This argument is other options passed to cjc
@@ -178,6 +219,17 @@ function(add_cangjie_library target_name)
         list(APPEND cangjie_compile_flags "--cfg" "local_mode_api=off")
     endif()
 
+    # @When references arkts_interop in both std.core and std.interop.arkts.
+    # cjc requires the key to be defined exactly once.
+    cangjie_build_args_has_arkts_interop_key(arkts_interop_key_from_args)
+    if(NOT arkts_interop_key_from_args)
+        if(CANGJIE_ENABLE_ARKTS_INTEROP)
+            list(APPEND cangjie_compile_flags "--cfg" "arkts_interop=on")
+        else()
+            list(APPEND cangjie_compile_flags "--cfg" "arkts_interop=off")
+        endif()
+    endif()
+
     if (CANGJIELIB_IS_CJNATIVE_BACKEND)
         if (CANGJIE_ASAN_SUPPORT)
             list(APPEND cangjie_compile_flags "--sanitize=address")
@@ -189,14 +241,16 @@ function(add_cangjie_library target_name)
     endif()
 
     set(MKDIR_TEMP_FILES_CMD)
-    # append backend-options
-    list(LENGTH CANGJIELIB_OPTS options_length)
-    if(NOT (options_length EQUAL 0))
-        list(APPEND cangjie_compile_flags ${CANGJIELIB_OPTS})
-    endif()
+    foreach(backend_opt IN LISTS CANGJIELIB_BACKEND_OPTS)
+        # Local-mode support may already have enabled experimental features.
+        if(backend_opt STREQUAL "--experimental" AND backend_opt IN_LIST cangjie_compile_flags)
+            continue()
+        endif()
+        list(APPEND cangjie_compile_flags "${backend_opt}")
+    endforeach()
     # append config options
     if(NOT ("${CANGJIELIB_CONFIG_OPTS}" STREQUAL ""))
-        list(APPEND cangjie_compile_flags "--cfg=\"${CANGJIELIB_CONFIG_OPTS}\"")
+        list(APPEND cangjie_compile_flags "--cfg=${CANGJIELIB_CONFIG_OPTS}")
     endif()
 
     if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
@@ -217,9 +271,8 @@ function(add_cangjie_library target_name)
         set(output_lto_bc_full_name "${output_lto_bc_full_name}.bc") # set output path and output name
     endif()
 
-    foreach(build_args ${CANGJIE_BUILD_ARGS})
-        list(APPEND cangjie_compile_flags "${build_args}")
-    endforeach()
+    cangjie_split_build_args(cangjie_build_tokens)
+    list(APPEND cangjie_compile_flags ${cangjie_build_tokens})
 
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         list(APPEND cangjie_compile_flags "--output-type=staticlib")
@@ -329,7 +382,8 @@ function(add_cangjie_library target_name)
         COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_PATH=${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}"  "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
                 ${COMPILE_CMD}
         DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
-        COMMENT "Generating ${target_name}")
+        COMMENT "Generating ${target_name}"
+        VERBATIM)
 
     add_custom_target(
         ${target_name} ALL
@@ -359,7 +413,8 @@ function(add_cangjie_library target_name)
             # A custom target alone only orders Ninja jobs. Track its actual
             # archive as well so source/import changes invalidate installed BC.
             DEPENDS ${target_name} ${output_full_name}
-            COMMENT "Generating ${target_name}_bc")
+            COMMENT "Generating ${target_name}_bc"
+            VERBATIM)
 
         add_custom_target(
             ${target_name}_bc ALL
