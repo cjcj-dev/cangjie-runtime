@@ -4,7 +4,6 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -60,6 +59,7 @@
 
 #include "Heap/z/zAccess.hpp"
 #include "Common/Handle.h"
+#include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zObjectAllocator.hpp"
 #include "Heap/z/zRootsIterator.hpp"
 #include "Mutator/VMOperation.h"
@@ -100,26 +100,12 @@ private:
     AllocBuffer* saved;
 };
 
-// Establish the barrier's TLS input without registering a synthetic thread in
-// the global safepoint manager. Thread registration is outside this fixture.
-class InstalledMutatorScope final {
-public:
-    explicit InstalledMutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
-    {
-        ThreadLocal::SetMutator(&mutator);
-        mutator.LeaveSaferegion();
-    }
-    ~InstalledMutatorScope() { ThreadLocal::SetMutator(saved); }
-private:
-    Mutator* saved;
-};
-
 } // namespace
 
 GC_TEST(StoreBuf, EntryCarriesPairedPrevAndInstallColour)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -140,7 +126,7 @@ GC_TEST(StoreBuf, ProductWriteCarriesOldValueOnlyInPrevArm)
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
     // SATB previous values must predate mark start (ZGC zMark.inline.hpp:51-55).
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
 
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
@@ -156,7 +142,7 @@ GC_TEST(StoreBuf, ProductWriteCarriesOldValueOnlyInPrevArm)
     (*ZGeneration::old()).set_phase(ZGenerationPhase::Mark);
 
     Mutator mutator;
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapAccess<>::oop_store(&(field), fx.obj1);
 
     StoreBarrierBuffer& buf = *ThreadLocal::GetGCData().storeBarrierBuffer;
@@ -193,12 +179,12 @@ GC_TEST(StoreBuf, ProductWriteFlushPublishesPreviousYoungValue)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     BaseObject* incoming = fx.PlaceObject(fx.heapStart + ZGranuleSize + 128);
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     field.StoreColoured(StoreBadPointer(fx.obj1));
     Mutator mutator;
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapAccess<>::oop_store(&(field), incoming);
     const size_t buffered = mutator.GetGCData().storeBarrierBuffer->Pending();
     const size_t youngBefore = markFixture.YoungPending();
@@ -234,16 +220,17 @@ GC_TEST(StoreBuf, ProductWriteFlushPublishesPreviousYoungValue)
 // implicitly live. Contrast with ProductWriteCarriesOldValueOnlyInPrevArm.
 GC_TEST(StoreBuf, AllocatingPreviousValueIsImplicitlyLive)
 {
+    B09RuntimeFixture runtime;
     for (PageAge age : {PageAge::old, PageAge::eden}) {
         GcHeapFixture fx;
         fx.region0()->reset(PageAge::old);
-        MarkPublicationFixture markFixture;
+        MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
         // Deliberately allocate the previous value's page after mark start.
         fx.region1()->reset(age);
         HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
         field.StoreColoured(StoreBadPointer(fx.obj1));
         Mutator mutator;
-        InstalledMutatorScope mutatorScope(mutator);
+        UnregisteredMutatorScope mutatorScope(mutator);
         HeapAccess<>::oop_store(&(field), nullptr);
         const size_t pending = mutator.GetGCData().storeBarrierBuffer->Pending();
         mutator.FlushStoreBarrierBuffer();
@@ -268,7 +255,7 @@ GC_TEST(StoreBuf, ProductPhaseFlushHandsPairedPrevToMark)
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
     // SATB previous values must predate mark start (ZGC zMark.inline.hpp:51-55).
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
 
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
@@ -290,7 +277,7 @@ GC_TEST(StoreBuf, ProductPhaseFlushHandsPairedPrevToMark)
 #if defined(MRT_TESTABLE_INTERNALS)
 
 #endif
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapAccess<>::oop_store(&(field), fx.obj1);
     GC_EXPECT_EQ(ThreadLocal::GetGCData().storeBarrierBuffer->Pending(), 1u);
     mutator.FlushStoreBarrierBuffer();
@@ -312,7 +299,7 @@ GC_TEST(StoreBuf, ProductPhaseFlushHandsPairedPrevToMark)
 GC_TEST(StoreBuf, ProductNullHolderBypassesPendingRelocationEntry)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
     RememberedSet rs;
@@ -320,7 +307,7 @@ GC_TEST(StoreBuf, ProductNullHolderBypassesPendingRelocationEntry)
     AllocBuffer alloc;
     AllocBufferScope allocScope(alloc);
     Mutator mutator;
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     const zpointer prev = StoreBadPointer(fx.obj0);
     field.StoreColoured(prev);
@@ -340,7 +327,7 @@ GC_TEST(StoreBuf, ProductNullHolderBypassesPendingRelocationEntry)
 GC_TEST(StoreBuf, ProductNonHeapHolderBypassesPendingRelocationEntry)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
     RememberedSet rs;
@@ -348,7 +335,7 @@ GC_TEST(StoreBuf, ProductNonHeapHolderBypassesPendingRelocationEntry)
     AllocBuffer alloc;
     AllocBufferScope allocScope(alloc);
     Mutator mutator;
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     const zpointer prev = StoreBadPointer(fx.obj0);
     field.StoreColoured(prev);
@@ -378,7 +365,7 @@ GC_TEST(StoreBuf, CompilerStoreBadOverwriteHandsObservedOldToMark)
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
     // SATB previous values must predate mark start (ZGC zMark.inline.hpp:51-55).
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
 
     BaseObject* const holder = fx.obj0;
     BaseObject* const oldReferent = fx.PlaceObject(fx.heapStart + 256);
@@ -408,7 +395,7 @@ GC_TEST(StoreBuf, CompilerStoreBadOverwriteHandsObservedOldToMark)
 #if defined(MRT_TESTABLE_INTERNALS)
 
 #endif
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
 
     // ZGC store_at_resolved: store barrier sees the previous colored word, then the store.
     ZBarrier::store_barrier_on_heap_oop_field(reinterpret_cast<volatile zpointer*>(&field), false); // oldvalue-anchor
@@ -442,7 +429,7 @@ GC_TEST(StoreBuf, CompilerStoreBadOverwriteHandsObservedOldToMark)
 GC_TEST(StoreBuf, GcAssistedPhaseFlushDefersStoreBuffer)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
 
@@ -463,7 +450,7 @@ GC_TEST(StoreBuf, GcAssistedPhaseFlushDefersStoreBuffer)
 #if defined(MRT_TESTABLE_INTERNALS)
 
 #endif
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     HeapAccess<>::oop_store(&(field), fx.obj1);
     GC_EXPECT_EQ(ThreadLocal::GetGCData().storeBarrierBuffer->Pending(), 1u);
 
@@ -481,7 +468,7 @@ GC_TEST(StoreBuf, GcAssistedPhaseFlushDefersStoreBuffer)
 GC_TEST(StoreBuf, NonNullPrevPublishesMarkBeforeRememberingSlot)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -505,7 +492,7 @@ GC_TEST(StoreBuf, NonNullPrevPublishesMarkBeforeRememberingSlot)
 GC_TEST(StoreBuf, NullPrevOnlyRemembersSlot)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -525,7 +512,7 @@ GC_TEST(StoreBuf, NullPrevOnlyRemembersSlot)
 GC_TEST(StoreBuf, NullAndPreMarkPreviousAreNormalSkips)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -548,7 +535,7 @@ GC_TEST(StoreBuf, NullAndPreMarkPreviousAreNormalSkips)
 GC_TEST(StoreBuf, ResolvedInvalidPreviousIsClassifiedAndCleared)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -583,7 +570,7 @@ GC_TEST(StoreBuf, ResolvedInvalidPreviousIsClassifiedAndCleared)
 GC_TEST(StoreBuf, YoungSlotExcludedFromOldPhaseSnapshot)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -607,7 +594,7 @@ GC_TEST(StoreBuf, YoungSlotExcludedFromOldPhaseSnapshot)
 GC_TEST(StoreBuf, YoungHolderRetiresPrevWithoutRememberingSlot)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     fx.region1()->reset(PageAge::eden);
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
@@ -631,7 +618,7 @@ GC_TEST(StoreBuf, YoungHolderRetiresPrevWithoutRememberingSlot)
 GC_TEST(StoreBuf, AddConsumesPreviousPhaseBeforeCurrentEntry)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -655,7 +642,7 @@ GC_TEST(StoreBuf, AddConsumesPreviousPhaseBeforeCurrentEntry)
 GC_TEST(StoreBuf, PendingEntryFromOldEpochIsRejectedAfterOldMarkFlip)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -680,7 +667,7 @@ GC_TEST(StoreBuf, PendingEntryFromOldEpochIsRejectedAfterOldMarkFlip)
 GC_TEST(StoreBuf, PendingOldMarkEntrySurvivesYoungMarkFlip)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -705,7 +692,7 @@ GC_TEST(StoreBuf, PendingOldMarkEntrySurvivesYoungMarkFlip)
 GC_TEST(StoreBuf, UnflushedPendingInvisibleToDrain)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -721,7 +708,7 @@ GC_TEST(StoreBuf, UnflushedPendingInvisibleToDrain)
 GC_TEST(StoreBuf, FlushBeforeRelocateSnapshotPublishesPending)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -736,7 +723,7 @@ GC_TEST(StoreBuf, FlushBeforeRelocateSnapshotPublishesPending)
 GC_TEST(StoreBuf, MarkEndSnapshotLeavesCurrentForNextMinor)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -749,7 +736,7 @@ GC_TEST(StoreBuf, MarkEndSnapshotLeavesCurrentForNextMinor)
 GC_TEST(StoreBuf, FlushBeforeMinorDoesNotLoseEdges)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -767,7 +754,7 @@ GC_TEST(StoreBuf, FlushBeforeMinorDoesNotLoseEdges)
 GC_TEST(StoreBuf, ThreadExitFlushRedeems)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture markFixture;
+    MarkPublicationFixture markFixture(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     StoreBarrierBuffer buf;
@@ -787,7 +774,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, DetachPublishesBothGenerationsWithoutAlloca
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::eden);
     heap.region1()->reset(PageAge::old);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     std::thread owner([&] {
         ThreadLocal::GetThreadLocalData()->buffer = nullptr;
         RegisterCurrentMarkFlushThread();
@@ -819,6 +806,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, DetachPublishesBothGenerationsWithoutAlloca
 GC_TEST(StoreBuf, NativeAtomicUsesColoredHealingAndCompareValue)
 {
     GcHeapFixture fx;
+    BarrierRuntimeScope runtime;
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     HeapSlot<true> native(zpointer::null);
@@ -837,6 +825,7 @@ GC_TEST(StoreBuf, NativeAtomicUsesColoredHealingAndCompareValue)
 GC_TEST(StoreBuf, BulkPreservesSourceStorageProtocol)
 {
     GcHeapFixture fx;
+    BarrierRuntimeScope runtime;
     RememberedSet rs;
     rs.Initialize(fx.heapStart, 2 * ZGranuleSize);
     RootSlot local;
@@ -886,12 +875,14 @@ GC_TEST(StoreBuf, ThreadRootVisitorIncludesExecuteClosure)
 GC_TEST(StoreBuf, CompilerStoreGoodOverwriteSkipsMarkAndBuffer)
 {
     GcHeapFixture fx;
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     RememberedSet rs;
     rs.Initialize(fx.heapStart, GcHeapFixture::kUnits * ZGranuleSize);
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     const zpointer previous = StoreGoodPointer(fx.obj0);
     field.StoreColoured(StoreGoodPointer(fx.obj1));
+    Mutator mutator;
+    UnregisteredMutatorScope access(mutator);
     ZBarrier::store_barrier_on_heap_oop_field(reinterpret_cast<volatile zpointer*>(&field), false);
     std::vector<BaseObject*> marked;
     marking.DrainObjects(marked);
@@ -914,7 +905,7 @@ void CheckStoreAccessor(StoreEntry entry, bool weak, bool weakHolder, bool refle
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     ReferenceLayoutFixture reference;
     if (weakHolder) {
         reference.Place(reinterpret_cast<MAddress>(fx.obj0), nullptr);
@@ -922,7 +913,7 @@ void CheckStoreAccessor(StoreEntry entry, bool weak, bool weakHolder, bool refle
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     field.StoreColoured(StoreBadPointer(fx.obj0));
     Mutator mutator;
-    InstalledMutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     // Flush the product buffer through its normal phase-change consumer.
     // A weak entry must remember without publishing previous-value mark work.
     if (reflection) {
@@ -1074,12 +1065,12 @@ void CheckBarrierOnly856(bool weak)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     HeapSlot<>& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     const zpointer previous = StoreBadPointer(fx.obj0);
     field.StoreColoured(previous);
     Mutator mutator;
-    InstalledMutatorScope scope(mutator);
+    UnregisteredMutatorScope scope(mutator);
     auto* slot = reinterpret_cast<volatile zpointer*>(&field);
     if (weak) CJ_MCC_StoreBarrierOnHeapFieldNoKeepAlive(slot);
     else CJ_MCC_StoreBarrierOnHeapField(slot);
@@ -1162,7 +1153,7 @@ void CheckThreadDetachMarksObjects(bool managed)
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::eden);
     heap.region1()->reset(PageAge::old);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     size_t privateYoung = 0;
     size_t privateOld = 0;
     std::thread thread([&] {
@@ -1172,6 +1163,7 @@ void CheckThreadDetachMarksObjects(bool managed)
             owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
             // Complete the last-transition watermark before producing the
             // private work, so a root scan cannot mask a broken detach.
+            ScopedObjectAccess access;
             StackWatermarkSet::on_safepoint(*owner);
         } else {
             ThreadLocal::InitializeCleaner();
@@ -1225,13 +1217,16 @@ void CheckLogicalMarkHandshake(bool unbound, bool selfProcess)
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::eden);
     heap.region1()->reset(PageAge::old);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     std::atomic<bool> ready{false}, release{false};
     size_t privateYoung = 0, privateOld = 0;
     std::thread producer([&] {
         auto& manager = MutatorManager::Instance();
         auto* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
-        StackWatermarkSet::on_safepoint(*owner);
+        {
+            ScopedObjectAccess access;
+            StackWatermarkSet::on_safepoint(*owner);
+        }
         if (selfProcess) { owner->DoLeaveSaferegion(); }
         ZBarrier::Mark<false, false, false, false>(from_object(heap.obj0));
         ZBarrier::Mark<false, false, false, false>(from_object(heap.obj1));
@@ -1359,9 +1354,9 @@ GC_TEST(AccessBarrier976, AtomicReleaseStoreBuffersWithoutHealing)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1385,9 +1380,9 @@ GC_TEST(AccessBarrier976, AtomicExchangeHealsWithoutBufferingControl)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1408,6 +1403,7 @@ extern "C" BaseObject* CJ_MCC_AtomicReadReference(BaseObject*, HeapSlot<true>*, 
 GC_TEST(AccessBarrier976, NativeAtomicCompareSuccessFailureAndExchange)
 {
     GcHeapFixture fx;
+    BarrierRuntimeScope runtime;
     HeapSlot<true> field(zpointer::null);
     CJ_MCC_AtomicWriteReference(fx.obj0, nullptr, &field, std::memory_order_release);
     GC_EXPECT_EQ(field.GetFieldValue(), StoreGoodPointer(fx.obj0));
@@ -1428,6 +1424,7 @@ GC_TEST(AccessBarrier976, NativeAtomicCompareSuccessFailureAndExchange)
 GC_TEST(AccessBarrier976, HeapAtomicCompareSuccessFailure)
 {
     GcHeapFixture fx;
+    BarrierRuntimeScope runtime;
     auto& field = HeapSlotAt<true>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
     field.StoreColoured(StoreBadPointer(fx.obj1));
     const bool failed = CJ_MCC_AtomicCompareAndSwapReference(fx.obj0, nullptr, fx.obj0, &field,
@@ -1452,9 +1449,9 @@ GC_TEST(AccessBarrier976, UnknownWeakStoreResolvesAtFieldOffset)
     reference.Place(reinterpret_cast<MAddress>(fx.obj0), nullptr);
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1475,9 +1472,9 @@ GC_TEST(AccessBarrier976, KnownStrongStoreIgnoresWeakHolderControl)
     reference.Place(reinterpret_cast<MAddress>(fx.obj0), nullptr);
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1498,6 +1495,7 @@ GC_TEST(StoreAccess1085, ValueRecordNonReferentStore)
     GC_EXPECT_TRUE(child >= 0);
     if (child == 0) {
         GcHeapFixture fx;
+        BarrierRuntimeScope runtime;
         auto* record = reinterpret_cast<BaseObject*>(reinterpret_cast<MAddress>(fx.obj0) + 16);
         *reinterpret_cast<uint64_t*>(record) = UINT64_C(0x100000090);
         auto& field = HeapSlotAt<>(reinterpret_cast<MAddress>(record) + 16);
@@ -1531,6 +1529,7 @@ namespace {
 void CheckRemember1273(PageAge age)
 {
     GcHeapFixture fx;
+    BarrierRuntimeScope runtime;
     ZPage* const page = fx.region0();
     page->reset(age);
     auto& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
@@ -1558,6 +1557,7 @@ GC_TEST(Remember1273, MissingPageDoesNotReturnSilently)
     if (child == 0) {
         close(ready[0]);
         GcHeapFixture fx;
+        BarrierRuntimeScope runtime;
         auto& field = HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE);
         auto* slot = reinterpret_cast<volatile zpointer*>(&field);
         field.StoreColoured(zpointer::null);
@@ -1592,13 +1592,13 @@ static void CheckPhaseRemset1313(bool flipped)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::eden);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     auto& young = *ZGeneration::young();
     auto& old = *ZGeneration::old();
     young.set_phase(flipped ? ZGenerationPhase::Mark : ZGenerationPhase::MarkComplete);
     old.set_phase(ZGenerationPhase::MarkComplete);
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1624,11 +1624,11 @@ static void CheckPhaseMark1313(bool active)
     GcHeapFixture fx;
     fx.region0()->reset(PageAge::old);
     fx.region1()->reset(PageAge::old);
-    MarkPublicationFixture marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     auto& old = *ZGeneration::old();
     if (!active) { old.set_phase(ZGenerationPhase::MarkComplete); }
     Mutator mutator;
-    InstalledMutatorScope installed(mutator);
+    UnregisteredMutatorScope installed(mutator);
     auto& buffer = *ThreadLocal::GetGCData().storeBarrierBuffer;
     buffer.clear();
     buffer.Initialize(ZPointerStoreGoodMask);
@@ -1685,10 +1685,12 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     if (kind == BufferOwner::Parked) { manager.UnbindMutator(*mutator); }
     if (kind == BufferOwner::Detached) {
         // Remove sees a phase change before the carrier has run its watermark.
+        mutator->LeaveSaferegion();
         ZGlobalsPointers::flip_young_mark_start();
         manager.RemoveMutator(*mutator);
         detachedClean = mutator->IsGCDetached() && buffer.IsEmpty() &&
             buffer.lastProcessedColor == ZPointerStoreGoodMask;
+        mutator->EnterSaferegion(false);
         manager.UnbindMutator(*mutator);
     }
 
@@ -1711,6 +1713,7 @@ void CheckStoreBufferAcrossRelocate(BufferOwner kind)
     const bool installed = untype(buffer.basePointers[entry]) == from;
 
     if (kind == BufferOwner::Attached) {
+        ScopedObjectAccess access;
         StackWatermarkSet::on_safepoint(*mutator);
     } else if (kind == BufferOwner::Parked) {
         // Recompute the carrier poll after rebinding. Re-entry must redeem
@@ -2015,44 +2018,6 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ForeignHandshakeCannotConsumeReservedEntry)
 // a safepoint pause (WorldStopped() == true). Short-circuiting on global
 // WorldStopped() skips managed mutators and strands old mark stack entries
 // across VM_ZMarkEndOld.
-// Start MarkPublicationFixture at a VMThread safepoint so ZMark::Start()'s
-// ZVerifyMarking check (zMark.cpp:524,834; OpenJDK zMark.cpp:118) holds under
-// default Debug builds where ZVerifyMarking defaults to true. Defer the
-// throwing GC_EXPECT_TRUE check until VMThread::execute returns so VMThread
-// (compiled -fno-exceptions) never unwinds through AssertFailure.
-class SafepointMarkPublicationScope {
-public:
-    SafepointMarkPublicationScope()
-    {
-        if ((*ZGeneration::young()).Workers() == nullptr) {
-            MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::young()), 1);
-        }
-        if ((*ZGeneration::old()).Workers() == nullptr) {
-            MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::old()), 1);
-        }
-        bool youngStripesEmpty = false;
-        class StartOp final : public VMOperation {
-        public:
-            StartOp(std::optional<MarkPublicationFixture>& slot, bool& youngStripesEmptyOut)
-                : slot_(slot), youngStripesEmpty_(youngStripesEmptyOut) {}
-            const char* name() const override { return "StartMarkPublicationFixtureOp"; }
-            bool evaluate_at_safepoint() const override { return true; }
-            bool skip_thread_oop_barriers() const override { return true; }
-            void doit() override
-            {
-                slot_.emplace(MarkPublicationFixture::DeferEmptyStripeCheck{}, youngStripesEmpty_);
-            }
-        private:
-            std::optional<MarkPublicationFixture>& slot_;
-            bool& youngStripesEmpty_;
-        } op(fixture_, youngStripesEmpty);
-        VMThread::execute(&op);
-        GC_EXPECT_TRUE(youngStripesEmpty);
-    }
-private:
-    std::optional<MarkPublicationFixture> fixture_;
-};
-
 #if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
 GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepointPause)
 {
@@ -2060,7 +2025,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, MarkFlushSerializesBehindConcurrentSafepoin
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::old);
     heap.region1()->reset(PageAge::eden);
-    SafepointMarkPublicationScope marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
 
     struct ScopedFlagSetter {
         std::atomic<bool>& flag;
@@ -2185,7 +2150,7 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ExportLoadPreservesYoungMarkBarrier)
     // Advance young relocate + mark phases so field is both load-bad and store-bad.
     ZGlobalsPointers::flip_young_relocate_start();
     ZGlobalsPointers::flip_young_mark_start();
-    SafepointMarkPublicationScope marking;
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
     ZPageTest::MakeRelocatable(*heap.region0());
     ZPageTest::MakeRelocatable(*heap.region1());
 
@@ -2194,6 +2159,8 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ExportLoadPreservesYoungMarkBarrier)
     GC_EXPECT_TRUE(ZPointer::is_store_bad(beforeTag));
     GC_EXPECT_FALSE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
 
+    Mutator mutator;
+    UnregisteredMutatorScope access(mutator);
     BaseObject* seen = to_object(ZBarrier::load_barrier_on_oop_field(
         reinterpret_cast<volatile zpointer*>(&field)));
     GC_EXPECT_TRUE(seen == heap.obj1);

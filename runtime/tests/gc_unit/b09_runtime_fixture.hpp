@@ -5,6 +5,7 @@
 #include "Concurrency/Concurrency.h"
 #include "Mutator/MutatorManager.h"
 #include "Heap/z/zHeap.hpp"
+#include "Mutator/Mutator.inline.h"
 #include "gc_unittest.hpp"
 extern "C" int CJ_ScheduleManagerInit();
 namespace MapleRuntime::GcUnit {
@@ -31,6 +32,26 @@ public:
 private:
     MutatorManager manager;
     Concurrency concurrency;
+};
+
+// Install barrier TLS without registering a synthetic stack with the safepoint manager.
+class UnregisteredMutatorScope final {
+public:
+    explicit UnregisteredMutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
+    {
+        ThreadLocal::SetMutator(&mutator);
+        mutator.LeaveSaferegion();
+    }
+    ~UnregisteredMutatorScope() { ThreadLocal::SetMutator(saved); }
+
+private:
+    Mutator* saved;
+};
+
+struct BarrierRuntimeScope {
+    B09RuntimeFixture runtime;
+    Mutator mutator;
+    UnregisteredMutatorScope access{mutator};
 };
 }
 #endif

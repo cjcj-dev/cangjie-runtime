@@ -1427,7 +1427,7 @@ void CheckRelocateLiveness(bool worker, bool marked)
     int status = 0;
     GC_EXPECT_EQ(waitpid(child, &status, 0), child);
     const bool target = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT &&
-        transcript.find("IsSurvivedObject(obj)") != std::string::npos &&
+        transcript.find("ZRelocate::relocate_object_inner") != std::string::npos &&
         transcript.find("Should be live") != std::string::npos;
     std::fprintf(stderr, "RELOCATE_LIVE_ASSERT worker=%d marked=%d status=%d target=%d\n",
                  worker, marked, status, target);

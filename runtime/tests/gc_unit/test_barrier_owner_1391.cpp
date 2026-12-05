@@ -1,5 +1,6 @@
 #include "gc_unittest.hpp"
 #include "gc_product_access_test.hpp"
+#include "b09_runtime_fixture.hpp"
 #include "Cangjie.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
@@ -166,7 +167,12 @@ GC_RUNTIME_OTHER_VM_TEST(BarrierOwner1391, CompilerAtomicReadsPublishedBackend)
     InitializeBarrierRuntime();
     alignas(uintptr_t) uintptr_t storage = static_cast<uintptr_t>(ZPointerStoreGoodMask);
     auto* field = reinterpret_cast<RefField<true>*>(&storage);
-    BaseObject* result = MCC_AtomicReadReference(nullptr, field, std::memory_order_seq_cst);
+    BaseObject* result;
+    {
+        Mutator mutator;
+        GcUnit::UnregisteredMutatorScope access(mutator);
+        result = MCC_AtomicReadReference(nullptr, field, std::memory_order_seq_cst);
+    }
     std::fprintf(stderr, "BARRIER1391_ACCESS_TARGET result=%p stored=%lx\n", result, storage);
     GC_EXPECT_TRUE(result == nullptr);
     GC_EXPECT_EQ(storage, static_cast<uintptr_t>(ZPointerStoreGoodMask));

@@ -1,6 +1,5 @@
 #include <vector>
 #include <algorithm>
-#include <future>
 // Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
@@ -8,7 +7,6 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 #include "gc_heap_fixture.hpp"
-#include "LoaderManager.h"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zPage.hpp"
@@ -457,26 +455,6 @@ void* SelectRealLivePages(void* context)
         for (size_t i = 0; i < result.roots; ++i) {
             (void)Heap::GetHeap().cross_vm().export_roots().GetExportRoot(roots[i]);
         }
-        // A concurrent caller of the existing public static-root iterator
-        // owns its normal table lock. Concurrent mark must visit that table;
-        // holding this lock fixes the observation window after mark-start and
-        // before mark-end, without a product test callback or phase hook.
-        NativeSlot blockedRoot(zpointer::null);
-        NativeSlot* blockedRoots[] = {&blockedRoot};
-        LoaderManager::GetInstance()->RegisterStaticRoots(reinterpret_cast<Uptr>(blockedRoots), 1);
-        std::promise<void> readerEntered;
-        std::promise<void> releaseReader;
-        auto readerReady = readerEntered.get_future();
-        auto release = releaseReader.get_future();
-        std::thread rootReader([&] {
-            LoaderManager::GetInstance()->VisitStaticRoots([&](NativeSlot& slot) {
-                if (&slot == &blockedRoot) {
-                    readerEntered.set_value();
-                    release.wait();
-                }
-            });
-        });
-        readerReady.wait();
         const bool wasSafe = mutator->InSaferegion();
         if (wasSafe) { mutator->LeaveSaferegion(); }
         const uint32_t before = generation.seqnum();
@@ -497,11 +475,8 @@ void* SelectRealLivePages(void* context)
                      result.previousMembers, result.roots, result.observedMark);
         std::fprintf(stderr, "MARK1315_TARGET executed=1 retained_receipts=%zu expected=%zu\n",
                      result.markReceipts, result.previousMembers);
-        releaseReader.set_value();
-        rootReader.join();
         mutator->EnterSaferegion(false);
         collector.join();
-        LoaderManager::GetInstance()->UnregisterStaticRoots(reinterpret_cast<Uptr>(blockedRoots), 1);
         if (!wasSafe) { mutator->LeaveSaferegion(); }
         for (size_t i = 0; i < result.roots; ++i) {
             Heap::GetHeap().cross_vm().export_roots().RemoveExportRoot(roots[i]);

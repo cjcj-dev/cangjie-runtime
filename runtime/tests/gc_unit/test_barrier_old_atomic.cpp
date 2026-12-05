@@ -82,20 +82,6 @@ private:
     AllocBuffer* saved;
 };
 
-// Supply the barrier TLS context; do not register this fixture with global safepoints.
-class MutatorScope final {
-public:
-    explicit MutatorScope(Mutator& mutator) : saved(ThreadLocal::GetMutator())
-    {
-        ThreadLocal::SetMutator(&mutator);
-        mutator.LeaveSaferegion();
-    }
-    ~MutatorScope() { ThreadLocal::SetMutator(saved); }
-
-private:
-    Mutator* saved;
-};
-
 class MarkWindowScope final {
 public:
     MarkWindowScope()
@@ -145,7 +131,7 @@ struct StoreFixture {
         regionOld->reset(PageAge::old);
         regionNew->reset(PageAge::eden);
         // Page reset stamps allocation sequence; start the snapshot afterwards.
-        marking = std::make_unique<MarkPublicationFixture>();
+        marking = std::make_unique<MarkPublicationFixture>(MarkPublicationFixture::AtSafepoint{});
         holder = heap.obj0;
         oldValue = heap.PlaceObject(heap.heapStart + 256);
         newValue = heap.obj1;
@@ -172,7 +158,7 @@ GC_TEST(BarrierOldAtomic, NoAllocBufferOverwriteRetiresOldValue)
     StoreFixture fixture;
     MarkWindowScope markWindow;
     Mutator mutator;
-    MutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     AllocBufferScope noBuffer(nullptr);
 
     HeapAccess<>::oop_store(&(*fixture.field), fixture.newValue);
@@ -196,7 +182,7 @@ GC_TEST(BarrierOldAtomic, AllocBufferOverwriteRetiresOldValueControl)
     StoreFixture fixture;
     MarkWindowScope markWindow;
     Mutator mutator;
-    MutatorScope mutatorScope(mutator);
+    UnregisteredMutatorScope mutatorScope(mutator);
     AllocBuffer alloc;
     AllocBufferScope withBuffer(&alloc);
 
@@ -221,6 +207,7 @@ GC_TEST(BarrierOldAtomic, AllocBufferOverwriteRetiresOldValueControl)
 GC_TEST(BarrierOldAtomic, AtomicColourOnlyHealsRealSlot)
 {
     GcHeapFixture heap;
+    BarrierRuntimeScope runtime;
     RefField<true>& field = HeapSlotAt<true>(reinterpret_cast<MAddress>(heap.obj1) + TYPEINFO_PTR_SIZE);
     const zpointer before = LoadBadPointer(heap.obj0);
     field.StoreColoured(before);
@@ -241,6 +228,7 @@ GC_TEST(BarrierOldAtomic, AtomicColourOnlyHealsRealSlot)
 GC_TEST(BarrierOldAtomic, AtomicFromToHealsRealSlot)
 {
     GcHeapFixture heap;
+    BarrierRuntimeScope runtime;
     BaseObject* to = heap.PlaceObject(heap.heapStart + 256);
     heap.region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(to) + to->GetSize());
     RefField<true>& field = HeapSlotAt<true>(reinterpret_cast<MAddress>(heap.obj1) + TYPEINFO_PTR_SIZE);
@@ -263,6 +251,7 @@ GC_TEST(BarrierOldAtomic, AtomicFromToHealsRealSlot)
 GC_TEST(BarrierOldAtomic, AtomicCasLostPreservesConcurrentWinner)
 {
     GcHeapFixture heap;
+    BarrierRuntimeScope runtime;
     BaseObject* const winner = heap.PlaceObject(heap.heapStart + 256);
     heap.region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(winner) + winner->GetSize());
     RefField<true>& field = HeapSlotAt<true>(reinterpret_cast<MAddress>(heap.obj1) + TYPEINFO_PTR_SIZE);
@@ -282,6 +271,7 @@ GC_TEST(BarrierOldAtomic, AtomicCasLostPreservesConcurrentWinner)
 GC_TEST(BarrierOldAtomic, NativeBulkLoadBadSourceResolvesBeforeHeapPublication)
 {
     GcHeapFixture heap;
+    BarrierRuntimeScope runtime;
     NativeSlot source(LoadBadPointer(heap.obj0));
     HeapSlot<>& destination = HeapSlotAt<>(reinterpret_cast<MAddress>(heap.obj1) + TYPEINFO_PTR_SIZE);
     destination.StoreColoured(zpointer::null);
@@ -303,12 +293,15 @@ GC_TEST(BarrierOldAtomic, NativeBulkLoadBadSourceResolvesBeforeHeapPublication)
 // reference. Exercise the actual SetValue entry for every aggregate type.
 GC_TEST(BarrierOldAtomic, ReflectionStaticAggregateStoreRetiresNativeOldValue)
 {
+    B09RuntimeFixture runtime;
     for (TypeKind kind : {TypeKind::TYPE_KIND_STRUCT, TypeKind::TYPE_KIND_TUPLE,
                           TypeKind::TYPE_KIND_ENUM, TypeKind::TYPE_KIND_VARRAY}) {
         GcHeapFixture heap;
         heap.region0()->reset(PageAge::old);
         heap.region1()->reset(PageAge::eden);
-        MarkPublicationFixture marking;
+        MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
+        Mutator mutator;
+        UnregisteredMutatorScope access(mutator);
                 alignas(TypeInfo) unsigned char componentStorage[sizeof(TypeInfo)] {};
         auto* component = reinterpret_cast<TypeInfo*>(componentStorage);
         component->SetType(TypeKind::TYPE_KIND_CLASS);

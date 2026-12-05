@@ -1,28 +1,35 @@
 // Product mark-domain fixture: observes the real M3 stripe carrier.
 #ifndef MRT_MARK_PUBLICATION_FIXTURE_HPP
 #define MRT_MARK_PUBLICATION_FIXTURE_HPP
+#include <optional>
+#include "b09_runtime_fixture.hpp"
 #include "gc_worker_fixture.hpp"
 #include "gc_cycle_sequence_fixture.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zDriver.hpp"
 #include "gc_heap_fixture.hpp"
-#include "Heap/z/zMark.hpp"
+#include "Mutator/VMOperation.h"
 namespace MapleRuntime {
 struct MarkPublicationFixture {
     inline static MarkPublicationFixture* current = nullptr;
     MarkPublicationFixture* previousFixture = current;
     static MarkPublicationFixture& Current() { CHECK(current != nullptr); return *current; }
     Heap& collector = Heap::GetHeap();
-    struct DeferEmptyStripeCheck {};
-    void Init(bool& youngStripesEmptyOut)
+    struct AtSafepoint {};
+
+    static void InitializeWorkers()
     {
-        current = this;
         if ((*ZGeneration::young()).Workers() == nullptr) {
             MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::young()), 1);
         }
         if ((*ZGeneration::old()).Workers() == nullptr) {
             MapleRuntime::GcUnit::InitializeGenerationWorkers((*ZGeneration::old()), 1);
         }
+    }
+
+    void Init(bool& youngStripesEmptyOut)
+    {
+        current = this;
         auto& young = (*ZGeneration::young());
         auto& old = (*ZGeneration::old());
         // ZGenerationYoung::mark_start advances the sequence with the remset
@@ -37,12 +44,32 @@ struct MarkPublicationFixture {
         Heap::GetHeap().old().Mark().Start();
         old.set_phase(ZGenerationPhase::Mark);
     }
-    MarkPublicationFixture(DeferEmptyStripeCheck, bool& youngStripesEmptyOut)
+    explicit MarkPublicationFixture(AtSafepoint)
     {
-        Init(youngStripesEmptyOut);
+        if (Runtime::CurrentRef() == nullptr) {
+            runtime.emplace();
+        }
+        InitializeWorkers();
+        // ZMark::Start verifies the thread stacks at mark start (ZGC zMark.cpp:118).
+        // Check the result after returning from the VM thread.
+        bool youngStripesEmpty = false;
+        class StartOp final : public VMOperation {
+        public:
+            StartOp(MarkPublicationFixture& fixture, bool& empty) : fixture(fixture), empty(empty) {}
+            const char* name() const override { return "StartMarkPublicationFixtureOp"; }
+            bool skip_thread_oop_barriers() const override { return true; }
+            void doit() override { fixture.Init(empty); }
+
+        private:
+            MarkPublicationFixture& fixture;
+            bool& empty;
+        } op(*this, youngStripesEmpty);
+        VMThread::execute(&op);
+        GC_EXPECT_TRUE(youngStripesEmpty);
     }
     MarkPublicationFixture()
     {
+        InitializeWorkers();
         bool youngStripesEmpty = false;
         Init(youngStripesEmpty);
         GC_EXPECT_TRUE(youngStripesEmpty);
@@ -89,6 +116,9 @@ struct MarkPublicationFixture {
         auto* mark = Heap::GetHeap().old().MarkPtr();
         return mark->Stripes().Population() + mark->Stacks().Population();
     }
+
+private:
+    std::optional<GcUnit::B09RuntimeFixture> runtime;
 };
 template<class Stack> void DrainPublishedMarkObjects(Stack& stack)
 {

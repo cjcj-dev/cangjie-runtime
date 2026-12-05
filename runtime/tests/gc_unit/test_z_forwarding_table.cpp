@@ -355,9 +355,9 @@ struct Remembered1314Relocation {
             auto* object = reinterpret_cast<BaseObject*>(objects[i]);
             object->SetClassInfo(type);
             HeapSlotAt<>(objects[i] + TYPEINFO_PTR_SIZE).StoreColoured(StoreGoodPointer(nullptr));
+            ZPageTest::MakeRelocatable(*pages[i]);
             GC_EXPECT_TRUE(GcHeapFixture::MarkStrong(pages[i], object));
             pages[i]->remember(reinterpret_cast<volatile zpointer*>(objects[i] + TYPEINFO_PTR_SIZE));
-            ZPageTest::MakeRelocatable(*pages[i]);
             selector.register_live_page(pages[i]);
         }
         selector.select();

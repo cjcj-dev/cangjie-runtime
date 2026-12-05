@@ -123,7 +123,7 @@ GC_TEST(BarrierRemap1327, MissingEntryStopsAtForwardContract)
         const zaddress result = ZBarrier::make_load_good_no_relocate(input);
         std::fprintf(stderr, "REMAP_MISSING_ENTRY_RETURNED result=%#zx forwarding=%#zx entries=%zu\n",
                      raw(result), untype(forwarding->find(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj0)))), EntryCount(forwarding));
-    }, "Check failed: to != 0");
+    }, "Check failed: !is_null(to)");
 #else
     std::fprintf(stderr, "REMAP_MISSING_ENTRY_NOT_RUN reason=product_assertions_disabled_or_non_linux\n");
 #endif
