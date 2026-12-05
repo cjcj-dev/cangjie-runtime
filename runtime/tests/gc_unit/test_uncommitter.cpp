@@ -207,6 +207,19 @@ GC_OTHER_VM_TEST(Uncommitter, StopWakesDelayedWorker)
     GC_EXPECT_FALSE(result.get());
 }
 
+GC_RUNTIME_OTHER_VM_TEST(Uncommitter, WorkerOutlivesFinalizerUntilHeapStop)
+{
+    GC_EXPECT_EQ(CJ_ScheduleManagerInit(), 0);
+    MRT_CjRuntimeInit();
+    auto& heap = Heap::GetHeap();
+    auto& worker = UncommitterTestAccess::Current();
+    GC_EXPECT_TRUE(worker.started);
+    heap.GetFinalizerProcessor().Stop();
+    GC_EXPECT_TRUE(worker.started);
+    heap.StopGCWork();
+    GC_EXPECT_FALSE(worker.started);
+}
+
 GC_RUNTIME_OTHER_VM_TEST(Uncommitter, StartStopRestartPartitionWorker)
 {
     GC_EXPECT_EQ(CJ_ScheduleManagerInit(), 0);

@@ -386,7 +386,6 @@ FinalizerProcessor::~FinalizerProcessor() { strongStorage.Release(referencePendi
 
 void FinalizerProcessor::Start()
 {
-    Heap::GetHeap().page_allocator().StartUncommitters();
     handlerState = HandlerState::Waiting;
     running.store(true, std::memory_order_release);
     pthread_attr_t attr;
@@ -411,7 +410,6 @@ void FinalizerProcessor::Stop()
         running.store(false, std::memory_order_release);
         lock.notify_all();
     }
-    Heap::GetHeap().page_allocator().StopUncommitters();
     WaitStop();
 }
 

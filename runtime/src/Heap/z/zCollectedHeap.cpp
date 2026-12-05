@@ -87,6 +87,7 @@ void ZCollectedHeap::initialize_gc()
     _heap.young().CycleStats().Initialize(now);
     _heap.old().CycleStats().Initialize(now);
     initialize_gc_workers();
+    _heap.page_allocator().StartUncommitters();
     _finalizer_processor.Start();
     StringDedup::Instance().Start();
     if (Uncommitter::Enabled()) {
@@ -186,6 +187,7 @@ void ZCollectedHeap::stop()
     if (collected->_finalizer_processor.IsRunning()) {
         collected->_finalizer_processor.Stop();
     }
+    collected->_heap.page_allocator().StopUncommitters();
     if (collected->_gc_thread_running.load(std::memory_order_acquire)) {
         delete collected->_director;
         delete collected->_driver_minor;
