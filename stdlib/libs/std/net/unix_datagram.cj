@@ -197,6 +197,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
+        checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
 
         impl.send(payload, recipient)
     }
@@ -209,6 +210,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      */
     public func send(payload: Array<Byte>): Unit {
         if (OS == "macOS") {
+            checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
             impl.write(payload)
         } else {
             sendTo(impl.remoteAddress ?? SocketException.notYetConnected(), payload)
@@ -507,6 +509,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
+        checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
 
         this.impl.send(payload, recipient)
     }
@@ -519,6 +522,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      */
     public func send(payload: Array<Byte>): Unit {
         if (OS == "macOS") {
+            checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
             this.impl.write(payload)
         } else {
             sendTo(this.impl.remoteAddress ?? SocketException.notYetConnected(), payload)

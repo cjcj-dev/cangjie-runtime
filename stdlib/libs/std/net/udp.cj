@@ -24,6 +24,10 @@ package std.net
  * @see DatagramSocket for more details on how do datagram sockets work.
  */
 public class UdpSocket <: DatagramSocket {
+    // Maximum UDP payload after the IP and UDP headers.
+    private static const MAX_PAYLOAD_INET: Int64 = 65507
+    private static const MAX_PAYLOAD_INET6: Int64 = 65527
+
     private let impl: SocketCommon<ActualPlatformSocket>
 
     /**
@@ -203,9 +207,8 @@ public class UdpSocket <: DatagramSocket {
                 "Invalid argument 'recipient': expected same address family as local " +
                     "'${localAddress.family}', got '${recipient.family}'."))
 
-        if (payload.size > 65507) {
-            throw SocketException("Cannot send datagram larger than 65507 bytes.")
-        }
+        checkDatagramSingleSendSize(payload.size,
+            if (recipient.family == AddressFamily.INET6) { MAX_PAYLOAD_INET6 } else { MAX_PAYLOAD_INET })
         if (recipient.family != impl.kind) {
             throw IllegalArgumentException(
                 "Invalid argument 'recipient': expected same address family as local " +
@@ -227,6 +230,8 @@ public class UdpSocket <: DatagramSocket {
      */
     public func send(payload: Array<Byte>): Unit {
         if (OS == "macOS") {
+            checkDatagramSingleSendSize(payload.size,
+                if (impl.kind == AddressFamily.INET6) { MAX_PAYLOAD_INET6 } else { MAX_PAYLOAD_INET })
             impl.write(payload)
         } else {
             sendTo(remoteAddress ?? SocketException.notYetConnected(), payload)
