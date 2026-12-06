@@ -60,7 +60,7 @@ public class ByteBuffer <: IOStream & Seekable {
     @When[local_mode_api == "on"]
     public exclave init(this @local!, capacity: Int64) {
         if (capacity < 0) {
-            throw IllegalArgumentException("The capacity must be greater than or equal to 0: ${capacity}.")
+            throwLocalByteBufferCapacity(capacity)
         }
         this.myData = Array<Byte>(capacity, repeat: 0)
         this.start = 0
@@ -147,14 +147,14 @@ public class ByteBuffer <: IOStream & Seekable {
         }
         let bufSize = buffer.size
         if (bufSize == 0) {
-            throw IllegalArgumentException("The buffer is empty.")
+            throwEmptyLocalByteBufferRead()
         }
         let len = if (_length > bufSize) {
             bufSize
         } else {
             _length
         }
-        myData.copyTo(buffer, start, 0, len)
+        copyLocalByteBufferRange(myData, buffer, start, 0, len)
         start += len
         _length -= len
         return len
@@ -182,43 +182,35 @@ public class ByteBuffer <: IOStream & Seekable {
      *
      * @params buffer - The data buffer.
      */
-    @OverflowWrapping
     public func write(buffer: Array<Byte>): Unit {
-        let bufSize = buffer.size
-        reserve(bufSize)
-        if (_length >= 0) {
-            buffer.copyTo(myData, 0, start + _length, bufSize)
-            _length += bufSize
-        } else {
-            buffer.copyTo(myData, 0, start, bufSize)
-            _length = bufSize
-        }
+        writeRange(buffer, 0, buffer.size)
     }
-    @When[local_mode_api == "on"]
+
     @OverflowWrapping
+    func writeRange(buffer: Array<Byte>, offset: Int64, count: Int64): Unit {
+        reserve(count)
+        let length = if (_length >= 0) { _length } else { 0 }
+        buffer.copyTo(myData, offset, start + length, count)
+        _length = length + count
+    }
+
+    @When[local_mode_api == "on"]
     public exclave func write(this @local!, buffer: Array<Byte>): Unit {
-        let bufSize = buffer.size
-        reserve(bufSize)
-        if (_length >= 0) {
-            buffer.copyTo(myData, 0, start + _length, bufSize)
-            _length += bufSize
-        } else {
-            buffer.copyTo(myData, 0, start, bufSize)
-            _length = bufSize
-        }
+        writeLocal(buffer)
     }
     @When[local_mode_api == "on"]
-    @OverflowWrapping
     public exclave func write(this @local!, buffer: Array<Byte> @local!): Unit {
+        writeLocal(buffer)
+    }
+
+    @When[local_mode_api == "on"]
+    @OverflowWrapping
+    private exclave func writeLocal(this @local!, buffer: Array<Byte> @local?): Unit {
         let bufSize = buffer.size
         reserve(bufSize)
-        if (_length >= 0) {
-            buffer.copyTo(myData, 0, start + _length, bufSize)
-            _length += bufSize
-        } else {
-            buffer.copyTo(myData, 0, start, bufSize)
-            _length = bufSize
-        }
+        let length = if (_length >= 0) { _length } else { 0 }
+        copyLocalByteBufferRange(buffer, myData, 0, start + length, bufSize)
+        _length = length + bufSize
     }
 
     /**
@@ -289,7 +281,7 @@ public class ByteBuffer <: IOStream & Seekable {
     @When[local_mode_api == "on"]
     public exclave func reserve(this @local!, additional: Int64): Unit {
         if (additional < 0) {
-            throw IllegalArgumentException("The additional must be greater than or equal to 0.")
+            throwNegativeLocalByteBufferReserve()
         }
 
         if (_length >= 0 && myData.size - start - _length >= additional) {
@@ -374,25 +366,43 @@ public class ByteBuffer <: IOStream & Seekable {
         }
 
         let itemData = Array<Byte>(newCapacity, repeat: 0) @local!
-        myData.copyTo(itemData, 0, 0, start + _length)
+        copyLocalByteBufferRange(myData, itemData, 0, 0, start + _length)
         myData = itemData
     }
+}
 
-    @When[local_mode_api == "on"]
-    private func checkGrowSize(this @local?, oldSize: Int64, additional: Int64): Int64 {
-        try {
-            return oldSize + additional
-        } catch (_: OverflowException) {
-            throw OverflowException("Capacity overflow: the maximum value cannot exceed 'Int64 max'.")
-        }
+@OverflowWrapping
+private func checkGrowSize(oldSize: Int64, additional: Int64): Int64 {
+    if (oldSize > Int64.Max - additional) {
+        throwByteBufferCapacityOverflow()
     }
+    return oldSize + additional
+}
 
-    @When[local_mode_api != "on"]
-    private func checkGrowSize(oldSize: Int64, additional: Int64): Int64 {
-        try {
-            return oldSize + additional
-        } catch (_: OverflowException) {
-            throw OverflowException("Capacity overflow: the maximum value cannot exceed 'Int64 max'.")
-        }
-    }
+private func throwByteBufferCapacityOverflow(): Nothing {
+    throw OverflowException("Capacity overflow: the maximum value cannot exceed 'Int64 max'.")
+}
+
+@When[local_mode_api == "on"]
+private func copyLocalByteBufferRange(
+    source: Array<Byte> @local?, destination: Array<Byte> @local?, sourceOffset: Int64, destinationOffset: Int64,
+    count: Int64
+): Unit {
+    // Share the local Array.copyTo specialization and its bounds errors.
+    source.copyTo(destination, sourceOffset, destinationOffset, count)
+}
+
+@When[local_mode_api == "on"]
+private func throwLocalByteBufferCapacity(capacity: Int64): Nothing {
+    throw IllegalArgumentException("The capacity must be greater than or equal to 0: ${capacity}.")
+}
+
+@When[local_mode_api == "on"]
+private func throwEmptyLocalByteBufferRead(): Nothing {
+    throw IllegalArgumentException("The buffer is empty.")
+}
+
+@When[local_mode_api == "on"]
+private func throwNegativeLocalByteBufferReserve(): Nothing {
+    throw IllegalArgumentException("The additional must be greater than or equal to 0.")
 }

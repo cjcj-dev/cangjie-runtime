@@ -8,9 +8,11 @@
 
 package std.sync
 
+import std.core.{monitorInit, monitorNotify, monitorNotifyAll, monitorWait}
+
 func newMonitorCarrier(mutex: ReferenceMutex): ReferenceMonitor {
     let carrier = ReferenceMonitor(mutex)
-    if (!carrier.initialize()) {
+    if (monitorInit(carrier)) {
         throw IllegalSynchronizationStateException("Failed to initialize monitor.")
     }
     return carrier
@@ -26,11 +28,6 @@ public class Monitor <: ReentrantMutex {
         carrier = newMonitorCarrier(mutex)
     }
 
-    init(mutex: Mutex) {
-        super(mutex)
-        carrier = newMonitorCarrier(mutex.carrier)
-    }
-
     /**
      * @brief Block until paired `notify` is invoked or `timeout` nanoseconds passed.
      * @return `true` if event was signalled by other thread;
@@ -41,14 +38,14 @@ public class Monitor <: ReentrantMutex {
     public func wait(timeout!: Duration = Duration.Max): Bool {
         checkMutexStatus()
         if (timeout <= Duration.Zero) {
-            throw IllegalArgumentException("Invalid argument 'timeout': must be positive, got '${timeout}'.")
+            throwInvalidSyncTimeout(timeout)
         }
         let timeoutNanos = if (timeout > MAX_TIMEOUT_DURATION) {
             MAX_TIMEOUT_NS
         } else {
             timeout.toNanoseconds()
         }
-        return unsafe { carrier.wait(timeoutNanos) }
+        return monitorWait(carrier, timeoutNanos)
     }
 
     /**
@@ -57,7 +54,7 @@ public class Monitor <: ReentrantMutex {
      */
     public func notify(): Unit {
         checkMutexStatus()
-        unsafe { carrier.notify() }
+        monitorNotify(carrier)
     }
 
     /**
@@ -66,7 +63,7 @@ public class Monitor <: ReentrantMutex {
      */
     public func notifyAll(): Unit {
         checkMutexStatus()
-        unsafe { carrier.notifyAll() }
+        monitorNotifyAll(carrier)
     }
 }
 
@@ -124,7 +121,7 @@ public class MultiConditionMonitor <: ReentrantMutex {
         }
         checkMutexStatus()
         if (timeout <= Duration.Zero) {
-            throw IllegalArgumentException("Invalid argument 'timeout': must be positive, got '${timeout}'.")
+            throwInvalidSyncTimeout(timeout)
         }
         let timeoutNanos = if (timeout > MAX_TIMEOUT_DURATION) {
             MAX_TIMEOUT_NS

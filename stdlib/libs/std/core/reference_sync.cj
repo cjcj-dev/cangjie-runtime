@@ -29,21 +29,23 @@ protected class ReferenceMonitor {
     public func notifyAll(): Unit { monitorNotifyAll(this) }
 }
 
+// Keep the declarations in std.core, where the compiler recognizes them,
+// and let other std packages lower calls on these carriers directly.
 @Intrinsic
-func mutexInit(mutex: ReferenceMutex): Bool
+protected func mutexInit(mutex: ReferenceMutex): Bool
 @Intrinsic
-func mutexLock(mutex: ReferenceMutex): Unit
+protected func mutexLock(mutex: ReferenceMutex): Unit
 @Intrinsic
-func mutexTryLock(mutex: ReferenceMutex): Bool
+protected func mutexTryLock(mutex: ReferenceMutex): Bool
 @Intrinsic
-func mutexCheckStatus(mutex: ReferenceMutex): Bool
+protected func mutexCheckStatus(mutex: ReferenceMutex): Bool
 @Intrinsic
-func mutexUnlock(mutex: ReferenceMutex): Unit
+protected func mutexUnlock(mutex: ReferenceMutex): Unit
 @Intrinsic
-func monitorInit(monitor: ReferenceMonitor): Bool
+protected func monitorInit(monitor: ReferenceMonitor): Bool
 @Intrinsic
-func monitorWait(monitor: ReferenceMonitor, timeout: Int64): Bool
+protected func monitorWait(monitor: ReferenceMonitor, timeout: Int64): Bool
 @Intrinsic
-func monitorNotify(monitor: ReferenceMonitor): Unit
+protected func monitorNotify(monitor: ReferenceMonitor): Unit
 @Intrinsic
-func monitorNotifyAll(monitor: ReferenceMonitor): Unit
+protected func monitorNotifyAll(monitor: ReferenceMonitor): Unit

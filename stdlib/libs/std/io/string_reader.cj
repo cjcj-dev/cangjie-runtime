@@ -49,11 +49,15 @@ public class StringReader<T> where T <: InputStream {
     }
 
     private func readlnFromBuf(bas: ByteBuffer, haveCR_: Bool): (Bool, Bool) {
+        let input = inputBIS
+        let bytes = input.inBuf
+        let start = input.curPos
+        let available = input.availLen
         var count = 0
         var done = false
         var haveCR = haveCR_
-        while (count < inputBIS.availLen) {
-            let char = inputBIS.inBuf[inputBIS.curPos + count]
+        while (count < available) {
+            let char = bytes[start + count]
             count++
             match (char) {
                 case '\r' =>
@@ -74,8 +78,9 @@ public class StringReader<T> where T <: InputStream {
                     }
             }
         }
-        bas.write(inputBIS.inBuf[inputBIS.curPos..inputBIS.curPos + count])
-        updateInBufInfo(count)
+        bas.writeRange(bytes, start, count)
+        input.curPos = start + count
+        input.availLen = available - count
         (done, haveCR)
     }
 
@@ -93,17 +98,12 @@ public class StringReader<T> where T <: InputStream {
         while (!done && !isFinished()) {
             (done, haveCR) = readlnFromBuf(bas, haveCR)
         }
-        var bytes = bas.bytes()
+        let bytes = bas.bytes()
         var pos = bytes.size
         while (pos > 0 && (bytes[pos - 1] == 0x0Au8 || bytes[pos - 1] == 0x0Du8)) {
             pos--
         }
-        bytes = bytes[0..pos]
-        try {
-            return String.fromUtf8(bytes)
-        } catch (e: IllegalArgumentException) {
-            throw ContentFormatException(e.message)
-        }
+        return decodeStringReaderBytes(bytes.slice(0, pos))
     }
 
     public func lines(): Iterator<String> {
@@ -114,18 +114,25 @@ public class StringReader<T> where T <: InputStream {
      */
     @Frozen
     public func readToEnd(): String {
-        var bas: ByteBuffer = ByteBuffer()
-        let buf = Array<Byte>(4096, repeat: 0)
-        while (!isFinished()) {
-            let len = inputBIS.read(buf)
-            bas.write(buf[0..len])
+        let input = inputBIS
+        if (input.availLen <= 0) {
+            input.fillInBuf()
         }
-        let content = bas.bytes()
-        try {
-            return String.fromUtf8(content)
-        } catch (e: IllegalArgumentException) {
-            throw ContentFormatException(e.message)
+        var count = input.availLen
+        if (count == -1) {
+            return ""
         }
+        let bas = ByteBuffer(count)
+        let buffer = input.inBuf
+        while (count > 0) {
+            let start = input.curPos
+            bas.writeRange(buffer, start, count)
+            input.curPos = start + count
+            input.availLen = 0
+            input.fillInBuf()
+            count = input.availLen
+        }
+        return decodeStringReaderBytes(bas.bytes())
     }
 
     /**
@@ -204,6 +211,14 @@ public class StringReader<T> where T <: InputStream {
             bas.write(utf8Array)
         }
         return String.fromUtf8(bas.bytes())
+    }
+}
+
+private func decodeStringReaderBytes(bytes: Array<Byte>): String {
+    try {
+        return String.fromUtf8(bytes)
+    } catch (e: IllegalArgumentException) {
+        throw ContentFormatException(e.message)
     }
 }
 

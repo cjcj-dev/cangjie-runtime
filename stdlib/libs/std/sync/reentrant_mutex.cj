@@ -8,6 +8,8 @@
 
 package std.sync
 
+import std.core.{mutexLock, mutexTryLock, mutexUnlock}
+
 /**
  * @brief Base class for built-in reentrant mutual exclusion concurrency primitives.
  * ReentrantMutex and its subclasses instances can be passed as arguments to `synchronized` expression,
@@ -24,11 +26,7 @@ public open class ReentrantMutex <: Lock {
 
     /* @throws IllegalSynchronizationStateException if the Mutex initialization is failed.*/
     public init() {
-        this.mutex = Mutex().carrier
-    }
-
-    init(mutex: Mutex) {
-        this.mutex = mutex.carrier
+        this.mutex = newMutexCarrier()
     }
 
     /**
@@ -36,7 +34,7 @@ public open class ReentrantMutex <: Lock {
      * Support reentrant.
      */
     public open func lock(): Unit {
-        mutex.lock()
+        mutexLock(mutex)
     }
 
     /**
@@ -45,7 +43,7 @@ public open class ReentrantMutex <: Lock {
      * @return returns true, otherwise.
      */
     public open func tryLock(): Bool {
-        return mutex.tryLock()
+        return mutexTryLock(mutex)
     }
 
     /**
@@ -54,13 +52,12 @@ public open class ReentrantMutex <: Lock {
      * @throws IllegalSynchronizationStateException if the current thread does not hold the lock
      */
     public open func unlock(): Unit {
-        checkMutexStatus()
-        mutex.unlock()
+        let carrier = mutex
+        checkMutexOwned(carrier)
+        mutexUnlock(carrier)
     }
 
     func checkMutexStatus(): Unit {
-        if (!mutex.isOwned()) {
-            throw IllegalSynchronizationStateException("Cannot unlock mutex: not locked by current thread.")
-        }
+        checkMutexOwned(mutex)
     }
 }

@@ -8,7 +8,26 @@
 
 package std.sync
 
+import std.core.{monitorNotify, monitorNotifyAll, monitorWait, mutexCheckStatus, mutexInit, mutexLock, mutexTryLock, mutexUnlock}
 import std.time.MonoTime
+
+func newMutexCarrier(): ReferenceMutex {
+    let carrier = ReferenceMutex()
+    if (mutexInit(carrier)) {
+        throw IllegalSynchronizationStateException("Failed to initialize mutex.")
+    }
+    return carrier
+}
+
+func checkMutexOwned(carrier: ReferenceMutex): Unit {
+    if (!mutexCheckStatus(carrier)) {
+        throwMutexNotOwned()
+    }
+}
+
+private func throwMutexNotOwned(): Nothing {
+    throw IllegalSynchronizationStateException("Cannot unlock mutex: not locked by current thread.")
+}
 
 /**
  * @brief Base class for built-in reentrant mutual exclusion concurrency primitives.
@@ -21,23 +40,18 @@ import std.time.MonoTime
  *   }                     |  } finally { m.unlock() }
  */
 public class Mutex <: UniqueLock {
-    let carrier = ReferenceMutex()
+    private let carrier = newMutexCarrier()
     /*
      * @throws IllegalSynchronizationStateException if `ptr` is null
      */
-    public init() {
-        let isNull = !carrier.initialize()
-        if (isNull) {
-            throw IllegalSynchronizationStateException("Failed to initialize mutex.")
-        }
-    }
+    public init() {}
 
     /**
      * @brief Acquire the ownership of the lock, blocks if the lock is not available.
      * Support reentrant.
      */
     public func lock(): Unit {
-        carrier.lock()
+        mutexLock(carrier)
     }
 
     /**
@@ -46,7 +60,7 @@ public class Mutex <: UniqueLock {
      * @return returns true, otherwise.
      */
     public func tryLock(): Bool {
-        return carrier.tryLock()
+        return mutexTryLock(carrier)
     }
 
     /**
@@ -55,8 +69,9 @@ public class Mutex <: UniqueLock {
      * @throws IllegalSynchronizationStateException if the current thread does not hold the lock.
      */
     public func unlock(): Unit {
-        checkMutexStatus()
-        carrier.unlock()
+        let mutex = carrier
+        checkMutexOwned(mutex)
+        mutexUnlock(mutex)
     }
 
     /**
@@ -64,18 +79,9 @@ public class Mutex <: UniqueLock {
      * @throws IllegalSynchronizationStateException if the current thread does not hold the lock.
      */
     public func condition(): Condition {
-        checkMutexStatus()
-        return MutexCondition(this)
-    }
-
-    /**
-     * @throws IllegalSynchronizationStateException if the current thread does not hold the lock.
-     */
-    func checkMutexStatus(): Unit {
-        let status = carrier.isOwned()
-        if (!status) {
-            throw IllegalSynchronizationStateException("Cannot unlock mutex: not locked by current thread.")
-        }
+        let mutex = carrier
+        checkMutexOwned(mutex)
+        return MutexCondition(mutex)
     }
 }
 
@@ -83,12 +89,12 @@ public class Mutex <: UniqueLock {
  * Class that encapsulates single reentrant mutex and single condition instance (a.k.a. wait queue) associated with this mutex.
  */
 class MutexCondition <: Condition {
-    private let mutex: Mutex
+    private let mutex: ReferenceMutex
     private let carrier: ReferenceMonitor
 
-    init(mutex: Mutex) {
+    init(mutex: ReferenceMutex) {
         this.mutex = mutex
-        carrier = newMonitorCarrier(mutex.carrier)
+        carrier = newMonitorCarrier(mutex)
     }
 
     /**
@@ -96,8 +102,8 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func wait(): Unit {
-        mutex.checkMutexStatus()
-        carrier.wait(MAX_TIMEOUT_NS)
+        checkMutexOwned(mutex)
+        monitorWait(carrier, MAX_TIMEOUT_NS)
     }
 
     /**
@@ -109,8 +115,8 @@ class MutexCondition <: Condition {
      */
     public func wait(timeout!: Duration): Bool {
         let timeoutNanos = getTimeoutNanos(timeout)
-        mutex.checkMutexStatus()
-        return carrier.wait(timeoutNanos)
+        checkMutexOwned(mutex)
+        return monitorWait(carrier, timeoutNanos)
     }
 
     /**
@@ -118,9 +124,10 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func waitUntil(predicate: () -> Bool): Unit {
-        mutex.checkMutexStatus()
+        checkMutexOwned(mutex)
+        let monitor = carrier
         while (!predicate()) {
-            carrier.wait(MAX_TIMEOUT_NS)
+            monitorWait(monitor, MAX_TIMEOUT_NS)
         }
     }
 
@@ -130,8 +137,9 @@ class MutexCondition <: Condition {
      */
     public func waitUntil(predicate: () -> Bool, timeout!: Duration): Bool {
         let timeoutNanos = getTimeoutNanos(timeout)
-        mutex.checkMutexStatus()
+        checkMutexOwned(mutex)
 
+        let monitor = carrier
         let startTime = MonoTime.now()
         var spentTime = 0
         while (!predicate()) {
@@ -139,7 +147,7 @@ class MutexCondition <: Condition {
                 return false
             }
 
-            let success = carrier.wait(timeoutNanos - spentTime)
+            let success = monitorWait(monitor, timeoutNanos - spentTime)
             if (!success) { // timeout
                 return false
             }
@@ -153,8 +161,8 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func notify(): Unit {
-        mutex.checkMutexStatus()
-        carrier.notify()
+        checkMutexOwned(mutex)
+        monitorNotify(carrier)
     }
 
     /**
@@ -162,17 +170,21 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func notifyAll(): Unit {
-        mutex.checkMutexStatus()
-        carrier.notifyAll()
+        checkMutexOwned(mutex)
+        monitorNotifyAll(carrier)
     }
 
     func getTimeoutNanos(timeout: Duration): Int64 {
         if (timeout <= Duration.Zero) {
-            throw IllegalArgumentException("Invalid argument 'timeout': must be positive, got '${timeout}'.")
+            throwInvalidSyncTimeout(timeout)
         }
         return match (timeout > MAX_TIMEOUT_DURATION) {
             case true => MAX_TIMEOUT_NS
             case false => timeout.toNanoseconds()
         }
     }
+}
+
+func throwInvalidSyncTimeout(timeout: Duration): Nothing {
+    throw IllegalArgumentException("Invalid argument 'timeout': must be positive, got '${timeout}'.")
 }
