@@ -227,6 +227,9 @@ def generate_cmake_defs(args):
             toolchain_file = "linux_x86_64_toolchain.cmake"
 
     install_prefix = CMAKE_OUTPUT_DIR
+    stdlib_debug_info = args.stdlib_debug_info
+    if stdlib_debug_info is None:
+        stdlib_debug_info = bool_to_opt(args.build_type not in (BuildType.release, BuildType.minsizerel))
 
     result = [
         "-DCMAKE_BUILD_TYPE=" + args.build_type.value,
@@ -238,7 +241,7 @@ def generate_cmake_defs(args):
         "-DCANGJIE_TARGET_SYSROOT=" + (args.target_sysroot if args.target_sysroot else ""),
         "-DCANGJIE_BUILD_ARGS=" + (";".join(args.build_args) if args.build_args else ""),
         "-DCANGJIE_INCLUDE=" + (";".join(args.include) if args.include else ""),
-        "-DCANGJIE_STDLIB_DEBUG_INFO=" + args.stdlib_debug_info.upper(),
+        "-DCANGJIE_STDLIB_DEBUG_INFO=" + stdlib_debug_info.upper(),
         "-DCANGJIE_STDLIB_BUILD_LTO_BC=" + args.stdlib_build_lto_bc.upper(),
         "-DCANGJIE_BUILD_STDLIB_WITH_COVERAGE=" + bool_to_opt(args.stdlib_coverage),
         "-DCANGJIE_ENABLE_ASAN_COV=" + bool_to_opt(args.asancov),
@@ -478,6 +481,7 @@ class BuildType(Enum):
 
     debug = "Debug"
     release = "Release"
+    minsizerel = "MinSizeRel"
     relwithdebinfo = "RelWithDebInfo"
 
     def __str__(self):
@@ -564,8 +568,8 @@ def main():
         "--gcc-toolchain", dest="gcc_toolchain", help="Specify GCC toolchain for Clang to use"
     )
     parser_build.add_argument(
-        "--stdlib-debug-info", choices=("on", "off"), default="on",
-        help="emit Cangjie debug info in stdlib (default: on)"
+        "--stdlib-debug-info", choices=("on", "off"), default=None,
+        help="emit Cangjie debug info in stdlib (default: off for release and minsizerel, on otherwise)"
     )
     parser_build.add_argument(
         "--stdlib-build-lto-bc", choices=("on", "off"), default="on",
