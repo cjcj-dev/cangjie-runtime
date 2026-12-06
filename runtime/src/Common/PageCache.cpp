@@ -131,7 +131,12 @@ void PageCache::ReleaseSpanToPageCache(Span* span)
 
     // Hang the merged Span into the bucket.
     // Update the mapping relationship.
-    if (closing && span->pageNum == MAX_NPAGES - 1) {
+    // A fully coalesced span is a whole mapping. Keep one warm mapping to avoid
+    // mmap/munmap thrash at the boundary and return any further ones to the OS
+    // now instead of retaining them until shutdown. Only releases populate this
+    // bucket: NewSpan step 3 pushes a fresh mapping and immediately pops it.
+    if (span->pageNum == MAX_NPAGES - 1 && (closing || !pageCacheSpans[MAX_NPAGES - 1].Empty())) {
+        CHECK(span->pageId == span->mappingId);
         ReleaseMapping(span);
         return;
     }

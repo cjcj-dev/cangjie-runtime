@@ -93,9 +93,19 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
             const uintptr_t coloredNull = seenGcSafepoint ? (::g_cjStoreGoodMask | ZPointerRememberedMask)
                                                          : ::g_cjStoreGoodMask;
             const uintptr_t fillValue = isRefArray ? coloredNull : 0;
-            ZUtils::fill(reinterpret_cast<uintptr_t*>(start), segment / sizeof(uintptr_t), fillValue);
-
-            if (flatRefs) { color_flat_segment(current, processed, segment, coloredNull); }
+            if (flatRefs) {
+                // Zero and colour each L1-sized sub-chunk back to back so the
+                // colouring pass hits lines the zero fill just wrote, instead
+                // of re-walking the whole 64 KiB segment from L2.
+                constexpr size_t flatChunk = 4096;
+                for (size_t off = 0; off < segment; off += flatChunk) {
+                    const size_t bytes = std::min(segment - off, flatChunk);
+                    ZUtils::fill(reinterpret_cast<uintptr_t*>(start + off), bytes / sizeof(uintptr_t), 0);
+                    color_flat_segment(current, processed + off, bytes, coloredNull);
+                }
+            } else {
+                ZUtils::fill(reinterpret_cast<uintptr_t*>(start), segment / sizeof(uintptr_t), fillValue);
+            }
 
             yield_for_safepoint();
 

@@ -1,6 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include "Heap/z/zPageAllocator.hpp"
@@ -13,6 +14,9 @@ namespace MapleRuntime {
 ZPerWorker<TLABStatistics>* ZThreadLocalAllocBuffer::statistics = nullptr;
 
 static std::mutex sizingHistoryLock;
+// Snapshot of requestedFraction / allocatingThreads, published under
+// sizingHistoryLock and read lock-free by every thread-private TLAB resize.
+static std::atomic<double> fallbackFractionPerThread{0.1};
 TLABAllocationAverage ZThreadLocalAllocBuffer::allocatingThreads;
 TLABAllocationAverage ZThreadLocalAllocBuffer::requestedFraction;
 
@@ -22,6 +26,7 @@ void ZThreadLocalAllocBuffer::initialize()
     requestedFraction = {};
     allocatingThreads.Sample(1);
     requestedFraction.Sample(0.1);
+    fallbackFractionPerThread.store(0.1, std::memory_order_relaxed);
     delete statistics;
     statistics = new ZPerWorker<TLABStatistics>();
     reset_statistics();
@@ -29,9 +34,10 @@ void ZThreadLocalAllocBuffer::initialize()
 
 void ZThreadLocalAllocBuffer::resize(AllocBuffer& buffer)
 {
-    std::lock_guard<std::mutex> lock(sizingHistoryLock);
-    const size_t threads = std::max(static_cast<size_t>(allocatingThreads.Average() + 0.5), size_t{1});
-    buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), requestedFraction.Average() / threads, ZObjectSizeLimitSmall);
+    // The buffer is thread-private; only the shared history needs the lock,
+    // and publish_statistics() snapshots it into an atomic.
+    buffer.ResizeTLAB(Heap::GetHeap().tlab_capacity(), fallbackFractionPerThread.load(std::memory_order_relaxed),
+                      ZObjectSizeLimitSmall);
 }
 
 void ZThreadLocalAllocBuffer::reset_statistics()
@@ -52,6 +58,8 @@ void ZThreadLocalAllocBuffer::publish_statistics()
             requestedFraction.Sample(std::min(static_cast<double>(total.Used()) /
                                                  std::max(capacity, size_t{1}), 1.0));
         }
+        const size_t threads = std::max(static_cast<size_t>(allocatingThreads.Average() + 0.5), size_t{1});
+        fallbackFractionPerThread.store(requestedFraction.Average() / threads, std::memory_order_relaxed);
     }
     VLOG(REPORT, "TLAB totals: used=%zu capacity=%zu allocated=%zu refills=%zu refill-waste=%zu gc-waste=%zu threads=%zu slow-allocations=%zu",
          Heap::GetHeap().tlab_used(), capacity, total.allocatedSize, total.refills, total.refillWaste, total.gcWaste,
