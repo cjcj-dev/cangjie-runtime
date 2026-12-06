@@ -198,7 +198,11 @@ bool RegionManager::should_poke_ready_reserve_locked() const
     }
     const size_t committed = capacity();
     const size_t soft = soft_max_capacity();
-    if (committed >= soft || soft <= 48 * MB) {
+    // Small soft limits (<= 48 MiB) also prime the mapped cache: the
+    // ready_reserve_target_locked() small-heap window (2 MiB floor, 4 ms of
+    // allocation) bounds the extra RSS, while warmup/burst TLAB refills hit a
+    // pre-mapped granule instead of running commit_and_map on the mutator.
+    if (committed >= soft) {
         return false;
     }
     const uint64_t storedRate = lastReserveRateBytesPerSec.load(std::memory_order_relaxed);

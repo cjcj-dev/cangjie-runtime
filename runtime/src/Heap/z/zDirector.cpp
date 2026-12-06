@@ -64,10 +64,17 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
             high_cpu_cycles = 0;
         }
     }
-    const double target_live = std::max(live_envelope * 2.4, live_envelope + 16 * MB);
     const uint32_t window_cpus = std::min(cpus, 16u);
     const double cpu_window = std::min(0.06, std::max(0.03, gc_cpu_time / (0.05 * window_cpus)));
-    const double raw_rate = live_envelope + allocation_rate * cpu_window + headroom;
+    const double alloc_window = allocation_rate * cpu_window + headroom;
+    const double raw_rate = live_envelope + alloc_window;
+    // Cushion above the live set: at least 16 MiB, at most the historical 2.4x
+    // (1.4x live). A stable table with little allocation per GC window keeps
+    // ~1.6x instead of 2.4x; once the window demand reaches ~0.4x live the
+    // full 2.4x cushion is restored, so allocation-heavy heaps are unchanged.
+    const double live_cushion = std::max(double(16 * MB),
+        std::min(live_envelope * 1.4, live_envelope * 0.6 + 2.0 * alloc_window));
+    const double target_live = live_envelope + live_cushion;
     const double rate_cap = std::max(live_envelope * 2.5, double(480 * MB));
     const double target_rate = std::min(raw_rate, rate_cap);
     const auto aligned = [maximum](double target) {
@@ -80,7 +87,15 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
     if (stalling) {
         stable_cycles = 0;
         high_cpu_cycles = 0;
-        const double stall_soft = stall_expanded_this_cycle ? double(soft) : soft * 1.5;
+        double stall_soft = stall_expanded_this_cycle ? double(soft) : soft * 1.5;
+        // A measured live set above the 32 MiB floor whose target is driven by
+        // the live cushion rather than the allocation rate: repeated 1.5x
+        // ratchets overshoot it (32 -> 48 -> 72 -> 108 -> 162 MiB for a ~40 MiB
+        // table). Damp to 1.25x past the 2.4x live ceiling. Rate-driven and
+        // tiny-live heaps keep the full 1.5x step.
+        if (!stall_expanded_this_cycle && target_live > double(32 * MB) && target_live >= target_rate) {
+            stall_soft = std::min(stall_soft, std::max(soft * 1.25, live_envelope * 2.4));
+        }
         stall_expanded_this_cycle = true;
         return aligned(std::max({double(target), used + 2.0 * headroom, stall_soft}));
     }

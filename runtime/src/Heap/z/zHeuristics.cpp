@@ -37,9 +37,22 @@ uint32_t nworkers_based_on_heap_size(double heap_share_in_percent)
     return static_cast<uint32_t>(g_maxHeapSize * (heap_share_in_percent / 100.0) / ZPageSizeSmall);
 }
 
+// The 2%-of-heap cap truncates to 2 workers on a 256 MiB heap, so the load
+// barrier wins the relocate race and copies on the request thread. Floor the
+// heap term at min(4, maxHeap / 64 MiB): 256 MiB+ heaps get up to 4 workers
+// (still bounded by the CPU share), 16-64 MiB heaps keep the previous count.
+// Shared by nparallel_workers() and nconcurrent_workers() so the upstream
+// ConcGCThreads <= ParallelGCThreads invariant holds by construction
+// (zHeuristics.cpp:85-108: same heap term, 25% <= 60% CPU share).
+uint32_t nworkers_based_on_heap_size_floored()
+{
+    const uint32_t heap_floor = static_cast<uint32_t>(std::min<size_t>(4, g_maxHeapSize / (64 * MB)));
+    return std::max(nworkers_based_on_heap_size(2.0), heap_floor);
+}
+
 uint32_t nworkers(double cpu_share_in_percent)
 {
-    return std::min(nworkers_based_on_ncpus(cpu_share_in_percent), nworkers_based_on_heap_size(2.0));
+    return std::min(nworkers_based_on_ncpus(cpu_share_in_percent), nworkers_based_on_heap_size_floored());
 }
 }
 
@@ -169,7 +182,12 @@ bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 }
 
 uint32_t ZHeuristics::nparallel_workers() { return std::max(nworkers(60.0), 1u); }
-uint32_t ZHeuristics::nconcurrent_workers() { return std::max(nworkers(25.0), 1u); }
+uint32_t ZHeuristics::nconcurrent_workers()
+{
+    // Dynamic relocation_headroom is bounded by effective_capacity / 50
+    // independently of ConcGCThreads.
+    return std::max(nworkers(25.0), 1u);
+}
 
 size_t ZHeuristics::significant_heap_overhead()
 {

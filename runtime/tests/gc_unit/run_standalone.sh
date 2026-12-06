@@ -390,6 +390,7 @@ MAIN_SOURCES=(
   "$SRC/test_stay_young.cpp"
   "$SRC/test_gc_trigger.cpp"
   "$SRC/test_gc_director.cpp"
+  "$SRC/test_zgc_soft_max_rss.cpp"
   "$SRC/test_gc_request_sync.cpp"
 
   "$SRC/test_string_dedup.cpp"

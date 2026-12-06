@@ -82,6 +82,7 @@ set(GC_UNIT_SOURCES
     test_stay_young.cpp
     test_gc_trigger.cpp
     test_gc_director.cpp
+    test_zgc_soft_max_rss.cpp
     test_gc_request_sync.cpp
     test_p05_heuristics.cpp
 
