@@ -33,7 +33,12 @@ MArray* ObjArrayAllocator::initialize_precleared(MAddress address) const
 {
     // Preserve the collector's segmented initializer (including colored
     // nulls and invisible-root handling) for every large array.
-    if (arraySize > MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) { return initialize(address); }
+    // A precleared primitive payload is already all zero, which is its final
+    // value; only arrays whose slots need colored nulls take the segmented path.
+    if (arraySize > MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
+        const TypeInfo* component = arrayClass.GetComponentTypeInfo();
+        if (component->IsRef() || component->HasRefField()) { return initialize(address); }
+    }
     return finish_array(address);
 }
 MArray* ObjArrayAllocator::initialize(MAddress address) const

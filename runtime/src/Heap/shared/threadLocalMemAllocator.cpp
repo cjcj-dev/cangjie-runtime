@@ -5,6 +5,7 @@
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Mutator/Mutator.inline.h"
 #include "Base/MemUtils.h"
+#include <cstring>
 #include "schedule_rename.h"
 #if defined(CANGJIE_TSAN_SUPPORT)
 #include "Sanitizer/SanitizerInterface.h"
@@ -40,7 +41,9 @@ MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow() const
     CJThreadPreemptOffCntSub();
     if (start == 0) { return 0; }
     // Clear the new TLAB before its bounds are published.
-    MemorySet(start, actualSize, 0, actualSize);
+    // allocate_new_tlab returned exactly actualSize owned bytes at start, so
+    // the checked memset_s bound is redundant here.
+    std::memset(reinterpret_cast<void*>(start), 0, actualSize);
     tlab->FillTLAB(start, actualSize, true);
     return tlab->Allocate(_size, _type);
 }
