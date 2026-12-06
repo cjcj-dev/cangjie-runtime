@@ -247,9 +247,13 @@ function(make_cangjie_lib target_name)
         if(DARWIN AND CANGJIE_LIBRARY_ALLOW_UNDEFINED)
             list(APPEND flags_to_compile "-undefined" "suppress" "-flat_namespace")
         endif()
-        # Standard shared libraries keep their DWARF in every build type, so they are not linked with -s.
         if(NOT DARWIN)
-            list(APPEND flags_to_compile "-g")
+            if(CANGJIE_STDLIB_DEBUG_INFO)
+                list(APPEND flags_to_compile "-g")
+            elseif(cangjie_stdlib_build_type MATCHES "^(RELEASE|MINSIZEREL)$")
+                # Match the upstream release link on ELF and MinGW. Loader exports and unwind data are retained.
+                list(APPEND flags_to_compile "-s")
+            endif()
         endif()
 
         if(CANGJIE_LIBRARY_IS_SHARED)

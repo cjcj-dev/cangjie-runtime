@@ -33,7 +33,12 @@ if(CANGJIE_ENABLE_LOCAL_MODE_API AND NOT CANGJIE_ENABLE_LOCAL_MODE)
     message(FATAL_ERROR "CANGJIE_ENABLE_LOCAL_MODE_API=ON requires CANGJIE_ENABLE_LOCAL_MODE=ON")
 endif()
 
-option(CANGJIE_STDLIB_DEBUG_INFO "Emit debug info (-g) when building stdlib" ON)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" cangjie_stdlib_build_type)
+set(cangjie_stdlib_debug_info_default ON)
+if(cangjie_stdlib_build_type MATCHES "^(RELEASE|MINSIZEREL)$")
+    set(cangjie_stdlib_debug_info_default OFF)
+endif()
+option(CANGJIE_STDLIB_DEBUG_INFO "Emit debug info (-g) when building stdlib" ${cangjie_stdlib_debug_info_default})
 option(CANGJIE_STDLIB_BUILD_LTO_BC "Build LTO bitcode (.bc) alongside native archives" ON)
 option(CANGJIE_ENABLE_ARKTS_INTEROP "Compile the experimental std.interop.arkts package" OFF)
 
@@ -194,8 +199,7 @@ function(add_cangjie_library target_name)
     endif()
 
     set(cangjie_compile_flags)
-    if(NOT CANGJIELIB_IS_STDLIB OR CANGJIE_STDLIB_DEBUG_INFO)
-        # Final libraries carry DWARF in every build type.
+    if(CANGJIE_STDLIB_DEBUG_INFO)
         list(APPEND cangjie_compile_flags "-g")
     endif()
     if(NOT CMAKE_BUILD_TYPE MATCHES Debug AND CANGJIE_CODEGEN_CJNATIVE_BACKEND)
