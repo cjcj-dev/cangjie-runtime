@@ -456,16 +456,19 @@ void* SelectRealLivePages(void* context)
             (void)Heap::GetHeap().cross_vm().export_roots().GetExportRoot(roots[i]);
         }
         const bool wasSafe = mutator->InSaferegion();
-        if (wasSafe) { mutator->LeaveSaferegion(); }
+        if (!wasSafe) { mutator->EnterSaferegion(false); }
         const uint32_t before = generation.seqnum();
+        // Hold this mutator's StackWatermark lock while parked in a saferegion:
+        // VM_ZMarkStartYoung completes without waiting on StackWatermark::lock,
+        // then concurrent_mark() -> VisitMinorRoots() -> StackWatermark::finish_processing()
+        // blocks deterministically in Phase::Mark until EndGrowFlush() releases it.
+        mutator->GetStackWatermark().BeginGrowFlush();
         std::thread collector([&] { Heap::GetHeap().RequestGC(GC_REASON_YOUNG); });
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (generation.seqnum() == before && std::chrono::steady_clock::now() < deadline) {
-            ProcessSafepointIfRequested(ThreadLocal::GetThreadLocalData());
+        while (!(generation.seqnum() != before && generation.is_phase_mark()) &&
+               std::chrono::steady_clock::now() < deadline) {
             std::this_thread::yield();
         }
-        // A running mutator has returned from mark-start's real safepoint;
-        // mark-end must rendezvous with it before reset can consume this set.
         result.observedMark = generation.is_phase_mark();
         for (size_t i = 0; i < result.roots; ++i) {
             ZForwarding* forwarding = generation.forwarding(to_zaddress_unsafe(starts[i]));
@@ -475,7 +478,7 @@ void* SelectRealLivePages(void* context)
                      result.previousMembers, result.roots, result.observedMark);
         std::fprintf(stderr, "MARK1315_TARGET executed=1 retained_receipts=%zu expected=%zu\n",
                      result.markReceipts, result.previousMembers);
-        mutator->EnterSaferegion(false);
+        mutator->GetStackWatermark().EndGrowFlush();
         collector.join();
         if (!wasSafe) { mutator->LeaveSaferegion(); }
         for (size_t i = 0; i < result.roots; ++i) {
@@ -572,6 +575,7 @@ void* SelectRealLivePages(void* context)
 
 GC_RUNTIME_OTHER_VM_TEST(ZForwardingPublication, SelectionPublishesPreparedForwardingOnce)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -593,6 +597,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZForwardingPublication, SelectionPublishesPreparedForwa
 // copying, detach and retirement. No manually installed forwarding is involved.
 GC_RUNTIME_OTHER_VM_TEST(ZRelocationRetirement, CopiedSourceLeavesPageTable)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -672,6 +677,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZGenerationPhases, OldCycleFlipsRemapMaskOnce)
 
 GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, NewArrayOnReusedSourceKeepsDecodedAddress)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -772,6 +778,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, AcquireOnOpenSelectionWaitsInSaferegion)
 // Pages come from the product allocator and the driver runs the actual tasks.
 GC_RUNTIME_OTHER_VM_TEST(RelocateWorkers, RuntimeCollectionCompletesSelectedPages)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -801,6 +808,7 @@ GC_RUNTIME_OTHER_VM_TEST(RelocateWorkers, RuntimeCollectionCompletesSelectedPage
 // young collection moves the array again (positive control for the exclusion).
 GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, RawHolderExcludesOnlyItsPage)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -2128,6 +2136,7 @@ GC_RUNTIME_OTHER_VM_TEST(ZJNICritical, LowerSlotCoverKeepsAcquireAfterFinalScan)
 
 GC_RUNTIME_OTHER_VM_TEST(PageIdentity1315, MarkKeepsPreviousForwarding)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
@@ -2148,6 +2157,7 @@ GC_RUNTIME_OTHER_VM_TEST(PageIdentity1315, MarkKeepsPreviousForwarding)
 
 GC_RUNTIME_OTHER_VM_TEST(PageIdentity1315, PromoteAllRegistersUniquePages)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
     param.coParam.processorNum = 1;
