@@ -445,6 +445,7 @@ MAIN_SOURCES=(
   "$SRC/test_thread_smr_reclaim.cpp"
   "$SRC/test_typeinfo_arena.cpp"
   "$SRC/test_typeinfo_lookup_cache.cpp"
+  "$SRC/test_extension_data_update.cpp"
   "$SRC/test_numa_mempolicy.cpp"
   "$SRC/test_local_object_allocator_race.cpp"
   "$SRC/test_stack_ptr_map_zero_alloc.cpp"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run every registered GC unit test in its own process. The two executables
-# share one global worker budget and are interleaved in the work manifest.
+# Run every registered GC unit test in its own process. When both executables
+# are present, they share one worker budget and are interleaved in the manifest.
 set -euo pipefail
 
 if [[ $# -ne 4 ]]; then
-  echo "usage: $0 MAIN_ELF PUBLICATION_ELF OUT_DIR RUNTIME_LIB_DIR" >&2
+  echo "usage: $0 MAIN_ELF PUBLICATION_ELF|--main-only OUT_DIR RUNTIME_LIB_DIR" >&2
   exit 2
 fi
 
@@ -61,13 +61,20 @@ list_tests() {
 
 list_tests main "$MAIN_ELF" "$LIST_DIR/main.raw" &
 main_list_pid=$!
-list_tests publication "$PUBLICATION_ELF" "$LIST_DIR/publication.raw" &
-publication_list_pid=$!
+if [[ "$PUBLICATION_ELF" == --main-only ]]; then
+  touch "$LIST_DIR/publication.raw" "$LIST_DIR/publication.raw.stderr"
+else
+  list_tests publication "$PUBLICATION_ELF" "$LIST_DIR/publication.raw" &
+  publication_list_pid=$!
+fi
 set +e
 wait "$main_list_pid"
 main_list_rc=$?
-wait "$publication_list_pid"
-publication_list_rc=$?
+publication_list_rc=0
+if [[ "$PUBLICATION_ELF" != --main-only ]]; then
+  wait "$publication_list_pid"
+  publication_list_rc=$?
+fi
 set -e
 if [[ $main_list_rc -ne 0 || $publication_list_rc -ne 0 ]]; then
   echo "GC_UNIT_LIST_TESTS_FAIL main_rc=$main_list_rc publication_rc=$publication_list_rc" >&2
@@ -110,7 +117,7 @@ main_invalid=$(cat "$LIST_DIR/main.raw.invalid-count")
 publication_invalid=$(cat "$LIST_DIR/publication.raw.invalid-count")
 printf 'GC_UNIT_LIST_INVALID lines=%d main=%d publication=%d\n' \
   "$((main_invalid + publication_invalid))" "$main_invalid" "$publication_invalid"
-if [[ ! -s "$LIST_DIR/main.txt" || ! -s "$LIST_DIR/publication.txt" ]]; then
+if [[ ! -s "$LIST_DIR/main.txt" || ( "$PUBLICATION_ELF" != --main-only && ! -s "$LIST_DIR/publication.txt" ) ]]; then
   echo "GC_UNIT_LIST_TESTS_EMPTY main=$(wc -l <"$LIST_DIR/main.txt") publication=$(wc -l <"$LIST_DIR/publication.txt")" >&2
   exit 2
 fi

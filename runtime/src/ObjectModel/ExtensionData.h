@@ -33,9 +33,26 @@ public:
     }
     TypeInfo* GetInterfaceTypeInfo(U32 argsNum = 0U, TypeInfo** args = nullptr) const;
     FuncPtr GetWhereCondFn() const { return whereCondFn; }
-    FuncPtr* GetFuncTable() const { return funcTable; }
-    void UpdateFuncTable(U16 ftSize, FuncPtr* newFt) { funcTableSize  = ftSize; funcTable = newFt; }
-    U16 GetFuncTableSize() const { return funcTableSize; }
+    FuncPtr* GetFuncTable() const
+    {
+        if (auto* storage = GetAlignedFuncTableAddress()) {
+            return __atomic_load_n(storage, __ATOMIC_ACQUIRE);
+        }
+        std::lock_guard<std::mutex> lock(UnalignedFuncTableMutex());
+        return funcTable;
+    }
+    void UpdateFuncTable(U16 ftSize, FuncPtr* newFt)
+    {
+        if (auto* storage = GetAlignedFuncTableAddress()) {
+            __atomic_store_n(const_cast<FuncPtr**>(storage), newFt, __ATOMIC_RELEASE);
+        } else {
+            std::lock_guard<std::mutex> lock(UnalignedFuncTableMutex());
+            funcTable = newFt;
+        }
+        __atomic_store_n(&funcTableSize, ftSize, __ATOMIC_RELEASE);
+    }
+    // A subclass can size its cache while the owner is updating the table.
+    U16 GetFuncTableSize() const { return __atomic_load_n(&funcTableSize, __ATOMIC_ACQUIRE); }
     bool IsDirect() const { return __atomic_load_n(&flag, __ATOMIC_RELAXED) & 0b10000000; }
     bool IsFuncTableUpdated() const
     {
@@ -69,15 +86,9 @@ public:
         }
         if (!IsTargetHasSameSourceWith(childTi)) {
             for (auto [superTi, extension] : desc->SnapshotSupers()) {
-                if (IsTargetHasSameSourceWith(superTi)) {
-                    void* fn = reinterpret_cast<void*>(whereCondFn);
-                    bool matched = fn == nullptr ||
-                        reinterpret_cast<uintptr_t>(TypeTemplate::ExecuteGenericFunc(
-                            fn, superTi->GetTypeArgNum(), superTi->GetTypeArgs())) & 0x1;
-                    if (matched) {
-                        childTi = superTi;
-                        break;
-                    }
+                if (IsTargetHasSameSourceWith(superTi) && MatchesWhereCondition(superTi)) {
+                    childTi = superTi;
+                    break;
                 }
             }
         }
@@ -85,8 +96,9 @@ public:
         OuterTiUnion outer;
         {
             std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
-            CHECK(index < funcTableSize);
-            auto* entries = reinterpret_cast<OuterTiUnion*>(funcTable + funcTableSize);
+            auto ftSize = GetFuncTableSize();
+            CHECK(index < ftSize);
+            auto* entries = reinterpret_cast<OuterTiUnion*>(GetFuncTable() + ftSize);
             outer = entries[index];
         }
         return isConcrete ? outer.outerTypeInfo : outer.outerTiFunc == nullptr ? nullptr : outer.outerTiFunc(childTi);
@@ -102,7 +114,36 @@ public:
         return false;
     }
 
+    bool MatchesWhereCondition(TypeInfo* type) const
+    {
+        if (whereCondFn == nullptr) {
+            return true;
+        }
+        // Generic CPointer and Array metadata store their argument in the component TypeInfo.
+        const bool hasComponentArg = type->IsCPointer() || type->IsArrayType();
+        auto* component = type->GetComponentTypeInfo();
+        auto* result = TypeTemplate::ExecuteGenericFunc(reinterpret_cast<void*>(whereCondFn),
+            hasComponentArg ? 1 : type->GetTypeArgNum(), hasComponentArg ? &component : type->GetTypeArgs());
+        return (reinterpret_cast<uintptr_t>(result) & 0x1) != 0;
+    }
+
 private:
+    FuncPtr* const* GetAlignedFuncTableAddress() const
+    {
+        const auto* storage = reinterpret_cast<const char*>(this) + offsetof(ExtensionData, funcTable);
+        if (reinterpret_cast<uintptr_t>(storage) % alignof(FuncPtr*) != 0) {
+            return nullptr;
+        }
+        return reinterpret_cast<FuncPtr* const*>(storage);
+    }
+
+    // The metadata ABI permits four-byte alignment even when a pointer atomic needs eight.
+    static std::mutex& UnalignedFuncTableMutex()
+    {
+        static std::mutex lock;
+        return lock;
+    }
+
     U32 argNum;
     U8 isInterfaceTypeInfo;
     // optimization: use 1 byte to speed up the search of mtable.

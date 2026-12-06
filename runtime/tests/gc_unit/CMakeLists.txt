@@ -138,6 +138,7 @@ set(GC_UNIT_SOURCES
     test_thread_smr_reclaim.cpp
     test_typeinfo_arena.cpp
     test_typeinfo_lookup_cache.cpp
+    test_extension_data_update.cpp
     test_numa_mempolicy.cpp
     test_local_object_allocator_race.cpp
     test_stack_ptr_map_zero_alloc.cpp
@@ -217,7 +218,17 @@ target_include_directories(cj_package_init_unrelated PRIVATE
 add_dependencies(cj_gc_unit cj_package_init_fixture cj_package_init_unrelated)
 
 enable_testing()
-add_test(NAME cj_gc_unit COMMAND cj_gc_unit)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (TARGET cangjie-runtime OR DEFINED GCV2_RUNTIME_LIB_DIR))
+    set(_gc_unit_library_dir "${GCV2_RUNTIME_LIB_DIR}")
+    if(TARGET cangjie-runtime)
+        set(_gc_unit_library_dir "$<TARGET_FILE_DIR:cangjie-runtime>")
+    endif()
+    # Several cases initialize process-wide GC state. Use the same isolation as the standalone gate.
+    add_test(NAME cj_gc_unit COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/run_parallel_tests.sh"
+        "$<TARGET_FILE:cj_gc_unit>" --main-only "${CMAKE_CURRENT_BINARY_DIR}/isolated" "${_gc_unit_library_dir}")
+else()
+    add_test(NAME cj_gc_unit COMMAND cj_gc_unit)
+endif()
 
 # Isolated product-path arm for allocation stalls. The aggregate target can be
 # blocked by an unrelated suite link failure; this target still binds every
@@ -358,3 +369,7 @@ add_test(NAME cj_gc_other_vm_exit_unit COMMAND cj_gc_other_vm_exit_unit)
 add_library(cj_interpreter_root_fixture SHARED interpreter_root_fixture.cpp)
 target_include_directories(cj_interpreter_root_fixture PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
 add_dependencies(cj_gc_unit cj_interpreter_root_fixture)
+
+# The unit tests load these fixtures by path beside the test executable.
+set_target_properties(cj_package_init_fixture cj_package_init_unrelated cj_interpreter_root_fixture PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")

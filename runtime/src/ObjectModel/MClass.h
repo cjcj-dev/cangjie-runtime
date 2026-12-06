@@ -138,10 +138,9 @@ public:
         : superExtensionData(ed), superTypeInfo(super), cachedTypeInfos(sz) {}
     ExtensionData* GetExtensionData() const { return superExtensionData; }
     TypeInfo* GetSuperTi() const { return superTypeInfo; }
-    // Caller must hold MTableDesc::mTableMutex. The assignment deletes the old
-    // array; Get/SetCachedTypeInfo also take that mutex, so no reader can still
-    // hold the pointer being freed (BUG-19).
+    // Hold mTableMutex and retire the stable snapshot before replacing the array.
     void ResetAtomicInfoArray(size_t size) { cachedTypeInfos = AtomicTypeInfoArray(size); }
+    size_t GetCachedTypeInfoSize() const { return cachedTypeInfos.Size(); }
     TypeInfo* GetCachedTypeInfo(size_t index) const { return cachedTypeInfos.Get(index); }
     void SetCachedTypeInfo(size_t index, TypeInfo* ti) { cachedTypeInfos.Set(index, ti); }
     void ClearCachedTypeInfos() { cachedTypeInfos.Clear(); }
@@ -232,12 +231,19 @@ private:
                 delete[] typeInfos;
             }
         }
+        size_t Size() const { return cacheSize; }
         TypeInfo* Get(size_t index) const
         {
+            if (UNLIKELY(index >= cacheSize)) {
+                return nullptr;
+            }
             return typeInfos[index].load(std::memory_order_acquire);
         }
         void Set(size_t index, TypeInfo* ti)
         {
+            if (UNLIKELY(index >= cacheSize)) {
+                return;
+            }
             typeInfos[index].store(ti, std::memory_order_release);
         }
     private:
@@ -1223,6 +1229,8 @@ private:
     // Called only by GetUUIDInReadScope while its caller holds read admission.
     U32 InitializeUUIDInReadScope();
     void AddResolvedMTable(TypeInfo* itf, U32 itfUUID, ExtensionData* extensionData);
+    TypeInfo* FindExtensionDataOwner(ExtensionData* extensionData, U32 selfUUID, U32 itfUUID);
+    void UpdateOwnedExtensionData(TypeInfo* itf, ExtensionData* extensionData);
     void TraverseInnerExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     void TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> getInterface = nullptr);
     // find ExtensionData of this TypeInfo and itf

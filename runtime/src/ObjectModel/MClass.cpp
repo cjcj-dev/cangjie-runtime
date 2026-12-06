@@ -12,6 +12,7 @@
 #include "ObjectModel/MClass.h"
 
 #include <iterator>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -561,7 +562,49 @@ inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
     }
     return false;
 }
-};
+} // namespace
+
+TypeInfo* TypeInfo::FindExtensionDataOwner(ExtensionData* extensionData, U32 selfUUID, U32 itfUUID)
+{
+    if (extensionData->TargetIsTypeInfo()) {
+        auto* owner = static_cast<TypeInfo*>(extensionData->GetTargetType());
+        if (owner != nullptr && owner != this) {
+            const U32 ownerUUID = owner->GetUUIDInReadScope();
+            if (ownerUUID != selfUUID && ownerUUID != itfUUID) {
+                return owner;
+            }
+        }
+        return nullptr;
+    }
+    if (extensionData->IsTargetHasSameSourceWith(this)) {
+        return nullptr;
+    }
+
+    auto isOwner = [extensionData, selfUUID, itfUUID](TypeInfo* type) {
+        if (!extensionData->IsTargetHasSameSourceWith(type)) {
+            return false;
+        }
+        const U32 uuid = type->GetUUIDInReadScope();
+        return uuid != selfUUID && uuid != itfUUID && extensionData->MatchesWhereCondition(type);
+    };
+    std::unordered_set<TypeInfo*> visited { this };
+    for (auto* owner = GetSuperTypeInfo(); owner != nullptr && visited.insert(owner).second;
+         owner = owner->GetSuperTypeInfo()) {
+        if (isOwner(owner)) {
+            return owner;
+        }
+    }
+
+    TryInitMTable();
+    TraverseInnerExtensionDefs();
+    TraverseOuterExtensionDefs();
+    for (const auto& [superTi, superEd] : GetMTableDesc()->SnapshotSupers()) {
+        if (visited.insert(superTi).second && isOwner(superTi)) {
+            return superTi;
+        }
+    }
+    return nullptr;
+}
 
 /**
  * Since adding a virtual method at the end of the virtual function table of an interface/class
@@ -592,88 +635,116 @@ inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
 void TypeInfo::TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionData)
 {
     ElfUnloadQuiescence::ReadScope reader;
-    auto itfUUID = itf->GetUUID();
-    if (this->GetUUID() == itfUUID) {
+    const U32 itfUUID = itf->GetUUIDInReadScope();
+    const U32 selfUUID = GetUUIDInReadScope();
+    if (selfUUID == itfUUID) {
         return;
     }
-    do {
-        if (LIKELY(extensionData->IsFuncTableUpdated())) {
-            return;
-        }
 
-        auto itfVExtensionDataStart = itf->GetvExtensionDataStart();
-        CHECK_DETAIL(itfVExtensionDataStart != nullptr, "itfVExtensionDataStart is nullptr, ti: %s, itf: %s",
-                     GetName(), itf->GetName());
-        auto itfExtData = itf->IsInterface() ? *itfVExtensionDataStart
-                                            : *(itfVExtensionDataStart + itf->GetValidInheritNum() - 1);
-        auto ftSize = extensionData->GetFuncTableSize();
-        auto itfFtSize = itfExtData->GetFuncTableSize();
-        auto incrementalSize = itfFtSize - ftSize;
-        if (incrementalSize == 0) {
-            extensionData->SetFuncTableUpdated();
-            return;
+    if (!extensionData->IsFuncTableUpdated()) {
+        // Inherited entries share their owner's table and update lock.
+        if (auto* owner = FindExtensionDataOwner(extensionData, selfUUID, itfUUID)) {
+            owner->TryUpdateExtensionData(itf, extensionData);
+        } else {
+            UpdateOwnedExtensionData(itf, extensionData);
         }
-        CHECK_DETAIL(incrementalSize > 0, "An incompatible module is imported.");
+    }
 
+    // Each receiver has its own outer-type cache, even when it shares the table.
+    if (IsMTableDescUnInitialized()) {
+        return;
+    }
+    MTableDesc* desc = GetMTableDesc();
+    if (desc == nullptr) {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
+    auto entry = desc->mTable.find(itfUUID);
+    const auto ftSize = extensionData->GetFuncTableSize();
+    if (entry != desc->mTable.end() && entry->second.GetExtensionData() == extensionData &&
+        entry->second.GetCachedTypeInfoSize() < ftSize) {
+        desc->InvalidateStableTable();
+        entry->second.ResetAtomicInfoArray(ftSize);
+        desc->PublishStableTable();
+    }
+}
+
+void TypeInfo::UpdateOwnedExtensionData(TypeInfo* itf, ExtensionData* extensionData)
+{
+    auto itfVExtensionDataStart = itf->GetvExtensionDataStart();
+    CHECK_DETAIL(itfVExtensionDataStart != nullptr, "itfVExtensionDataStart is nullptr, ti: %s, itf: %s",
+                 GetName(), itf->GetName());
+    auto* itfExtData = itf->IsInterface() ? *itfVExtensionDataStart
+                                         : *(itfVExtensionDataStart + itf->GetValidInheritNum() - 1);
+    const auto itfFtSize = itfExtData->GetFuncTableSize();
+    if (extensionData->GetFuncTableSize() < itfFtSize) {
+        TryInitMTable();
+        TraverseInnerExtensionDefs();
+        TraverseOuterExtensionDefs();
+    }
+
+    while (!extensionData->IsFuncTableUpdated()) {
         if (!extensionData->TryLockFuncTable()) {
+            std::this_thread::yield();
             continue;
         }
 
-        TryInitMTable();
-        MTableDesc* desc = GetMTableDesc();
-        CHECK(desc != nullptr);
-        TraverseInnerExtensionDefs();
-        FuncPtr* replacement = nullptr;
-        for (const auto& [superTi, superEd] : desc->SnapshotSupers()) {
-            // make sure super is the subtype of itf, and super is the direct super type of this type.
-            if (!superEd->IsDirect()) {
-                continue;
-            }
-            auto edOfSuper = superTi->FindExtensionData(itf);
-            if (edOfSuper) {
-                if (UNLIKELY(!edOfSuper->IsFuncTableUpdated())) {
+        const auto ftSize = extensionData->GetFuncTableSize();
+        CHECK_DETAIL(itfFtSize >= ftSize, "An incompatible module is imported.");
+        if (ftSize < itfFtSize) {
+            MTableDesc* desc = GetMTableDesc();
+            CHECK(desc != nullptr);
+            // A direct implementation can take its appended slots from the interface definition.
+            auto* source = itfExtData;
+            const U32 selfUUID = GetUUIDInReadScope();
+            const U32 itfUUID = itf->GetUUIDInReadScope();
+            for (const auto& [superTi, superEd] : desc->SnapshotSupers()) {
+                if (!superEd->IsDirect()) {
+                    continue;
+                }
+                const U32 superUUID = superTi->GetUUIDInReadScope();
+                if (superUUID == selfUUID || superUUID == itfUUID) {
+                    continue;
+                }
+                auto* edOfSuper = superTi->FindExtensionData(itf);
+                if (edOfSuper == nullptr || edOfSuper == extensionData) {
+                    continue;
+                }
+                if (!edOfSuper->IsFuncTableUpdated()) {
                     superTi->TryUpdateExtensionData(itf, edOfSuper);
                 }
-                bool hasOuterTiFast = extensionData->HasOuterTiFastPath();
-                size_t newFtSize = hasOuterTiFast ? itfFtSize * sizeof(FuncPtr) + itfFtSize * sizeof(OuterTiUnion)
-                                                  : itfFtSize * sizeof(FuncPtr);
-                FuncPtr* newFt = reinterpret_cast<FuncPtr*>(
-                    TypeInfoManager::GetTypeInfoManager().Allocate(newFtSize));
-                if (ftSize > 0) {
-                    CHECK(memcpy_s(reinterpret_cast<void*>(newFt),
-                                   sizeof(FuncPtr) * ftSize,
-                                   reinterpret_cast<void*>(extensionData->GetFuncTable()),
-                                   sizeof(FuncPtr) * ftSize) == EOK);
-                }
-                CHECK(memcpy_s(reinterpret_cast<void*>(newFt + ftSize),
-                               sizeof(FuncPtr) * incrementalSize,
-                               reinterpret_cast<void*>(edOfSuper->GetFuncTable() + ftSize),
-                               sizeof(FuncPtr) * incrementalSize) == EOK);
-                if (!hasOuterTiFast) {
-                    break;
-                }
-                if (ftSize > 0) {
-                        CHECK(memcpy_s(reinterpret_cast<void*>(newFt + itfFtSize),
-                                       sizeof(OuterTiUnion) * ftSize,
-                                       reinterpret_cast<void*>(extensionData->GetFuncTable() + ftSize),
-                                       sizeof(OuterTiUnion) * ftSize) == EOK);
-                }
-                CHECK(memset_s(reinterpret_cast<void*>(newFt + itfFtSize + ftSize),
-                               sizeof(OuterTiUnion) * incrementalSize,
-                               0, sizeof(OuterTiUnion) * incrementalSize) == EOK);
-                replacement = newFt;
+                source = edOfSuper;
                 break;
             }
+            CHECK(source->GetFuncTableSize() >= itfFtSize);
+
+            static_assert(sizeof(FuncPtr) == sizeof(OuterTiUnion) && sizeof(FuncPtr) == sizeof(void*));
+            const bool hasOuterTiFast = extensionData->HasOuterTiFastPath();
+            const size_t tableBytes = itfFtSize * sizeof(FuncPtr);
+            const size_t newFtSize = hasOuterTiFast ? tableBytes * 2 : tableBytes;
+            auto* newFt = reinterpret_cast<FuncPtr*>(TypeInfoManager::GetTypeInfoManager().Allocate(newFtSize));
+            auto* oldFt = extensionData->GetFuncTable();
+            const size_t prefixBytes = ftSize * sizeof(FuncPtr);
+            const size_t suffixBytes = tableBytes - prefixBytes;
+            if (ftSize > 0) {
+                CHECK(memcpy_s(newFt, prefixBytes, oldFt, prefixBytes) == EOK);
+            }
+            CHECK(memcpy_s(newFt + ftSize, suffixBytes, source->GetFuncTable() + ftSize, suffixBytes) == EOK);
+            if (hasOuterTiFast) {
+                auto* newOuter = reinterpret_cast<OuterTiUnion*>(newFt + itfFtSize);
+                const size_t prefixOuterBytes = ftSize * sizeof(OuterTiUnion);
+                const size_t suffixOuterBytes = (itfFtSize - ftSize) * sizeof(OuterTiUnion);
+                if (ftSize > 0) {
+                    CHECK(memcpy_s(newOuter, prefixOuterBytes, oldFt + ftSize, prefixOuterBytes) == EOK);
+                }
+                CHECK(memset_s(newOuter + ftSize, suffixOuterBytes, 0, suffixOuterBytes) == EOK);
+            }
+            std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
+            extensionData->UpdateFuncTable(itfFtSize, newFt);
         }
-        std::lock_guard<std::recursive_mutex> tableLock(desc->mTableMutex);
-        desc->InvalidateStableTable();
-        if (replacement != nullptr) {
-            extensionData->UpdateFuncTable(itfFtSize, replacement);
-        }
-        desc->mTable.at(itfUUID).ResetAtomicInfoArray(itfFtSize);
         extensionData->SetFuncTableUpdated();
-        desc->PublishStableTable();
-    } while (true);
+        return;
+    }
 }
 
 void TypeInfo::AddMTable(TypeInfo* itf, ExtensionData* extensionData)
@@ -1177,7 +1248,6 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
         }
     }
     ExtensionData* ed;
-    FuncPtr* sampledTable;
     {
         std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
         auto it = desc->mTable.find(itfUUID);
@@ -1185,13 +1255,24 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
         if (auto* cached = it->second.GetCachedTypeInfo(index)) { return cached; }
         ed = it->second.GetExtensionData();
         CHECK(ed != nullptr);
-        sampledTable = ed->GetFuncTable();
     }
+    if (UNLIKELY(!ed->IsFuncTableUpdated())) {
+        TryUpdateExtensionData(itf, ed);
+    }
+    auto* sampledTable = ed->GetFuncTable();
+    CHECK_DETAIL(index < ed->GetFuncTableSize(), "invalid method index for interface %s", itf->GetName());
     // Keep the image read scope, but never an iterator or a table lock, across callbacks.
     auto cache = [&](TypeInfo* value) {
         std::lock_guard<std::recursive_mutex> lock(desc->mTableMutex);
-        if (ed->GetFuncTable() == sampledTable) {
-            desc->mTable.at(itfUUID).SetCachedTypeInfo(index, value);
+        auto it = desc->mTable.find(itfUUID);
+        if (it != desc->mTable.end() && it->second.GetExtensionData() == ed && ed->GetFuncTable() == sampledTable) {
+            const auto ftSize = ed->GetFuncTableSize();
+            if (it->second.GetCachedTypeInfoSize() <= index && index < ftSize) {
+                desc->InvalidateStableTable();
+                it->second.ResetAtomicInfoArray(ftSize);
+                desc->PublishStableTable();
+            }
+            it->second.SetCachedTypeInfo(index, value);
         }
         return value;
     };
@@ -1207,6 +1288,12 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
         }
         auto* superEdItf = superTi->FindExtensionData(itf);
         if (superEdItf == nullptr) {
+            continue;
+        }
+        if (!superEdItf->IsFuncTableUpdated()) {
+            superTi->TryUpdateExtensionData(itf, superEdItf);
+        }
+        if (index >= superEdItf->GetFuncTableSize()) {
             continue;
         }
         FuncPtr funcPtrInSuper = superEdItf->GetFuncTable()[index];
@@ -1280,13 +1367,14 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 ind
                     auto stableIt = stable->find(itfUUID);
                     if (stableIt != stable->end()) {
                         ExtensionData* ed = stableIt->second->GetExtensionData();
-                        TypeInfo* cachedOuter = stableIt->second->GetCachedTypeInfo(index);
-                        if (LIKELY(ed->IsFuncTableUpdated() && cachedOuter != nullptr)) {
+                        if (LIKELY(ed->IsFuncTableUpdated())) {
+                            if (auto* cachedOuter = stableIt->second->GetCachedTypeInfo(index)) {
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
-                            StableHitTestPause(2);
+                                StableHitTestPause(2);
 #endif
-                            funcTable = ed->GetFuncTable();
-                            outer = cachedOuter;
+                                funcTable = ed->GetFuncTable();
+                                outer = cachedOuter;
+                            }
                         }
                     }
                 }
