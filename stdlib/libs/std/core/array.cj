@@ -426,16 +426,24 @@ public struct Array<T> {
 
     @Frozen
     public func fill(value: T): Unit {
-        for (i in 0..this.len) {
-            arraySetUnchecked(this.rawptr, this.start + i, value)
+        if (this.len <= 0) {
+            return
+        }
+        let end = this.start + this.len
+        for (i in this.start..end) {
+            arraySetUnchecked(this.rawptr, i, value)
         }
     }
 
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func fill(this @local!, value: T @local!): Unit {
-        for (i in 0..this.len) {
-            arraySetUnchecked<T>(this.rawptr, this.start + i, value)
+        if (this.len <= 0) {
+            return
+        }
+        let end = this.start + this.len
+        for (i in this.start..end) {
+            arraySetUnchecked<T>(this.rawptr, i, value)
         }
     }
 
@@ -1708,8 +1716,12 @@ extend<T> Array<T> where T <: Copyable {
 
     @Frozen
     public func fill(this @local?, value: T): Unit {
-        for (i in 0..this.len) {
-            arraySet<T>(this.rawptr, this.start + i, value)
+        if (this.len <= 0) {
+            return
+        }
+        let end = this.start + this.len
+        for (i in this.start..end) {
+            arraySet<T>(this.rawptr, i, value)
         }
     }
 
