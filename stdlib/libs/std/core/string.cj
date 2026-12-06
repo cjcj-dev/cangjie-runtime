@@ -527,8 +527,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     public func isAscii(): Bool {
         /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in size - 1..=0 : -1) {
-            let b = arrayGetUnchecked(this.myData, Int64(start) + i)
+        let base = Int64(start)
+        let end = base + size
+        for (i in end - 1..=base : -1) {
+            let b = arrayGetUnchecked(this.myData, i)
             // ascii rune's most significant bit (MSB) is zero
             if ((b >> 7) == 1) {
                 return false
@@ -541,9 +543,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @When[local_mode_api == "on"]
     public func isAscii(this @local?): Bool {
         /* Back-to-front traversal can reduce boundary checks and improve performance */
-        let b: Int64 = size
-        for (i in b - 1..=0 : -1) {
-            let b = arrayGetUnchecked<UInt8>(this.myData, Int64(start) + i)
+        let base = Int64(start)
+        let end = base + size
+        for (i in end - 1..=base : -1) {
+            let b = arrayGetUnchecked<UInt8>(this.myData, i)
             // ascii rune's most significant bit (MSB) is zero
             if ((b >> 7) == 1) {
                 return false
@@ -555,8 +558,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     public func isAsciiBlank(): Bool {
         /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in size - 1..=0 : -1) {
-            if (!arrayGetUnchecked(this.myData, Int64(start) + i).isAsciiWhiteSpace()) {
+        let base = Int64(start)
+        let end = base + size
+        for (i in end - 1..=base : -1) {
+            if (!arrayGetUnchecked(this.myData, i).isAsciiWhiteSpace()) {
                 return false
             }
         }
@@ -566,8 +571,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @When[local_mode_api == "on"]
     public func isAsciiBlank(this @local?): Bool {
         /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in size - 1..=0 : -1) {
-            if (!arrayGetUnchecked<UInt8>(this.myData, Int64(start) + i).isAsciiWhiteSpace()) {
+        let base = Int64(start)
+        let end = base + size
+        for (i in end - 1..=base : -1) {
+            if (!arrayGetUnchecked<UInt8>(this.myData, i).isAsciiWhiteSpace()) {
                 return false
             }
         }
@@ -704,12 +711,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @When[local_mode_api == "on"]
     public func indexOf(this @local?, b: Byte): Option<Int64> {
-        var i: Int64 = 0
-        while (i < size) {
-            if (arrayGetUnchecked<UInt8>(this.myData, Int64(this.start) + i) == b) {
-                return Some<Int64>(i)
+        let base = Int64(start)
+        let end = base + size
+        for (i in base..end) {
+            if (arrayGetUnchecked<UInt8>(this.myData, i) == b) {
+                return Some<Int64>(i - base)
             }
-            i = i + 1
         }
         return None<Int64>
     }
@@ -1214,8 +1221,9 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return String() @local!
         }
 
-        var count: Int64 = 0
-        var i: Int64 = 0
+        let base = Int64(start)
+        let end = base + size
+        let newStart = Int64(new.start)
         if (oldLen == 0) {
             var runeCount: Int64 = 0
             // Scan must start at the view origin: with pos starting at 0 the loop
@@ -1223,8 +1231,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             // view. That inflates runeCount (so the result length and allocation are
             // sized by the backing array), and can make Rune.fromUtf8 fail when pos
             // lands inside a multi-byte character.
-            var pos: Int64 = Int64(start)
-            let end: Int64 = Int64(start) + Int64(length)
+            var pos = base
             while (pos < end) {
                 let (_, num): (Rune, Int64) = Rune.fromUtf8(myData, pos, end)
                 runeCount++
@@ -1242,56 +1249,33 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             let newSize: Int64 = size + newLen * insertCount
             let newRawPtr = rawArrayAllocate2<UInt8>(newSize)
             rawArrayInitByValue(newRawPtr, newSize, 0)
-            var cursor: Int64 = 0
-            var j: Int64 = 0
-            while (j < newLen) {
-                arraySetUnchecked<UInt8>(newRawPtr, cursor + j, arrayGetUnchecked<UInt8>(new.myData, Int64(new.start) + j))
-                j = j + 1
-            }
-            cursor += newLen
-            i = 0
-            while (i < size) {
-                let (_, num): (Rune, Int64) = Rune.fromUtf8(myData, Int64(start) + i, end)
-                j = 0
-                while (j < num) {
-                    arraySetUnchecked<UInt8>(newRawPtr, cursor + j, arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j))
-                    j = j + 1
-                }
+            intrinsicBuiltInCopyTo<UInt8>(new.myData, newRawPtr, newStart, 0, newLen)
+            var cursor = newLen
+            pos = base
+            while (pos < end) {
+                let (_, num): (Rune, Int64) = Rune.fromUtf8(myData, pos, end)
+                intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, pos, cursor, num)
                 cursor += num
-                j = 0
-                while (j < newLen) {
-                    arraySetUnchecked<UInt8>(newRawPtr, cursor + j, arrayGetUnchecked<UInt8>(new.myData, Int64(new.start) + j))
-                    j = j + 1
-                }
+                intrinsicBuiltInCopyTo<UInt8>(new.myData, newRawPtr, newStart, cursor, newLen)
                 cursor += newLen
-                i = i + num
+                pos += num
             }
             return String(newRawPtr, 0, UInt32(cursor))
         }
 
-        while (i <= size - oldLen) {
-            var matched: Bool = true
-            for (j in 0..oldLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(old.myData, Int64(old.start) + j)) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
+        let lastMatchStart = end - oldLen
+        var count: Int64 = 0
+        var pos = base
+        while (pos <= lastMatchStart) {
+            if (matchesAt(pos, old)) {
                 count++
-                i = i + oldLen
+                pos += oldLen
             } else {
-                i = i + 1
+                pos++
             }
         }
         if (count == 0) {
-            let newRawPtr = rawArrayAllocate2<UInt8>(size)
-            rawArrayInitByValue(newRawPtr, size, 0)
-            for (j in 0..size) {
-                arraySetUnchecked<UInt8>(newRawPtr, j, arrayGetUnchecked<UInt8>(myData, Int64(start) + j))
-            }
-            return String(newRawPtr, 0, length)
+            return clone()
         }
 
         let resultLen: Int64 = size + (newLen - oldLen) * count
@@ -1301,36 +1285,39 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         let resultPtr = rawArrayAllocate2<UInt8>(resultLen)
         rawArrayInitByValue(resultPtr, resultLen, 0)
         var cursor: Int64 = 0
-        var srcPos: Int64 = 0
-        i = 0
-        while (i <= size - oldLen) {
-            var matched: Bool = true
-            for (j in 0..oldLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(old.myData, Int64(old.start) + j)) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
-                for (j in 0..(i - srcPos)) {
-                    arraySetUnchecked<UInt8>(resultPtr, cursor + j, arrayGetUnchecked<UInt8>(myData, Int64(start) + srcPos + j))
-                }
-                cursor += i - srcPos
-                for (j in 0..newLen) {
-                    arraySetUnchecked<UInt8>(resultPtr, cursor + j, arrayGetUnchecked<UInt8>(new.myData, Int64(new.start) + j))
-                }
+        var srcPos = base
+        pos = base
+        while (pos <= lastMatchStart) {
+            if (matchesAt(pos, old)) {
+                let unchanged = pos - srcPos
+                intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, srcPos, cursor, unchanged)
+                cursor += unchanged
+                intrinsicBuiltInCopyTo<UInt8>(new.myData, resultPtr, newStart, cursor, newLen)
                 cursor += newLen
-                i = i + oldLen
-                srcPos = i
+                pos += oldLen
+                srcPos = pos
             } else {
-                i = i + 1
+                pos++
             }
         }
-        for (j in 0..(size - srcPos)) {
-            arraySetUnchecked<UInt8>(resultPtr, cursor + j, arrayGetUnchecked<UInt8>(myData, Int64(start) + srcPos + j))
-        }
+        intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, srcPos, cursor, end - srcPos)
         String(resultPtr, 0, UInt32(resultLen))
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private func matchesAt(this @local?, position: Int64, pattern: String @local?): Bool {
+        let patternStart = Int64(pattern.start)
+        let patternEnd = patternStart + pattern.size
+        var pos = position
+        for (i in patternStart..patternEnd) {
+            if (arrayGetUnchecked<UInt8>(myData, pos) != arrayGetUnchecked<UInt8>(pattern.myData, i)) {
+                return false
+            }
+            pos++
+        }
+        true
     }
 
     @Frozen
@@ -1932,14 +1919,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         rawArrayInitByValue(newRawPtr, totalBytes, 0)
         var k: Int64 = 0
         for (_ in 0..padLen) {
-            for (i in 0..runeLen) {
-                arraySetUnchecked<UInt8>(newRawPtr, k + i, arrayGetUnchecked<UInt8>(padding.myData, Int64(padding.start) + i))
-            }
+            intrinsicBuiltInCopyTo<UInt8>(padding.myData, newRawPtr, Int64(padding.start), k, runeLen)
             k += runeLen
         }
-        for (i in 0..size) {
-            arraySetUnchecked<UInt8>(newRawPtr, k + i, arrayGetUnchecked<UInt8>(this.myData, Int64(this.start) + i))
-        }
+        intrinsicBuiltInCopyTo<UInt8>(this.myData, newRawPtr, Int64(start), k, size)
         String(newRawPtr, 0, UInt32(totalBytes))
     }
 
@@ -2006,14 +1989,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         let newRawPtr = rawArrayAllocate2<UInt8>(totalBytes)
         rawArrayInitByValue(newRawPtr, totalBytes, 0)
         var k: Int64 = 0
-        for (i in 0..size) {
-            arraySetUnchecked<UInt8>(newRawPtr, k + i, arrayGetUnchecked<UInt8>(this.myData, Int64(this.start) + i))
-        }
+        intrinsicBuiltInCopyTo<UInt8>(this.myData, newRawPtr, Int64(start), k, size)
         k += size
         for (_ in 0..padLen) {
-            for (i in 0..runeLen) {
-                arraySetUnchecked<UInt8>(newRawPtr, k + i, arrayGetUnchecked<UInt8>(padding.myData, Int64(padding.start) + i))
-            }
+            intrinsicBuiltInCopyTo<UInt8>(padding.myData, newRawPtr, Int64(padding.start), k, runeLen)
             k += runeLen
         }
         String(newRawPtr, 0, UInt32(totalBytes))

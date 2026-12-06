@@ -832,7 +832,13 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let index: Int64 = getIndex(hash, buckets.size)
         var bucket: Int64 = buckets[index]
         while (bucket >= 0) {
-            if (hash == entries[bucket].hash && key == entries[bucket].key) {
+            let entry = entries[bucket]
+            if (hash != entry.hash) {
+                bucket = entry.next
+                continue
+            }
+            // Equality can re-enter the map, so read the value or link after the callback.
+            if (key == entry.key) {
                 return entries[bucket].value
             }
             bucket = entries[bucket].next
@@ -846,7 +852,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let index: Int64 = getIndex(hash, buckets.size)
         var bucket: Int64 = buckets[index]
         while (bucket >= 0) {
-            if (hash == entries[bucket].hash && key == entries[bucket].key) {
+            let entry = entries[bucket]
+            if (hash != entry.hash) {
+                bucket = entry.next
+                continue
+            }
+            if (key == entry.key) {
                 return entries[bucket].value
             }
             bucket = entries[bucket].next
@@ -860,7 +871,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let index: Int64 = getIndex(hash, buckets.size)
         var bucket: Int64 = buckets[index]
         while (bucket >= 0) {
-            if (hash == entries[bucket].hash && key == entries[bucket].key) {
+            let entry = entries[bucket]
+            if (hash != entry.hash) {
+                bucket = entry.next
+                continue
+            }
+            if (key == entry.key) {
                 return Some(entries[bucket].value)
             }
             bucket = entries[bucket].next

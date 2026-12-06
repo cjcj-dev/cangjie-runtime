@@ -51,6 +51,7 @@ set(CANGJIE_CORE_OTHER_FFI_SRC
     SIMD_support.c
     atexit.c
     endian.c
+    wyhash.c
     string_utf8.c
     console_read.c)
 set(libcore-other coreOtherFFI)

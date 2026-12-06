@@ -32,6 +32,17 @@ private func rangeCloneSize(start_: Int64, end_: Int64, step: Int64): Int64 {
     Int64(quotient + (if (quotient * stride != magnitude) { 1 } else { 0 }))
 }
 
+// Grow geometrically while keeping the requested length representable.
+@When[env != "ohos" || local_mode_api == "on"]
+private func flatMapCapacity(capacity: Int64, needed: Int64): Int64 {
+    let growth = (capacity >> 1) + 1
+    if (capacity > Int64.Max - growth) {
+        return needed
+    }
+    let grown = capacity + growth
+    return if (grown < needed) { needed } else { grown }
+}
+
 @ConstSafe
 public struct Array<T> {
     let rawptr: RawArray<T>
@@ -1049,17 +1060,17 @@ public struct Array<T> {
     }
 
     @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func map<R>(this @local!, transform: ((T @local!) -> R @local!) @local?): Array<R> @local! {
         exclave {
             let newRawPtr = rawArrayAllocate2<R>(this.len)
             rawArrayInitByValue(newRawPtr, this.len, unsafe { zeroValue2<R>() })
-            var i: Int64 = 0
-            while (i < this.len) {
-                let v: T @local! = arrayGetUnchecked<T>(this.rawptr, start + i)
+            let end = start + this.len
+            for (i in start..end) {
+                let v: T @local! = arrayGetUnchecked<T>(this.rawptr, i)
                 let r: R @local! = transform(v)
-                arraySet<R>(newRawPtr, i, r)
-                i = i + 1
+                arraySet<R>(newRawPtr, i - start, r)
             }
             Array<R>(newRawPtr, 0, this.len)
         }
@@ -1109,8 +1120,9 @@ public struct Array<T> {
             rawArrayInitByValue(newRawPtr, newSize, unsafe { zeroValue2<T>() })
             let oldLastIndex: Int64 = (newSize - 1) * count
             var j: Int64 = newSize - 1
-            for (i in oldLastIndex..=0 : -count) {
-                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, start + i)
+            let last = start + oldLastIndex
+            for (i in last..=start : -count) {
+                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, i)
                 arraySet<T>(newRawPtr, j, value)
                 j--
             }
@@ -1234,14 +1246,13 @@ public struct Array<T> {
             var newRawPtr = rawArrayAllocate2<T>(this.len)
             rawArrayInitByValue(newRawPtr, this.len, unsafe { zeroValue2<T>() })
             var t = 0
-            var i: Int64 = 0
-            while (i < this.len) {
-                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, start + i)
+            let end = start + this.len
+            for (i in start..end) {
+                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, i)
                 if (predicate(value)) {
                     arraySet<T>(newRawPtr, t, value)
                     t++
                 }
-                i = i + 1
             }
             Array<T>(newRawPtr, 0, t)
         }
@@ -1255,11 +1266,28 @@ public struct Array<T> {
      */
     @When[env != "ohos"]
     public func flatMap<R>(transform: (T) -> Array<R>): Array<R> {
-        var result: Array<R> = Array<R>()
-        for (i in 0..this.len) {
-            result = result.concat(transform(unsafe { getUnchecked(i) }))
+        var result = Array<R>()
+        var used: Int64 = 0
+        let end = start + this.len
+        for (i in start..end) {
+            let part = transform(arrayGetUnchecked(this.rawptr, i))
+            let size = part.len
+            if (size == 0) {
+                continue
+            }
+            let needed = used + size
+            if (needed > result.len) {
+                let grown = Array<R>(flatMapCapacity(result.len, needed), repeat: unsafe { zeroValue<R>() })
+                if (used > 0) {
+                    intrinsicBuiltInCopyTo<R>(result.rawptr, grown.rawptr, 0, 0, used)
+                }
+                result = grown
+            }
+            // Copy before the next transform, which can reuse or mutate the returned array.
+            intrinsicBuiltInCopyTo<R>(part.rawptr, result.rawptr, part.start, used, size)
+            used = needed
         }
-        return result
+        return if (used == result.len) { result } else { result[0..used].clone() }
     }
 
     @When[local_mode_api == "on"]
@@ -1271,18 +1299,15 @@ public struct Array<T> {
             // room at n=2000 (SIGSEGV in Array copy).
             var result: Array<R> @local! = Array<R>(0, repeat: unsafe { zeroValue2<R>() })
             var used: Int64 = 0
-            var i: Int64 = 0
-            while (i < this.len) {
-                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, start + i)
+            let end = start + this.len
+            for (i in start..end) {
+                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, i)
                 let part: Array<R> @local! = transform(value)
                 let sz: Int64 = part.len
                 if (sz > 0) {
                     let need: Int64 = used + sz
                     if (need > result.len) {
-                        var cap: Int64 = if (result.len == 0) { sz } else { result.len }
-                        while (cap < need) {
-                            cap = cap + (cap >> 1) + 1
-                        }
+                        let cap = flatMapCapacity(result.len, need)
                         let grown: Array<R> @local! = Array<R>(cap, repeat: unsafe { zeroValue2<R>() })
                         if (used > 0) {
                             intrinsicBuiltInCopyTo<R>(result.rawptr, grown.rawptr, result.start, 0, used)
@@ -1292,7 +1317,6 @@ public struct Array<T> {
                     intrinsicBuiltInCopyTo<R>(part.rawptr, result.rawptr, part.start, used, sz)
                     used = need
                 }
-                i = i + 1
             }
             if (used == result.len) {
                 result
@@ -1345,15 +1369,14 @@ public struct Array<T> {
             let newRawPtr = rawArrayAllocate2<R>(this.len)
             rawArrayInitByValue(newRawPtr, this.len, unsafe { zeroValue2<R>() })
             var j = 0
-            var i: Int64 = 0
-            while (i < this.len) {
-                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, start + i)
+            let end = start + this.len
+            for (i in start..end) {
+                let value: T @local! = arrayGetUnchecked<T>(this.rawptr, i)
                 let transformed: Option<R> @local! = transform(value)
                 if (let Some(v) <- transformed) {
                     arraySet<R>(newRawPtr, j, v)
                     j++
                 }
-                i = i + 1
             }
             Array<R>(newRawPtr, 0, j)
         }
@@ -1392,11 +1415,14 @@ public struct Array<T> {
             let newRawPtr = rawArrayAllocate2<T>(newSize)
             rawArrayInitByValue(newRawPtr, newSize, unsafe { zeroValue2<T>() })
 
-            for (i in 0..this.len - 1) {
-                arraySet<T>(newRawPtr, 2*i, arrayGetUnchecked<T>(this.rawptr, start + i))
-                arraySet<T>(newRawPtr, 2*i + 1, separator)
+            let last = start + (this.len - 1)
+            var target: Int64 = 0
+            for (i in start..last) {
+                arraySet<T>(newRawPtr, target, arrayGetUnchecked<T>(this.rawptr, i))
+                arraySet<T>(newRawPtr, target + 1, separator)
+                target += 2
             }
-            arraySet<T>(newRawPtr, newSize - 1, arrayGetUnchecked<T>(this.rawptr, start + this.len - 1))
+            arraySet<T>(newRawPtr, newSize - 1, arrayGetUnchecked<T>(this.rawptr, last))
             Array<T>(newRawPtr,0,newSize)
         }
     }
@@ -1415,10 +1441,9 @@ public struct Array<T> {
 
     @When[local_mode_api == "on"]
     public exclave func forEach(this @local!, action: ((T @local!) -> Unit) @local?): Unit {
-        var i: Int64 = 0
-        while (i < this.len) {
-            action(arrayGetUnchecked<T>(this.rawptr, start + i))
-            i = i + 1
+        let end = start + this.len
+        for (i in start..end) {
+            action(arrayGetUnchecked<T>(this.rawptr, i))
         }
     }
 
@@ -1440,12 +1465,11 @@ public struct Array<T> {
 
     @When[local_mode_api == "on"]
     public func all(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
-        var i: Int64 = 0
-        while (i < this.len) {
-            if (!predicate(arrayGetUnchecked<T>(this.rawptr, start + i))) {
+        let end = start + this.len
+        for (i in start..end) {
+            if (!predicate(arrayGetUnchecked<T>(this.rawptr, i))) {
                 return false
             }
-            i = i + 1
         }
         true
     }
@@ -1468,12 +1492,11 @@ public struct Array<T> {
 
     @When[local_mode_api == "on"]
     public func any(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
-        var i: Int64 = 0
-        while (i < this.len) {
-            if (predicate(arrayGetUnchecked<T>(this.rawptr, start + i))) {
+        let end = start + this.len
+        for (i in start..end) {
+            if (predicate(arrayGetUnchecked<T>(this.rawptr, i))) {
                 return true
             }
-            i = i + 1
         }
         false
     }
@@ -1496,12 +1519,11 @@ public struct Array<T> {
 
     @When[local_mode_api == "on"]
     public func none(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
-        var i: Int64 = 0
-        while (i < this.len) {
-            if (predicate(arrayGetUnchecked<T>(this.rawptr, start + i))) {
+        let end = start + this.len
+        for (i in start..end) {
+            if (predicate(arrayGetUnchecked<T>(this.rawptr, i))) {
                 return false
             }
-            i = i + 1
         }
         true
     }
@@ -1526,10 +1548,9 @@ public struct Array<T> {
     public func fold<R>(this @local!, initial: R @local!, operation: ((R @local!, T @local!) -> R @local!) @local?): R @local! {
         exclave {
             var result: R @local! = initial
-            var i: Int64 = 0
-            while (i < this.len) {
-                result = operation(result, arrayGetUnchecked<T>(this.rawptr, start + i))
-                i = i + 1
+            let end = start + this.len
+            for (i in start..end) {
+                result = operation(result, arrayGetUnchecked<T>(this.rawptr, i))
             }
             result
         }

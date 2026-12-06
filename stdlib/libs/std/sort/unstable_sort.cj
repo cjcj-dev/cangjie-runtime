@@ -141,7 +141,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         // query the first value equal to pivot
         var first: Int64 = b
         while (b < e) {
-            let tb = this[b]
+            let tb = unsafe { this.getUnchecked(b) }
             if (tb < pivot) {
                 b++
             } else if (tb == pivot) {
@@ -152,21 +152,21 @@ extend<T> Array<T> where T <: Comparable<T> {
             } else if (tb > pivot) {
                 var continueBreak = false
                 while (b < e) {
-                    let te = this[e]
+                    let te = unsafe { this.getUnchecked(e) }
                     if (pivot < te) {
                         e--
                     } else if (pivot == te) {
                         pointNum++
-                        this[b] = te
-                        this[e] = tb
+                        unsafe { this.setUnchecked(b, te) }
+                        unsafe { this.setUnchecked(e, tb) }
                         e--
                         first = b
                         b++
                         continueBreak = true
                         break
                     } else {
-                        this[b] = te
-                        this[e] = tb
+                        unsafe { this.setUnchecked(b, te) }
+                        unsafe { this.setUnchecked(e, tb) }
                         b++
                         e--
                         break
@@ -182,7 +182,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         while (b < e) {
             var tb: T = pivot
             while (b < e) {
-                tb = this[b]
+                tb = unsafe { this.getUnchecked(b) }
                 if (tb < pivot) {
                     b++
                 } else if (tb == pivot) {
@@ -194,7 +194,7 @@ extend<T> Array<T> where T <: Comparable<T> {
             }
             var te: T = pivot
             while (b < e) {
-                te = this[e]
+                te = unsafe { this.getUnchecked(e) }
                 if (te > pivot) {
                     e--
                 } else if (te == pivot) {
@@ -207,13 +207,13 @@ extend<T> Array<T> where T <: Comparable<T> {
             if (b >= e) {
                 break
             }
-            this[b] = te
-            this[e] = tb
+            unsafe { this.setUnchecked(b, te) }
+            unsafe { this.setUnchecked(e, tb) }
             b++
             e--
         }
 
-        if (this[b] <= pivot) {
+        if (unsafe { this.getUnchecked(b) } <= pivot) {
             b++
         }
         this.swap(b, end)
@@ -229,7 +229,7 @@ extend<T> Array<T> where T <: Comparable<T> {
             while (b < e) {
                 var te: T = pivot
                 while (b < e) {
-                    te = this[e]
+                    te = unsafe { this.getUnchecked(e) }
                     if (te == pivot) {
                         e--
                     } else {
@@ -238,7 +238,7 @@ extend<T> Array<T> where T <: Comparable<T> {
                 }
                 var leftPivotCandidate: T = pivot
                 while (b < e) {
-                    leftPivotCandidate = this[b]
+                    leftPivotCandidate = unsafe { this.getUnchecked(b) }
                     if (leftPivotCandidate != pivot) {
                         b++
                     } else {
@@ -248,12 +248,12 @@ extend<T> Array<T> where T <: Comparable<T> {
                 if (b >= e) {
                     break
                 }
-                this[b] = te
-                this[e] = leftPivotCandidate
+                unsafe { this.setUnchecked(b, te) }
+                unsafe { this.setUnchecked(e, leftPivotCandidate) }
                 b++
                 e--
             }
-            if (this[b] == pivot) {
+            if (unsafe { this.getUnchecked(b) } == pivot) {
                 b--
             }
             return (b, hi + 1)
@@ -293,7 +293,7 @@ extend<T> Array<T> {
         // query the firstPivotEqual value equal to pivotValue
         var firstPivotEqual: Int64 = leftScan
         while (leftScan < rightScan) {
-            let leftValue = this[leftScan]
+            let leftValue = unsafe { this.getUnchecked(leftScan) }
             match (compareBy(leftValue, pivotValue)) {
                 case LT => leftScan++
                 case EQ =>
@@ -304,21 +304,21 @@ extend<T> Array<T> {
                 case GT =>
                     var foundBoundary = false
                     while (leftScan < rightScan) {
-                        let rightValue = this[rightScan]
+                        let rightValue = unsafe { this.getUnchecked(rightScan) }
                         match (compareBy(pivotValue, rightValue)) {
                             case LT => rightScan--
                             case EQ =>
                                 pivotEqualCount++
-                                this[leftScan] = rightValue
-                                this[rightScan] = leftValue
+                                unsafe { this.setUnchecked(leftScan, rightValue) }
+                                unsafe { this.setUnchecked(rightScan, leftValue) }
                                 rightScan--
                                 firstPivotEqual = leftScan
                                 leftScan++
                                 foundBoundary = true
                                 break
                             case GT =>
-                                this[leftScan] = rightValue
-                                this[rightScan] = leftValue
+                                unsafe { this.setUnchecked(leftScan, rightValue) }
+                                unsafe { this.setUnchecked(rightScan, leftValue) }
                                 leftScan++
                                 rightScan--
                                 break
@@ -334,7 +334,7 @@ extend<T> Array<T> {
         while (leftScan < rightScan) {
             var leftValue: T = pivotValue
             while (leftScan < rightScan) {
-                leftValue = this[leftScan]
+                leftValue = unsafe { this.getUnchecked(leftScan) }
                 match (compareBy(leftValue, pivotValue)) {
                     case LT => leftScan++
                     case EQ =>
@@ -345,7 +345,7 @@ extend<T> Array<T> {
             }
             var rightValue: T = pivotValue
             while (leftScan < rightScan) {
-                rightValue = this[rightScan]
+                rightValue = unsafe { this.getUnchecked(rightScan) }
                 match (compareBy(pivotValue, rightValue)) {
                     case LT => rightScan--
                     case EQ =>
@@ -357,13 +357,13 @@ extend<T> Array<T> {
             if (leftScan >= rightScan) {
                 break
             }
-            this[leftScan] = rightValue
-            this[rightScan] = leftValue
+            unsafe { this.setUnchecked(leftScan, rightValue) }
+            unsafe { this.setUnchecked(rightScan, leftValue) }
             leftScan++
             rightScan--
         }
 
-        match (compareBy(this[leftScan], pivotValue)) {
+        match (compareBy(unsafe { this.getUnchecked(leftScan) }, pivotValue)) {
             case GT => ()
             case _ => leftScan++
         }
@@ -379,7 +379,7 @@ extend<T> Array<T> {
             while (leftScan < rightScan) {
                 var rightValue: T = pivotValue
                 while (leftScan < rightScan) {
-                    rightValue = this[rightScan]
+                    rightValue = unsafe { this.getUnchecked(rightScan) }
                     match (compareBy(pivotValue, rightValue)) {
                         case EQ => rightScan--
                         case _ => break
@@ -387,7 +387,7 @@ extend<T> Array<T> {
                 }
                 var leftPivotCandidate: T = pivotValue
                 while (leftScan < rightScan) {
-                    leftPivotCandidate = this[leftScan]
+                    leftPivotCandidate = unsafe { this.getUnchecked(leftScan) }
                     match (compareBy(leftPivotCandidate, pivotValue)) {
                         case EQ => break
                         case _ => leftScan++
@@ -396,12 +396,12 @@ extend<T> Array<T> {
                 if (leftScan >= rightScan) {
                     break
                 }
-                this[leftScan] = rightValue
-                this[rightScan] = leftPivotCandidate
+                unsafe { this.setUnchecked(leftScan, rightValue) }
+                unsafe { this.setUnchecked(rightScan, leftPivotCandidate) }
                 leftScan++
                 rightScan--
             }
-            match (compareBy(this[leftScan], pivotValue)) {
+            match (compareBy(unsafe { this.getUnchecked(leftScan) }, pivotValue)) {
                 case EQ => leftScan--
                 case _ => ()
             }

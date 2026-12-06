@@ -150,21 +150,22 @@ extend<T> Array<T> where T <: Comparable<T> {
         return true
     }
 
+    // The caller supplies an inclusive range within the array.
     func insertionSort(begin: Int64, end: Int64): Unit {
         var i: Int64 = begin + 1
         while (i <= end) {
-            var point = this[i]
+            var point = unsafe { this.getUnchecked(i) }
             var j = i - 1
             while (j >= begin) {
-                var temp = this[j]
+                var temp = unsafe { this.getUnchecked(j) }
                 if (temp > point) {
-                    this[j + 1] = temp
+                    unsafe { this.setUnchecked(j + 1, temp) }
                 } else {
                     break
                 }
                 j--
             }
-            this[j + 1] = point
+            unsafe { this.setUnchecked(j + 1, point) }
             i++
         }
     }
@@ -307,7 +308,7 @@ extend<T> Array<T> where T <: Comparable<T> {
     func binaryInsertionSort(begin: Int64, end: Int64, n: Int64) {
         var i = begin + n
         while (i <= end) {
-            let point = this[i]
+            let point = unsafe { this.getUnchecked(i) }
             let l = this.binaryQueryGT(point, begin, i - begin)
             let moveN = i - l
             if (moveN == 0) {
@@ -551,17 +552,17 @@ extend<T> Array<T> {
     func insertionSort(begin: Int64, end: Int64, comparator: (T, T) -> Ordering): Unit {
         var i: Int64 = begin + 1
         while (i <= end) {
-            var point = this[i]
+            var point = unsafe { this.getUnchecked(i) }
             var j = i - 1
             while (j >= begin) {
-                var temp = this[j]
+                var temp = unsafe { this.getUnchecked(j) }
                 match (comparator(temp, point)) {
-                    case GT => this[j + 1] = temp
+                    case GT => unsafe { this.setUnchecked(j + 1, temp) }
                     case _ => break
                 }
                 j--
             }
-            this[j + 1] = point
+            unsafe { this.setUnchecked(j + 1, point) }
             i++
         }
     }
@@ -665,7 +666,7 @@ extend<T> Array<T> {
     func binaryInsertionSort(begin: Int64, end: Int64, comparator: (T, T) -> Ordering, n: Int64) {
         var cursor = begin + n
         while (cursor <= end) {
-            let probe = this[cursor]
+            let probe = unsafe { this.getUnchecked(cursor) }
             let insertAt = this.binaryQueryGT(probe, begin, cursor - begin, comparator)
             let shiftLen = cursor - insertAt
             if (shiftLen == 0) {

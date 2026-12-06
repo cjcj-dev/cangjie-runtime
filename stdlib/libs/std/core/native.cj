@@ -14,6 +14,10 @@ foreign func CJ_CORE_Float64ToHash(x: Float64): Int64
 @FastNative
 foreign func CJ_CORE_Float32ToHash(x: Float32): Int64
 
+@FastNative
+foreign func CJ_CORE_Wyhash(data: CPointer<UInt8>, size: Int64, seed: UInt64,
+    secret0: UInt64, secret1: UInt64): UInt64
+
 // print
 @FastNative
 foreign func CJ_CORE_PrintUTF8(c: CPointer<UInt8>, len: Int64, newLine: Bool, flush: Bool): Int64
