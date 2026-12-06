@@ -882,7 +882,11 @@ void* RunBufferedStructArrayFlipCase(void*)
     heap.RequestGC(GC_REASON_USER);
     // Hold the normal driver lock across setup, the one product collect, and
     // all observations, so an automatic cycle cannot erase the flip evidence.
-    DriverLocker driverLock;
+    std::optional<DriverLocker> driverLock;
+    {
+        ScopedEnterSaferegion safe(false);
+        driverLock.emplace();
+    }
     holder = static_cast<MArray*>(heap.cross_vm().export_roots().GetExportRoot(holderRoot));
     auto* const p = reinterpret_cast<volatile zpointer*>(holder->ConvertToCArray() +
                                                         offsetof(BufferedStructEntry, value));
@@ -1163,6 +1167,7 @@ GC_RUNTIME_OTHER_VM_TEST(FlipPromotion, FirstYoungStoreIntoPromotedNullIsRemembe
 
 GC_RUNTIME_OTHER_VM_TEST(StoreBarrierBufferFlip, StructArraySoleEdgeSurvivesYoungCollection)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     const int result = RunRuntimeCase(RunBufferedStructArrayFlipCase, 0);
     GC_EXPECT_EQ(result, 0);
 }

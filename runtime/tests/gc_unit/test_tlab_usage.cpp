@@ -191,10 +191,10 @@ void* AllocateThroughCycle(void*)
                      requestedBytes, backingBytes, cycleBacking);
         return reinterpret_cast<void*>(4);
     }
-    const size_t computed = buffer->ComputeTLABSize(objectSize, maximum);
     if (MCC_NewObject(type, objectSize) == nullptr) {
         return reinterpret_cast<void*>(2);
     }
+    const size_t computed = buffer->ComputeTLABSize(objectSize, maximum);
     const size_t actual = buffer->TLABSize();
     // ZHeap::alloc_tlab reserves a slice from a shared small page.
     const bool valid = initial >= objectSize && computed >= objectSize &&

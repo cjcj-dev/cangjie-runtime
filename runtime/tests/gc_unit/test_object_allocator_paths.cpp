@@ -847,6 +847,7 @@ void* AllocateWideArray(void*)
 }
 GC_RUNTIME_OTHER_VM_TEST(ArrayAllocationWidth, PreservesSizeAndClearRange)
 {
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     g_wideArrayObservation = {};
     RunAllocatorCase(AllocateWideArray, false, 8 * 1024 * 1024);
     GC_EXPECT_EQ(g_wideArrayObservation.executed, 1);

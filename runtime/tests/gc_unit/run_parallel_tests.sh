@@ -29,6 +29,7 @@ ulimit -H -c 0
 # but start it only after the parallel pool has drained.
 SERIAL_TESTS=(
   MarkStripe.ConcurrentGlobalStealIsLiveAndLossless
+  ArrayAllocationWidth.PreservesSizeAndClearRange
 )
 
 if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
