@@ -4,7 +4,6 @@
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Mutator/Mutator.inline.h"
-#include "Base/MemUtils.h"
 #include <cstring>
 #include "schedule_rename.h"
 #if defined(CANGJIE_TSAN_SUPPORT)

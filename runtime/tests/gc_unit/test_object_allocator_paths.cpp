@@ -385,7 +385,7 @@ extern "C" ArrayRef MCC_NewArray8(const TypeInfo*, MIndex);
 extern "C" ObjRef MCC_NewPinnedObject(const TypeInfo*, MSize);
 }
 namespace {
-enum class ZeroCase { Page, TLAB, Medium, Large, Array, Pinned, SegmentedArray };
+enum class ZeroCase { Page, TLAB, Medium, Large, Array, Pinned, SegmentedArray, PreclearedArray };
 bool BytesAre(uintptr_t begin, uintptr_t end, unsigned char value)
 {
     for (; begin < end; ++begin) {
@@ -406,9 +406,14 @@ void* AllocateFromDirtyCache(void*)
         ScopedStopTheWorld stopped("allocation zeroing fixture retirement");
         heap.object_allocator().retire_pages(kPageAgeRangeEden);
     }
-    const bool small = kind == ZeroCase::TLAB;
-    const bool medium = kind == ZeroCase::Medium || kind == ZeroCase::Array || kind == ZeroCase::Pinned || kind == ZeroCase::SegmentedArray;
-    const size_t bytes = small ? 256 : medium ? ZObjectSizeLimitSmall + 32 : ZObjectSizeLimitMedium + 32;
+    constexpr bool preclearedArray = kind == ZeroCase::PreclearedArray;
+    const bool small = kind == ZeroCase::TLAB || preclearedArray;
+    const bool medium = kind == ZeroCase::Medium || kind == ZeroCase::Array || kind == ZeroCase::Pinned ||
+        kind == ZeroCase::SegmentedArray;
+    const bool isArray = kind == ZeroCase::Array || kind == ZeroCase::SegmentedArray || preclearedArray;
+    constexpr size_t preclearedLength = MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE + 1;
+    const size_t bytes = preclearedArray ? AlignUp(MArray::GetContentOffset() + preclearedLength, sizeof(uintptr_t)) :
+        small ? 256 : medium ? ZObjectSizeLimitSmall + 32 : ZObjectSizeLimitMedium + 32;
     const auto pageType = small ? ZPageType::small : medium ? ZPageType::medium : ZPageType::large;
     const size_t pageBytes = small ? ZPageSizeSmall : medium ? ZPageSizeMediumMin : AlignUp(bytes, ZGranuleSize);
     ZPage* seed = Heap::alloc_page(pageBytes, pageType, PageAge::eden, MapleRuntime::GcUnit::NonBlockingAllocationFlags());
@@ -450,15 +455,26 @@ void* AllocateFromDirtyCache(void*)
         if (reused != nullptr) { Heap::free_page(reused); }
         return reinterpret_cast<void*>(valid ? 0 : 2);
     }
-    if (kind == ZeroCase::Array || kind == ZeroCase::SegmentedArray) {
-        object = reinterpret_cast<uintptr_t>(MCC_NewArray8(arrayType, bytes - MArray::GetContentOffset()));
+    if (isArray) {
+        const MIndex length = preclearedArray ? preclearedLength : bytes - MArray::GetContentOffset();
+        MArray* array = MCC_NewArray8(arrayType, length);
+        if constexpr (preclearedArray) {
+            // The fixture retired the old TLAB, so this allocation must consume
+            // its extent from a newly refilled, precleared TLAB.
+            const bool refilled = buffer->TLABSize() - buffer->TLABFree() == bytes;
+            const bool header = array != nullptr && array->GetLength() == length &&
+                array->GetTypeInfo() == arrayType && !array->IsInvisibleObject();
+            std::fprintf(stderr, "PRECLEARED_ARRAY_TARGET refilled=%d header=%d\n", refilled, header);
+            if (!refilled || !header) { return reinterpret_cast<void*>(4); }
+        }
+        object = reinterpret_cast<uintptr_t>(array);
     } else if (kind == ZeroCase::Pinned) {
         object = reinterpret_cast<uintptr_t>(MCC_NewPinnedObject(type, bytes));
     } else {
         object = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
     }
     const size_t initialized = small ? buffer->TLABSize() : bytes;
-    const size_t header = (kind == ZeroCase::Array || kind == ZeroCase::SegmentedArray) ? MArray::GetContentOffset() : sizeof(BaseObject);
+    const size_t header = isArray ? MArray::GetContentOffset() : sizeof(BaseObject);
     const bool zero = object != 0 && BytesAre(object + header, object + initialized, 0);
     const bool suffix = object != 0 && dirtyWitness && initialized <= witness &&
                         BytesAre(object + witness, object + witness + 64, 0xa5);
@@ -496,6 +512,10 @@ GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, PinnedClearsOnlyObject)
 GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, SegmentedArrayKeepsItsOwnInitializer)
 {
     RunAllocatorCase(AllocateFromDirtyCache<ZeroCase::SegmentedArray>);
+}
+GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, LargePreclearedPrimitiveArray)
+{
+    RunAllocatorCase(AllocateFromDirtyCache<ZeroCase::PreclearedArray>);
 }
 namespace {
 struct PageAllocationTiming {

@@ -209,16 +209,8 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
     double fraction = tlabAllocationFraction.Average();
     if (std::fpclassify(fraction) == FP_ZERO) { fraction = fallbackFraction; }
     const size_t allocation = static_cast<size_t>(fraction * capacity);
-    // HotSpot threadLocalAllocBuffer.cpp:171-184 clamps only to max_size()
-    // (ZObjectSizeLimitSmall here). Keep the 32 KiB ceiling on small heaps so
-    // per-thread retained TLAB tails stay compact; larger heaps may grow to
-    // 128 KiB, which still needs allocation/50 > 32 KiB to take effect.
-    constexpr size_t compactCap = 32 * 1024;
-    constexpr size_t largeHeapCap = 128 * 1024;
-    constexpr size_t largeHeapCapacity = size_t{256} * 1024 * 1024;
-    const size_t adaptiveCap = capacity >= largeHeapCapacity ? largeHeapCap : compactCap;
     const size_t desired = std::min(std::max(allocation / targetRefills, MinTLABSize),
-                                    std::min(maxSize, adaptiveCap));
+                                    std::min(maxSize, size_t{32 * 1024}));
     desiredTLABSize.store(AlignUp(desired, size_t{8}), std::memory_order_relaxed);
     refillWasteLimit = InitialRefillWasteLimit();
 }
