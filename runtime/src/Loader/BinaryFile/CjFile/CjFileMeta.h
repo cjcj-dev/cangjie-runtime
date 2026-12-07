@@ -132,7 +132,7 @@ using CJStaticGITable = struct {
     void* staticGIBasePtr;
 };
 
-using CJGCFlagsTable = struct {
+struct CJGCFlagsTable {
     U8 withSafepoint;
     U8 withBarrier;
     U8 hasStackPointerMap;
