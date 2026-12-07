@@ -958,7 +958,7 @@ void InitializeDerivedBaseMap(bool tagged)
     };
     var(0); var(2); var(0); // stack size, uncompressed + tagged format, no saved registers
     var(1); var(0); var(2); var(0); var(1); // one PC, reg/slot/line/derived index widths
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) { var(0); var(0); }
+    if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0); // tagged reg/slot widths, padding
     put(0, 32); put(tagged ? 0 : 1, 2); put(1, 1); put(tagged ? 1 : 0, 1);
     var(0); var(0); // empty register table
@@ -1443,7 +1443,7 @@ void InitializeAliasLeafMap(unsigned offset, unsigned width, unsigned bitmap,
     };
     var(0); var(2); var(0); // same header as InitializeDerivedBaseMap(false)
     var(1); var(0); var(2); var(0); var(1);
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) { var(0); var(0); }
+    if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0);
     put(0, 32); put(1, 2); put(0, 1); put(0, 1); // slot row 1, no derived entry, untagged
     var(0); var(0);
@@ -1725,7 +1725,7 @@ void InitializeOwnerDerivedMap(DerivedBaseMapImage& image)
     // Bit for bit InitializeDerivedBaseMap(false).
     var(0); var(2); var(0);
     var(1); var(0); var(2); var(0); var(1);
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) { var(0); var(0); }
+    if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0);
     put(0, 32); put(1, 2); put(1, 1); put(0, 1);
     var(0); var(0);

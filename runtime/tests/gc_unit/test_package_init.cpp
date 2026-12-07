@@ -4,6 +4,7 @@
 
 #define MRT_USE_CJTHREAD_RENAME 1
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 #if defined(__linux__)
 #include <algorithm>
 #include <atomic>
@@ -1586,6 +1587,7 @@ GC_RUNTIME_OTHER_VM_TEST(PackageInit, PlatformUnloadFailureRollsBack)
 #endif
 GC_TEST(PackageInit, PublicUnloadWithoutRuntimeInitFollowsNativeLifetime)
 {
+    const GcUnit::StackMapConfigScope saved;
     const std::string uPath = FixtureBesideExecutable("libcj_package_init_unrelated.so");
     auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
     Target("uninit-load", LoaderManager::GetInstance()->LoadCJLibrary(uPath.c_str()) != nullptr);

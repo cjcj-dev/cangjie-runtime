@@ -3,6 +3,7 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 #include "gc_generation_test.hpp"
 #include "b09_runtime_fixture.hpp"
 #include "Heap/z/zHeuristics.hpp"
@@ -435,7 +436,7 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
     // below unchanged while migrating their input away from the removed ABI.
     var(0); var(0); var(0);
     var(2); var(1); var(1); var(1); var(1);
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) { var(0); var(0); }
+    if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0);
     put(0, 32); put(0, 1); put(1, 1); put(0, 1); put(0, 1);
     put(16, 32); put(0, 1); put(everyCallRoot ? 1 : 0, 1); put(0, 1); put(0, 1);
@@ -524,8 +525,8 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     ZForwarding* owner = ZGeneration::generation((pages[0])->generation_id())->forwarding(to_zaddress_unsafe((pages[0])->GetRegionStart()));
     GC_EXPECT_TRUE(owner != nullptr);
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
-    const auto savedGrow = CangjieRuntime::stackGrowConfig;
-    if (sret) { CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON; }
+    const GcUnit::StackMapConfigScope mapConfig(sret ? StackGrowConfig::STACK_GROW_ON
+                                                     : StackGrowConfig::STACK_GROW_OFF);
     InitializeFrameRootMap(sret, registerPointer, ((requestEntry >= 5 && requestEntry <= 7) || requestEntry == 9));
     const uintptr_t startIP = reinterpret_cast<uintptr_t>(frameRootMapImage.pc);
     const uintptr_t frameStartIP = startIP + FrameRootInput::START_PC_OFFSET_IN_STACK;
@@ -756,7 +757,6 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     }
     (void)parked->EnterSaferegion(false);
     heap.young().pause_mark_start();
-    CangjieRuntime::stackGrowConfig = savedGrow;
 #else
     (void)owner;
     GC_EXPECT_TRUE(false);

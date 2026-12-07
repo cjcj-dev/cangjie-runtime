@@ -42,6 +42,7 @@ set(GC_UNIT_SOURCES
     test_handshake_native_transition.cpp
     test_stackmap_base_capture.cpp
     test_empty_stackmap.cpp
+    test_gcflags_stackmap.cpp
     test_stub_register_roots.cpp
     test_stack_grow_null_base.cpp
     test_gctibzero.cpp

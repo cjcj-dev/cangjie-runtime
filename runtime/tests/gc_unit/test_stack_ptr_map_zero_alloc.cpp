@@ -32,6 +32,7 @@
 #include "TypeInfoManager.h"
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 
 extern "C" void MCC_WriteRefField(MapleRuntime::ObjectPtr, MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
 extern "C" MapleRuntime::ObjectPtr CJ_MCC_ReadRefField(MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
@@ -136,7 +137,7 @@ struct GcRegOnlyWatermarkChain {
     static WatermarkDescriptor descStorage;
     alignas(16) uintptr_t frames[14][64] {};
     alignas(16) unsigned char scalarTypeStorage[sizeof(TypeInfo)] {};
-    StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
+    GcUnit::StackMapConfigScope mapConfig;
     uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
     Mutator owner;
     Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
@@ -144,11 +145,11 @@ struct GcRegOnlyWatermarkChain {
 
     explicit GcRegOnlyWatermarkChain(SenderRoot root = SenderRoot::GcRegister, U32 flags = 1,
                                      StackGrowConfig grow = StackGrowConfig::STACK_GROW_ON)
+        : mapConfig(grow)
     {
         std::memset(&descStorage, 0, sizeof(descStorage));
         descStorage.returnPollFlag = flags;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        CangjieRuntime::stackGrowConfig = grow;
         descStorage.descriptorOffset = static_cast<int32_t>(
             reinterpret_cast<char*>(&descStorage.stackMapOffset) -
             reinterpret_cast<char*>(&descStorage.descriptorOffset));
@@ -161,14 +162,14 @@ struct GcRegOnlyWatermarkChain {
         MapBits bits;
         bits.Var(0); bits.Var(0); bits.Var(0); // prologue
         bits.Var(2); bits.Var(1); bits.Var(2); bits.Var(0); bits.Var(1);
-        if (grow == StackGrowConfig::STACK_GROW_ON) { bits.Var(1); bits.Var(0); }
+        if (CangjieRuntime::HasStackPointerMap()) { bits.Var(1); bits.Var(0); }
         bits.Var(0); // padding
         for (U32 pc : {0u, 16u}) {
             bits.Put(pc, 32);
             bits.Put(pc == 16 && root == SenderRoot::GcRegister, 1);
             bits.Put(1, 2);
             bits.Put(pc == 16 && root == SenderRoot::DerivedSlot, 1);
-            if (grow == StackGrowConfig::STACK_GROW_ON) {
+            if (CangjieRuntime::HasStackPointerMap()) {
                 bits.Put(pc == 16 && root == SenderRoot::StackRegister, 1);
             }
         }
@@ -256,7 +257,6 @@ struct GcRegOnlyWatermarkChain {
         TypeInfoManager::GetTypeInfoManager().ForgetTypeInfoImage(
             reinterpret_cast<uintptr_t>(scalarTypeStorage), sizeof(scalarTypeStorage));
         ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
-        CangjieRuntime::stackGrowConfig = savedGrow;
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
     }
 };
@@ -799,17 +799,17 @@ struct SlotWatermarkChain {
     ScopedGCThreadType gcThreadScope;
     static WatermarkDescriptor descStorage;
     alignas(16) uintptr_t frames[14][64] {};
-    StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
+    GcUnit::StackMapConfigScope mapConfig;
     uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
     Mutator owner;
     Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
 
     explicit SlotWatermarkChain(uint16_t slotMask, bool saveRegister = false)
+        : mapConfig(StackGrowConfig::STACK_GROW_ON)
     {
         std::memset(&descStorage, 0, sizeof(descStorage));
         descStorage.returnPollFlag = 1;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
         descStorage.descriptorOffset = static_cast<int32_t>(
             reinterpret_cast<char*>(&descStorage.stackMapOffset) -
             reinterpret_cast<char*>(&descStorage.descriptorOffset));
@@ -818,7 +818,7 @@ struct SlotWatermarkChain {
             reinterpret_cast<char*>(&descStorage.stackMapOffset));
 
         // FramePrologue: frameSize=0, format=0, optionally save RBX at fp-24.
-        // StackMapTable (STACK_GROW_ON): RECORD_NUM=1, REG_BITS=0, SLOT_BITS=1,
+        // StackMapTable (with stack-pointer columns): RECORD_NUM=1, REG_BITS=0, SLOT_BITS=1,
         // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
         // Row 0 (PC=0): slotIdx=1.
         // SlotTable: 1 entry, baseOffset=-16 (0xf0, fp-16 down to fp-136), 16-bit mask=slotMask.
@@ -854,7 +854,6 @@ struct SlotWatermarkChain {
     ~SlotWatermarkChain()
     {
         ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
-        CangjieRuntime::stackGrowConfig = savedGrow;
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
     }
 

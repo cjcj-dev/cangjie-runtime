@@ -12,6 +12,7 @@
 #include "Concurrency/ConcurrencyModel.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "CangjieRuntime.h"
+#include "stack_map_config_scope.hpp"
 #include <cstdio>
 #include "Loader/ElfUnloadQuiescence.h"
 extern "C" void ref_ret();
@@ -68,7 +69,7 @@ Invoke:
 )");
 int main() {
  // The LLVM cangjie pipeline emits stack-growth columns in compressed maps.
- CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+ const MapleRuntime::GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_ON);
  MutatorManager manager; PairConcurrencyModel model; PairRuntime instance(manager, model);
  ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(&ref_ret));
  ThreadLocalData* tls=ThreadLocal::GetThreadLocalData();

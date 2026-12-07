@@ -41,6 +41,7 @@
 #endif
 namespace MapleRuntime {
 StackGrowConfig CangjieRuntime::stackGrowConfig = StackGrowConfig::UNDEF;
+StackPtrMapConfig CangjieRuntime::stackPtrMapConfig = StackPtrMapConfig::UNDEF;
 extern "C" MRT_EXPORT void MRT_LibraryOnLoad(uint64_t address, bool enableGC)
 {
     (void)enableGC;

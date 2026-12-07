@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "CangjieRuntime.h"
+#include "stack_map_config_scope.hpp"
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
 
@@ -36,7 +37,7 @@ int main(int argc, char** argv)
     if (child < 0) { return 2; }
     if (child == 0) {
         close(resultPipe[0]);
-        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+        const MapleRuntime::GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_ON);
         alignas(16) uintptr_t storage[64] {};
         auto* fp = &storage[56];
         fp[-1] = 0x10000; // rax return oop; no object dereference by this collector

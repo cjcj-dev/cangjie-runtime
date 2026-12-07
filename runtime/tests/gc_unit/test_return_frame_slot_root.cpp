@@ -20,6 +20,7 @@
 #include "UnwindStack/StackFrameCursor.h"
 #include "Mutator/Mutator.h"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #define MRT_TEST_RETURN_FRAME_SLOT_ROOT 1
@@ -187,13 +188,7 @@ struct FaultScope {
 // the returned register is unchanged by frame traversal.
 GC_TEST(ReturnFrameSlotRoot, ReturnPointMapIsNotVisitedThroughStackBase)
 {
-    const StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
-    CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF;
-    struct Restore {
-        StackGrowConfig* slot;
-        StackGrowConfig value;
-        ~Restore() { *slot = value; }
-    } restore { &CangjieRuntime::stackGrowConfig, savedGrow };
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
 
     const uintptr_t startPC = ReturnPointStartPC();
     const uintptr_t sitePC = startPC + 16;

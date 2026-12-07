@@ -33,6 +33,7 @@
 
 extern "C" uint32_t unwindPCForReturnSafepointHandlerStub;
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 
 #if defined(__linux__)
 #include <csignal>
@@ -117,11 +118,6 @@ void PlantReturnFrame(GCStackInfo& stack, uintptr_t* fp, const uint32_t* start)
     stack.GetStack().push_back(managed);
 }
 
-struct GrowOff {
-    StackGrowConfig old = CangjieRuntime::stackGrowConfig;
-    GrowOff() { CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF; }
-    ~GrowOff() { CangjieRuntime::stackGrowConfig = old; }
-};
 
 } // namespace
 
@@ -132,7 +128,7 @@ struct PointerChain {
     static Descriptor descStorage;
     Descriptor& desc = descStorage;
     alignas(16) uintptr_t frames[14][64] {};
-    StackGrowConfig savedGrow = CangjieRuntime::stackGrowConfig;
+    GcUnit::StackMapConfigScope mapConfig { StackGrowConfig::STACK_GROW_ON };
     uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
     Mutator owner;
     Mutator* savedMutator = ThreadLocal::GetThreadLocalData()->mutator;
@@ -144,7 +140,6 @@ struct PointerChain {
         std::memset(&descStorage, 0, sizeof(descStorage));
         desc.returnPollFlag = 1;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
         desc.descriptorOffset = reinterpret_cast<char*>(&desc.stackMapOffset) -
             reinterpret_cast<char*>(&desc.descriptorOffset);
         desc.stackMapOffset = reinterpret_cast<char*>(desc.bits) - reinterpret_cast<char*>(&desc.stackMapOffset);
@@ -197,7 +192,6 @@ struct PointerChain {
     ~PointerChain()
     {
         ThreadLocal::GetThreadLocalData()->SetMutator(savedMutator);
-        CangjieRuntime::stackGrowConfig = savedGrow;
         *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
     }
 
@@ -478,7 +472,7 @@ GC_TEST(ReturnSafepointRegMap, OrdinaryCallRejectsRegisterRoot)
         if (dup2(output[1], STDERR_FILENO) < 0) { _exit(126); }
         close(output[1]);
         signal(SIGABRT, SIG_DFL);
-        GrowOff grow;
+        const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
         static Descriptor desc;
         InitDescriptor(desc, uint64_t(1) << R12);
         alignas(16) uintptr_t storage[128] {};

@@ -612,16 +612,16 @@ public:
 private:
     IdxSet MakeIdxSet(U32 row) const
     {
-        const bool grow = CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON;
+        const bool hasStackPointerMap = CangjieRuntime::HasStackPointerMap();
         return IdxSet(RegIdxAt(row), SlotIdxAt(row), LineNumIdxAt(row), DerivePtrIdxAt(row),
-                      grow ? StackRegIdxAt(row) : 0, grow ? StackSlotIdxAt(row) : 0,
+                      hasStackPointerMap ? StackRegIdxAt(row) : 0, hasStackPointerMap ? StackSlotIdxAt(row) : 0,
                       StackMapHasOopSlot(mapFormat) ? OopRegIdxAt(row) : 0,
                       StackMapHasOopSlot(mapFormat) ? OopSlotIdxAt(row) : 0);
     }
     U32 HeaderColCount() const
     {
         U32 n = HEADER_COL_NUM - STACK_ITEM_NUM - OOP_ITEM_NUM;
-        if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+        if (CangjieRuntime::HasStackPointerMap()) {
             n += STACK_ITEM_NUM;
         }
         if (StackMapHasOopSlot(mapFormat)) {
@@ -635,11 +635,11 @@ private:
         data = ResolveHeader(headerInfo, cols).GetNext(headerInfo[cols - 1]);
         rowBitsLen = PC_OFF_BITS + headerInfo[REG_BITS_LEN] + headerInfo[SLOT_BITS_LEN] +
             headerInfo[LINE_NUM_BITS_LEN] + headerInfo[DERIVE_PTR_BITS_LEN];
-        if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+        if (CangjieRuntime::HasStackPointerMap()) {
             rowBitsLen += headerInfo[STACK_REG_BITS_LEN] + headerInfo[STACK_SLOT_BITS_LEN];
         }
         if (StackMapHasOopSlot(mapFormat)) {
-            if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+            if (CangjieRuntime::HasStackPointerMap()) {
                 oopRegBits = headerInfo[OOP_REG_BITS_LEN];
                 oopSlotBits = headerInfo[OOP_SLOT_BITS_LEN];
             } else {
@@ -696,7 +696,7 @@ private:
     {
         U32 skipBitsLen = row * rowBitsLen + PC_OFF_BITS + headerInfo[REG_BITS_LEN] + headerInfo[SLOT_BITS_LEN] +
             headerInfo[LINE_NUM_BITS_LEN] + headerInfo[DERIVE_PTR_BITS_LEN];
-        if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+        if (CangjieRuntime::HasStackPointerMap()) {
             skipBitsLen += headerInfo[STACK_REG_BITS_LEN] + headerInfo[STACK_SLOT_BITS_LEN];
         }
         auto bitsManager = data.GetNext(skipBitsLen);
@@ -706,7 +706,7 @@ private:
     {
         U32 skipBitsLen = row * rowBitsLen + PC_OFF_BITS + headerInfo[REG_BITS_LEN] + headerInfo[SLOT_BITS_LEN] +
             headerInfo[LINE_NUM_BITS_LEN] + headerInfo[DERIVE_PTR_BITS_LEN];
-        if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+        if (CangjieRuntime::HasStackPointerMap()) {
             skipBitsLen += headerInfo[STACK_REG_BITS_LEN] + headerInfo[STACK_SLOT_BITS_LEN];
         }
         skipBitsLen += oopRegBits;

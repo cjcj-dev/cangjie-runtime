@@ -120,7 +120,7 @@ void EnsureImages()
     var(1);
     var(1);
     var(1);
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON) {
+    if (CangjieRuntime::HasStackPointerMap()) {
         var(0);
         var(0);
     }

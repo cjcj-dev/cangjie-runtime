@@ -25,6 +25,12 @@ enum class StackGrowConfig {
     STACK_GROW_ON = 2,
 };
 
+enum class StackPtrMapConfig {
+    UNDEF = 0,
+    STACK_PTR_MAP_OFF = 1,
+    STACK_PTR_MAP_ON = 2,
+};
+
 class CangjieRuntime : private Runtime {
 public:
     static void CreateAndInit(const RuntimeParam& runtimeParam);
@@ -60,6 +66,14 @@ public:
 
     const char** GetCommandLineArgs() { return commandLineArgs; }
     static StackGrowConfig stackGrowConfig;
+    static StackPtrMapConfig stackPtrMapConfig;
+    static bool HasStackPointerMap()
+    {
+        if (stackPtrMapConfig != StackPtrMapConfig::UNDEF) {
+            return stackPtrMapConfig == StackPtrMapConfig::STACK_PTR_MAP_ON;
+        }
+        return stackGrowConfig == StackGrowConfig::STACK_GROW_ON;
+    }
 
 protected:
     explicit CangjieRuntime(const RuntimeParam& runtimeParam);

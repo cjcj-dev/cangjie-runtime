@@ -104,7 +104,7 @@ private:
         ElfUnloadQuiescence::ReadScope metadataReader;
         const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
         const bool precise = descriptor != nullptr && descriptor->HasPreciseStackPtrMap() &&
-            CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON;
+            CangjieRuntime::HasStackPointerMap();
         const bool visitTargets = stackTarget != nullptr && (!precise || descriptor->MayHoldStackOutPtr());
         StackPtrSlotRow stackSlots;
         const auto entry = descriptor == nullptr ? StackMapEntry(false) :

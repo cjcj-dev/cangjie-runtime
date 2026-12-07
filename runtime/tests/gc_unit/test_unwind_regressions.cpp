@@ -27,6 +27,7 @@
 #include "UnwindStack/GcStackInfo.h"
 #include "UnwindStack/StackInfo.h"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 #include "securec.h"
 
 using namespace MapleRuntime;
@@ -111,7 +112,7 @@ extern "C" int sprintf_s(char* dest, size_t destMax, const char* format, ...)
 // Pre-fix walked i=3 and read liteFrameInfos[4], [5].
 GC_TEST(UnwindRegress, SofFoldFlagIsNotAFrame)
 {
-    CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF;
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
     FakeFuncDescLayout blob;
     InitEmptyFuncDesc(&blob);
     std::vector<uint64_t> lite;

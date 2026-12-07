@@ -9,6 +9,7 @@
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zStackWatermark.hpp"
 #include "CangjieRuntime.h"
+#include "stack_map_config_scope.hpp"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "UnwindStack/PrintStackInfo.h"
 #include <cstdio>
@@ -149,7 +150,7 @@ int main(int argc, char** argv)
     drainMode = argc > 2 ? std::atoi(argv[2]) : 0;
     mixed = mode == 5;
     expectPoll = mode == 1 || mode == 3 || mixed;
-    CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
+    const MapleRuntime::GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_ON);
     MutatorManager manager; PairConcurrencyModel model; PairRuntime instance(manager, model);
     ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(&poll_chain));
     auto* tls = ThreadLocal::GetThreadLocalData();

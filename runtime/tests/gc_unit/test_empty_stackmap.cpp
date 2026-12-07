@@ -14,6 +14,7 @@
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 #if defined(__linux__)
 #include <sys/wait.h>
 #include <unistd.h>
@@ -125,7 +126,7 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             if (actual != expected) { _exit(3); }
         } else {
 #if defined(__x86_64__)
-            CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF;
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
             alignas(16) uintptr_t storage[64] {};
             auto* fp = &storage[56];
             fp[-10] = pc; // r10=startPC in the real return stub ABI

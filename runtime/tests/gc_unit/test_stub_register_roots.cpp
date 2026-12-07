@@ -18,6 +18,7 @@
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
 #include "gc_unittest.hpp"
+#include "stack_map_config_scope.hpp"
 #include "UnwindStack/GcStackInfo.h"
 #include "UnwindStack/StackGrowStackInfo.h"
 #if defined(__linux__)
@@ -67,17 +68,13 @@ void InitDescriptor(Descriptor& d, uint64_t mask)
     b.Var(0); // empty derived table
     ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(d.pc));
 }
-struct ConfigScope {
-    StackGrowConfig old = CangjieRuntime::stackGrowConfig;
-    ConfigScope() { CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF; }
-    ~ConfigScope() { CangjieRuntime::stackGrowConfig = old; }
-};
+
 // Independent oracle: register order emitted by the 15 push instructions,
 // followed by a 264-byte vector save area. Do not use X86StubLayout.h here.
 constexpr unsigned savedGprs[] = {0, 3, 2, 1, 5, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 void CheckSlots(bool xmm)
 {
-    ConfigScope config;
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
     static Descriptor desc[33];
     size_t mismatches = 0;
     for (unsigned reg = 0; reg < 33; ++reg) {
@@ -121,7 +118,7 @@ GC_TEST(StubRegisterRoots, GprSlots) { CheckSlots(false); }
 GC_TEST(StubRegisterRoots, XmmSlots) { CheckSlots(true); }
 GC_TEST(StubRegisterRoots, BitmapPositions)
 {
-    ConfigScope config;
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
     static Descriptor desc[33];
     size_t mismatches = 0;
     for (unsigned bit = 0; bit < 33; ++bit) {
@@ -239,7 +236,7 @@ InvokeStubXmm:
 }
 GC_OTHER_VM_TEST(StubRegisterRoots, RealReturnStub)
 {
-    ConfigScope config;
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
     MutatorManager manager;
     StubModel model;
     StubRuntime instance(manager, model);
@@ -276,7 +273,7 @@ GC_OTHER_VM_TEST(StubRegisterRoots, RealReturnStub)
 namespace {
 void RunThreeFrameRoots(FrameType stub, bool invalidCaller, unsigned route)
 {
-    ConfigScope config;
+    const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
     static Descriptor maps[2];
     InitDescriptor(maps[0], uint64_t(1) << R12);
     InitDescriptor(maps[1], invalidCaller ? uint64_t(1) << R13 : 0);

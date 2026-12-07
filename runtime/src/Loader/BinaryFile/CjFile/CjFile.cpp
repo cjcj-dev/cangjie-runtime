@@ -14,6 +14,14 @@
 #include "Heap/z/zHeap.hpp"
 #include "Utils/Demangler.h"
 namespace MapleRuntime {
+namespace {
+CJGCFlagsTable ReadGCFlags(Uptr address, U32 size)
+{
+    const auto* flags = reinterpret_cast<const U8*>(address);
+    return { flags[0], flags[1], flags[2], size >= sizeof(CJGCFlagsTable) ? flags[3] : U8 {0} };
+}
+} // namespace
+
 void CJFile::RegisterFile() { LoadCJFileMeta(); }
 
 void CJFile::UnregisterFile()
@@ -50,12 +58,8 @@ void CJFile::LoadWinCJFileMeta()
     cJFileMeta.staticGITbl.staticGITotalSize = *header->tables[STATIC_GI_TABLE].tableSize;
     cJFileMeta.staticGITbl.staticGIBasePtr =
         reinterpret_cast<void*>(*header->tables[STATIC_GI_TABLE].tableAddr);
-    cJFileMeta.gcFlagsTbl.withSafepoint =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->withSafepoint;
-    cJFileMeta.gcFlagsTbl.withBarrier =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->withBarrier;
-    cJFileMeta.gcFlagsTbl.hasStackPointerMap =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->hasStackPointerMap;
+    const auto& gcFlags = header->tables[GC_FLAGS_TABLE];
+    cJFileMeta.gcFlagsTbl = ReadGCFlags(*gcFlags.tableAddr, gcFlags.tableSize != nullptr ? *gcFlags.tableSize : 0);
     cJFileMeta.gcRootsAddr = *header->tables[GC_ROOT_TABLE].tableAddr;
     cJFileMeta.gcRootSize = *header->tables[GC_ROOT_TABLE].tableSize / sizeof(U64);
     cJFileMeta.packageInfoTbl.packageInfoBasePtr = *header->tables[PACKINFO_TABLE].tableAddr;
@@ -92,12 +96,8 @@ void CJFile::LoadMacCJFileMeta()
     cJFileMeta.staticGITbl.staticGITotalSize = *header->tables[STATIC_GI_TABLE].tableSize;
     cJFileMeta.staticGITbl.staticGIBasePtr =
         reinterpret_cast<void*>(*header->tables[STATIC_GI_TABLE].tableAddr);
-    cJFileMeta.gcFlagsTbl.withSafepoint =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->withSafepoint;
-    cJFileMeta.gcFlagsTbl.withBarrier =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->withBarrier;
-    cJFileMeta.gcFlagsTbl.hasStackPointerMap =
-        reinterpret_cast<CJGCFlagsTable*>(*header->tables[GC_FLAGS_TABLE].tableAddr)->hasStackPointerMap;
+    const auto& gcFlags = header->tables[GC_FLAGS_TABLE];
+    cJFileMeta.gcFlagsTbl = ReadGCFlags(*gcFlags.tableAddr, gcFlags.tableSize != nullptr ? *gcFlags.tableSize : 0);
     cJFileMeta.gcRootsAddr = *header->tables[GC_ROOT_TABLE].tableAddr;
     cJFileMeta.gcRootSize = *header->tables[GC_ROOT_TABLE].tableSize / sizeof(U64);
     cJFileMeta.packageInfoTbl.packageInfoBasePtr = *header->tables[PACKINFO_TABLE].tableAddr;
@@ -138,12 +138,8 @@ void CJFile::LoadLinuxCJFileMeta()
     cJFileMeta.staticGITbl.staticGITotalSize = header->tables[STATIC_GI_TABLE].tableSize;
     cJFileMeta.staticGITbl.staticGIBasePtr =
         reinterpret_cast<void*>(begin + header->tables[STATIC_GI_TABLE].tableOffset);
-    cJFileMeta.gcFlagsTbl.withSafepoint =
-        reinterpret_cast<CJGCFlagsTable*>(begin + header->tables[GC_FLAGS_TABLE].tableOffset)->withSafepoint;
-    cJFileMeta.gcFlagsTbl.withBarrier =
-        reinterpret_cast<CJGCFlagsTable*>(begin + header->tables[GC_FLAGS_TABLE].tableOffset)->withBarrier;
-    cJFileMeta.gcFlagsTbl.hasStackPointerMap =
-        reinterpret_cast<CJGCFlagsTable*>(begin + header->tables[GC_FLAGS_TABLE].tableOffset)->hasStackPointerMap;
+    const auto& gcFlags = header->tables[GC_FLAGS_TABLE];
+    cJFileMeta.gcFlagsTbl = ReadGCFlags(begin + gcFlags.tableOffset, gcFlags.tableSize);
     cJFileMeta.gcRootsAddr = begin + header->tables[GC_ROOT_TABLE].tableOffset;
     cJFileMeta.gcRootSize = header->tables[GC_ROOT_TABLE].tableSize / sizeof(ArchUInt);
     cJFileMeta.packageInfoTbl.packageInfoBasePtr = begin + header->tables[PACKINFO_TABLE].tableOffset;
@@ -164,25 +160,40 @@ void CJFile::LoadCJFileMeta()
 #else
     LoadLinuxCJFileMeta();
 #endif
-    if (cJFileMeta.gcFlagsTbl.withSafepoint != 1 || cJFileMeta.gcFlagsTbl.withBarrier != 1) {
+    const auto& flags = cJFileMeta.gcFlagsTbl;
+    if (flags.withSafepoint != 1 || flags.withBarrier != 1) {
         LOG(RTLOG_FATAL, "no safepoint or barrier defined in file %s \n", GetBaseName().Str());
     }
-    if (CangjieRuntime::stackGrowConfig == StackGrowConfig::UNDEF) {
-        if (cJFileMeta.gcFlagsTbl.hasStackPointerMap == 0) {
-            CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_OFF;
-        } else {
-            CangjieRuntime::stackGrowConfig = StackGrowConfig::STACK_GROW_ON;
-        }
-    } else {
-        if ((cJFileMeta.gcFlagsTbl.hasStackPointerMap == 0 &&
-                CangjieRuntime::stackGrowConfig != StackGrowConfig::STACK_GROW_OFF) ||
-            (cJFileMeta.gcFlagsTbl.hasStackPointerMap == 1 &&
-                CangjieRuntime::stackGrowConfig != StackGrowConfig::STACK_GROW_ON)) {
-            LOG(RTLOG_FATAL,
-                "The stackmap config is inconsistent for file %s: hasStackPointerMap: %u, runtime stackGrowConfig: %u",
-                GetBaseName().Str(), static_cast<unsigned>(cJFileMeta.gcFlagsTbl.hasStackPointerMap),
-                static_cast<unsigned>(CangjieRuntime::stackGrowConfig));
-        }
+    if (flags.hasStackPointerMap > 1) {
+        LOG(RTLOG_FATAL, "Invalid hasStackPointerMap byte in file %s: %u", GetBaseName().Str(),
+            static_cast<unsigned>(flags.hasStackPointerMap));
+    }
+    const auto fileStackPtrMap = flags.hasStackPointerMap == 0 ? StackPtrMapConfig::STACK_PTR_MAP_OFF
+                                                               : StackPtrMapConfig::STACK_PTR_MAP_ON;
+    if (flags.stackGrowConfig > static_cast<U8>(StackGrowConfig::STACK_GROW_ON)) {
+        LOG(RTLOG_FATAL, "Invalid stackGrowConfig byte in file %s: %u", GetBaseName().Str(),
+            static_cast<unsigned>(flags.stackGrowConfig));
+    }
+    const auto fileStackGrow = flags.stackGrowConfig == 0
+        ? (flags.hasStackPointerMap == 0 ? StackGrowConfig::STACK_GROW_OFF : StackGrowConfig::STACK_GROW_ON)
+        : static_cast<StackGrowConfig>(flags.stackGrowConfig);
+
+    auto& stackPtrMap = CangjieRuntime::stackPtrMapConfig;
+    if (stackPtrMap != StackPtrMapConfig::UNDEF && stackPtrMap != fileStackPtrMap) {
+        LOG(RTLOG_FATAL, "The stackmap config is inconsistent for file %s: hasStackPointerMap: %u, runtime: %u",
+            GetBaseName().Str(), static_cast<unsigned>(flags.hasStackPointerMap),
+            static_cast<unsigned>(stackPtrMap == StackPtrMapConfig::STACK_PTR_MAP_ON));
+    }
+    auto& stackGrow = CangjieRuntime::stackGrowConfig;
+    if (stackGrow != StackGrowConfig::UNDEF && stackGrow != fileStackGrow) {
+        LOG(RTLOG_FATAL, "The stack growth config is inconsistent for file %s: file: %u, runtime: %u",
+            GetBaseName().Str(), static_cast<unsigned>(fileStackGrow), static_cast<unsigned>(stackGrow));
+    }
+    if (stackPtrMap == StackPtrMapConfig::UNDEF) {
+        stackPtrMap = fileStackPtrMap;
+    }
+    if (stackGrow == StackGrowConfig::UNDEF) {
+        stackGrow = fileStackGrow;
     }
 }
 
