@@ -15,6 +15,7 @@
 #include "Heap/z/z_globals.hpp"
 #include <csignal>
 #include <cstring>
+#include <dlfcn.h>
 #include <string>
 #include <unistd.h>
 #include <cstdlib>
@@ -436,6 +437,71 @@ GC_RUNTIME_OTHER_VM_TEST(Lifecycle1310, FinishedOwnerRejectsLateError)
 }
 
 #if defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__)
+namespace {
+thread_local bool enforceDisabledStackSize = false;
+thread_local unsigned disabledStackRestores = 0;
+}
+
+// Emulate the Darwin libc size check for disabled restore requests on Linux.
+extern "C" int sigaltstack(const stack_t* next, stack_t* previous) noexcept
+{
+    static const auto realSigaltstack = reinterpret_cast<decltype(&sigaltstack)>(dlsym(RTLD_NEXT, "sigaltstack"));
+    if (realSigaltstack == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (enforceDisabledStackSize && next != nullptr && (next->ss_flags & SS_DISABLE) != 0) {
+        ++disabledStackRestores;
+        if (next->ss_size < static_cast<size_t>(MINSIGSTKSZ)) {
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    return realSigaltstack(next, previous);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(SignalManager, NormalizesDisabledAltStack)
+{
+    char unused = 0;
+    stack_t disabled{};
+    disabled.ss_flags = SS_DISABLE;
+    stack_t withStrayFields = disabled;
+    withStrayFields.ss_sp = &unused;
+    withStrayFields.ss_flags |= SS_ONSTACK;
+    enforceDisabledStackSize = true;
+    for (const stack_t& saved : {disabled, withStrayFields}) {
+        const stack_t restore = MapleRuntime::SignalManager::NormalizeRestoreAltStack(saved);
+        GC_EXPECT_TRUE(restore.ss_sp == nullptr);
+        GC_EXPECT_EQ(restore.ss_flags, SS_DISABLE);
+        GC_EXPECT_TRUE(restore.ss_size >= static_cast<size_t>(MINSIGSTKSZ));
+        GC_EXPECT_EQ(sigaltstack(&restore, nullptr), 0);
+    }
+    enforceDisabledStackSize = false;
+}
+
+GC_RUNTIME_OTHER_VM_TEST(SignalManager, RestoresDisabledAltStack)
+{
+    stack_t before{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &before), 0);
+    GC_EXPECT_EQ(before.ss_flags, SS_DISABLE);
+    GC_EXPECT_EQ(before.ss_size, 0U);
+
+    MapleRuntime::SignalManager signals;
+    signals.Init(false);
+    stack_t installed{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &installed), 0);
+    GC_EXPECT_EQ(installed.ss_flags, 0);
+    GC_EXPECT_TRUE(installed.ss_sp != nullptr);
+
+    enforceDisabledStackSize = true;
+    signals.Fini();
+    enforceDisabledStackSize = false;
+    GC_EXPECT_EQ(disabledStackRestores, 1U);
+    stack_t restored{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &restored), 0);
+    GC_EXPECT_EQ(restored.ss_flags, SS_DISABLE);
+}
+
 GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps)
 {
     const size_t bytes = SIGSTKSZ;
@@ -443,6 +509,10 @@ GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps
     prior.ss_sp = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     GC_EXPECT_TRUE(prior.ss_sp != MAP_FAILED);
     prior.ss_size = bytes;
+    const stack_t enabled = MapleRuntime::SignalManager::NormalizeRestoreAltStack(prior);
+    GC_EXPECT_TRUE(enabled.ss_sp == prior.ss_sp);
+    GC_EXPECT_EQ(enabled.ss_size, prior.ss_size);
+    GC_EXPECT_EQ(enabled.ss_flags, prior.ss_flags);
     stack_t saved{};
     GC_EXPECT_EQ(sigaltstack(&prior, &saved), 0);
     MapleRuntime::SignalManager signals;
@@ -459,9 +529,11 @@ GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps
     stack_t restored{};
     GC_EXPECT_EQ(sigaltstack(nullptr, &restored), 0);
     GC_EXPECT_TRUE(restored.ss_sp == prior.ss_sp && restored.ss_size == bytes);
+    GC_EXPECT_EQ(restored.ss_flags, prior.ss_flags);
     GC_EXPECT_EQ(mincore(installed.ss_sp, page, &resident), -1);
     GC_EXPECT_EQ(errno, ENOMEM);
-    GC_EXPECT_EQ(sigaltstack(&saved, nullptr), 0);
+    const stack_t restore = MapleRuntime::SignalManager::NormalizeRestoreAltStack(saved);
+    GC_EXPECT_EQ(sigaltstack(&restore, nullptr), 0);
     GC_EXPECT_EQ(munmap(prior.ss_sp, bytes), 0);
 }
 #endif

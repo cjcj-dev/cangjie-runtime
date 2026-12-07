@@ -29,6 +29,8 @@ public:
     // Fini the signal manager
     void Fini();
 
+    static stack_t NormalizeRestoreAltStack(stack_t restore);
+
     static bool HandlePlatformSignal(int sig, siginfo_t* info, void* context);
 
     static void AddHandlerToSignalStack(int signal, SignalAction* sa);

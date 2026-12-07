@@ -54,8 +54,9 @@ public:
         if (mapping.ss_sp == nullptr) { return; }
         stack_t active{};
         CHECK_SIGNAL_CALL(sigaltstack, (nullptr, &active), "query signal stack");
-        if (active.ss_sp == mapping.ss_sp) {
-            CHECK_SIGNAL_CALL(sigaltstack, (&previous, nullptr), "restore signal stack");
+        if (active.ss_sp == mapping.ss_sp && (active.ss_flags & SS_DISABLE) == 0) {
+            const stack_t restore = SignalManager::NormalizeRestoreAltStack(previous);
+            CHECK_SIGNAL_CALL(sigaltstack, (&restore, nullptr), "restore signal stack");
         }
         CHECK_DETAIL(munmap(mapping.ss_sp, mapping.ss_size) == 0, "munmap signal stack failed: %d", errno);
         mapping = {};
@@ -230,6 +231,27 @@ void EmitCrashRec(int sig, const siginfo_t* info, void* context, uintptr_t sigPc
     }
 }
 } // namespace
+
+stack_t SignalManager::NormalizeRestoreAltStack(stack_t restore)
+{
+    if ((restore.ss_flags & SS_DISABLE) == 0) {
+        return restore;
+    }
+
+    // Darwin's sigaltstack wrapper validates the size even for SS_DISABLE.
+    restore.ss_sp = nullptr;
+    restore.ss_flags = SS_DISABLE;
+    const long macroMinimum = MINSIGSTKSZ;
+    size_t minSize = macroMinimum > 0 ? static_cast<size_t>(macroMinimum) : 0;
+#ifdef _SC_MINSIGSTKSZ
+    const long kernelMinimum = sysconf(_SC_MINSIGSTKSZ);
+    if (kernelMinimum > 0) {
+        minSize = std::max(minSize, static_cast<size_t>(kernelMinimum));
+    }
+#endif
+    restore.ss_size = std::max(restore.ss_size, minSize);
+    return restore;
+}
 
 void SignalManager::Init(bool stackGuardCheck)
 {
