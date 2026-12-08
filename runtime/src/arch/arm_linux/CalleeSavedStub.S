@@ -288,6 +288,7 @@ unwindPCForC2RStubStart:
     CalleeSavedRegistersStub MCC_NewArray64 CJ_MCC_NewArray64
     CalleeSavedRegistersStub MCC_InvokeGCImpl CJ_MCC_InvokeGC
     CalleeSavedRegistersStub MCC_ReferenceInvokeFinalize CJ_MCC_ReferenceInvokeFinalize
+    CalleeSavedRegistersStub MCC_ReferenceWaitPending CJ_MCC_ReferenceWaitPending
     CalleeSavedRegistersStub MCC_OnFinalizerCreated CJ_MCC_OnFinalizerCreated
     CalleeSavedRegistersStub MCC_FillInStackTraceImpl CJ_MCC_FillInStackTrace
     CalleeSavedRegistersStub MCC_StringDedupCanonicalImpl CJ_MCC_StringDedupCanonical
@@ -302,6 +303,8 @@ unwindPCForC2RStubStart:
     CalleeSavedRegistersStub MCC_MultiConditionMonitorWait CJ_MCC_MultiConditionMonitorWait
     CalleeSavedRegistersStub MRT_Sleep CJ_MRT_Sleep
     CalleeSavedRegistersStub MCC_NewPinnedObject CJ_MCC_NewPinnedObject
+    CalleeSavedRegistersStub MCC_NewCJThread CJ_MCC_NewCJThread
+    CalleeSavedRegistersStub MCC_NewCJThreadNoReturn CJ_MCC_NewCJThreadNoReturn
     CalleeSavedRegistersStub MCC_ApplyCJInstanceMethod CJ_MCC_ApplyCJInstanceMethod
     CalleeSavedRegistersStub MCC_ApplyCJStaticMethod CJ_MCC_ApplyCJStaticMethod
     CalleeSavedRegistersStub MCC_ApplyCJGenericInstanceMethod CJ_MCC_ApplyCJGenericInstanceMethod

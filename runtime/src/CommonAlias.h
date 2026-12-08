@@ -8,9 +8,10 @@
 #ifndef COMMON_ALIAS_SRC
 #define COMMON_ALIAS_SRC
 
-// Linux and Windows enter through CalleeSavedStub.S: registration runs managed
-// code that can park, so the managed caller must reload its thread data on return.
-#if !defined(_WIN64) && !defined(__linux__)
+// Linux, Apple, and Windows enter through CalleeSavedStub.S: registration runs
+// managed code that can park or safepoint, so the managed caller's callee-saved
+// slots must stay visible and thread data must be reloaded on return.
+#if !defined(_WIN64) && !defined(__linux__) && !defined(__APPLE__)
 extern "C" MRT_EXPORT ObjRef CJ_MCC_OnFinalizerCreated(ObjRef ref) __attribute__((alias("MCC_OnFinalizerCreated")));
 #endif
 extern "C" MRT_EXPORT void CJ_MCC_WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefField<false>* field)

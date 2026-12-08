@@ -1021,13 +1021,11 @@ __asm__(".global _CJ_MRT_CjRuntimeInitWithConfigV1\n\t.set _CJ_MRT_CjRuntimeInit
     "_MRT_CjRuntimeInitWithConfigV1");
 MRT_EXPORT void CJ_MRT_CjRuntimeStart(void* execute);
 __asm__(".global _CJ_MRT_CjRuntimeStart\n\t.set _CJ_MRT_CjRuntimeStart, _MRT_CjRuntimeStart");
+// Apple enters CJ_MCC_NewCJThread / CJ_MCC_NewCJThreadNoReturn through
+// arch/*_{macos,ios}/CalleeSavedStub.S so callee-saved stack pointers stay
+// visible across the saferegion exit inside ConstructMutator.
 MRT_EXPORT void* CJ_MCC_NewCJThread(void* execute, void* future, void* scheduler);
-__asm__(
-    ".global _CJ_MCC_NewCJThread\n\t.set _CJ_MCC_NewCJThread, _MCC_NewCJThread");
 MRT_EXPORT void* CJ_MCC_NewCJThreadNoReturn(void* executeClosure, void* closurePtr, void* scheduler, void* futureTi);
-__asm__(
-    ".global _CJ_MCC_NewCJThreadNoReturn\n\t.set _CJ_MCC_NewCJThreadNoReturn, "
-        "_MCC_NewCJThreadNoReturn");
 MRT_EXPORT void CJ_MRT_SetCommandLineArgs(int argc, const char* argv[]);
 __asm__(".global _CJ_MRT_SetCommandLineArgs\n\t.set _CJ_MRT_SetCommandLineArgs, _MRT_SetCommandLineArgs");
 MRT_EXPORT const char** CJ_MRT_GetCommandLineArgs();
@@ -1042,11 +1040,11 @@ MRT_EXPORT void CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* ent
     __attribute__((alias("MRT_CjRuntimeInitWithConfigV1")));
 MRT_EXPORT void CJ_MRT_CjRuntimeStart(void* execute)
     __attribute__((alias("MRT_CjRuntimeStart")));
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(_WIN64) || defined(__linux__)
 // Spawning can reach a safepoint (MutatorManager::ConstructMutator leaves its
 // saferegion through ProcessSafepointIfRequested) while the managed caller keeps
 // stack pointers in callee-saved registers. Those entries are therefore
-// CalleeSavedRegistersStub C2R stubs (arch/*_linux/CalleeSavedStub.S), like every
+// CalleeSavedRegistersStub C2R stubs (arch/*/CalleeSavedStub.S), like every
 // other safepoint-capable CJ_MCC entry, so that the stack walk records the saved
 // registers instead of crossing an unrecorded C++ frame. HotSpot routes such
 // transitions through a frame anchor whose register save is known to the walker

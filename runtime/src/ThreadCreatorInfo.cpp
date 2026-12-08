@@ -133,9 +133,10 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
     if (entryFA == nullptr || !MachineFrame(entryFA, nullptr).UnwindToCallerMachineFrame(caller)) {
         return true;
     }
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    // The Linux spawn entries save GC registers in a C2R stub. Its frame
-    // link and return PC have the same layout as an ordinary machine frame.
+#if (defined(__linux__) || defined(__APPLE__)) && (defined(__x86_64__) || defined(__aarch64__)) && \
+    !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    // Spawn entries on Linux and Apple save GC registers in a C2R stub. Its
+    // frame link and return PC have the same layout as an ordinary machine frame.
     if (caller.IsC2RStubFrame() && caller.GetFA() != nullptr &&
         !caller.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
         caller.UnwindToCallerMachineFrame(caller);

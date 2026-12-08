@@ -624,7 +624,14 @@ extern "C" MRT_EXPORT void CJ_MCC_SetReferenceMethods(void* registration, void* 
 {
     Heap::GetHeap().GetFinalizerProcessor().SetReferenceMethods(registration, handler, finalizer);
 }
+#if defined(_WIN64) || defined(__linux__) || defined(__APPLE__)
+// WaitPending blocks inside Monitor::wait (MutatorBlockInVMPreprocess enters a
+// saferegion and polls safepoints on exit), so managed callers must enter via
+// CalleeSavedStub.S to keep callee-saved stack pointers visible to GC.
+extern "C" BaseObject* MCC_ReferenceWaitPending()
+#else
 extern "C" MRT_EXPORT BaseObject* CJ_MCC_ReferenceWaitPending()
+#endif
 {
     return Heap::GetHeap().GetFinalizerProcessor().WaitPending();
 }
@@ -633,7 +640,7 @@ extern "C" MRT_EXPORT bool CJ_MCC_ReferenceRuntimeRunning()
     return Heap::GetHeap().GetFinalizerProcessor().IsRunning();
 }
 extern "C" MRT_EXPORT int64_t CJ_MCC_ReferenceNanoTime() { return TimeUtil::NanoSeconds(); }
-#if defined(_WIN64) || defined(__linux__)
+#if defined(_WIN64) || defined(__linux__) || defined(__APPLE__)
 // The managed caller can retain stack pointers in callee-saved registers.
 // Keep its slots visible across the native frame and nested managed finalizer
 // through the public CalleeSavedStub.S entry, as for other managed callbacks.

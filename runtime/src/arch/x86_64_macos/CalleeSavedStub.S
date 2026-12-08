@@ -194,6 +194,24 @@ _CJ_MCC_InvokeGC:
 
     .text
     .align 2
+    .global _CJ_MCC_ReferenceInvokeFinalize
+_CJ_MCC_ReferenceInvokeFinalize:
+    CalleeSavedRegistersStub MCC_ReferenceInvokeFinalize
+
+    .text
+    .align 2
+    .global _CJ_MCC_ReferenceWaitPending
+_CJ_MCC_ReferenceWaitPending:
+    CalleeSavedRegistersStub MCC_ReferenceWaitPending
+
+    .text
+    .align 2
+    .global _CJ_MCC_OnFinalizerCreated
+_CJ_MCC_OnFinalizerCreated:
+    CalleeSavedRegistersStub MCC_OnFinalizerCreated
+
+    .text
+    .align 2
     .global _CJ_MCC_FillInStackTrace
 _CJ_MCC_FillInStackTrace:
     CalleeSavedRegistersStub MCC_FillInStackTraceImpl
@@ -287,6 +305,18 @@ _CJ_MRT_ThreadReady:
     .global _CJ_MCC_NewPinnedObject
 _CJ_MCC_NewPinnedObject:
     CalleeSavedRegistersStub MCC_NewPinnedObject
+
+    .text
+    .align 2
+    .global _CJ_MCC_NewCJThread
+_CJ_MCC_NewCJThread:
+    CalleeSavedRegistersStub MCC_NewCJThread
+
+    .text
+    .align 2
+    .global _CJ_MCC_NewCJThreadNoReturn
+_CJ_MCC_NewCJThreadNoReturn:
+    CalleeSavedRegistersStub MCC_NewCJThreadNoReturn
 
     .text
     .align 2

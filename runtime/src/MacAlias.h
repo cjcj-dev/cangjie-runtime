@@ -7,8 +7,9 @@
 #ifndef MRT_MAC_ALIAS_H
 #define MRT_MAC_ALIAS_H
 
-extern "C" MRT_EXPORT ObjRef CJ_MCC_OnFinalizerCreated(ObjRef ref);
-__asm__(".global _CJ_MCC_OnFinalizerCreated\n\t.set _CJ_MCC_OnFinalizerCreated, _MCC_OnFinalizerCreated");
+// Apple enters CJ_MCC_OnFinalizerCreated through arch/*_{macos,ios}/CalleeSavedStub.S:
+// registration runs managed code that can park or safepoint, so callee-saved
+// stack pointers and thread data must be preserved across the call.
 extern "C" MRT_EXPORT void CJ_MCC_WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefField<false>* field);
 __asm__(".global _CJ_MCC_WriteRefField\n\t.set _CJ_MCC_WriteRefField, _MCC_WriteRefField");
 extern "C" MRT_EXPORT void CJ_MCC_WriteRefField_Strong(const ObjectPtr ref, const ObjectPtr obj, RefField<false>* field);
