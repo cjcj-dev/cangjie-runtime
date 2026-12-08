@@ -729,38 +729,84 @@ extern FsError* CJ_FS_DirCreateRecursive(char* path)
 
 static FsError* DeleteTree(wchar_t* wPath)
 {
-    wchar_t szPath[MAX_PATH_LEN] = {0};
-    WIN32_FIND_DATAW fd;
-
-    if (swprintf_s(szPath, MAX_PATH_LEN, L"%ls\\*", wPath) == -1) {
-        return GetErrnoResult();
-    }
-
-    HANDLE hFind = FindFirstFileW(szPath, &fd);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
-                continue;
-            }
-
-            if (swprintf_s(szPath, MAX_PATH_LEN, L"%ls\\%ls", wPath, fd.cFileName) == -1) {
-                return GetErrnoResult();
-            }
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                FsError* ret = DeleteTree(szPath);
-                if (ret != NULL && ret->rtnCode != 0) {
-                    (void)FindClose(hFind);
-                    return ret;
-                }
-            } else if (!DeleteFileW(szPath)) {
-                (void)FindClose(hFind);
-                return GetLastErrorResult();
-            }
-        } while (FindNextFileW(hFind, &fd));
-    } else {
+    size_t wPathLen = wcslen(wPath);
+    size_t patternCap = wPathLen + 3; // "\\*" + NUL
+    wchar_t* pattern = (wchar_t*)malloc(patternCap * sizeof(wchar_t));
+    if (pattern == NULL) {
+        SetLastError(ERROR_OUTOFMEMORY);
         return GetLastErrorResult();
     }
+    if (swprintf_s(pattern, patternCap, L"%ls\\*", wPath) < 0) {
+        free((void*)pattern);
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return GetLastErrorResult();
+    }
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW(pattern, &fd);
+    DWORD firstErr = (hFind == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free((void*)pattern);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        SetLastError(firstErr);
+        return GetLastErrorResult();
+    }
+
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+            continue;
+        }
+
+        size_t nameLen = wcslen(fd.cFileName);
+        size_t childCap = wPathLen + 1 + nameLen + 1;
+        wchar_t* childPath = (wchar_t*)malloc(childCap * sizeof(wchar_t));
+        if (childPath == NULL) {
+            (void)FindClose(hFind);
+            SetLastError(ERROR_OUTOFMEMORY);
+            return GetLastErrorResult();
+        }
+        if (swprintf_s(childPath, childCap, L"%ls\\%ls", wPath, fd.cFileName) < 0) {
+            free((void*)childPath);
+            (void)FindClose(hFind);
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return GetLastErrorResult();
+        }
+
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (!RemoveDirectoryW(childPath)) {
+                DWORD err = GetLastError();
+                free((void*)childPath);
+                (void)FindClose(hFind);
+                SetLastError(err);
+                return GetLastErrorResult();
+            }
+            free((void*)childPath);
+        } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            FsError* ret = DeleteTree(childPath);
+            free((void*)childPath);
+            if (ret == NULL || ret->rtnCode != 0) {
+                (void)FindClose(hFind);
+                return ret;
+            }
+            free(ret);
+        } else {
+            if (!DeleteFileW(childPath)) {
+                DWORD err = GetLastError();
+                free((void*)childPath);
+                (void)FindClose(hFind);
+                SetLastError(err);
+                return GetLastErrorResult();
+            }
+            free((void*)childPath);
+        }
+    } while (FindNextFileW(hFind, &fd));
+
+    DWORD findErr = GetLastError();
     (void)FindClose(hFind);
+    if (findErr != ERROR_NO_MORE_FILES) {
+        SetLastError(findErr);
+        return GetLastErrorResult();
+    }
     if (!RemoveDirectoryW(wPath)) {
         return GetLastErrorResult();
     }
