@@ -21,6 +21,8 @@ CJ_MCC_StackGrowStub:
     .cfi_startproc
     sub  sp, sp, # SignalStubFrameSize
     cfi_adjust_cfa_offset (SignalStubFrameSize)
+    str  r0, [sp, #212]
+    cfi_rel_offset (r0, 212)
     str  r1, [sp, #0]
     cfi_rel_offset (r1, 0)
     str  r2, [sp, #4]
@@ -144,6 +146,8 @@ unwindPCForStackGrowStub:
     cfi_restore(r2)
     ldr  r1, [sp, #0]
     cfi_restore(r1)
+    ldr  r0, [sp, #212]
+    cfi_restore(r0)
     add  sp, sp, # SignalStubFrameSize
     cfi_adjust_cfa_offset (-SignalStubFrameSize)
     bx  lr

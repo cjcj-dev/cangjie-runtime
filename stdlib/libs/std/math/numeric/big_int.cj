@@ -1852,11 +1852,16 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
                 //                = a*(b/d) + a*(b%d)/d + c/d + (ab%d+c%d)/d
                 let rem: UInt64
                 (rArr, rem) = divByUInt32InSitu(this.intArr.clone(), thatInt)
-                let remInt0 = ((0x8000_0000_0000_0000 % thatInt) * (2 * rem % thatInt)) % thatInt
-                // (ab+c)/d
-                // the divisor is greater than the remainder, so the next line will nor overflow
-                rInt = 2 * rem * (0x8000_0000_0000_0000 / thatInt) + (2 * rem * (0x8000_0000_0000_0000 % thatInt)) /
-                    thatInt + (this.int / thatInt) + (this.int % thatInt + remInt0) / thatInt
+                let q63 = 0x8000_0000_0000_0000 / thatInt
+                let r63 = 0x8000_0000_0000_0000 % thatInt
+                // rem < thatInt <= 0xFFFF_FFFF and r63 < thatInt, so rem * r63 < thatInt^2 < 2^64.
+                let remR63 = rem * r63
+                let qRemR63 = remR63 / thatInt
+                let mRemR63 = remR63 % thatInt
+                let remInt0 = (2 * mRemR63) % thatInt
+                // (ab+c)/d without overflowing 2 * rem * r63
+                rInt = 2 * rem * q63 + 2 * qRemR63 + (2 * mRemR63) / thatInt + (this.int / thatInt) +
+                    (this.int % thatInt + remInt0) / thatInt
             } else {
                 (rInt, rArr, _, _) = knuthDivAndMod(thatInt, needMod: false)
             }
@@ -1909,12 +1914,15 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
                 //       (ab+c)%d = ((ab)%d + c%d )%d
                 //       ab%d     = ((a%d)*(b%d))%d
                 //
-                // ab%d
-                let remInt0 = ((0x8000_0000_0000_0000 % thatInt) * (2 * rem % thatInt)) % thatInt
-                // (ab+c)/d
-                // the divisor is greater than the remainder, so the next line will nor overflow
-                rInt = 2 * rem * (0x8000_0000_0000_0000 / thatInt) + (2 * rem * (0x8000_0000_0000_0000 % thatInt)) /
-                    thatInt + (this.int / thatInt) + (this.int % thatInt + remInt0) / thatInt
+                // ab%d and (ab+c)/d without overflowing 2 * rem * (2^63 % thatInt)
+                let q63 = 0x8000_0000_0000_0000 / thatInt
+                let r63 = 0x8000_0000_0000_0000 % thatInt
+                let remR63 = rem * r63
+                let qRemR63 = remR63 / thatInt
+                let mRemR63 = remR63 % thatInt
+                let remInt0 = (2 * mRemR63) % thatInt
+                rInt = 2 * rem * q63 + 2 * qRemR63 + (2 * mRemR63) / thatInt + (this.int / thatInt) +
+                    (this.int % thatInt + remInt0) / thatInt
                 // (ab+c)%d
                 remInt = (remInt0 + this.int % thatInt) % thatInt
                 remArr = EMPTY_ARRAY

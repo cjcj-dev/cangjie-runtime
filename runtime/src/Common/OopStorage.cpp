@@ -31,10 +31,19 @@ OopStorage::~OopStorage()
     for (Block* block : activeArray->blocks) { delete block; }
 }
 
+static inline unsigned CountTrailingZeros(uintptr_t value)
+{
+    if constexpr (sizeof(uintptr_t) > sizeof(unsigned long)) {
+        return static_cast<unsigned>(__builtin_ctzll(static_cast<unsigned long long>(value)));
+    } else {
+        return static_cast<unsigned>(__builtin_ctzl(static_cast<unsigned long>(value)));
+    }
+}
+
 NativeSlot* OopStorage::Block::Allocate()
 {
     const uintptr_t mask = allocatedBitmask.load(std::memory_order_relaxed);
-    const unsigned index = static_cast<unsigned>(__builtin_ctzl(~mask));
+    const unsigned index = CountTrailingZeros(~mask);
     allocatedBitmask.fetch_or(uintptr_t(1) << index, std::memory_order_relaxed);
     return &data[index];
 }
@@ -45,7 +54,7 @@ size_t OopStorage::Block::Iterate(const NativeSlotVisitor& visitor)
     uintptr_t remaining = allocatedBitmask.load(std::memory_order_relaxed);
     size_t visited = 0;
     while (remaining != 0) {
-        const unsigned index = static_cast<unsigned>(__builtin_ctzl(remaining));
+        const unsigned index = CountTrailingZeros(remaining);
         remaining &= remaining - 1;
         visitor(data[index]);
         ++visited;

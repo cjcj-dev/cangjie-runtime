@@ -160,3 +160,23 @@ GC_TEST(ZBitMapTest, reverse_iterator)
     GC_EXPECT_EQ(index, 150u);
     GC_EXPECT_FALSE(iter.next(&index));
 }
+
+// Verify 64-bit word bit scans (bits 32..63) do not truncate on LLP64 platforms.
+GC_TEST(ZBitMapTest, high_half_word_first_and_last_set_bit)
+{
+    ZBitMap bitmap(128);
+    bitmap.clear();
+    bitmap.set_bit(35);
+    bitmap.set_bit(63);
+    bitmap.set_bit(96);
+    bitmap.set_bit(127);
+
+    GC_EXPECT_EQ(bitmap.find_first_set_bit(0, 64), 35u);
+    GC_EXPECT_EQ(bitmap.find_first_set_bit(36, 64), 63u);
+    GC_EXPECT_EQ(bitmap.find_last_set_bit(0, 64), 63u);
+    GC_EXPECT_EQ(bitmap.find_last_set_bit(0, 63), 35u);
+    GC_EXPECT_EQ(bitmap.find_first_set_bit(64, 128), 96u);
+    GC_EXPECT_EQ(bitmap.find_first_set_bit(97, 128), 127u);
+    GC_EXPECT_EQ(bitmap.find_last_set_bit(64, 128), 127u);
+    GC_EXPECT_EQ(bitmap.find_last_set_bit(64, 127), 96u);
+}

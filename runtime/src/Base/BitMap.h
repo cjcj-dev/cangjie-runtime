@@ -294,7 +294,10 @@ public:
                 }
             }
             if (cword != 0) {
-                idx_t result = cword_pos + static_cast<idx_t>(__builtin_ctzl(cword));
+                static_assert(sizeof(unsigned long long) == sizeof(bm_word_t),
+                              "bm_word_t must match unsigned long long for 64-bit ctz");
+                idx_t result = cword_pos +
+                    static_cast<idx_t>(__builtin_ctzll(static_cast<unsigned long long>(cword)));
                 if (result < end) return result;
             }
         }
@@ -326,8 +329,11 @@ public:
                 }
             }
             if (cword != 0) {
+                static_assert(sizeof(unsigned long long) == sizeof(bm_word_t),
+                              "bm_word_t must match unsigned long long for 64-bit clz");
                 idx_t result = bit_index(word_index) +
-                    static_cast<idx_t>(BitsPerWord - 1 - static_cast<idx_t>(__builtin_clzl(cword)));
+                    static_cast<idx_t>(BitsPerWord - 1 -
+                                       static_cast<idx_t>(__builtin_clzll(static_cast<unsigned long long>(cword))));
                 if (result >= beg) return result;
             }
         }
