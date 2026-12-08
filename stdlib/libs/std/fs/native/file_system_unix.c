@@ -903,14 +903,16 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
 
     bool movedToBackup = false;
     int backupErr = EEXIST;
+    static unsigned int s_renameSeq = 0;
+    unsigned int seq = __atomic_fetch_add(&s_renameSeq, 1u, __ATOMIC_RELAXED);
 #ifdef __wasi__
     long pidVal = 0L;
 #else
     long pidVal = (long)getpid();
 #endif
     for (unsigned int attempt = 0; attempt < 64; attempt++) {
-        int n = snprintf_s(backupPath, backupCap, backupCap - 1, "%.*s.cj_rbak_%ld_%u",
-            (int)dirPrefixLen, destinationPath, pidVal, attempt);
+        int n = snprintf_s(backupPath, backupCap, backupCap - 1, "%.*s.cj_rbak_%ld_%u_%u",
+            (int)dirPrefixLen, destinationPath, pidVal, seq, attempt);
         if (n < 0) {
             backupErr = ENAMETOOLONG;
             break;
@@ -944,11 +946,14 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
 
     if (S_ISDIR(dstBuf.st_mode)) {
         FsError* delRet = DeleteTree(backupPath);
-        if (delRet != NULL) {
-            free(delRet);
-        }
-    } else {
-        (void)remove(backupPath);
+        free(backupPath);
+        return delRet;
+    }
+    if (remove(backupPath) != 0) {
+        int savedErr = errno;
+        free(backupPath);
+        errno = savedErr;
+        return GetErrnoResult();
     }
     free(backupPath);
     return GetDefaultResult();

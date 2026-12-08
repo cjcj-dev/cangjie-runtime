@@ -1091,10 +1091,12 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
 
     BOOL movedToBackup = FALSE;
     DWORD backupErr = ERROR_ALREADY_EXISTS;
+    static volatile LONG s_renameSeq = 0;
+    ULONG seq = (ULONG)InterlockedIncrement(&s_renameSeq);
     DWORD pidVal = GetCurrentProcessId();
     for (unsigned int attempt = 0; attempt < 64; attempt++) {
-        int n = swprintf_s(backup, backupCap, L"%.*ls.cj_rbak_%lu_%u",
-            (int)dirPrefixLen, destination, (unsigned long)pidVal, attempt);
+        int n = swprintf_s(backup, backupCap, L"%.*ls.cj_rbak_%lu_%lu_%u",
+            (int)dirPrefixLen, destination, (unsigned long)pidVal, (unsigned long)seq, attempt);
         if (n < 0) {
             backupErr = ERROR_FILENAME_EXCED_RANGE;
             break;
@@ -1130,21 +1132,36 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
     }
 
     if ((dstAttr & FILE_ATTRIBUTE_REPARSE_POINT) && (dstAttr & FILE_ATTRIBUTE_DIRECTORY)) {
-        (void)RemoveDirectoryW(backup);
-    } else if (dstAttr & FILE_ATTRIBUTE_DIRECTORY) {
-        FsError* delRet = DeleteTree(backup);
-        if (delRet != NULL) {
-            free(delRet);
+        BOOL delOk = RemoveDirectoryW(backup);
+        DWORD delErr = delOk ? 0 : GetLastError();
+        free((void*)backup);
+        free((void*)source);
+        free((void*)destination);
+        if (delOk == FALSE) {
+            SetLastError(delErr);
+            return GetLastErrorResult();
         }
-    } else {
-        if ((dstAttr & FILE_ATTRIBUTE_READONLY) != 0) {
-            (void)SetFileAttributesW(backup, dstAttr & ~FILE_ATTRIBUTE_READONLY);
-        }
-        (void)DeleteFileW(backup);
+        return GetDefaultResult();
     }
+    if (dstAttr & FILE_ATTRIBUTE_DIRECTORY) {
+        FsError* delRet = DeleteTree(backup);
+        free((void*)backup);
+        free((void*)source);
+        free((void*)destination);
+        return delRet;
+    }
+    if ((dstAttr & FILE_ATTRIBUTE_READONLY) != 0) {
+        (void)SetFileAttributesW(backup, dstAttr & ~FILE_ATTRIBUTE_READONLY);
+    }
+    BOOL delOk = DeleteFileW(backup);
+    DWORD delErr = delOk ? 0 : GetLastError();
     free((void*)backup);
     free((void*)source);
     free((void*)destination);
+    if (delOk == FALSE) {
+        SetLastError(delErr);
+        return GetLastErrorResult();
+    }
     return GetDefaultResult();
 }
 
