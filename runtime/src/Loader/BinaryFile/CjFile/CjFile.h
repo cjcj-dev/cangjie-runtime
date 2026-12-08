@@ -14,7 +14,7 @@
 namespace MapleRuntime {
 class CJFile : public BaseFile {
 public:
-    explicit CJFile(CString path, Uptr addr) : BaseFile(path), cJFileMetaBegin(addr){};
+    explicit CJFile(CString path, Uptr addr) : BaseFile(path), cJFileMetaBegin(addr), cJFileMetaEnd(addr) {};
     ~CJFile() override = default;
 
     void RegisterFile() override;
@@ -52,6 +52,15 @@ public:
 private:
     Uptr* GetGlobalInitFuncPtr(const CJFileMeta& cFileMeta) const;
     U32 GetGlobalInitFuncSize(const CJFileMeta& cFileMeta) const;
+#if defined(_WIN64) || defined(__APPLE__)
+    void RecordMetaSections(const CJFileHeader* header);
+    struct MetaSectionRange {
+        Uptr begin;
+        Uptr end;
+    };
+    MetaSectionRange metaSections[C_FILE_MAX + 1] {};
+    size_t metaSectionCount = 0;
+#endif
     CJFileMeta cJFileMeta;
     Uptr cJFileMetaBegin;
     Uptr cJFileMetaEnd;

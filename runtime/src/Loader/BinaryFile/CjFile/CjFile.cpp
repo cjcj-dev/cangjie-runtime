@@ -30,6 +30,24 @@ void CJFile::UnregisterFile()
     LoaderManager::GetInstance()->UnregisterStaticRoots(cJFileMeta.gcRootsAddr, cJFileMeta.gcRootSize);
 }
 
+#if defined(_WIN64) || defined(__APPLE__)
+void CJFile::RecordMetaSections(const CJFileHeader* header)
+{
+    metaSectionCount = 0;
+    metaSections[metaSectionCount++] = { cJFileMetaBegin, cJFileMetaBegin + sizeof(CJFileHeader) };
+    for (size_t i = 0; i < C_FILE_MAX; ++i) {
+        if (header->tables[i].tableAddr == nullptr || header->tables[i].tableSize == nullptr) {
+            continue;
+        }
+        const Uptr base = static_cast<Uptr>(*header->tables[i].tableAddr);
+        const U32 size = *header->tables[i].tableSize;
+        if (base != 0 && size != 0) {
+            metaSections[metaSectionCount++] = { base, base + size };
+        }
+    }
+}
+#endif
+
 #if defined(_WIN64)
 void CJFile::LoadWinCJFileMeta()
 {
@@ -37,6 +55,7 @@ void CJFile::LoadWinCJFileMeta()
     CJFileHeader* header = reinterpret_cast<CJFileHeader*>(begin);
     // Init TablePtrs
     cJFileMetaEnd = cJFileMetaBegin + *header->cJFileSize;
+    RecordMetaSections(header);
     cJFileMeta.stackMapTbl.stackMapBasePtr = reinterpret_cast<void*>(*header->tables[STACK_MAP_TABLE].tableAddr);
     cJFileMeta.typeInfoTbl.typeInfoBasePtr = reinterpret_cast<TypeInfo*>(*header->tables[TYPE_INFO_TABLE].tableAddr);
     cJFileMeta.typeInfoTbl.typeInfoTotalSize = *header->tables[TYPE_INFO_TABLE].tableSize;
@@ -75,6 +94,7 @@ void CJFile::LoadMacCJFileMeta()
     CJFileHeader* header = reinterpret_cast<CJFileHeader*>(begin);
     // Init TablePtrs
     cJFileMetaEnd = cJFileMetaBegin + *header->cJFileSize;
+    RecordMetaSections(header);
     cJFileMeta.stackMapTbl.stackMapBasePtr = reinterpret_cast<void*>(*header->tables[STACK_MAP_TABLE].tableAddr);
     cJFileMeta.typeInfoTbl.typeInfoBasePtr = reinterpret_cast<TypeInfo*>(*header->tables[TYPE_INFO_TABLE].tableAddr);
     cJFileMeta.typeInfoTbl.typeInfoTotalSize = *header->tables[TYPE_INFO_TABLE].tableSize;
@@ -201,7 +221,19 @@ Uptr CJFile::GetFileMetaAddr() const { return cJFileMetaBegin; }
 
 const CJFileMeta& CJFile::GetCJFileMeta() const { return cJFileMeta; }
 
-bool CJFile::IsAddrInCJFile(Uptr addr) const { return cJFileMetaBegin <= addr && addr < cJFileMetaEnd; }
+bool CJFile::IsAddrInCJFile(Uptr addr) const
+{
+#if defined(_WIN64) || defined(__APPLE__)
+    for (size_t i = 0; i < metaSectionCount; ++i) {
+        if (metaSections[i].begin <= addr && addr < metaSections[i].end) {
+            return true;
+        }
+    }
+    return false;
+#else
+    return cJFileMetaBegin <= addr && addr < cJFileMetaEnd;
+#endif
+}
 
 void CJFile::GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const
 {

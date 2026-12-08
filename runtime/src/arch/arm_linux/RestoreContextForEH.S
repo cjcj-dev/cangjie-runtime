@@ -84,6 +84,8 @@ RestoreContextForEH:
     mov  r0, #0
     mov  r1, #0
     mov  r2, #0
+    vmov d0, r0, r1
+    vmov d1, r0, r1
     // r3 still holds landing pad
     bx  r3
     .cfi_endproc

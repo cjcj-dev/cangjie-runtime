@@ -43,6 +43,15 @@ RestoreContextForEH:
     movq    %rsp, %rdi
     callq   MRT_RestoreContext
 
+    // Zero C return registers before jumping to the landing pad so N2CStub
+    // and ExecuteCangjieStub do not return the landing-pad PC on uncaught EH
+    // (matches x86_64_macos/RestoreContextForEH.S:44-50).
+    movq    %rax, %r11
+    xorq    %rax, %rax
+    xorq    %rdx, %rdx
+    xorps   %xmm0, %xmm0
+    xorps   %xmm1, %xmm1
+
     // Restore all callee saved register.
     movq    (%rsp), %rbx
     movq    0x08(%rsp), %r12
@@ -53,6 +62,6 @@ RestoreContextForEH:
     movq    0x30(%rsp), %rsp
 
     // jump to landingpad.
-    jmpq   *%rax
+    jmpq   *%r11
     .cfi_endproc
     .size RestoreContextForEH, .-RestoreContextForEH

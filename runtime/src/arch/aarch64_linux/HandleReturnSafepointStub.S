@@ -181,7 +181,7 @@ unwindPCForReturnSafepointHandlerStub:
 
    ldp  x16, x17, [sp, #.Lmrt_a64_all_x16]
    cfi_restore (x16)
-   cfi_restore (x30)
+   cfi_restore (x17)
 
    ldp  x18, x19, [sp, #.Lmrt_a64_all_x18]
    cfi_restore (x18)
