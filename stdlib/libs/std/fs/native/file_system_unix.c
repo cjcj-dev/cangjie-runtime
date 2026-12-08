@@ -287,13 +287,51 @@ extern int8_t CJ_FS_IsDirORLinkToFDir(const char* path)
     return (S_ISDIR(buf.st_mode) ? 1 : 0);
 }
 
+static int8_t CheckUnixModePermission(const struct stat* buf, mode_t usrBit, mode_t grpBit, mode_t othBit)
+{
+#ifdef __wasi__
+    (void)grpBit;
+    (void)othBit;
+    return (int8_t)((buf->st_mode & usrBit) != 0);
+#else
+    uid_t euid = geteuid();
+    if (euid == buf->st_uid) {
+        return (int8_t)((buf->st_mode & usrBit) != 0);
+    }
+    if (euid == 0) {
+        if (usrBit == S_IXUSR) {
+            return (int8_t)((buf->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0);
+        }
+        return 1;
+    }
+    if (getegid() == buf->st_gid) {
+        return (int8_t)((buf->st_mode & grpBit) != 0);
+    }
+    int ngroups = getgroups(0, NULL);
+    if (ngroups > 0) {
+        gid_t* groups = (gid_t*)malloc((size_t)ngroups * sizeof(gid_t));
+        if (groups != NULL) {
+            int n = getgroups(ngroups, groups);
+            for (int i = 0; i < n; i++) {
+                if (groups[i] == buf->st_gid) {
+                    free(groups);
+                    return (int8_t)((buf->st_mode & grpBit) != 0);
+                }
+            }
+            free(groups);
+        }
+    }
+    return (int8_t)((buf->st_mode & othBit) != 0);
+#endif
+}
+
 extern int8_t CJ_FS_CanRead(const char* path)
 {
     struct stat buf;
     if (stat(path, &buf) < 0) {
         return -1;
     }
-    return (int8_t)((buf.st_mode | S_IRUSR) == buf.st_mode);
+    return CheckUnixModePermission(&buf, S_IRUSR, S_IRGRP, S_IROTH);
 }
 
 extern int8_t CJ_FS_CanExecute(const char* path)
@@ -302,7 +340,7 @@ extern int8_t CJ_FS_CanExecute(const char* path)
     if (stat(path, &buf) < 0) {
         return -1;
     }
-    return (int8_t)((buf.st_mode | S_IXUSR) == buf.st_mode);
+    return CheckUnixModePermission(&buf, S_IXUSR, S_IXGRP, S_IXOTH);
 }
 
 extern int8_t CJ_FS_IsReadOnly(const char* path)
@@ -311,8 +349,8 @@ extern int8_t CJ_FS_IsReadOnly(const char* path)
     if (stat(path, &buf) < 0) {
         return -1;
     }
-    mode_t m = buf.st_mode;
-    return (int8_t)((m | S_IRUSR) == m && (m | S_IWUSR) != m && (m | S_IXUSR) != m);
+    return (int8_t)(CheckUnixModePermission(&buf, S_IRUSR, S_IRGRP, S_IROTH) &&
+                    !CheckUnixModePermission(&buf, S_IWUSR, S_IWGRP, S_IWOTH));
 }
 
 extern int8_t CJ_FS_CanWrite(const char* path)
@@ -321,7 +359,7 @@ extern int8_t CJ_FS_CanWrite(const char* path)
     if (stat(path, &buf) < 0) {
         return -1;
     }
-    return (int8_t)((buf.st_mode | S_IWUSR) == buf.st_mode);
+    return CheckUnixModePermission(&buf, S_IWUSR, S_IWGRP, S_IWOTH);
 }
 
 extern int8_t CJ_FS_SetExecutable(const char* path, bool executable)
@@ -373,30 +411,21 @@ extern int8_t CJ_FS_ISDirEmpty(const char* path)
         return -1;
     }
     int8_t res = 0;
-    struct dirent* ent = readdir(dirPtr);
-    while (ent != NULL) {
+    for (;;) {
+        errno = 0;
+        struct dirent* ent = readdir(dirPtr);
+        if (ent == NULL) {
+            if (errno != 0) {
+                res = -1;
+            }
+            break;
+        }
         const char* entryName = ent->d_name;
         if ((strcmp(".", entryName) == 0) || (strcmp("..", entryName) == 0)) {
-            ent = readdir(dirPtr);
             continue;
         }
-
-        char fullName[MAX_PATH_LEN];
-        if (sprintf_s(fullName, MAX_PATH_LEN, "%s/%s", path, entryName) == -1) {
-            res = ERRNO_EINVAL;
-            break;
-        }
-
-        struct stat buf;
-        if (stat(fullName, &buf) == -1) {
-            res = ERRNO_ESTAT;
-            break;
-        }
-        if (S_ISDIR(buf.st_mode) || S_ISREG(buf.st_mode) || S_ISLNK(buf.st_mode)) {
-            res = 1;
-            break;
-        }
-        ent = readdir(dirPtr);
+        res = 1;
+        break;
     }
     (void)closedir(dirPtr);
 
@@ -834,32 +863,94 @@ extern bool CJ_FS_FileWrite(intptr_t fd, const char* buffer, size_t maxLen)
 
 extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath)
 {
-    // if destination is a directory, remove it first
-    struct stat buf;
-
-    if (lstat(destinationPath, &buf) == 0) {
-        if (S_ISDIR(buf.st_mode)) {
-            FsError* ret = DeleteTree(destinationPath); // need free
-            if (ret == NULL) {
-                return NULL;
-            }
-
-            if (ret->rtnCode != 0) {
-                return ret; // freed by caller
-            }
-            free(ret);
-        } else {
-            if (remove(destinationPath) != 0) {
-                return GetErrnoResult();
-            }
-        }
+    if (rename(sourcePath, destinationPath) == 0) {
+        return GetDefaultResult();
     }
-
-    /* move the source file */
-    if (rename(sourcePath, destinationPath) != 0) {
+    int renameErr = errno;
+    if (renameErr != ENOTEMPTY && renameErr != EEXIST && renameErr != EISDIR && renameErr != ENOTDIR) {
+        errno = renameErr;
         return GetErrnoResult();
     }
 
+    struct stat srcBuf;
+    struct stat dstBuf;
+    if (lstat(sourcePath, &srcBuf) != 0 || lstat(destinationPath, &dstBuf) != 0 ||
+        srcBuf.st_dev != dstBuf.st_dev) {
+        errno = renameErr;
+        return GetErrnoResult();
+    }
+
+    // Move existing destination to a short sibling backup path in the same parent
+    // directory so long basenames never hit ENAMETOOLONG and destinationPath can be
+    // restored intact if rename(sourcePath, destinationPath) fails.
+    size_t dstLen = strlen(destinationPath);
+    while (dstLen > 1 && destinationPath[dstLen - 1] == '/') {
+        dstLen--;
+    }
+    size_t dirPrefixLen = 0;
+    for (size_t i = dstLen; i > 0; i--) {
+        if (destinationPath[i - 1] == '/') {
+            dirPrefixLen = i;
+            break;
+        }
+    }
+    size_t backupCap = dirPrefixLen + 64;
+    char* backupPath = (char*)malloc(backupCap);
+    if (backupPath == NULL) {
+        errno = ENOMEM;
+        return GetErrnoResult();
+    }
+
+    bool movedToBackup = false;
+    int backupErr = EEXIST;
+#ifdef __wasi__
+    long pidVal = 0L;
+#else
+    long pidVal = (long)getpid();
+#endif
+    for (unsigned int attempt = 0; attempt < 64; attempt++) {
+        int n = snprintf_s(backupPath, backupCap, backupCap - 1, "%.*s.cj_rbak_%ld_%u",
+            (int)dirPrefixLen, destinationPath, pidVal, attempt);
+        if (n < 0) {
+            backupErr = ENAMETOOLONG;
+            break;
+        }
+        struct stat tmpBuf;
+        if (lstat(backupPath, &tmpBuf) == 0) {
+            continue;
+        }
+        if (rename(destinationPath, backupPath) == 0) {
+            movedToBackup = true;
+            break;
+        }
+        backupErr = errno;
+        if (backupErr != EEXIST && backupErr != ENOTEMPTY) {
+            break;
+        }
+    }
+    if (!movedToBackup) {
+        free(backupPath);
+        errno = backupErr;
+        return GetErrnoResult();
+    }
+
+    if (rename(sourcePath, destinationPath) != 0) {
+        int savedErr = errno;
+        (void)rename(backupPath, destinationPath);
+        free(backupPath);
+        errno = savedErr;
+        return GetErrnoResult();
+    }
+
+    if (S_ISDIR(dstBuf.st_mode)) {
+        FsError* delRet = DeleteTree(backupPath);
+        if (delRet != NULL) {
+            free(delRet);
+        }
+    } else {
+        (void)remove(backupPath);
+    }
+    free(backupPath);
     return GetDefaultResult();
 }
 

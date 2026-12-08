@@ -142,14 +142,16 @@ static StructureString* ConsoleReadWideChars(HANDLE hStdin)
     DWORD totalReadlen = 0;
     DWORD spareSize = bufferSize;
     DWORD readlen = 0;
-    char* pReadStart = buffer;
+    wchar_t* pReadStart = buffer;
 
     while (ReadConsoleW(hStdin, pReadStart, spareSize, &readlen, NULL)) {
-        wchar_t* eof_pos = wcschr(buffer, WIN_EOF);
+        if (readlen == 0) {
+            break;
+        }
+        wchar_t* eof_pos = wmemchr(pReadStart, (wchar_t)WIN_EOF, readlen);
         if (eof_pos != NULL) {
             *eof_pos = STR_END;
-            readlen = eof_pos - buffer;
-            totalReadlen += readlen;
+            totalReadlen += (DWORD)(eof_pos - pReadStart);
             break;
         }
         totalReadlen += readlen;
@@ -159,7 +161,7 @@ static StructureString* ConsoleReadWideChars(HANDLE hStdin)
 
         DWORD newBufferSize = bufferSize * 2; // 2: double the buffer
 
-        if (newBufferSize >= SECUREC_MEM_MAX_LEN) {
+        if (newBufferSize <= bufferSize || newBufferSize >= (DWORD)(SECUREC_MEM_MAX_LEN / sizeof(wchar_t))) {
             break;
         }
         bufferSize = newBufferSize;
@@ -176,7 +178,7 @@ static StructureString* ConsoleReadWideChars(HANDLE hStdin)
 
         free(buffer);
         buffer = newbuffer;
-        pReadStart = buffer + totalReadlen; // totalReadlen always less then buffer size
+        pReadStart = buffer + totalReadlen; // totalReadlen always less than buffer size
         spareSize = bufferSize - totalReadlen;
     }
 
@@ -189,6 +191,9 @@ static StructureString* ConsoleReadWideChars(HANDLE hStdin)
     char* result = Wchar2Char(buffer, totalReadlen, &resultLength);
     // Free the buffer
     free(buffer);
+    if (result == NULL) {
+        return NULL;
+    }
 
     StructureString* str = (StructureString*)malloc(sizeof(StructureString));
     if (str == NULL) {

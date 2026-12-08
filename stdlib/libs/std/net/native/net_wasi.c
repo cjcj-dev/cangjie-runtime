@@ -249,6 +249,12 @@ int32_t CJ_MRT_SockRecvfromTimeout(int64_t sock, uint8_t* buf, uint32_t length, 
     (void)sock; (void)buf; (void)length; (void)flags; (void)addr; (void)timeout; errno = ENOTSUP; return -1;
 }
 
+int32_t CJ_SockSendtoTimeout(int64_t sock, const void* buf, uint32_t length, int32_t flags, const void* addr,
+    uint64_t timeout)
+{
+    (void)sock; (void)buf; (void)length; (void)flags; (void)addr; (void)timeout; errno = ENOTSUP; return -1;
+}
+
 int32_t CJ_MRT_SockSendtoNonBlock(int64_t sockfd, uint8_t* buf, uint32_t size, int32_t flags, void* sockaddr)
 {
     (void)sockfd; (void)buf; (void)size; (void)flags; (void)sockaddr; errno = ENOTSUP; return -1;

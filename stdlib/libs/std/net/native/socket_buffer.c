@@ -219,8 +219,14 @@ extern int32_t CJ_SOCKET_BufferSendto(SocketBuffer* sockBuf, size_t bufOff, int3
         (void)CJ_SocketDecreaseRef(sockBuf);
         return 0;
     }
-    int32_t sendLen =
-        CJ_MRT_SockSendto(handle, (const char*)sockBuf->wBuf + bufOff, (unsigned int)maxWriteSize, flags, addr);
+    int32_t sendLen = 0;
+    if (timeout < 0) {
+        sendLen =
+            CJ_MRT_SockSendto(handle, (const char*)sockBuf->wBuf + bufOff, (unsigned int)maxWriteSize, flags, addr);
+    } else {
+        sendLen = CJ_SockSendtoTimeout(
+            handle, (const char*)sockBuf->wBuf + bufOff, (unsigned int)maxWriteSize, flags, addr, (uint64_t)timeout);
+    }
 
     (void)CJ_SocketDecreaseRef(sockBuf); // The value 0 is not returned because subsequent operations are not affected.
     return sendLen;

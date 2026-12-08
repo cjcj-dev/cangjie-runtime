@@ -19,6 +19,8 @@
 
 int32_t CJ_MRT_SockSend(long long sock, const char* buf, unsigned int len, int flags);
 int32_t CJ_MRT_SockSendto(long long sock, const char* buf, unsigned int len, int flags, const struct SockAddr* addr);
+int32_t CJ_SockSendtoTimeout(
+    long long sock, const char* buf, unsigned int len, int flags, const struct SockAddr* addr, unsigned long long times);
 int32_t CJ_MRT_SockSendTimeout(long long sock, const char* buf, unsigned int len, int flags, unsigned long long times);
 int32_t CJ_MRT_SockRecv(long long sock, const char* buf, unsigned int len, int flags);
 int32_t CJ_MRT_SockRecvTimeout(long long sock, const char* buf, unsigned int len, int flags, unsigned long long times);

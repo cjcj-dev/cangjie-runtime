@@ -233,7 +233,8 @@ static int32_t DupAboveStdioCloexec(int32_t fd)
 #endif
 }
 
-static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT][WR_COUNT], int32_t error[WR_COUNT])
+static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT][WR_COUNT],
+    int32_t error[WR_COUNT], const bool inheritClosed[STD_COUNT])
 {
     bool isPipe[STD_COUNT] = {info->stdIn == -1, info->stdOut == -1, info->stdErr == -1};
     int32_t unusedPipeFd[STD_COUNT] = {
@@ -287,6 +288,10 @@ static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT]
     FILE* stdStreams[STD_COUNT] = {stdin, stdout, stderr};
 #endif
     for (int32_t i = STDIN; i <= STDERR; i++) {
+        if (inheritClosed[i]) {
+            (void)close(i);
+            continue;
+        }
 #if defined(__ANDROID__) || defined(__OHOS__)
         if (srcFd[i] != i) {
             (void)fclose(stdStreams[i]);
@@ -323,8 +328,9 @@ static int32_t UnBlockSignals(void)
 }
 
 static void ChildProcess(
-    ProcessStartInfo* info, char** arguments, char** environment, 
-    int32_t filedes[STD_COUNT][WR_COUNT], int32_t* error, int32_t errorSize)
+    ProcessStartInfo* info, char** arguments, char** environment,
+    int32_t filedes[STD_COUNT][WR_COUNT], int32_t* error, int32_t errorSize,
+    const bool inheritClosed[STD_COUNT])
 {
     if (errorSize < WR_COUNT) {
         return;
@@ -340,7 +346,7 @@ static void ChildProcess(
         return;
     }
 
-    if (Redirect(info, filedes, error) < 0) {
+    if (Redirect(info, filedes, error, inheritClosed) < 0) {
         return;
     }
 
@@ -445,6 +451,13 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     }
 
     InitProcessRtnData(processData);
+    // Record inherited stdio slots that are already closed in the parent BEFORE
+    // InitFiledes / pipe(error) can recycle those lowest-available fd numbers.
+    bool inheritClosed[STD_COUNT] = {
+        info->stdIn == STDIN && fcntl(STDIN, F_GETFD) < 0 && errno == EBADF,
+        info->stdOut == STDOUT && fcntl(STDOUT, F_GETFD) < 0 && errno == EBADF,
+        info->stdErr == STDERR && fcntl(STDERR, F_GETFD) < 0 && errno == EBADF,
+    };
     // filedes: Descriptors for storing process redirection standard input, output and errors.
     int32_t filedes[STD_COUNT][WR_COUNT] = {
         {INVALID_FD, INVALID_FD}, {INVALID_FD, INVALID_FD}, {INVALID_FD, INVALID_FD}};
@@ -515,7 +528,7 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     }
 
     if (pid == 0) { // Child process.
-        ChildProcess(info, arguments, environment, filedes, error, WR_COUNT);
+        ChildProcess(info, arguments, environment, filedes, error, WR_COUNT, inheritClosed);
         (void)close(error[WRITE]);
         _exit(-1); // Child process should not return to Cangjie.
     } else {       // Parents process.

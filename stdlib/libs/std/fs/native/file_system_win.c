@@ -484,8 +484,12 @@ extern int8_t CJ_FS_IsDirORLinkToFDir(const char* path)
     }
 }
 
-extern int8_t CJ_FS_CanRead(const char* path, int64_t pathLen)
+extern int8_t CJ_FS_CanRead(const char* path)
 {
+    WIN32_FILE_ATTRIBUTE_DATA wfad;
+    if (GetFileAttr(path, &wfad) == 0) {
+        return -1;
+    }
     return 1;
 }
 
@@ -558,9 +562,13 @@ extern int8_t CJ_FS_SetExecutable(const char* path, bool executable)
     return 0;
 }
 
-extern int8_t CJ_FS_SetReadable(const char* path, int64_t pathLen, bool readable)
+extern int8_t CJ_FS_SetReadable(const char* path, bool readable)
 {
-    return (int8_t)readable;
+    WIN32_FILE_ATTRIBUTE_DATA wfad;
+    if (GetFileAttr(path, &wfad) == 0) {
+        return -1;
+    }
+    return readable ? 1 : 0;
 }
 
 extern int8_t CJ_FS_SetWritable(const char* path, bool writable)
@@ -608,16 +616,14 @@ extern int8_t CJ_FS_ISDirEmpty(const char* path)
         if (wcscmp(fileData.cFileName, L".") == 0 || wcscmp(fileData.cFileName, L"..") == 0) {
             continue;
         }
-        DWORD fileType = fileData.dwFileAttributes;
-        if ((fileType & FILE_ATTRIBUTE_DIRECTORY) || (fileType & FILE_ATTRIBUTE_ARCHIVE) ||
-            (fileType & FILE_ATTRIBUTE_NORMAL)) {
-            res = 1;
-            break;
-        }
+        res = 1;
+        break;
     } while (FindNextFileW(hd, &fileData));
-    int errCode = GetLastError();
-    if (errCode != ERROR_NO_MORE_FILES && errCode != 0) {
-        res = -1;
+    if (res == 0) {
+        DWORD errCode = GetLastError();
+        if (errCode != ERROR_NO_MORE_FILES && errCode != 0) {
+            res = -1;
+        }
     }
     (void)FindClose(hd);
     return res;
@@ -1028,40 +1034,118 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
         return GetErrnoResult();
     }
 
-    // if the destination exists, remove it first
-    DWORD attributes = GetFileAttributesW(destination);
-    if (attributes != INVALID_FILE_ATTRIBUTES) {
-        BOOL ret = FALSE;
-
-        if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            ret = RemoveDirectoryW(destination);
-        } else if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-            FsError* result = DeleteTree(destination); // need free
-            if (result == NULL || result->rtnCode != 0) {
-                free(destination);
-                free(source);
-                return result; // freed by caller
-            }
-            free(result);
-            ret = TRUE;
-        } else {
-            ret = DeleteFileW(destination);
-        }
-
-        if (ret == FALSE) {
-            free(destination);
-            free(source);
-            return GetLastErrorResult(); // freed by caller
-        }
+    DWORD srcAttr = GetFileAttributesW(source);
+    if (srcAttr == INVALID_FILE_ATTRIBUTES) {
+        DWORD savedErr = GetLastError();
+        free((void*)destination);
+        free((void*)source);
+        SetLastError(savedErr);
+        return GetLastErrorResult();
     }
 
-    BOOL ret = MoveFileW(source, destination);
+    if (MoveFileExW(source, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != FALSE) {
+        free((void*)source);
+        free((void*)destination);
+        return GetDefaultResult();
+    }
+
+    DWORD moveErr = GetLastError();
+    DWORD dstAttr = GetFileAttributesW(destination);
+    if ((moveErr != ERROR_ACCESS_DENIED && moveErr != ERROR_ALREADY_EXISTS && moveErr != ERROR_FILE_EXISTS) ||
+        dstAttr == INVALID_FILE_ATTRIBUTES ||
+        ((srcAttr & FILE_ATTRIBUTE_DIRECTORY) == 0 && (dstAttr & FILE_ATTRIBUTE_DIRECTORY) == 0)) {
+        free((void*)source);
+        free((void*)destination);
+        SetLastError(moveErr);
+        return GetLastErrorResult();
+    }
+
+    // Move existing destination to a short sibling backup path in the same parent
+    // directory so destination can be restored if MoveFileExW(source, destination)
+    // still fails (e.g. cross-volume directory move or locked file).
+    size_t dstLen = wcslen(destination);
+    while (dstLen > 1 && (destination[dstLen - 1] == L'\\' || destination[dstLen - 1] == L'/')) {
+        if (dstLen == 3 && destination[1] == L':') {
+            break;
+        }
+        dstLen--;
+    }
+    size_t dirPrefixLen = 0;
+    for (size_t i = dstLen; i > 0; i--) {
+        if (destination[i - 1] == L'\\' || destination[i - 1] == L'/') {
+            dirPrefixLen = i;
+            break;
+        }
+    }
+    if (dirPrefixLen == 0 && dstLen >= 2 && destination[1] == L':') {
+        dirPrefixLen = 2;
+    }
+    size_t backupCap = dirPrefixLen + 64;
+    wchar_t* backup = (wchar_t*)malloc(backupCap * sizeof(wchar_t));
+    if (backup == NULL) {
+        free((void*)source);
+        free((void*)destination);
+        SetLastError(ERROR_OUTOFMEMORY);
+        return GetLastErrorResult();
+    }
+
+    BOOL movedToBackup = FALSE;
+    DWORD backupErr = ERROR_ALREADY_EXISTS;
+    DWORD pidVal = GetCurrentProcessId();
+    for (unsigned int attempt = 0; attempt < 64; attempt++) {
+        int n = swprintf_s(backup, backupCap, L"%.*ls.cj_rbak_%lu_%u",
+            (int)dirPrefixLen, destination, (unsigned long)pidVal, attempt);
+        if (n < 0) {
+            backupErr = ERROR_FILENAME_EXCED_RANGE;
+            break;
+        }
+        if (GetFileAttributesW(backup) != INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        if (MoveFileW(destination, backup) != FALSE) {
+            movedToBackup = TRUE;
+            break;
+        }
+        backupErr = GetLastError();
+        if (backupErr != ERROR_ALREADY_EXISTS && backupErr != ERROR_FILE_EXISTS) {
+            break;
+        }
+    }
+    if (movedToBackup == FALSE) {
+        free((void*)backup);
+        free((void*)source);
+        free((void*)destination);
+        SetLastError(backupErr);
+        return GetLastErrorResult();
+    }
+
+    if (MoveFileExW(source, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) == FALSE) {
+        DWORD savedErr = GetLastError();
+        (void)MoveFileW(backup, destination);
+        free((void*)backup);
+        free((void*)source);
+        free((void*)destination);
+        SetLastError(savedErr);
+        return GetLastErrorResult();
+    }
+
+    if ((dstAttr & FILE_ATTRIBUTE_REPARSE_POINT) && (dstAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+        (void)RemoveDirectoryW(backup);
+    } else if (dstAttr & FILE_ATTRIBUTE_DIRECTORY) {
+        FsError* delRet = DeleteTree(backup);
+        if (delRet != NULL) {
+            free(delRet);
+        }
+    } else {
+        if ((dstAttr & FILE_ATTRIBUTE_READONLY) != 0) {
+            (void)SetFileAttributesW(backup, dstAttr & ~FILE_ATTRIBUTE_READONLY);
+        }
+        (void)DeleteFileW(backup);
+    }
+    free((void*)backup);
     free((void*)source);
     free((void*)destination);
-    if (ret == FALSE) {
-        return GetLastErrorResult(); // freed by caller
-    }
-    return GetDefaultResult(); // freed by caller
+    return GetDefaultResult();
 }
 
 extern HANDLE CJ_FS_CreateTempFile(char* path)
