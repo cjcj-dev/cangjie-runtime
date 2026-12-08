@@ -83,7 +83,7 @@ CJ_MCC_StackGrowStub:
     cfi_rel_offset (d31, 204)
 
     mov  r0, sp
-    mov  r1, #0
+    ldr  r1, [sp, #SignalStubFrameSize]
     mov  r2, lr
     bl  MRT_StackGrow
     .global unwindPCForStackGrowStub

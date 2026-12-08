@@ -92,17 +92,17 @@ extern "C" intptr_t MRT_StackGrow(intptr_t frameBase, uint32_t adjustedSize, voi
 {
     // arm32 only do stack check and try to throw StackOverFlow Expection.
 #ifdef __arm__
-    if (adjustedSize != 0) {
-        LOG(RTLOG_FAIL, "Unsupported stack grow for arm32");
-    }
     uintptr_t threadData = MRT_GetThreadLocalData();
     uint32_t protectAddr = reinterpret_cast<uint32_t>(reinterpret_cast<ThreadLocalData*>(threadData)->protectAddr);
-    // for runtime we could not add sp asm, keep a PRESERVE_SIZE to avoid stepping on illegal memory
+    // adjustedSize carries the caller's pending local frame size not yet
+    // subtracted from SP, so we check before touching memory below stackTop.
     constexpr uint32_t PRESERVE_SIZE = 256;
-    if (protectAddr >= frameBase - PRESERVE_SIZE) {
+    uint32_t sp = static_cast<uint32_t>(frameBase);
+    uint64_t needed = static_cast<uint64_t>(adjustedSize) + PRESERVE_SIZE;
+    if (sp <= needed || protectAddr >= static_cast<uint32_t>(sp - needed)) {
         void* fa = __builtin_frame_address(0);
         static_cast<FrameAddress*>(fa)->returnAddress = static_cast<uint32_t*>(ip);
-        ExceptionManager::StackOverflow(adjustedSize, ip);
+        ExceptionManager::StackOverflow(adjustedSize > 0 ? adjustedSize : 1, ip);
         return 0;
     }
     return 0;
