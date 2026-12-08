@@ -214,84 +214,97 @@ static int32_t HandleFileDescriptor(int32_t infoFd, int32_t* filedes)
     return 0;
 }
 
+static int32_t DupAboveStdioCloexec(int32_t fd)
+{
+#ifdef F_DUPFD_CLOEXEC
+    return fcntl(fd, F_DUPFD_CLOEXEC, STD_COUNT);
+#else
+    int32_t newFd = fcntl(fd, F_DUPFD, STD_COUNT);
+    if (newFd < 0) {
+        return -1;
+    }
+    if (fcntl(newFd, F_SETFD, FD_CLOEXEC) < 0) {
+        int32_t savedErr = errno;
+        (void)close(newFd);
+        errno = savedErr;
+        return -1;
+    }
+    return newFd;
+#endif
+}
+
 static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT][WR_COUNT], int32_t error[WR_COUNT])
 {
-    // Close redundant file descriptors in pipe mode.
-    if (info->stdIn == -1) {
-        if (close(filedes[STDIN][WRITE]) < 0) {
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-    }
-#if defined(__ANDROID__) || defined(__OHOS__)
-    if (filedes[STDIN][READ] != STDIN) {
-        (void)fclose(stdin);
-    }
-#endif
-    if (filedes[STDIN][READ] == STDIN) {
-        if (fcntl(STDIN, F_SETFD, 0) < 0) {
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-    } else {
-        if (dup2(filedes[STDIN][READ], STDIN) < 0) { // Redirect stdIn.
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-        if (info->stdIn == -1) {
-            (void)close(filedes[STDIN][READ]);
+    bool isPipe[STD_COUNT] = {info->stdIn == -1, info->stdOut == -1, info->stdErr == -1};
+    int32_t unusedPipeFd[STD_COUNT] = {
+        filedes[STDIN][WRITE], filedes[STDOUT][READ], filedes[STDERR][READ]};
+    int32_t srcFd[STD_COUNT] = {
+        filedes[STDIN][READ], filedes[STDOUT][WRITE], filedes[STDERR][WRITE]};
+    bool closeSrc[STD_COUNT] = {isPipe[STDIN], isPipe[STDOUT], isPipe[STDERR]};
+
+    // Step 1: Close all unused pipe ends before any dup2 onto 0/1/2 so a pipe end
+    // allocated as fd 0/1/2 (when stdio was closed in parent) cannot close a newly
+    // installed standard stream later.
+    for (int32_t i = STDIN; i <= STDERR; i++) {
+        if (isPipe[i]) {
+            if (close(unusedPipeFd[i]) < 0) {
+                WriteError(error[WRITE], &errno);
+                return -1;
+            }
         }
     }
 
-    if (info->stdOut == -1) {
-        if (close(filedes[STDOUT][READ]) < 0) {
+    // Step 2: Keep error[WRITE] out of 0/1/2 so dup2 onto stdio never clobbers it.
+    if (error[WRITE] >= STDIN && error[WRITE] < STD_COUNT) {
+        int32_t newErrFd = DupAboveStdioCloexec(error[WRITE]);
+        if (newErrFd < 0) {
             WriteError(error[WRITE], &errno);
             return -1;
         }
+        (void)close(error[WRITE]);
+        error[WRITE] = newErrFd;
     }
-#if defined(__ANDROID__) || defined(__OHOS__)
-    if (filedes[STDOUT][WRITE] != STDOUT) {
-        (void)fclose(stdout);
-    }
-#endif
-    if (filedes[STDOUT][WRITE] == STDOUT) {
-        if (fcntl(STDOUT, F_SETFD, 0) < 0) {
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-    } else {
-        if (dup2(filedes[STDOUT][WRITE], STDOUT) < 0) { // Redirect stdOut.
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-        if (info->stdOut == -1) {
-            (void)close(filedes[STDOUT][WRITE]);
+
+    // Step 3: Relocate any source fd that occupies a different stdio slot (0/1/2)
+    // above STDERR before installing stdio descriptors.
+    for (int32_t i = STDIN; i <= STDERR; i++) {
+        if (srcFd[i] >= STDIN && srcFd[i] < STD_COUNT && srcFd[i] != i) {
+            int32_t relocated = DupAboveStdioCloexec(srcFd[i]);
+            if (relocated < 0) {
+                WriteError(error[WRITE], &errno);
+                return -1;
+            }
+            if (isPipe[i]) {
+                (void)close(srcFd[i]);
+            }
+            srcFd[i] = relocated;
+            closeSrc[i] = true;
         }
     }
 
-    if (info->stdErr == -1) {
-        if (close(filedes[STDERR][READ]) < 0) {
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-    }
+    // Step 4: Install 0/1/2 cleanly. Every srcFd[i] is now either == i or >= STD_COUNT.
 #if defined(__ANDROID__) || defined(__OHOS__)
-    if (filedes[STDERR][WRITE] != STDERR) {
-        (void)fclose(stderr);
-    }
+    FILE* stdStreams[STD_COUNT] = {stdin, stdout, stderr};
 #endif
-    if (filedes[STDERR][WRITE] == STDERR) {
-        if (fcntl(STDERR, F_SETFD, 0) < 0) {
-            WriteError(error[WRITE], &errno);
-            return -1;
+    for (int32_t i = STDIN; i <= STDERR; i++) {
+#if defined(__ANDROID__) || defined(__OHOS__)
+        if (srcFd[i] != i) {
+            (void)fclose(stdStreams[i]);
         }
-    } else {
-        if (dup2(filedes[STDERR][WRITE], STDERR) < 0) { // Redirect stdErr.
-            WriteError(error[WRITE], &errno);
-            return -1;
-        }
-        if (info->stdErr == -1) {
-            (void)close(filedes[STDERR][WRITE]);
+#endif
+        if (srcFd[i] == i) {
+            if (fcntl(i, F_SETFD, 0) < 0) {
+                WriteError(error[WRITE], &errno);
+                return -1;
+            }
+        } else {
+            if (dup2(srcFd[i], i) < 0) {
+                WriteError(error[WRITE], &errno);
+                return -1;
+            }
+            if (closeSrc[i]) {
+                (void)close(srcFd[i]);
+            }
         }
     }
     return 0;
