@@ -275,11 +275,13 @@ static void AfterCreate(
     processData->handle = pi->hProcess;
 }
 
-static ClosePipe(HANDLE pipe[STD_COUNT][WR_COUNT])
+static void ClosePipe(HANDLE pipe[STD_COUNT][WR_COUNT])
 {
     for (int32_t stdIndex = 0; stdIndex < STD_COUNT; stdIndex++) {
         for (int32_t wrIndex = 0; wrIndex < WR_COUNT; wrIndex++) {
-            (void)CloseHandle(pipe[stdIndex][wrIndex]);
+            if (pipe[stdIndex][wrIndex] != NULL) {
+                (void)CloseHandle(pipe[stdIndex][wrIndex]);
+            }
         }
     }
 }
@@ -332,14 +334,18 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     wchar_t* programeNameW = Char2Widechar(info->programeName);
     if (programeNameW == NULL) {
         HandleError(processData);
+        free(environmentW);
+        free(workingDirectoryW);
         ClosePipe(pipe);
         return processData;
     }
 
     wchar_t* commandLineW = Char2Widechar(info->commandLine);
     if (commandLineW == NULL) {
-        free(programeNameW);
         HandleError(processData);
+        free(programeNameW);
+        free(environmentW);
+        free(workingDirectoryW);
         ClosePipe(pipe);
         return processData;
     }
@@ -351,6 +357,7 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     InitStartUpInfoW(&si, stdIOE);
     BOOL ret = CreateProcessW(programeNameW, commandLineW, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, environmentW,
         workingDirectoryW, &si, &pi);
+    DWORD createErr = ret ? 0 : GetLastError();
     free(programeNameW);
     free(commandLineW);
     free(environmentW);
@@ -358,6 +365,7 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     if (ret) {
         AfterCreate(info, processData, stdIOE, &pi);
     } else {
+        SetLastError(createErr);
         HandleError(processData);
         ClosePipe(pipe);
     }
@@ -513,22 +521,15 @@ extern ExitInfo* CJ_OS_WaitSubProcessExit(HANDLE processHandle)
         return exitInfo;
     }
 
-    if (!GetExitCodeProcess(processHandle, &exitCode)) {
+    DWORD waitRes = WaitForSingleObject(processHandle, INFINITE);
+    if (waitRes != WAIT_OBJECT_0) {
         exitInfo->error = true;
         return exitInfo;
     }
 
-    while (exitCode == STILL_ACTIVE) {
-        DWORD waitRes = WaitForMultipleObjects(1, &processHandle, false, INFINITE);
-        if (waitRes == WAIT_FAILED) {
-            exitInfo->error = true;
-            return exitInfo;
-        }
-
-        if (!GetExitCodeProcess(processHandle, &exitCode)) {
-            exitInfo->error = true;
-            return exitInfo;
-        }
+    if (!GetExitCodeProcess(processHandle, &exitCode)) {
+        exitInfo->error = true;
+        return exitInfo;
     }
 
     exitInfo->exitCode = (int64_t)exitCode;
@@ -743,6 +744,25 @@ extern HANDLE CJ_OS_GetProcessHandle(int32_t pid)
 extern void CJ_OS_CloseProcessHandle(HANDLE handle)
 {
     CloseHandle(handle);
+}
+
+extern ProcessInfo* CJ_OS_GetProcessInfoByHandle(HANDLE processHandle)
+{
+    if (processHandle == NULL) {
+        return NULL;
+    }
+
+    ProcessInfo* info = (ProcessInfo*)calloc(1, sizeof(ProcessInfo));
+    if (info == NULL) {
+        return NULL;
+    }
+
+    info->command = GetProcessCommand(processHandle);
+    info->commandLine = NULL;
+    info->arguments = NULL;
+    info->workingDirectory = NULL;
+    info->environment = NULL;
+    return info;
 }
 
 extern ProcessInfo* CJ_OS_GetProcessInfoByPid(int32_t pid)

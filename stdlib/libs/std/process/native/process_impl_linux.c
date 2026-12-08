@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #include <unistd.h>
 #include "securec.h"
 #include "process_ffi_unix.h"
@@ -423,16 +424,31 @@ static int64_t GetProcessTime(int32_t pid, int8_t kind)
         return ERROR_GET_PROCESS_TIME_FAILED;
     }
 
-    int64_t processTime[PROCESS_TIME_ARRAY_LENGTH] = {0}; // starttime, stime, utime
-    if (fscanf_s(fp,
-        "%*d %*s %*c %*d %*d %*d %*d %*d %*d %*d %*d %*d %*d %ld %ld %*d %*d %*d %*d %*d %*d %lld %*d %*d %*d %*d",
-        &processTime[TIMEKIND_USER], &processTime[TIMEKIND_SYSTEM],
-        &processTime[TIMEKIND_CREATE]) != PROCESS_TIME_ARRAY_LENGTH) {
+    char statBuf[4096] = {0};
+    if (fgets(statBuf, sizeof(statBuf), fp) == NULL) {
         (void)fclose(fp);
         return ERROR_GET_PROCESS_TIME_FAILED;
     }
-
     (void)fclose(fp);
+
+    char* rp = strrchr(statBuf, ')');
+    if (rp == NULL) {
+        return ERROR_GET_PROCESS_TIME_FAILED;
+    }
+
+    unsigned long long utime = 0;
+    unsigned long long stime = 0;
+    unsigned long long starttime = 0;
+    if (sscanf_s(rp + 1,
+        " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu %*d %*d %*d %*d %*d %*d %llu",
+        &utime, &stime, &starttime) != PROCESS_TIME_ARRAY_LENGTH) {
+        return ERROR_GET_PROCESS_TIME_FAILED;
+    }
+
+    int64_t processTime[PROCESS_TIME_ARRAY_LENGTH] = {0}; // starttime, stime, utime
+    processTime[TIMEKIND_USER] = (int64_t)utime;
+    processTime[TIMEKIND_SYSTEM] = (int64_t)stime;
+    processTime[TIMEKIND_CREATE] = (int64_t)starttime;
     return (int64_t)(((double)processTime[kind] / sysconf(_SC_CLK_TCK)) * SECOND_TO_MILLI_SECOND);
 }
 

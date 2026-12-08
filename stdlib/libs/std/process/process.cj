@@ -578,6 +578,9 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
     var envBlock_c: CStringResource = CString(CPointer()).asResource()
     var program_c: CStringResource = CString(CPointer()).asResource()
 
+    var streamsOwned = false
+    var handleOwned = false
+
     try {
         program_c = unsafe { LibC.mallocCString(program).asResource() }
         commandLine_c = buildCommandLine(command, arguments)
@@ -601,7 +604,7 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
             throw ProcessException("Failed to create process: ${processRtnData.errMessage}.")
         }
 
-        processInfo_cp = unsafe { CJ_OS_GetProcessInfoByPid(processRtnData.pid) }
+        processInfo_cp = unsafe { CJ_OS_GetProcessInfoByHandle(processRtnData.handle) }
         if (processInfo_cp.isNull()) {
             throw ProcessException("Failed to create process.")
         }
@@ -609,9 +612,30 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
         let pid: Int32 = processRtnData.pid
         let (commandInfo, name, workDirPath, argumentsInfo, commandLine, environments) = getProcessInfo(processInfo)
         let (stdInStream, stdOutStream, stdErrStream) = initStdStream(processRtnData)
+        streamsOwned = true
         subProcess = SubProcess(Int64(pid), name, commandInfo, argumentsInfo, commandLine, workDirPath, environments,
             stdInStream, stdOutStream, stdErrStream)
         subProcess._handle = processRtnData.handle
+        handleOwned = true
+    } catch (e: Exception) {
+        if (!processRtnData_cp.isNull()) {
+            let processRtnData = unsafe { processRtnData_cp.read() }
+            if (!streamsOwned) {
+                if (processRtnData.stdInHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdInHandle) }
+                }
+                if (processRtnData.stdOutHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdOutHandle) }
+                }
+                if (processRtnData.stdErrHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdErrHandle) }
+                }
+            }
+            if (!handleOwned && processRtnData.handle != INVALID_HANDLE) {
+                unsafe { CJ_OS_CloseProcessHandle(processRtnData.handle) }
+            }
+        }
+        throw e
     } finally {
         if (!program_c.isClosed()) {
             program_c.close()
@@ -796,6 +820,7 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
     var processStartInfo_cp: CPointer<ProcessStartInfo> = CPointer<ProcessStartInfo>()
     // convert attribute from String to CString
     var command_c: CString = CString(CPointer<UInt8>())
+    var streamsOwned = false
     try {
         let stdIn_fd = matchRedirectFileHandle(std_redirects[0], StdIO.StdIn)
         let stdOut_fd = matchRedirectFileHandle(std_redirects[1], StdIO.StdOut)
@@ -828,12 +853,24 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
         let pid: Int32 = processRtnData.pid
         let (commandInfo, name, workDirPath, argumentsInfo, commandLine, environments) = getProcessInfo(processInfo)
         let (stdInStream, stdOutStream, stdErrStream) = initStdStream(processRtnData)
+        streamsOwned = true
         subProcess = SubProcess(Int64(pid), name, commandInfo, argumentsInfo, commandLine, workDirPath, environments,
             stdInStream, stdOutStream, stdErrStream)
     } catch (e: Exception) {
         if (!processRtnData_cp.isNull()) {
             let processRtnData: ProcessRtnData = unsafe { processRtnData_cp.read() }
-            if (processRtnData.pid != 0) {
+            if (!streamsOwned) {
+                if (processRtnData.stdInHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdInHandle) }
+                }
+                if (processRtnData.stdOutHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdOutHandle) }
+                }
+                if (processRtnData.stdErrHandle != INVALID_HANDLE) {
+                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdErrHandle) }
+                }
+            }
+            if (processRtnData.pid > 0) {
                 let reapResult: Int64 = unsafe { CJ_OS_WaitSubProcessExit(processRtnData.pid) }
                 if (reapResult < 0) {
                     throw ProcessException("Failed to reap process '${processRtnData.pid}'.")

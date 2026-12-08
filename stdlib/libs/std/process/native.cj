@@ -141,6 +141,8 @@ foreign {
     // Process
     func CJ_OS_StartProcess(startInfo: CPointer<ProcessStartInfo>): CPointer<ProcessRtnData>
 
+    func CJ_OS_GetProcessInfoByHandle(handle: IntNative): CPointer<ProcessInfo>
+
     func CJ_OS_WaitSubProcessExit(handle: IntNative): CPointer<ExitInfo>
 
     /*

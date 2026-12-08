@@ -310,7 +310,7 @@ static void CheckSuspendState()
     }
     if (mutator->HasSuspensionRequest(Mutator::SuspensionType::SUSPENSION_FOR_EXIT)) {
         while (true) {
-            sleep(INT_MAX);
+            (void)pause();
         }
     }
 }

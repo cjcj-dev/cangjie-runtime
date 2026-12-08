@@ -42,7 +42,7 @@ struct LdrDataTableEntry {
 
 RuntimeFunction* WinModule::GetRuntimeFunction(Uptr pc) const
 {
-    if (funcTableCount == 0 || funcTable == nullptr) {
+    if (funcTableCount == 0 || funcTable == nullptr || pc < imageBaseStart || pc >= imageBaseEnd) {
         return nullptr;
     }
     uint32_t start = 0;
@@ -52,7 +52,7 @@ RuntimeFunction* WinModule::GetRuntimeFunction(Uptr pc) const
         mid = (start + end) / 2; // 2: half of (start + end)
         if (IsInRuntimeFunc(mid, pc)) {
             return &(funcTable[mid]);
-        } else if (pc - imageBaseStart > funcTable[mid].endAddress) {
+        } else if (pc - imageBaseStart >= funcTable[mid].endAddress) {
             start = mid + 1;
         } else {
             if (mid == 0) {

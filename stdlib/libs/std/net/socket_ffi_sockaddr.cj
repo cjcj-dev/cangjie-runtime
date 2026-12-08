@@ -28,6 +28,19 @@ unsafe func readFamily(ptr: CPointer<Unit>): Int16 {
     Int16(CPointer<Int8>(ptr).read(1))
 }
 
+@When[os != "macOS" && os != "iOS"]
+const SOCKET_ADDRESS_UN_LEN: UInt32 = 110 // sizeof(sockaddr_un)
+@When[os == "macOS" || os == "iOS"]
+const SOCKET_ADDRESS_UN_LEN: UInt32 = 106 // sizeof(sockaddr_un)
+
+@When[os != "macOS" && os != "iOS"]
+unsafe func setSunLen(_: CPointer<Unit>, _: UInt32): Unit {}
+
+@When[os == "macOS" || os == "iOS"]
+unsafe func setSunLen(ptr: CPointer<Unit>, length: UInt32): Unit {
+    CPointer<UInt8>(ptr).write(0, UInt8(length))
+}
+
 @C
 struct SockAddr {
     let ptr: CPointer<Unit>
@@ -35,7 +48,7 @@ struct SockAddr {
 
     private static const socket_address_in_len: UInt32 = 16 // sizeof(SockAddrIn)
     private static const socket_address_in6_len: UInt32 = 28 // sizeof(SockAddrIn6)
-    private static const socket_address_un_len: UInt32 = 110 // sizeof(SockAddrUn)
+    private static const socket_address_un_len: UInt32 = SOCKET_ADDRESS_UN_LEN // sizeof(SockAddrUn)
     private static const socket_address_all_len: Int64 = 120
 
     init(buffer: CPointer<Unit>, length: Int64) {
@@ -88,14 +101,22 @@ struct SockAddr {
                     }
                     setIpv6(ip.getAddressBytes(), port, scopeId)
                 case sa.family == AddressFamily.UNIX =>
-                    len = socket_address_un_len
-                    let un = (sa as UnixSocketAddress)?.toString() ?? throw SocketException("Invalid socket address type, expected UnixSocketAddress.")
+                    let un = (sa as UnixSocketAddress) ?? throw SocketException("Invalid socket address type, expected UnixSocketAddress.")
+                    let rawBytes = un._rawBytes
+                    let addrLen: UInt32 = if (un._isAbstract) {
+                        UInt32(2 + rawBytes.size)
+                    } else if (rawBytes.size == 0) {
+                        2u32
+                    } else {
+                        UInt32(min(Int64(socket_address_un_len), 2 + rawBytes.size + 1))
+                    }
+                    len = addrLen
                     ptr = CPointer<Unit>(LibC.malloc<UInt8>(count: Int64(socket_address_un_len)))
                     if (ptr.isNull()) {
                         throw SocketException("Failed to malloc socket_address_un_len.")
                     }
                     zeroMemory(CPointer<UInt8>(ptr), Int64(socket_address_un_len))
-                    setUnix(un.toArray())
+                    setUnix(rawBytes, addrLen)
                 case _ => throw SocketException("Unsupported address family: ${sa.family}.")
             }
         }
@@ -133,7 +154,8 @@ struct SockAddr {
      * No windows.
      */
     @When[backend == "cjnative"]
-    private unsafe func setUnix(addr: Array<UInt8>) {
+    private unsafe func setUnix(addr: Array<UInt8>, addrLen: UInt32) {
+        setSunLen(ptr, addrLen)
         setFamily(ptr, AF_UNIX)
         for (i in 0..min(SOCK_ADDR_DOMAIN_LEN, addr.size)) {
             CPointer<UInt8>(ptr).write(2 + i, addr[i])
@@ -164,7 +186,8 @@ struct SockAddr {
 
     @When[backend == "cjnative"]
     private unsafe func getDomain(): Array<UInt8> {
-        return Array<UInt8>(SOCK_ADDR_DOMAIN_LEN, {i => CPointer<UInt8>(ptr).read(2 + i)}) // skip family.
+        let domainLen = if (Int64(len) > 2) { min(SOCK_ADDR_DOMAIN_LEN, Int64(len) - 2) } else { 0 }
+        return Array<UInt8>(domainLen, {i => CPointer<UInt8>(ptr).read(2 + i)}) // skip family.
     }
 
     @When[backend == "cjnative"]

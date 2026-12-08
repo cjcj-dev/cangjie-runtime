@@ -197,6 +197,16 @@ static int32_t HandleFileDescriptor(int32_t infoFd, int32_t* filedes)
         if (pipe(filedes) < 0) {
             return -1;
         }
+        if (fcntl(filedes[READ], F_SETFD, FD_CLOEXEC) < 0 ||
+            fcntl(filedes[WRITE], F_SETFD, FD_CLOEXEC) < 0) {
+            int32_t savedErr = errno;
+            (void)close(filedes[READ]);
+            (void)close(filedes[WRITE]);
+            filedes[READ] = INVALID_FD;
+            filedes[WRITE] = INVALID_FD;
+            errno = savedErr;
+            return -1;
+        }
     } else { // File mode
         filedes[0] = infoFd;
         filedes[1] = infoFd;
@@ -218,9 +228,19 @@ static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT]
         (void)fclose(stdin);
     }
 #endif
-    if (dup2(filedes[STDIN][READ], STDIN) < 0) { // Redirect stdIn.
-        WriteError(error[WRITE], &errno);
-        return -1;
+    if (filedes[STDIN][READ] == STDIN) {
+        if (fcntl(STDIN, F_SETFD, 0) < 0) {
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+    } else {
+        if (dup2(filedes[STDIN][READ], STDIN) < 0) { // Redirect stdIn.
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+        if (info->stdIn == -1) {
+            (void)close(filedes[STDIN][READ]);
+        }
     }
 
     if (info->stdOut == -1) {
@@ -234,9 +254,19 @@ static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT]
         (void)fclose(stdout);
     }
 #endif
-    if (dup2(filedes[STDOUT][WRITE], STDOUT) < 0) { // Redirect stdOut.
-        WriteError(error[WRITE], &errno);
-        return -1;
+    if (filedes[STDOUT][WRITE] == STDOUT) {
+        if (fcntl(STDOUT, F_SETFD, 0) < 0) {
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+    } else {
+        if (dup2(filedes[STDOUT][WRITE], STDOUT) < 0) { // Redirect stdOut.
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+        if (info->stdOut == -1) {
+            (void)close(filedes[STDOUT][WRITE]);
+        }
     }
 
     if (info->stdErr == -1) {
@@ -250,9 +280,19 @@ static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT]
         (void)fclose(stderr);
     }
 #endif
-    if (dup2(filedes[STDERR][WRITE], STDERR) < 0) { // Redirect stdErr.
-        WriteError(error[WRITE], &errno);
-        return -1;
+    if (filedes[STDERR][WRITE] == STDERR) {
+        if (fcntl(STDERR, F_SETFD, 0) < 0) {
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+    } else {
+        if (dup2(filedes[STDERR][WRITE], STDERR) < 0) { // Redirect stdErr.
+            WriteError(error[WRITE], &errno);
+            return -1;
+        }
+        if (info->stdErr == -1) {
+            (void)close(filedes[STDERR][WRITE]);
+        }
     }
     return 0;
 }
@@ -339,25 +379,46 @@ static void InitProcessRtnData(ProcessRtnData* processData)
     processData->errMessage = NULL;
 }
 
+static void CloseParentPipes(ProcessRtnData* processData)
+{
+    if (processData->stdIn != INVALID_FD) {
+        (void)close((int32_t)processData->stdIn);
+        processData->stdIn = INVALID_FD;
+    }
+    if (processData->stdOut != INVALID_FD) {
+        (void)close((int32_t)processData->stdOut);
+        processData->stdOut = INVALID_FD;
+    }
+    if (processData->stdErr != INVALID_FD) {
+        (void)close((int32_t)processData->stdErr);
+        processData->stdErr = INVALID_FD;
+    }
+}
+
 static int32_t HandleFd(const ProcessStartInfo* info, int32_t filedes[STD_COUNT][WR_COUNT], ProcessRtnData* processData)
 {
+    int32_t savedErr = 0;
     if (info->stdIn == -1) {
         processData->stdIn = (intptr_t)filedes[STDIN][WRITE];
-        if (close(filedes[STDIN][READ]) < 0) {
-            return -1;
+        if (close(filedes[STDIN][READ]) < 0 && savedErr == 0) {
+            savedErr = errno;
         }
     }
     if (info->stdOut == -1) {
         processData->stdOut = (intptr_t)filedes[STDOUT][READ];
-        if (close(filedes[STDOUT][WRITE]) < 0) {
-            return -1;
+        if (close(filedes[STDOUT][WRITE]) < 0 && savedErr == 0) {
+            savedErr = errno;
         }
     }
     if (info->stdErr == -1) {
         processData->stdErr = (intptr_t)filedes[STDERR][READ];
-        if (close(filedes[STDERR][WRITE]) < 0) {
-            return -1;
+        if (close(filedes[STDERR][WRITE]) < 0 && savedErr == 0) {
+            savedErr = errno;
         }
+    }
+    if (savedErr != 0) {
+        errno = savedErr;
+        return -1;
     }
     return 0;
 }
@@ -386,6 +447,16 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
         CloseFiledes(filedes);
         processData->errMessage = GetErrMessage(errno);
         processData->errCode = errno;
+        return processData;
+    }
+    if (fcntl(error[READ], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(error[WRITE], F_SETFD, FD_CLOEXEC) < 0) {
+        int32_t savedErr = errno;
+        CloseFiledes(filedes);
+        (void)close(error[READ]);
+        (void)close(error[WRITE]);
+        processData->errMessage = GetErrMessage(savedErr);
+        processData->errCode = savedErr;
         return processData;
     }
 
@@ -437,17 +508,24 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     } else {       // Parents process.
         FreeTwoDimensionalArray(arguments);
         FreeTwoDimensionalArray(environment);
+        processData->pid = pid;
         // Close redundant file descriptors in pipe mode.
         if (HandleFd(info, filedes, processData) < 0) {
-            processData->errMessage = GetErrMessage(errno);
-            processData->errCode = errno;
+            int32_t savedErr = errno;
+            CloseParentPipes(processData);
+            (void)close(error[WRITE]);
+            (void)close(error[READ]);
+            processData->errMessage = GetErrMessage(savedErr);
+            processData->errCode = savedErr;
             return processData;
         }
         (void)close(error[WRITE]);
-        processData->pid = pid;
         uint8_t errCode = 0;
         ReadError(error[READ], &errCode, sizeof(errCode));
         (void)close(error[READ]);
+        if (errCode != 0) {
+            CloseParentPipes(processData);
+        }
         processData->errMessage = GetErrMessage((int32_t)errCode);
         processData->errCode = errCode;
     }
@@ -458,6 +536,9 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
 /* Waiting for the process to end. */
 extern int64_t CJ_OS_WaitSubProcessExit(int32_t pid)
 {
+    if (pid <= 0) {
+        return -1;
+    }
     errno = 0;
     int status;
     while (waitpid(pid, &status, 0) < 0) {
@@ -502,6 +583,9 @@ extern int64_t CJ_OS_WaitSubProcessExit(int32_t pid)
  */
 extern int32_t CJ_OS_WaitSubProcessExitNonBlocking(int32_t pid, int64_t* exitCode)
 {
+    if (pid <= 0) {
+        return -1;
+    }
     errno = 0;
     int status;
     pid_t ret = waitpid(pid, &status, WNOHANG);

@@ -6,6 +6,7 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stddef.h>
 #include "file_system.h"
 
 enum FILE_TIME_TYPE { CREATION, LAST_ACCESS, LAST_WRITE };
@@ -369,9 +370,28 @@ extern int8_t CJ_FS_IsLink(const char* path)
     WIN32_FILE_ATTRIBUTE_DATA wfad;
     if (GetFileAttr(path, &wfad) == 0) {
         return -1;
-    } else {
-        return (wfad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_REPARSE_POINT ? 1 : 0;
     }
+    if ((wfad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_REPARSE_POINT) {
+        return 0;
+    }
+    wchar_t* wPath = GetWPath(path);
+    if (wPath == NULL) {
+        return -1;
+    }
+    HANDLE hFile = CreateFileW(wPath, FILE_READ_ATTRIBUTES, FILE_SHARE_MODE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(wPath);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tagInfo;
+    BOOL ok = GetFileInformationByHandleEx(hFile, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo));
+    CloseHandle(hFile);
+    if (!ok) {
+        return -1;
+    }
+    return (tagInfo.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
+            tagInfo.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) ? 1 : 0;
 }
 
 static HANDLE GetFileHandle(const char* path)
@@ -1305,12 +1325,49 @@ extern FsError* CJ_FS_ReadLink(const char* path)
     CloseHandle(hFile);
 
     if (!bResult) {
+        FsError* err = GetLastErrorResult();
+        free(pReparseData);
+        return err;
+    }
+
+    WCHAR* pathBuffer = NULL;
+    USHORT nameOffsetBytes = 0;
+    USHORT nameLengthBytes = 0;
+    size_t bufferHeaderSize = 0;
+    if (pReparseData->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+        bufferHeaderSize = offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer);
+        pathBuffer = pReparseData->SymbolicLinkReparseBuffer.PathBuffer;
+        nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset;
+        nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameLength;
+        if (nameLengthBytes == 0) {
+            nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.SubstituteNameOffset;
+            nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.SubstituteNameLength;
+        }
+    } else if (pReparseData->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+        bufferHeaderSize = offsetof(REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer);
+        pathBuffer = pReparseData->MountPointReparseBuffer.PathBuffer;
+        nameOffsetBytes = pReparseData->MountPointReparseBuffer.PrintNameOffset;
+        nameLengthBytes = pReparseData->MountPointReparseBuffer.PrintNameLength;
+        if (nameLengthBytes == 0) {
+            nameOffsetBytes = pReparseData->MountPointReparseBuffer.SubstituteNameOffset;
+            nameLengthBytes = pReparseData->MountPointReparseBuffer.SubstituteNameLength;
+        }
+    } else {
+        free(pReparseData);
+        SetLastError(ERROR_NOT_A_REPARSE_POINT);
         return GetLastErrorResult();
     }
 
-    int wlen = pReparseData->SymbolicLinkReparseBuffer.PrintNameLength / sizeof(WCHAR);
-    WCHAR* pszPrintName = pReparseData->SymbolicLinkReparseBuffer.PathBuffer +
-        pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset / sizeof(WCHAR);
+    if (dwBytesReturned < bufferHeaderSize ||
+        (size_t)nameOffsetBytes + (size_t)nameLengthBytes > (size_t)dwBytesReturned - bufferHeaderSize ||
+        (nameOffsetBytes % sizeof(WCHAR)) != 0 || (nameLengthBytes % sizeof(WCHAR)) != 0 || nameLengthBytes == 0) {
+        free(pReparseData);
+        SetLastError(ERROR_INVALID_REPARSE_DATA);
+        return GetLastErrorResult();
+    }
+
+    int wlen = nameLengthBytes / sizeof(WCHAR);
+    WCHAR* pszPrintName = pathBuffer + nameOffsetBytes / sizeof(WCHAR);
 
     int clen = WideCharToMultiByte(CP_UTF8, 0, pszPrintName, wlen, NULL, 0, NULL, NULL);
     if (clen == 0) {
