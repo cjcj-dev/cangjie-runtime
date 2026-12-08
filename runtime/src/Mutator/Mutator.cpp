@@ -111,7 +111,19 @@ extern "C" intptr_t MRT_StackGrow(intptr_t frameBase, uint32_t adjustedSize, voi
     if (mutator == nullptr) {
         return false;
     }
-    return mutator->FixExtendedStack(frameBase, adjustedSize, ip);
+    // StatepointLowering.cpp:666 emits zero heap roots for CJ_MCC_StackCheck;
+    // soundness on the managed prologue grow path (frameBase != 0) relies on
+    // MRT_StackGrow never entering a saferegion where a STW color flip could
+    // invalidate incoming argument registers. frameBase == 0 is the FFI grow
+    // path where no StackCheck prologue frame exists.
+    if (frameBase != 0) {
+        CHECK_DETAIL(!mutator->InSaferegion(), "MRT_StackGrow entered while mutator is in saferegion");
+    }
+    intptr_t offset = mutator->FixExtendedStack(frameBase, adjustedSize, ip);
+    if (frameBase != 0) {
+        CHECK_DETAIL(!mutator->InSaferegion(), "MRT_StackGrow left mutator in saferegion");
+    }
+    return offset;
 #endif
 }
 

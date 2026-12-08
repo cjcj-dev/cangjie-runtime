@@ -8,6 +8,10 @@
 #ifndef MAC_ALIAS_SYNC
 #define MAC_ALIAS_SYNC
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 MRT_EXPORT void CJ_MCC_FutureInit(void* ptr);
 __asm__(".global _CJ_MCC_FutureInit\n\t.set _CJ_MCC_FutureInit, _MCC_FutureInit");
 MRT_EXPORT bool CJ_MCC_FutureIsComplete(const void* ptr);
@@ -39,7 +43,7 @@ MRT_EXPORT void CJ_MCC_MultiConditionMonitorNotifyAll(const void* ptr, void* wai
 __asm__(
     ".global _CJ_MCC_MultiConditionMonitorNotifyAll\n\t.set _CJ_MCC_MultiConditionMonitorNotifyAll, "
     "_MCC_MultiConditionMonitorNotifyAll");
-MRT_EXPORT bool CJ_MRT_HasThreadObjectInited();
+MRT_EXPORT bool CJ_MCC_IsThreadObjectInited();
 __asm__(".global _CJ_MCC_IsThreadObjectInited\n\t.set _CJ_MCC_IsThreadObjectInited, "
     "_MCC_IsThreadObjectInited");
 MRT_EXPORT void* CJ_MCC_GetCurrentCJThreadObject();
@@ -56,5 +60,9 @@ MRT_EXPORT int64_t CJ_MRT_GetCJThreadState(void* handle);
 __asm__(".global _CJ_MRT_GetCJThreadState\n\t.set _CJ_MRT_GetCJThreadState, _MRT_GetCJThreadState");
 MRT_EXPORT void* CJ_MRT_GetCurrentCJThread();
 __asm__(".global _CJ_MRT_GetCurrentCJThread\n\t.set _CJ_MRT_GetCurrentCJThread, _MRT_GetCurrentCJThread");
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -106,19 +106,26 @@ void ZMapper::close_paging_file_mapping(HANDLE file_handle) {
 }
 
 HANDLE ZMapper::create_shared_awe_section() {
+  MEM_EXTENDED_PARAMETER parameter = {};
+  parameter.Type = MemSectionExtendedParameterUserPhysicalFlags;
+  parameter.ULong64 = 0;
+
   return ZSyscall::CreateFileMapping2(
     INVALID_HANDLE_VALUE, nullptr,
     SECTION_MAP_READ | SECTION_MAP_WRITE,
     PAGE_READWRITE,
     SEC_RESERVE | SEC_LARGE_PAGES,
-    0, nullptr, nullptr, 0);
+    0, nullptr, &parameter, 1);
 }
 
 zaddress_unsafe ZMapper::reserve_for_shared_awe(HANDLE awe_section, zaddress_unsafe addr, size_t size) {
-  (void)awe_section;
+  MEM_EXTENDED_PARAMETER parameter = {};
+  parameter.Type = MemExtendedParameterUserPhysicalHandle;
+  parameter.Handle = awe_section;
+
   void* const res = ZSyscall::VirtualAlloc2(
     GetCurrentProcess(), reinterpret_cast<void*>(untype(addr)), size,
-    MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE, nullptr, 0);
+    MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE, &parameter, 1);
   return to_zaddress_unsafe(reinterpret_cast<uintptr_t>(res));
 }
 

@@ -50,7 +50,7 @@ const AF_NETLINK: Int16 = 16
 @When[os != "Windows" && os != "macOS" && os != "iOS"]
 const AF_PACKET: Int16 = 17
 @When[os == "Windows"]
-const AF_UNIX: Int16 = 0
+const AF_UNIX: Int16 = 1
 @When[os == "Windows"]
 const AF_INET6: Int16 = 23
 @When[os == "macOS" || os == "iOS"]

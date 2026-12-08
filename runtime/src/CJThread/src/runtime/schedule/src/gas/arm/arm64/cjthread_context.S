@@ -51,7 +51,12 @@
  */
 .macro ContextResume context
     /* resume the general registers */
+#if defined(__APPLE__) || defined(MRT_MACOS)
+    /* x18 is the Apple ARM64 platform register owned by the OS thread; never clobber it. */
+    ldr x19, [\context, #CONTEXT_X19]
+#else
     ldp x18, x19, [\context, #CONTEXT_X18]
+#endif
     ldp x20, x21, [\context, #CONTEXT_X20]
     ldp x22, x23, [\context, #CONTEXT_X22]
     ldp x24, x25, [\context, #CONTEXT_X24]

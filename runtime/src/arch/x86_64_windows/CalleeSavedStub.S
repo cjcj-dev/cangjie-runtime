@@ -162,15 +162,22 @@
     .seh_stackalloc CalleeSavedRegistersStubFrameSize
     leaq	CalleeSavedRegistersStubFrameSize(%rsp), %rbp
     .seh_setframe %rbp, CalleeSavedRegistersStubFrameSize
-    .seh_endprologue
 
     movq    %r15, -8(%rbp)
+    .seh_savereg %r15, CalleeSavedRegistersStubFrameSize - 8
     movq    %r14, -16(%rbp)
+    .seh_savereg %r14, CalleeSavedRegistersStubFrameSize - 16
     movq    %r13, -24(%rbp)
+    .seh_savereg %r13, CalleeSavedRegistersStubFrameSize - 24
     movq    %r12, -32(%rbp)
+    .seh_savereg %r12, CalleeSavedRegistersStubFrameSize - 32
     movq    %rdi, -40(%rbp)
+    .seh_savereg %rdi, CalleeSavedRegistersStubFrameSize - 40
     movq    %rsi, -48(%rbp)
+    .seh_savereg %rsi, CalleeSavedRegistersStubFrameSize - 48
     movq    %rbx, -56(%rbp)
+    .seh_savereg %rbx, CalleeSavedRegistersStubFrameSize - 56
+    .seh_endprologue
 
     movq    0(%rbp), %rcx
     callq   \funcName
@@ -178,7 +185,6 @@
     callq   MRT_GetThreadLocalData
     movq    %rax, %r15
 
-    addq    $CalleeSavedRegistersStubFrameSize, %rsp
     movq    -16(%rbp), %r14
     movq    -24(%rbp), %r13
     movq    -32(%rbp), %r12
@@ -186,6 +192,7 @@
     movq    -48(%rbp), %rsi
     movq    -56(%rbp), %rbx
 
+    leaq    0(%rbp), %rsp
     popq    %rbp
     retq
     .seh_endproc

@@ -34,11 +34,11 @@ void* EHTable::ReadUData4(const uint8_t* p) const
 
 void* EHTable::ReadIndirPcRelSData4(const uint8_t* p) const
 {
-    uint32_t offset = *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(const_cast<uint8_t*>(p)));
+    int32_t offset = *reinterpret_cast<const int32_t*>(p);
     if (offset == 0) {
         return nullptr;
     }
-    uint64_t value = *reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(const_cast<uint8_t*>(p + offset)));
+    uint64_t value = *reinterpret_cast<const uint64_t*>(p + offset);
     return reinterpret_cast<void*>(value);
 }
 

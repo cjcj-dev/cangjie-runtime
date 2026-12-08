@@ -11,6 +11,7 @@
 #include <cassert>
 #include <vector>
 
+#include "Base/Log.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zLargePages.inline.hpp"
@@ -87,29 +88,46 @@ public:
 
   size_t commit(zbacking_offset offset, size_t size) override {
     const size_t index = untype(offset) >> ZGranuleSizeShift;
-    size_t npages = size >> ZGranuleSizeShift;
+    ULONG_PTR npages = size >> ZGranuleSizeShift;
     const BOOL res = AllocateUserPhysicalPages(ZAWESection, &npages, &_page_array[index]);
-    (void)res;
-    return npages << ZGranuleSizeShift;
+    if (!res) {
+      LOG(RTLOG_FATAL, "Failed to allocate physical memory %zuM @ 0x%zx (err=%lu)",
+          size >> 20, untype(offset), static_cast<unsigned long>(GetLastError()));
+      return 0;
+    }
+    return static_cast<size_t>(npages) << ZGranuleSizeShift;
   }
 
   size_t uncommit(zbacking_offset offset, size_t size) override {
     const size_t index = untype(offset) >> ZGranuleSizeShift;
-    size_t npages = size >> ZGranuleSizeShift;
-    FreeUserPhysicalPages(ZAWESection, &npages, &_page_array[index]);
-    return npages << ZGranuleSizeShift;
+    ULONG_PTR npages = size >> ZGranuleSizeShift;
+    const BOOL res = FreeUserPhysicalPages(ZAWESection, &npages, &_page_array[index]);
+    if (!res) {
+      LOG(RTLOG_FATAL, "Failed to uncommit physical memory %zuM @ 0x%zx (err=%lu)",
+          size >> 20, untype(offset), static_cast<unsigned long>(GetLastError()));
+      return 0;
+    }
+    return static_cast<size_t>(npages) << ZGranuleSizeShift;
   }
 
   void map(zaddress_unsafe addr, size_t size, zbacking_offset offset) const override {
-    const size_t npages = size >> ZGranuleSizeShift;
+    const ULONG_PTR npages = size >> ZGranuleSizeShift;
     const size_t index = untype(offset) >> ZGranuleSizeShift;
-    MapUserPhysicalPages(reinterpret_cast<void*>(untype(addr)), npages,
-                         const_cast<ULONG_PTR*>(&_page_array[index]));
+    const BOOL res = MapUserPhysicalPages(reinterpret_cast<void*>(untype(addr)), npages,
+                                          const_cast<ULONG_PTR*>(&_page_array[index]));
+    if (!res) {
+      LOG(RTLOG_FATAL, "Failed to map physical memory %zuM @ 0x%zx (err=%lu)",
+          size >> 20, untype(addr), static_cast<unsigned long>(GetLastError()));
+    }
   }
 
   void unmap(zaddress_unsafe addr, size_t size) const override {
-    const size_t npages = size >> ZGranuleSizeShift;
-    MapUserPhysicalPages(reinterpret_cast<void*>(untype(addr)), npages, nullptr);
+    const ULONG_PTR npages = size >> ZGranuleSizeShift;
+    const BOOL res = MapUserPhysicalPages(reinterpret_cast<void*>(untype(addr)), npages, nullptr);
+    if (!res) {
+      LOG(RTLOG_FATAL, "Failed to unmap physical memory %zuM @ 0x%zx (err=%lu)",
+          size >> 20, untype(addr), static_cast<unsigned long>(GetLastError()));
+    }
   }
 };
 

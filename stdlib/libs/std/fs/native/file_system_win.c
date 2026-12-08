@@ -260,7 +260,7 @@ static BOOL GetFileAttr(const char* path, WIN32_FILE_ATTRIBUTE_DATA* wfad)
     BOOL result;
     wchar_t* conv = GetWPath(path);
     if (conv == NULL) {
-        return -1;
+        return FALSE;
     }
     result = GetFileAttributesExW(conv, GetFileExInfoStandard, wfad);
     free((void*)conv);
