@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include "Base/ImmortalWrapper.h"
 #include "Common/WeakHandle.h"
 #include "Common/TypeDef.h"
 
@@ -15,6 +16,7 @@ namespace MapleRuntime {
 // String is a value type: the synchronous API returns the backing instead of
 // updating a heap String.value (stringDedupTable.cpp:603-648).
 class StringDedup {
+    friend class ImmortalWrapper<StringDedup>;
 #if defined(MRT_TESTABLE_INTERNALS)
     friend class StringDedupTest;
 #endif

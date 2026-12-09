@@ -412,8 +412,12 @@ StringDedup::~StringDedup() { Stop(); }
 
 StringDedup& StringDedup::Instance()
 {
-    static StringDedup instance;
-    return instance;
+    // Process-lifetime singleton: avoid joining the background thread during
+    // DLL_PROCESS_DETACH / atexit (Windows ExitProcess terminates other threads
+    // before running DLL destructors). Normal shutdown calls Stop() via
+    // ZCollectedHeap::stop().
+    static ImmortalWrapper<StringDedup> instance;
+    return *instance;
 }
 
 void StringDedup::Start()

@@ -384,7 +384,7 @@ int ExpandCycle()
     return ok ? 0 : 1;
 }
 
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 // ---------------------------------------------------------------------------
 // The recovery on the cjthread's own allocated stack.
 //
@@ -443,8 +443,9 @@ __attribute__((noinline)) void OwnStackPairBody()
 // mapping, which is what the reguard branch reads.
 __attribute__((noinline)) void RunOnOwnStack(uintptr_t target)
 {
-    void *saved = __builtin_frame_address(0);
     uintptr_t sp = (target & ~static_cast<uintptr_t>(15)) - 128;
+#if defined(__x86_64__)
+    void *saved = __builtin_frame_address(0);
     asm volatile(
         "mov %0, %%rsp\n\t"
         "call *%1\n\t"
@@ -452,6 +453,23 @@ __attribute__((noinline)) void RunOnOwnStack(uintptr_t target)
         :
         : "r"(sp), "r"(reinterpret_cast<uintptr_t>(&OwnStackPairBody)), "r"(saved)
         : "memory");
+#elif defined(__aarch64__)
+    // Save current sp in callee-saved x19 across OwnStackPairBody, switch sp
+    // into the cjthread stack mapping, call OwnStackPairBody, then restore sp.
+    asm volatile(
+        "mov x19, sp\n\t"
+        "mov sp, %0\n\t"
+        "blr %1\n\t"
+        "mov sp, x19\n\t"
+        :
+        : "r"(sp), "r"(reinterpret_cast<uintptr_t>(&OwnStackPairBody))
+        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10",
+          "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x30",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "cc", "memory");
+#endif
 }
 
 int ExpandRecoverOwnStack()
@@ -589,7 +607,7 @@ int main(int argc, char **argv)
         case 7:
             Finish(ProtectionFailure(true));
 #endif
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
         case 8:
             Finish(ExpandRecoverOwnStack());
 #endif

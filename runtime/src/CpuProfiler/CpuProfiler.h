@@ -9,15 +9,17 @@
 #define MRT_CPU_PROFILER_H
 
 #include <thread>
+#include "Base/ImmortalWrapper.h"
 #include "SamplesRecord.h"
 
 namespace MapleRuntime {
 class CpuProfiler {
+    friend class ImmortalWrapper<CpuProfiler>;
 public:
     static CpuProfiler& GetInstance()
     {
-        static CpuProfiler instance;
-        return instance;
+        static ImmortalWrapper<CpuProfiler> instance;
+        return *instance;
     }
     bool StartCpuProfilerForFile();
     bool StopCpuProfilerForFile(const int fd);

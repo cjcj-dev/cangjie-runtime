@@ -18,6 +18,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Base/ImmortalWrapper.h"
 #include "Base/TimeUtils.h"
 #include "schedule.h"
 #include "Concurrency/ConcurrencyModel.h"
@@ -41,7 +42,7 @@ static T CastToT(const void* ptr)
     return reinterpret_cast<T>(const_cast<void*>(ptr));
 }
 
-static OopStorage g_syncWeakStorage;
+static ImmortalWrapper<OopStorage> g_syncWeakStorage;
 static std::mutex g_syncNativeListMutex;
 static NativeWaitSet* g_waitSets = nullptr;
 static NativeMutexWait* g_mutexWaits = nullptr;
@@ -50,7 +51,7 @@ OopStorage& SyncWeakOopStorage()
 {
     // oopStorage.hpp:179: register the owner before GC creates its ParState.
     static const bool registered = [] {
-        g_syncWeakStorage.register_num_dead_callback([](size_t numDead) {
+        g_syncWeakStorage->register_num_dead_callback([](size_t numDead) {
             if (numDead != 0) {
                 SyncRetireDead();
             }
@@ -58,7 +59,7 @@ OopStorage& SyncWeakOopStorage()
         return true;
     }();
     (void)registered;
-    return g_syncWeakStorage;
+    return *g_syncWeakStorage;
 }
 
 static void LinkWaitSet(NativeWaitSet* n)
@@ -78,14 +79,14 @@ static void LinkMutexWait(NativeMutexWait* n)
 static void DestroyWaitSet(NativeWaitSet* n)
 {
     pthread_mutex_destroy(&n->wq.mutex);
-    n->object.release(&g_syncWeakStorage);
+    n->object.release(&*g_syncWeakStorage);
     delete n;
 }
 
 static void DestroyMutexWait(NativeMutexWait* n)
 {
     pthread_mutex_destroy(&n->sema.queue.mutex);
-    n->object.release(&g_syncWeakStorage);
+    n->object.release(&*g_syncWeakStorage);
     delete n;
 }
 
@@ -227,7 +228,7 @@ static NativeWaitSet* AllocWaitSet(BaseObject* obj)
         delete n;
         return nullptr;
     }
-    n->object = WeakHandle(&g_syncWeakStorage, obj);
+    n->object = WeakHandle(&*g_syncWeakStorage, obj);
     LinkWaitSet(n);
     return n;
 }
@@ -239,7 +240,7 @@ static NativeMutexWait* AllocMutexWait(BaseObject* obj)
         delete n;
         return nullptr;
     }
-    n->object = WeakHandle(&g_syncWeakStorage, obj);
+    n->object = WeakHandle(&*g_syncWeakStorage, obj);
     LinkMutexWait(n);
     return n;
 }
