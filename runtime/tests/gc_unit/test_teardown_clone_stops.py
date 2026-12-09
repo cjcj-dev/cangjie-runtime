@@ -3,11 +3,14 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import signal
+import tempfile
 import threading
 import unittest
 from unittest.mock import call, patch
 
+import check_other_vm_teardown as observer
 import check_teardown_exit as probe
 
 
@@ -153,6 +156,64 @@ class HeldWorkerJoin(unittest.TestCase):
     def test_unaligned_address_fails_even_on_retry(self):
         with self.assertRaises(RuntimeError):
             self.match(2, 1, addr=0x5001)
+
+
+class SettleExitingWorkers(unittest.TestCase):
+    @staticmethod
+    def write_stat(root, tid, name, state, flags):
+        task_dir = root / str(tid)
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / 'stat').write_text(
+            f'{tid} ({name}) {state} 1 1 1 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 1\n'
+        )
+
+    def test_exiting_worker_settles_to_zombie(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_stat(root, 71220, 'RuntimeWorker#0', 'R', 0x400000 | observer.PF_EXITING)
+
+            def transition(_interval):
+                self.write_stat(root, 71220, 'RuntimeWorker#0', 'Z', 0x400000 | observer.PF_EXITING)
+
+            trace = io.StringIO()
+            with contextlib.redirect_stdout(trace), \
+                    patch.object(observer.time, 'sleep', side_effect=transition) as sleep:
+                remaining = observer.settle_exiting_workers(71200, timeout=1.0, interval=0.001, tasks_root=root)
+            self.assertEqual(remaining, [])
+            sleep.assert_called_once()
+            self.assertIn('TEARDOWN_SETTLE_EXITING tid=71220 name=RuntimeWorker#0 state=R', trace.getvalue())
+
+    def test_live_worker_without_pf_exiting_is_not_waited_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_stat(root, 71220, 'RuntimeWorker#0', 'R', 0x400000)
+            with patch.object(observer.time, 'sleep') as sleep:
+                remaining = observer.settle_exiting_workers(71200, timeout=1.0, interval=0.001, tasks_root=root)
+            self.assertEqual(remaining, [])
+            sleep.assert_not_called()
+
+    def test_ptrace_stopped_worker_with_pf_exiting_is_not_waited_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_stat(root, 71220, 'RuntimeWorker#0', 't', 0x400000 | observer.PF_EXITING)
+            with patch.object(observer.time, 'sleep') as sleep:
+                remaining = observer.settle_exiting_workers(71200, timeout=1.0, interval=0.001, tasks_root=root)
+            self.assertEqual(remaining, [])
+            sleep.assert_not_called()
+
+    def test_stuck_exiting_worker_respects_timeout_and_returns_remaining(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_stat(root, 71220, 'RuntimeWorker#0', 'R', 0x400000 | observer.PF_EXITING)
+            ticks = iter([0.0, 0.5, 1.5])
+            trace = io.StringIO()
+            with contextlib.redirect_stdout(trace), \
+                    patch.object(observer.time, 'monotonic', side_effect=ticks), \
+                    patch.object(observer.time, 'sleep') as sleep:
+                remaining = observer.settle_exiting_workers(71200, timeout=1.0, interval=0.001, tasks_root=root)
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0][:3], ('71220', 'RuntimeWorker#0', 'R'))
+            sleep.assert_called_once()
 
 
 if __name__ == '__main__':

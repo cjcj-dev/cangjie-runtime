@@ -33,6 +33,12 @@ continues its exit stop and waits for that TID's terminal status. The exit
 stop alone is too early: even after the join's clear-word wakeup, procfs can
 still report a peer as running. Settling the peers before releasing #0 keeps
 the full-pool classifier and the independent GDB observation unchanged.
+At `GcUnit::CompleteTestRun`, the GDB completion arm applies the same Linux
+`do_exit()` distinction via `settle_exiting_workers`: it waits boundedly only
+for `RuntimeWorker#*` tasks that already carry `PF_EXITING` and are not
+ptrace-stopped (`t`/`T`) to reach procfs `Z`/`X` or vanish, then runs the
+unmodified `runtime_workers` classifier. Live workers without `PF_EXITING` are
+never waited on.
 
 `check_teardown_records.py` requires these distinct results, identity/order
 records, and complete cleanup. A live-control rc 1 is expected; a GDB-arm rc 1

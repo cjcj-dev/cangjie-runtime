@@ -3,6 +3,51 @@
 # Run by gdb -batch -x against the real cj_gc_unit executable. All-stop
 # breakpoints freeze the observation boundary; no runtime instrumentation.
 import pathlib
+import time
+
+# Linux include/linux/sched.h: PF_EXITING is set in exit_signals() before
+# exit_mm()/mm_release() clears CLONE_CHILD_CLEARTID and wakes pthread_join(),
+# while exit_notify() marks procfs state Z/X later in do_exit().
+PF_EXITING = 0x4
+
+
+def settle_exiting_workers(pid, timeout=2.0, interval=0.005, tasks_root=None):
+    """Wait boundedly for joined RuntimeWorker#* tasks already in kernel
+    do_exit() (PF_EXITING, not ptrace-stopped) to reach procfs Z/X or vanish.
+
+    Never waits on live workers (PF_EXITING clear) or ptrace-stopped tasks
+    (state t/T), and never filters results out of runtime_workers(pid).
+    """
+    tasks = tasks_root if tasks_root is not None else (pathlib.Path("/proc") / str(pid) / "task")
+    deadline = time.monotonic() + timeout
+    logged = False
+    while True:
+        exiting = []
+        for path in tasks.glob("*/stat"):
+            try:
+                record = path.read_text()
+            except OSError:
+                continue
+            name = record[record.index("(") + 1:record.rindex(")")]
+            if not name.startswith("RuntimeWorker#"):
+                continue
+            fields = record[record.rindex(")") + 2:].split()
+            if len(fields) <= 6:
+                continue
+            state = fields[0]
+            flags = int(fields[6])
+            if state not in ("Z", "X", "t", "T") and (flags & PF_EXITING):
+                exiting.append((path.parent.name, name, state, flags))
+        if not exiting:
+            return []
+        if not logged:
+            for tid, name, state, flags in sorted(exiting):
+                print("TEARDOWN_SETTLE_EXITING tid=%s name=%s state=%s flags=%#x" %
+                      (tid, name, state, flags), flush=True)
+            logged = True
+        if time.monotonic() >= deadline:
+            return sorted(exiting)
+        time.sleep(interval)
 
 
 def runtime_workers(pid):
@@ -47,7 +92,10 @@ def main():
 
         def stop(self):
             try:
-                workers = runtime_workers(gdb.selected_inferior().pid)
+                pid = gdb.selected_inferior().pid
+                if self.completion:
+                    settle_exiting_workers(pid)
+                workers = runtime_workers(pid)
                 self.observations.append(workers)
                 print("TEARDOWN_OBSERVE %s workers=%d names=%s" %
                       (self.location, len(workers), ",".join(workers)))
