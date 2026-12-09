@@ -197,23 +197,24 @@ void LoaderManager::DetachNativeImage(void* cookie)
     CHECK_DETAIL(false, "CJ native detach: unknown instance cookie");
 }
 
-void LoaderManager::CommitReadyNativeImages(void* onlyHandle)
+void LoaderManager::CommitReadyNativeImages(bool commitMainExecutable)
 {
     // Constructor/entry/fini callbacks never take this lock. Serialize the slow
     // publication transaction without holding nativeImagesMtx across OS calls.
     std::lock_guard<std::mutex> publicationLock(nativePublicationMtx);
     std::vector<NativeImageRegistration*> ready;
-    const Uptr mainImage = reinterpret_cast<Uptr>(GetModuleHandleA(nullptr));
+    const Uptr mainImage = commitMainExecutable ? reinterpret_cast<Uptr>(GetModuleHandleA(nullptr)) : 0;
     {
         std::lock_guard<std::mutex> lock(nativeImagesMtx);
         for (auto& record : nativeImages) {
-            if (onlyHandle != nullptr && record->identity != reinterpret_cast<Uptr>(onlyHandle)) { continue; }
             // The main executable has no DLL attach wrapper. Formal runtime
             // Init is its explicit post-native-startup commit boundary.
-            if (onlyHandle == nullptr && record->identity == mainImage &&
+            if (commitMainExecutable && record->identity == mainImage &&
                 record->state == NativeImageState::PENDING) {
                 record->state = NativeImageState::READY;
             }
+            // Commit all individually confirmed READY images, including CJ DLLs
+            // transitively loaded by LoadLibraryA before this commit boundary.
             if (record->state == NativeImageState::READY) { ready.push_back(record.get()); }
         }
     }
@@ -259,7 +260,7 @@ void LoaderManager::CommitReadyNativeImages(void* onlyHandle)
 
 bool LoaderManager::CommitNativeImageForHandle(void* handle)
 {
-    CommitReadyNativeImages(handle);
+    CommitReadyNativeImages(false);
     std::lock_guard<std::mutex> lock(nativeImagesMtx);
     bool hasCJRegistration = false;
     for (const auto& record : nativeImages) {

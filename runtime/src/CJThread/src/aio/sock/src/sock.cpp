@@ -17,6 +17,10 @@
 #include "sock_impl.h"
 #include "macro_def.h"
 
+#ifdef MRT_WINDOWS
+static INIT_ONCE g_sockWinInitOnce = INIT_ONCE_STATIC_INIT;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -136,6 +140,9 @@ int SockHandleParse(long long sock, SockHandleType expect, unsigned int *netType
 
 long long SockCreate(int domain, int type, int protocol, const char *net)
 {
+#ifdef MRT_WINDOWS
+    SockWinInit();
+#endif
     struct SockCommHooks *sockHooks;
     SignedSocket rawFd;
     unsigned int netType;
@@ -1167,8 +1174,11 @@ int SockMswsockHooksReg()
     return 0;
 }
 
-__attribute__((constructor)) void SockWinInit(void)
+static BOOL CALLBACK SockWinInitOnceCallback(PINIT_ONCE initOnce, PVOID param, PVOID *context)
 {
+    (void)initOnce;
+    (void)param;
+    (void)context;
     int ret;
 
     // init winsock.
@@ -1189,6 +1199,13 @@ __attribute__((constructor)) void SockWinInit(void)
      * and the cjthread will be blocked and later awakened by schdpoll.
      * */
     SchdfdCheckIocpCompleteSkip();
+    return TRUE;
+}
+
+// Initialize Winsock outside DllMain/CRT constructors to avoid Loader Lock deadlocks.
+void SockWinInit(void)
+{
+    (void)InitOnceExecuteOnce(&g_sockWinInitOnce, SockWinInitOnceCallback, nullptr, nullptr);
 }
 
 int SockSendGeneral(SOCKET fd, const void *buf, unsigned int len, SocketFlag flags,

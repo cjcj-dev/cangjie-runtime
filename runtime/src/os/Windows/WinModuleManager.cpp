@@ -66,6 +66,7 @@ RuntimeFunction* WinModule::GetRuntimeFunction(Uptr pc) const
 
 WinModule* WinModuleManager::GetWinModuleByPc(Uptr pc) const
 {
+    std::lock_guard<std::mutex> lock(winModulesMutex);
     for (auto module : winModules) {
         if (module->IsInModule(pc)) {
             return module;
@@ -76,6 +77,7 @@ WinModule* WinModuleManager::GetWinModuleByPc(Uptr pc) const
 
 WinModule* WinModuleManager::GetWinModuleByName(CString name) const
 {
+    std::lock_guard<std::mutex> lock(winModulesMutex);
     for (auto module : winModules) {
         if (module->GetModuleName() == name) {
             return module;
@@ -121,10 +123,25 @@ void WinModuleManager::ReadModuleInfo(HMODULE* moduleHandlers, int moduleHandler
         if (nativeLibNames.count(moduleName) != 0) {
             continue;
         }
+        {
+            std::lock_guard<std::mutex> lock(winModulesMutex);
+            bool alreadyKnown = false;
+            for (const auto* existing : winModules) {
+                if (existing->GetModuleName() == moduleName.c_str()) {
+                    alreadyKnown = true;
+                    break;
+                }
+            }
+            if (alreadyKnown) {
+                continue;
+            }
+        }
 
         MODULEINFO module;
         // Get image address
-        GetModuleInformation(GetCurrentProcess(), moduleHandlers[i], &module, sizeof(module));
+        if (!GetModuleInformation(GetCurrentProcess(), moduleHandlers[i], &module, sizeof(module))) {
+            continue;
+        }
         Uptr imageBaseStart = reinterpret_cast<Uptr>(module.lpBaseOfDll);
         Uptr imageBaseEnd = reinterpret_cast<Uptr>(module.lpBaseOfDll) + module.SizeOfImage;
 
@@ -138,7 +155,10 @@ void WinModuleManager::ReadModuleInfo(HMODULE* moduleHandlers, int moduleHandler
         if (UNLIKELY(winModule == nullptr)) {
             LOG(RTLOG_FATAL, "new WinModule failed.");
         }
-        winModules.emplace(winModule);
+        std::lock_guard<std::mutex> lock(winModulesMutex);
+        if (!winModules.emplace(winModule).second) {
+            delete winModule;
+        }
     }
 }
 
@@ -165,6 +185,7 @@ void WinModuleManager::ReadWinModuleAtRunning()
 
 void WinModuleManager::Fini() const
 {
+    std::lock_guard<std::mutex> lock(winModulesMutex);
     for (auto module : winModules) {
         delete module;
         module = nullptr;

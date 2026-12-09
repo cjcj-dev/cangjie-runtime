@@ -53,6 +53,17 @@ func isDomainValid(domainStr: String): Bool {
     return true
 }
 
+@When[os == "Windows"]
+foreign func CJ_SockWinInit(): Unit
+
+@When[os == "Windows"]
+func ensureWinsockInitialized(): Unit {
+    unsafe { CJ_SockWinInit() }
+}
+
+@When[os != "Windows"]
+func ensureWinsockInitialized(): Unit {}
+
 /**
  * @throws IllegalFormatException while domain contains null character.
  */
@@ -60,6 +71,7 @@ func resolveDomain(family: AddressFamily, domain: String): Array<IPAddress> {
     if (domain.contains(NULL_BYTE)) {
         throw IllegalFormatException("Domain cannot contain null character.")
     }
+    ensureWinsockInitialized()
     var node = unsafe { LibC.mallocCString(domain) }
     var res = PAddrinfo()
     var hints = AddrInfo()

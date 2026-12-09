@@ -340,6 +340,7 @@ extern struct LpfnMswsockHooks g_mswsockHooks;
  * @retval #0 or error code
  */
 int SockWinStartup(void);
+void SockWinInit(void);
 #endif
 
 #ifdef __cplusplus

@@ -105,7 +105,7 @@ private:
         void** cookieSlot;
         NativeImageState state { NativeImageState::PENDING };
     };
-    void CommitReadyNativeImages(void* onlyHandle = nullptr);
+    void CommitReadyNativeImages(bool commitMainExecutable = true);
     // Never free/reuse cookies: an old callback cannot name a later instance.
     std::mutex nativeImagesMtx;
     std::mutex nativePublicationMtx;

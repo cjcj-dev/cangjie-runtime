@@ -30,6 +30,7 @@ this build needs -DNOMINMAX (see runtime/src/os/Windows/WinModuleManager.h)"
 #endif
 
 #include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 
@@ -109,6 +110,7 @@ public:
 
 private:
     void ReadModuleInfo(HMODULE* moduleHandler, int capacity);
+    mutable std::mutex winModulesMutex;
     std::unordered_set<WinModule*, WinModuleHash, WinModuleCmp> winModules;
     std::unordered_set<std::string> nativeLibNames{
         "ntdll.dll",       "KERNEL32.DLL",        "KERNELBASE.dll", "msvcrt.dll",           "libgcc_s_seh-1.dll",
