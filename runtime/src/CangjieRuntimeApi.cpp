@@ -981,4 +981,20 @@ void CJ_MRT_DumpHeapSnapshot(int fd)
 
 void CJ_MRT_ForceFullGC() { MapleRuntime::HeapManager::RequestGC(MapleRuntime::GC_REASON_USER); }
 
+// Native stdlib blocking syscalls (e.g. std.process pipe I/O and waits) run
+// inside a C2N saferegion, which makes the mutator GC-safe while leaving the
+// CJThread processor bound. Detaching the processor across the blocking call
+// prevents processor starvation and pipe-buffer deadlocks when concurrent tasks
+// block in kernel I/O while peer tasks sit in local run queues.
+MRT_EXPORT bool CJ_MRT_EnterBlockingSyscall(void)
+{
+    MapleRuntime::Mutator* mutator = MapleRuntime::Mutator::GetMutator();
+    if (mutator != nullptr && !mutator->InSaferegion()) {
+        return false;
+    }
+    return EnterTaskResultWait();
+}
+
+MRT_EXPORT void CJ_MRT_ExitBlockingSyscall(void) { ExitTaskResultWait(); }
+
 CANGJIE_RT_API_DECLS_END

@@ -6,12 +6,64 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include "process_ffi.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <windows.h>
 #include <processenv.h>
 #include <wchar.h>
+
+#define WIN_PIPE_BUFFER_SIZE (65536)
+
+typedef bool (*BlockingSyscallEnterFn)(void);
+typedef void (*BlockingSyscallExitFn)(void);
+
+static INIT_ONCE g_blockingSyscallOnce = INIT_ONCE_STATIC_INIT;
+static BlockingSyscallEnterFn g_enterBlockingSyscall = NULL;
+static BlockingSyscallExitFn g_exitBlockingSyscall = NULL;
+static SRWLOCK g_winProcessLaunchLock = SRWLOCK_INIT;
+
+static BOOL CALLBACK ResolveBlockingSyscallOnce(PINIT_ONCE initOnce, PVOID param, PVOID* context)
+{
+    (void)initOnce;
+    (void)param;
+    (void)context;
+    HMODULE mod = GetModuleHandleW(L"libcangjie-runtime.dll");
+    if (mod == NULL) {
+        mod = GetModuleHandleW(NULL);
+    }
+    if (mod != NULL) {
+        BlockingSyscallEnterFn enterFn =
+            (BlockingSyscallEnterFn)(void*)GetProcAddress(mod, "CJ_MRT_EnterBlockingSyscall");
+        BlockingSyscallExitFn exitFn =
+            (BlockingSyscallExitFn)(void*)GetProcAddress(mod, "CJ_MRT_ExitBlockingSyscall");
+        if (enterFn != NULL && exitFn != NULL) {
+            g_enterBlockingSyscall = enterFn;
+            g_exitBlockingSyscall = exitFn;
+        }
+    }
+    return TRUE;
+}
+
+static bool EnterBlockingSyscall(void)
+{
+    (void)InitOnceExecuteOnce(&g_blockingSyscallOnce, ResolveBlockingSyscallOnce, NULL, NULL);
+    return g_enterBlockingSyscall != NULL ? g_enterBlockingSyscall() : false;
+}
+
+static void ExitBlockingSyscall(bool entered)
+{
+    if (!entered || g_exitBlockingSyscall == NULL) {
+        return;
+    }
+    DWORD savedErr = GetLastError();
+    g_exitBlockingSyscall();
+    SetLastError(savedErr);
+}
 
 #define BUF_LEN (256)
 #define EXPAND_MUL (2)
@@ -204,7 +256,7 @@ static wchar_t* Environment2Widechar(char* environment)
 static bool InitHandle(ProcessStartInfo* info, HANDLE stdIOE[STD_COUNT][WR_COUNT], HANDLE pipe[STD_COUNT][WR_COUNT])
 {
     if (info->stdIn == NULL) {
-        if (CreatePipe(&stdIOE[STDIN][READ], &stdIOE[STDIN][WRITE], NULL, 0) == 0) {
+        if (CreatePipe(&stdIOE[STDIN][READ], &stdIOE[STDIN][WRITE], NULL, WIN_PIPE_BUFFER_SIZE) == 0) {
             return false;
         }
         pipe[STDIN][READ] = stdIOE[STDIN][READ];
@@ -212,7 +264,7 @@ static bool InitHandle(ProcessStartInfo* info, HANDLE stdIOE[STD_COUNT][WR_COUNT
     }
 
     if (info->stdOut == NULL) {
-        if (CreatePipe(&stdIOE[STDOUT][READ], &stdIOE[STDOUT][WRITE], NULL, 0) == 0) {
+        if (CreatePipe(&stdIOE[STDOUT][READ], &stdIOE[STDOUT][WRITE], NULL, WIN_PIPE_BUFFER_SIZE) == 0) {
             return false;
         }
         pipe[STDOUT][READ] = stdIOE[STDOUT][READ];
@@ -220,7 +272,7 @@ static bool InitHandle(ProcessStartInfo* info, HANDLE stdIOE[STD_COUNT][WR_COUNT
     }
 
     if (info->stdErr == NULL) {
-        if (CreatePipe(&stdIOE[STDERR][READ], &stdIOE[STDERR][WRITE], NULL, 0) == 0) {
+        if (CreatePipe(&stdIOE[STDERR][READ], &stdIOE[STDERR][WRITE], NULL, WIN_PIPE_BUFFER_SIZE) == 0) {
             return false;
         }
         pipe[STDERR][READ] = stdIOE[STDERR][READ];
@@ -240,6 +292,33 @@ static bool InitHandle(ProcessStartInfo* info, HANDLE stdIOE[STD_COUNT][WR_COUNT
     }
 
     return true;
+}
+
+static size_t CollectInheritHandles(HANDLE stdIOE[STD_COUNT][WR_COUNT], HANDLE outList[STD_COUNT])
+{
+    HANDLE candidates[STD_COUNT] = {stdIOE[STDIN][READ], stdIOE[STDOUT][WRITE], stdIOE[STDERR][WRITE]};
+    size_t count = 0;
+    for (size_t i = 0; i < STD_COUNT; i++) {
+        HANDLE h = candidates[i];
+        if (h == NULL || h == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        DWORD flags = 0;
+        if (!GetHandleInformation(h, &flags)) {
+            continue;
+        }
+        bool seen = false;
+        for (size_t j = 0; j < count; j++) {
+            if (outList[j] == h) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            outList[count++] = h;
+        }
+    }
+    return count;
 }
 
 static void InitStartUpInfoW(STARTUPINFOW* si, HANDLE stdIOE[STD_COUNT][WR_COUNT])
@@ -312,22 +391,12 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
         return NULL;
     }
 
-    HANDLE stdIOE[STD_COUNT][WR_COUNT] = {
-        {info->stdIn, info->stdIn}, {info->stdOut, info->stdOut}, {info->stdErr, info->stdErr}};
-    HANDLE pipe[STD_COUNT][WR_COUNT] = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}};
-    if (!InitHandle(info, stdIOE, pipe)) {
-        HandleError(processData);
-        ClosePipe(pipe);
-        return processData;
-    }
-
     wchar_t* environmentW = NULL;
     wchar_t* workingDirectoryW = NULL;
     if (!InitProcessArgs(info, &environmentW, &workingDirectoryW)) {
         free(environmentW);
         free(workingDirectoryW);
         HandleError(processData);
-        ClosePipe(pipe);
         return processData;
     }
 
@@ -336,7 +405,6 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
         HandleError(processData);
         free(environmentW);
         free(workingDirectoryW);
-        ClosePipe(pipe);
         return processData;
     }
 
@@ -346,28 +414,118 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
         free(programeNameW);
         free(environmentW);
         free(workingDirectoryW);
-        ClosePipe(pipe);
         return processData;
     }
 
+    HANDLE stdIOE[STD_COUNT][WR_COUNT] = {
+        {info->stdIn, info->stdIn}, {info->stdOut, info->stdOut}, {info->stdErr, info->stdErr}};
+    HANDLE pipe[STD_COUNT][WR_COUNT] = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}};
+
+    // Serialize handle creation, inheritance marking, CreateProcessW, and parent-side pipe
+    // closing so concurrent child launches never inherit sibling pipe write handles (which
+    // would prevent ERROR_BROKEN_PIPE EOF when a sibling exits). Also restrict inheritance to
+    // the child's own stdio handles via PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+    AcquireSRWLockExclusive(&g_winProcessLaunchLock);
+
+    HANDLE callerHandles[STD_COUNT] = {info->stdIn, info->stdOut, info->stdErr};
+    DWORD callerFlags[STD_COUNT] = {0, 0, 0};
+    bool hasCallerFlags[STD_COUNT] = {false, false, false};
+    for (size_t i = 0; i < STD_COUNT; i++) {
+        if (callerHandles[i] != NULL && callerHandles[i] != INVALID_HANDLE_VALUE) {
+            hasCallerFlags[i] = GetHandleInformation(callerHandles[i], &callerFlags[i]) != 0;
+        }
+    }
+
+    if (!InitHandle(info, stdIOE, pipe)) {
+        DWORD initErr = GetLastError();
+        for (size_t i = 0; i < STD_COUNT; i++) {
+            if (hasCallerFlags[i]) {
+                (void)SetHandleInformation(callerHandles[i], HANDLE_FLAG_INHERIT, callerFlags[i] & HANDLE_FLAG_INHERIT);
+            }
+        }
+        ClosePipe(pipe);
+        ReleaseSRWLockExclusive(&g_winProcessLaunchLock);
+        free(programeNameW);
+        free(commandLineW);
+        free(environmentW);
+        free(workingDirectoryW);
+        SetLastError(initErr);
+        HandleError(processData);
+        return processData;
+    }
+
+    HANDLE inheritList[STD_COUNT] = {NULL, NULL, NULL};
+    size_t inheritCount = CollectInheritHandles(stdIOE, inheritList);
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(PROCESS_INFORMATION));
-    STARTUPINFOW si;
-    ZeroMemory(&si, sizeof(STARTUPINFOW));
-    InitStartUpInfoW(&si, stdIOE);
-    BOOL ret = CreateProcessW(programeNameW, commandLineW, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, environmentW,
-        workingDirectoryW, &si, &pi);
+    STARTUPINFOEXW siEx;
+    ZeroMemory(&siEx, sizeof(STARTUPINFOEXW));
+    InitStartUpInfoW(&siEx.StartupInfo, stdIOE);
+
+    LPPROC_THREAD_ATTRIBUTE_LIST attrList = NULL;
+    DWORD creationFlags = CREATE_UNICODE_ENVIRONMENT;
+    BOOL inheritHandles = inheritCount > 0 ? TRUE : FALSE;
+    if (inheritCount > 0) {
+        SIZE_T attrSize = 0;
+        (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attrSize);
+        if (attrSize > 0) {
+            attrList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attrSize);
+            if (attrList != NULL && InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
+                if (UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritList,
+                        inheritCount * sizeof(HANDLE), NULL, NULL)) {
+                    siEx.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+                    siEx.lpAttributeList = attrList;
+                    creationFlags |= EXTENDED_STARTUPINFO_PRESENT;
+                } else {
+                    DeleteProcThreadAttributeList(attrList);
+                    free(attrList);
+                    attrList = NULL;
+                }
+            } else {
+                free(attrList);
+                attrList = NULL;
+            }
+        }
+    }
+
+    BOOL ret = CreateProcessW(programeNameW, commandLineW, NULL, NULL, inheritHandles, creationFlags, environmentW,
+        workingDirectoryW, &siEx.StartupInfo, &pi);
     DWORD createErr = ret ? 0 : GetLastError();
+    if (!ret && attrList != NULL && (createErr == ERROR_NO_SYSTEM_RESOURCES || createErr == ERROR_INVALID_PARAMETER)) {
+        // Older Windows (Vista/Win7) reject console pseudo-handles in
+        // PROC_THREAD_ATTRIBUTE_HANDLE_LIST; fall back to plain STARTUPINFOW
+        // while still holding g_winProcessLaunchLock.
+        siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
+        siEx.lpAttributeList = NULL;
+        creationFlags &= ~EXTENDED_STARTUPINFO_PRESENT;
+        ret = CreateProcessW(programeNameW, commandLineW, NULL, NULL, inheritHandles, creationFlags, environmentW,
+            workingDirectoryW, &siEx.StartupInfo, &pi);
+        createErr = ret ? 0 : GetLastError();
+    }
+
+    if (attrList != NULL) {
+        DeleteProcThreadAttributeList(attrList);
+        free(attrList);
+    }
+    for (size_t i = 0; i < STD_COUNT; i++) {
+        if (hasCallerFlags[i]) {
+            (void)SetHandleInformation(callerHandles[i], HANDLE_FLAG_INHERIT, callerFlags[i] & HANDLE_FLAG_INHERIT);
+        }
+    }
+    if (ret) {
+        AfterCreate(info, processData, stdIOE, &pi);
+    } else {
+        ClosePipe(pipe);
+    }
+    ReleaseSRWLockExclusive(&g_winProcessLaunchLock);
+
     free(programeNameW);
     free(commandLineW);
     free(environmentW);
     free(workingDirectoryW);
-    if (ret) {
-        AfterCreate(info, processData, stdIOE, &pi);
-    } else {
+    if (!ret) {
         SetLastError(createErr);
         HandleError(processData);
-        ClosePipe(pipe);
     }
 
     return processData;
@@ -521,7 +679,9 @@ extern ExitInfo* CJ_OS_WaitSubProcessExit(HANDLE processHandle)
         return exitInfo;
     }
 
+    bool entered = EnterBlockingSyscall();
     DWORD waitRes = WaitForSingleObject(processHandle, INFINITE);
+    ExitBlockingSyscall(entered);
     if (waitRes != WAIT_OBJECT_0) {
         exitInfo->error = true;
         return exitInfo;
@@ -561,7 +721,9 @@ extern int32_t CJ_OS_WaitSubProcessExitTimeout(HANDLE processHandle, uint32_t ti
         return -1;
     }
 
+    bool entered = timeoutMilliseconds != 0 ? EnterBlockingSyscall() : false;
     DWORD waitRes = WaitForSingleObject(processHandle, (DWORD)timeoutMilliseconds);
+    ExitBlockingSyscall(entered);
     if (waitRes == WAIT_TIMEOUT) {
         return 0;
     }
@@ -813,7 +975,9 @@ extern int64_t CJ_OS_FileRead(HANDLE fd, char* buffer, size_t maxLen)
 {
     DWORD numOfBytesToRead = (DWORD)maxLen;
     DWORD numOfBytesRead = 0;
+    bool entered = EnterBlockingSyscall();
     BOOL success = ReadFile(fd, buffer, numOfBytesToRead, &numOfBytesRead, NULL);
+    ExitBlockingSyscall(entered);
     if (!success) {
         if (GetLastError() == ERROR_BROKEN_PIPE) {
             return 0;
@@ -828,8 +992,10 @@ extern bool CJ_OS_FileWrite(HANDLE fd, const char* buffer, size_t maxLen)
 {
     DWORD numOfBytesToWrite = (DWORD)maxLen;
     DWORD numOfWritenBytes = 0;
-    WriteFile(fd, buffer, numOfBytesToWrite, &numOfWritenBytes, NULL);
-    return (int64_t)(numOfWritenBytes - numOfBytesToWrite) == 0;
+    bool entered = EnterBlockingSyscall();
+    BOOL success = WriteFile(fd, buffer, numOfBytesToWrite, &numOfWritenBytes, NULL);
+    ExitBlockingSyscall(entered);
+    return success && (int64_t)(numOfWritenBytes - numOfBytesToWrite) == 0;
 }
 
 // To ensure compatibility with Cangjie.IntNative, intptr_t is used here.

@@ -3,7 +3,7 @@ package task_result_wait
 foreign func CheckTaskResultWait(mode: Int32): Int32
 
 main(): Int64 {
-    for (mode in 0..4) {
+    for (mode in 0..5) {
         let rc = unsafe { CheckTaskResultWait(Int32(mode)) }
         if (rc != 0) {
             println("TASK_WAIT_FAIL mode=${mode} rc=${rc}")

@@ -19,8 +19,85 @@
 #include <unistd.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
 #include "securec.h"
 #include "process_ffi_unix.h"
+
+// Isolate errno TLS lookup so -O2 does not cache __attribute__((const))
+// __errno_location() across CJ_MRT_ExitBlockingSyscall() OS-thread migration.
+__attribute__((noinline)) static int ReadThreadErrno(void)
+{
+    __asm__ volatile("" ::: "memory");
+    return errno;
+}
+
+__attribute__((noinline)) static void WriteThreadErrno(int err)
+{
+    __asm__ volatile("" ::: "memory");
+    errno = err;
+    __asm__ volatile("" ::: "memory");
+}
+
+#if defined(__APPLE__)
+typedef bool (*BlockingSyscallEnterFn)(void);
+typedef void (*BlockingSyscallExitFn)(void);
+
+static pthread_once_t g_blockingSyscallOnce = PTHREAD_ONCE_INIT;
+static BlockingSyscallEnterFn g_enterBlockingSyscall = NULL;
+static BlockingSyscallExitFn g_exitBlockingSyscall = NULL;
+
+static void ResolveBlockingSyscallOnce(void)
+{
+    BlockingSyscallEnterFn enterFn =
+        (BlockingSyscallEnterFn)dlsym(RTLD_DEFAULT, "CJ_MRT_EnterBlockingSyscall");
+    BlockingSyscallExitFn exitFn =
+        (BlockingSyscallExitFn)dlsym(RTLD_DEFAULT, "CJ_MRT_ExitBlockingSyscall");
+    if (enterFn != NULL && exitFn != NULL) {
+        g_enterBlockingSyscall = enterFn;
+        g_exitBlockingSyscall = exitFn;
+    }
+}
+
+static bool EnterBlockingSyscall(void)
+{
+    (void)pthread_once(&g_blockingSyscallOnce, ResolveBlockingSyscallOnce);
+    return g_enterBlockingSyscall != NULL ? g_enterBlockingSyscall() : false;
+}
+
+static void ExitBlockingSyscall(bool entered)
+{
+    if (!entered || g_exitBlockingSyscall == NULL) {
+        return;
+    }
+    int savedErrno = ReadThreadErrno();
+    g_exitBlockingSyscall();
+    WriteThreadErrno(savedErrno);
+}
+#else
+__attribute__((weak)) extern bool CJ_MRT_EnterBlockingSyscall(void);
+__attribute__((weak)) extern void CJ_MRT_ExitBlockingSyscall(void);
+
+static bool EnterBlockingSyscall(void)
+{
+    if (CJ_MRT_EnterBlockingSyscall != NULL && CJ_MRT_ExitBlockingSyscall != NULL) {
+        return CJ_MRT_EnterBlockingSyscall();
+    }
+    return false;
+}
+
+static void ExitBlockingSyscall(bool entered)
+{
+    if (!entered || CJ_MRT_ExitBlockingSyscall == NULL) {
+        return;
+    }
+    int savedErrno = ReadThreadErrno();
+    CJ_MRT_ExitBlockingSyscall();
+    WriteThreadErrno(savedErrno);
+}
+#endif
 
 // posix envrionment variables: https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap08.html
 extern char** environ;
@@ -81,7 +158,10 @@ static char* GetErrMessage(int32_t errCode)
 
 extern int64_t CJ_OS_FileRead(int32_t fd, char* buffer, size_t maxLen)
 {
-    return (int64_t)read(fd, (char*)buffer, maxLen);
+    bool entered = EnterBlockingSyscall();
+    ssize_t n = read(fd, (char*)buffer, maxLen);
+    ExitBlockingSyscall(entered);
+    return (int64_t)n;
 }
 
 extern bool CJ_OS_FileWrite(int32_t fd, const char* buffer, size_t maxLen)
@@ -89,7 +169,9 @@ extern bool CJ_OS_FileWrite(int32_t fd, const char* buffer, size_t maxLen)
     const char* ptr = buffer;
     size_t remainingLen = maxLen;
     while (remainingLen > 0) {
+        bool entered = EnterBlockingSyscall();
         ssize_t writeSize = write(fd, (char*)ptr, remainingLen);
+        ExitBlockingSyscall(entered);
         if (writeSize <= 0) {
             break;
         }
@@ -565,10 +647,16 @@ extern int64_t CJ_OS_WaitSubProcessExit(int32_t pid)
     if (pid <= 0) {
         return -1;
     }
-    errno = 0;
     int status;
-    while (waitpid(pid, &status, 0) < 0) {
-        switch (errno) {
+    while (true) {
+        bool entered = EnterBlockingSyscall();
+        pid_t w = waitpid(pid, &status, 0);
+        int waitErr = (w < 0) ? ReadThreadErrno() : 0;
+        ExitBlockingSyscall(entered);
+        if (w >= 0) {
+            break;
+        }
+        switch (waitErr) {
             case ECHILD:
                 return -1; // No child process
             case EINTR:

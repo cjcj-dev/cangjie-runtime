@@ -107,6 +107,22 @@ void CJ_WakeIdleProcessorBeforeBlock(void)
     }
 }
 
+// Isolate errno TLS address lookup from the caller frame so -O2 does not hoist
+// __attribute__((const)) __errno_location() across a CJThread OS-thread migration
+// in CJThreadMcall(SyscallExit0, ...).
+__attribute__((noinline)) static int ReadThreadErrno(void)
+{
+    __asm__ volatile("" ::: "memory");
+    return errno;
+}
+
+__attribute__((noinline)) static void WriteThreadErrno(int err)
+{
+    __asm__ volatile("" ::: "memory");
+    errno = err;
+    __asm__ volatile("" ::: "memory");
+}
+
 void SyscallExit(void)
 {
     struct CJThread *cjthread;
@@ -119,20 +135,20 @@ void SyscallExit(void)
     }
     // SyscallExit0 / ProcessorSchedule can overwrite errno before the
     // C wrappers return. Keep the libc result across the reschedule.
-    savedErrno = errno;
+    savedErrno = ReadThreadErrno();
     thread = static_cast<struct Thread *>(cjthread->thread);
     oldProcessor = static_cast<struct Processor *>(thread->oldProcessor);
     // Quick route: The previously bound processor is still in syscall state.
     if (SyscallFastExit(oldProcessor)) {
         atomic_store(&cjthread->state, CJTHREAD_RUNNING);
-        errno = savedErrno;
+        WriteThreadErrno(savedErrno);
         return;
     }
 #ifdef CANGJIE_ASAN_SUPPORT
     MapleRuntime::Sanitizer::AsanStartSwitchThreadContext(cjthread, ThreadGet()->cjthread0);
 #endif
     CJThreadMcall(reinterpret_cast<void *>(SyscallExit0), CJThreadAddr());
-    errno = savedErrno;
+    WriteThreadErrno(savedErrno);
 }
 
 // Internal native-future wait entry. The caller must be GC-safe and pair a
@@ -150,6 +166,15 @@ __attribute__((visibility("hidden"))) bool EnterTaskResultWait(void)
     CJ_WakeIdleProcessorBeforeBlock();
     SyscallEnter();
     return true;
+}
+
+__attribute__((visibility("hidden"))) void ExitTaskResultWait(void)
+{
+    struct CJThread *cjthread = CJThreadGet();
+    if (cjthread == nullptr || cjthread->state != CJTHREAD_SYSCALL) {
+        return;
+    }
+    SyscallExit();
 }
 
 #ifdef __cplusplus

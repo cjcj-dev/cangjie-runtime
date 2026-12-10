@@ -2,12 +2,34 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <thread>
 #include <unistd.h>
 
 extern "C" int CJ_SyscallRead(int, void*, size_t);
 extern "C" void CJ_SyscallEnter();
 extern "C" void CJ_SyscallExit();
+extern "C" bool CJ_MRT_EnterBlockingSyscall(void);
+extern "C" void CJ_MRT_ExitBlockingSyscall(void);
+
+__attribute__((noinline)) static int ReadThreadErrno(void)
+{
+    __asm__ volatile("" ::: "memory");
+    return errno;
+}
+
+__attribute__((noinline)) static void WriteThreadErrno(int err)
+{
+    __asm__ volatile("" ::: "memory");
+    errno = err;
+    __asm__ volatile("" ::: "memory");
+}
+
+static void* WriteByteTask(void* data)
+{
+    const int fd = *static_cast<int*>(data);
+    return reinterpret_cast<void*>(write(fd, "y", 1) == 1 ? 99 : 98);
+}
 
 static void* Child(void* data)
 {
@@ -20,6 +42,39 @@ static void* Child(void* data)
 extern "C" int CheckTaskResultWait(int mode)
 {
     std::fprintf(stderr, "TASK_WAIT_ENTER mode=%d\n", mode);
+    if (mode == 4) {
+        bool nativeEntered = true;
+        std::thread native([&] { nativeEntered = CJ_MRT_EnterBlockingSyscall(); });
+        native.join();
+        if (nativeEntered) { return 20; }
+        int pipefd[2];
+        if (pipe(pipefd) != 0) { return 21; }
+        auto writer = RunCJTask(WriteByteTask, &pipefd[1]);
+        if (writer == nullptr) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+            return 22;
+        }
+        const bool entered = CJ_MRT_EnterBlockingSyscall();
+        const bool nestedEntered = CJ_MRT_EnterBlockingSyscall();
+        char val = 0;
+        const ssize_t n = read(pipefd[0], &val, 1);
+        WriteThreadErrno(EAGAIN);
+        if (entered) {
+            CJ_MRT_ExitBlockingSyscall();
+        }
+        const int preservedErrno = ReadThreadErrno();
+        void* wres = nullptr;
+        const int wstatus = GetTaskRet(writer, &wres);
+        ReleaseHandle(writer);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        const bool ok = entered && !nestedEntered && n == 1 && val == 'y' &&
+            preservedErrno == EAGAIN && wstatus == E_OK && wres == reinterpret_cast<void*>(99);
+        std::fprintf(stderr, "TASK_WAIT_BLOCKING_SYSCALL ok=%d entered=%d nested=%d n=%zd errno=%d\n",
+            ok, entered, nestedEntered, n, preservedErrno);
+        return ok ? 0 : 23;
+    }
     int pipefd[2];
     if (pipe(pipefd) != 0) { return 10; }
     auto task = RunCJTask(Child, &pipefd[0]);

@@ -803,6 +803,13 @@ MRT_EXPORT void CJ_MRT_DumpHeapSnapshot(int fd);
  */
 MRT_EXPORT void CJ_MRT_ForceFullGC();
 
+/*
+ * @brief Detach/reattach the CJThread processor across a blocking native syscall
+ *        invoked from a GC-safe C2N frame.
+ */
+MRT_EXPORT bool CJ_MRT_EnterBlockingSyscall(void);
+MRT_EXPORT void CJ_MRT_ExitBlockingSyscall(void);
+
 CANGJIE_RT_API_DECLS_END
 
 #endif // CANGJIE_H

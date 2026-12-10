@@ -26,6 +26,10 @@ void CJ_WakeIdleProcessorBeforeBlock(void);
 // True only when this wait acquired a scheduler syscall transition.
 __attribute__((visibility("hidden"))) bool EnterTaskResultWait(void);
 
+// Pair for EnterTaskResultWait / CJ_MRT_EnterBlockingSyscall; ignores callers
+// that are not currently in CJTHREAD_SYSCALL.
+__attribute__((visibility("hidden"))) void ExitTaskResultWait(void);
+
 /**
  * @brief Non-blocking system call with 3 arguments
  * @par syscall(int number, arg1, arg2, arg3),
