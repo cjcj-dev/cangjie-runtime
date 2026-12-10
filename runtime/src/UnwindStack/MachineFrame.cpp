@@ -27,6 +27,10 @@ extern uintptr_t unwindPCForC2RStubEnd;
 extern uintptr_t unwindPCForStackGrowStub;
 extern uintptr_t unwindPCForExclusiveStubFull;
 extern uintptr_t unwindPCForExclusiveStub;
+#ifndef _WIN64
+extern uintptr_t unwindPCForExclusiveStubStart;
+extern uintptr_t unwindPCForExclusiveStubEnd;
+#endif
 #ifdef _WIN64
 // Bounds describe the fully established save area, not the whole function.
 // A CALL at the end returns to BodyEnd before the first restore instruction.
@@ -77,10 +81,13 @@ bool MachineFrame::IsExclusiveStubFrame() const
 #ifdef _WIN64
     return IsWindowsStubBody(ip, &windowsExclusiveBodyStart, &windowsExclusiveBodyEnd);
 #elif defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) ==
-        reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStub);
+    uintptr_t strippedIP = PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip));
+    return strippedIP > reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubStart) &&
+        strippedIP < reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubEnd);
 #else
-    return reinterpret_cast<uintptr_t>(ip) == reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStub);
+    uintptr_t ipAddr = reinterpret_cast<uintptr_t>(ip);
+    return ipAddr > reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubStart) &&
+        ipAddr < reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubEnd);
 #endif
 }
 

@@ -22,6 +22,10 @@ _CJ_MCC_ExclusiveScope:
     ret
 
 // Stub symbol for unwindPCForExclusiveStub
+    .global _unwindPCForExclusiveStubStart
+_unwindPCForExclusiveStubStart:
+    .global _unwindPCForExclusiveStubEnd
+_unwindPCForExclusiveStubEnd:
     .global _unwindPCForExclusiveStub
 _unwindPCForExclusiveStub:
     xor     %rax, %rax

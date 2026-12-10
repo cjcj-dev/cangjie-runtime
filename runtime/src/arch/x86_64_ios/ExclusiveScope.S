@@ -61,6 +61,8 @@ _CJ_MCC_ExclusiveScope:
     .cfi_rel_offset %r14, -16
     .cfi_rel_offset %r15, -8
 
+L_unwindPCForExclusiveStubStart:
+
     movq    %rdi, -48(%rbp)     // executeClosure
     movq    %rsi, -56(%rbp)     // closurePtr
     movq    %r15, -64(%rbp)     // original ThreadLocalData*
@@ -214,6 +216,7 @@ L_exc_no_cjthread:
 L_exc_no_thread:
     xorq    %rax, %rax
 
+L_unwindPCForExclusiveStubEnd:
 L_exc_cleanup:
     movq    -8(%rbp),  %r15
     movq    -16(%rbp), %r14
@@ -230,6 +233,10 @@ L_exc_cleanup:
 
     .globl _unwindPCForExclusiveStub
 _unwindPCForExclusiveStub = L_unwindPCForExclusiveStub
+    .globl _unwindPCForExclusiveStubStart
+_unwindPCForExclusiveStubStart = L_unwindPCForExclusiveStubStart
+    .globl _unwindPCForExclusiveStubEnd
+_unwindPCForExclusiveStubEnd = L_unwindPCForExclusiveStubEnd
 
 
 //   void* ExecuteExclusiveCangjieStub(void* sret, void* arg1, void* closureObj, void* executeClosure, void* threadData)

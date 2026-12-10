@@ -97,6 +97,8 @@ _CJ_MCC_ExclusiveScope:
     stp     d12, d13, [x29, #0x90]
     stp     d14, d15, [x29, #0xa0]
 
+L_unwindPCForExclusiveStubStart:
+
     mov     x19, x0                     // executeClosure
     mov     x20, x1                     // closurePtr
 
@@ -249,6 +251,7 @@ L_exc_no_cjthread:
 L_exc_no_thread:
     mov     x0, xzr
 
+L_unwindPCForExclusiveStubEnd:
 L_exc_cleanup:
     ldp     d8, d9, [x29, #0x70]
     ldp     d10, d11, [x29, #0x80]
@@ -285,6 +288,10 @@ L_exc_cleanup:
 
     .globl _unwindPCForExclusiveStub
 _unwindPCForExclusiveStub = L_unwindPCForExclusiveStub
+    .globl _unwindPCForExclusiveStubStart
+_unwindPCForExclusiveStubStart = L_unwindPCForExclusiveStubStart
+    .globl _unwindPCForExclusiveStubEnd
+_unwindPCForExclusiveStubEnd = L_unwindPCForExclusiveStubEnd
 
 
 // ==============================================================================

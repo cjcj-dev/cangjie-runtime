@@ -120,6 +120,9 @@ CJ_MCC_ExclusiveScope:
     vstr    d14, [r11, #0x60]
     vstr    d15, [r11, #0x68]
 
+    .global unwindPCForExclusiveStubStart
+unwindPCForExclusiveStubStart:
+
     mov     r4, r0                      // executeClosure
     mov     r5, r1                      // closurePtr
 
@@ -281,6 +284,8 @@ unwindPCForExclusiveStub:
 .L_exc_no_thread:
     mov     r0, #0
 
+    .global unwindPCForExclusiveStubEnd
+unwindPCForExclusiveStubEnd:
 .L_exc_cleanup:
     // Restore VFP callee-saved registers
     vldr    d8, [r11, #0x30]

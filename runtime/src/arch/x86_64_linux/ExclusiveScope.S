@@ -59,6 +59,9 @@ CJ_MCC_ExclusiveScope:
     .cfi_rel_offset %r14, -16
     .cfi_rel_offset %r15, -8
 
+    .global unwindPCForExclusiveStubStart
+unwindPCForExclusiveStubStart:
+
     movq    %rdi, -48(%rbp)     // executeClosure
     movq    %rsi, -56(%rbp)     // closurePtr
 
@@ -84,7 +87,7 @@ CJ_MCC_ExclusiveScope:
     //                              rdi           rsi        rdx
     movq    -48(%rbp), %rdi     // executeClosure
     movq    -56(%rbp), %rsi     // closurePtr
-    movq    -64(%rbp), %rdx     // futureTi
+    movq    $0, %rdx            // futureTi = 0
     callq   MCC_NewExclusiveCJThread@PLT
     
     testq   %rax, %rax
@@ -210,6 +213,8 @@ unwindPCForExclusiveStub:
 .L_exc_no_thread:
     xorq    %rax, %rax
 
+    .global unwindPCForExclusiveStubEnd
+unwindPCForExclusiveStubEnd:
 .L_exc_cleanup:
     movq    -8(%rbp),  %r15
     movq    -16(%rbp), %r14
