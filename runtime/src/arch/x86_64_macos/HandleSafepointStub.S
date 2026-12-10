@@ -38,6 +38,7 @@ _CJ_MCC_HandleSafepoint:
 
     MRT_X86_STUB_XMMS(MRT_X86_STUB_SAVE_XMM)
 
+L_unwindPCForSafepointHandlerStubStart:
     movq   %rbp,     %rsi
     movq   %r15,     %rcx
     movq   $3,       %rdx
@@ -54,6 +55,7 @@ L_unwindPCForSafepointHandlerStub:
     callq  _MRT_DeleteC2NContext
 
     // restore callee registers
+L_unwindPCForSafepointHandlerStubEnd:
     MRT_X86_STUB_XMMS(MRT_X86_STUB_RESTORE_XMM)
 
     // Need to ensure 16-bit alignment
@@ -99,3 +101,8 @@ L_unwindPCForSafepointHandlerStub:
 
     .globl _unwindPCForSafepointHandlerStub
 _unwindPCForSafepointHandlerStub = L_unwindPCForSafepointHandlerStub
+
+    .globl _unwindPCForSafepointHandlerStubStart
+_unwindPCForSafepointHandlerStubStart = L_unwindPCForSafepointHandlerStubStart
+    .globl _unwindPCForSafepointHandlerStubEnd
+_unwindPCForSafepointHandlerStubEnd = L_unwindPCForSafepointHandlerStubEnd

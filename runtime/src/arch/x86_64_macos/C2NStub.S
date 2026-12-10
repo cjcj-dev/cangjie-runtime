@@ -108,6 +108,7 @@ _CJ_MCC_C2NStub:
     movapd  %xmm6, -208(%rbp)
     movapd  %xmm7, -224(%rbp)
 
+L_unwindPCForC2NStubStart:
     callq   _CJ_CJThreadStackGuardGet
     // rbx = cpStackSize
     movq    16(%rbp), %rbx
@@ -189,6 +190,8 @@ L_copy_end:
     addq    %rbx, %rsp
 
     // delete callee&cpStackSize, Restore the caller stack.
+L_unwindPCForC2NStubEnd:
+    .cfi_remember_state
 L_stack_check:
     movq    0(%rbp),   %r12
     movq    %r12,      16(%rbp)
@@ -207,12 +210,24 @@ L_stack_check:
     popq    %rbp
     .cfi_def_cfa %rsp, 8
     retq
+    .cfi_restore_state
+L_unwindPCForC2NFailureStart:
 L_stack_check_fail:
     call    _MCC_ThrowStackOverflowError
     callq   _MRT_GetThreadLocalData
     movq    %rax, -8(%rbp)
     jmp     L_stack_check
+L_unwindPCForC2NFailureEnd:
     .cfi_endproc
 
     .globl _unwindPCForC2NStub
 _unwindPCForC2NStub = L_unwindPCForC2NStub
+
+    .globl _unwindPCForC2NStubStart
+_unwindPCForC2NStubStart = L_unwindPCForC2NStubStart
+    .globl _unwindPCForC2NStubEnd
+_unwindPCForC2NStubEnd = L_unwindPCForC2NStubEnd
+    .globl _unwindPCForC2NFailureStart
+_unwindPCForC2NFailureStart = L_unwindPCForC2NFailureStart
+    .globl _unwindPCForC2NFailureEnd
+_unwindPCForC2NFailureEnd = L_unwindPCForC2NFailureEnd

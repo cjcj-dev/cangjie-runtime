@@ -316,17 +316,20 @@ void StackWatermark::finish_processing(void* context)
     lock.unlock();
 }
 
-void StackWatermark::restore_saved_top(const uint32_t* ip, FrameAddress* fa)
+void StackWatermark::restore_saved_top(const FrameInfo& savedTop)
 {
     lock.lock();
     if (processing_started() && !IsDone() && iterator != nullptr) {
         iterator->process_all(nullptr);
         update_watermark();
     }
-    MachineFrame& top = owner.GetUnwindContext().frameInfo.mFrame;
-    top.SetIP(ip);
-    top.SetFA(fa);
+    owner.GetUnwindContext().frameInfo = savedTop;
     lock.unlock();
+    // Draining above can clear the return-poll boundary published on saferegion exit.
+    ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
+    if (tls != nullptr && tls->mutator == &owner) {
+        UpdatePollValues(tls);
+    }
 }
 
 void StackWatermark::process_one()

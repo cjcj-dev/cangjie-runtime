@@ -31,9 +31,8 @@ inline void Mutator::DoEnterSaferegion(HandshakeState* boundHandshake)
 inline bool Mutator::EnterSaferegion(bool updateUnwindContext, HandshakeState* boundHandshake) noexcept
 {
     if (LIKELY(!InSaferegion())) {
-        // When the status is risky, no update is required. Because
-        // valid information is already stored in the context.
-        if (updateUnwindContext && uwContext.GetUnwindContextStatus() != UnwindContextStatus::RISKY) {
+        // Native and signal stubs already published their register saves.
+        if (updateUnwindContext && !uwContext.HasStubAnchor()) {
             UpdateUnwindContext();
         }
         DoEnterSaferegion(boundHandshake);

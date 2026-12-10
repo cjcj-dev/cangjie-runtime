@@ -104,10 +104,34 @@ void ExceptionWrapper::RestoreContext(CalleeSavedRegisterContext& context)
 #endif
 }
 
+void ProcessExceptionStackWatermark(Mutator& owner)
+{
+    auto& watermark = owner.GetStackWatermark();
+    if (!owner.IsManagedContext() || (watermark.processing_started() && watermark.IsDone())) {
+        return;
+    }
+
+    UnwindContext& context = owner.GetUnwindContext();
+    if (context.HasStubAnchor()) {
+        StackWatermarkSet::finish_processing(owner);
+        UpdatePollValues(ThreadLocal::GetThreadLocalData());
+        return;
+    }
+
+    // The throw site still has its register saves. Drain the iterator before
+    // exception transfer removes those saves or rewrites a return address.
+    const FrameInfo savedTop = context.frameInfo;
+    owner.UpdateUnwindContext();
+    StackWatermarkSet::start_processing(owner);
+    watermark.restore_saved_top(savedTop);
+}
+
 void ExceptionHandling::BuildEHFrameInfo()
 {
+    Mutator* owner = Mutator::GetMutator();
+    ProcessExceptionStackWatermark(*owner);
     EHStackInfo ehStackInfo;
-    ehStackInfo.SetProcessingOwner(Mutator::GetMutator());
+    ehStackInfo.SetProcessingOwner(owner);
     ehStackInfo.FillInStackTrace();
     std::vector<FrameInfo>& stackInfo = ehStackInfo.GetStack();
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)

@@ -10,5 +10,9 @@ CANGJIE {
       unwindPCForC2RStubStart;unwindPCForC2RStubEnd;unwindPCForStackGrowStub;
       unwindPCForRuntimeStubStart;unwindPCForRuntimeStubEnd;unwindPCForC2NStubExceptionReturn;
       CalleeSavedStubFrameSize;C2NStubFrameSize;*__stack_chk_fail*;unwindPCForExclusiveStub;
+      unwindPCForC2NStubStart;unwindPCForC2NStubEnd;unwindPCForC2NFailureStart;unwindPCForC2NFailureEnd;
+      unwindPCForStackGrowStubStart;unwindPCForStackGrowStubEnd;
+      unwindPCForSafepointHandlerStubStart;unwindPCForSafepointHandlerStubEnd;
+      unwindPCForReturnSafepointHandlerStubStart;unwindPCForReturnSafepointHandlerStubEnd;
       unwindPCForExclusiveStubStart;unwindPCForExclusiveStubEnd;unwindPCForExclusiveStubFull;
 };

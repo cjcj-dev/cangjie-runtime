@@ -34,6 +34,11 @@
 extern "C" uint32_t unwindPCForReturnSafepointHandlerStub;
 #include "gc_unittest.hpp"
 #include "stack_map_config_scope.hpp"
+#include "runtime_stub_symbols.hpp"
+#include "Exception/Exception.h"
+#if defined(__linux__) && defined(__x86_64__)
+#include "mark_publication_fixture.hpp"
+#endif
 
 #if defined(__linux__)
 #include <csignal>
@@ -236,6 +241,281 @@ GC_TEST(ReturnSafepointRegMap, SenderKeepsStubSlot)
     PointerChain chain(true);
     chain.CheckWatermark();
     chain.CheckGrow();
+}
+
+namespace {
+void ExceptionConsumesSavingStub(UnwindContextStatus status, const char* stubSymbol)
+{
+    GcHeapFixture heap;
+    MarkPublicationFixture mark;
+    PointerChain chain(true);
+    // Preserve valid remap/mark colour families for the non-null root. Only
+    // advance the watermark epoch's remembered family, unlike the empty-root
+    // PointerChain scenes that can use an arbitrary sentinel epoch.
+    *ZPointerStoreGoodMaskLowOrderBitsAddr = chain.savedEpoch ^ ZPointerRememberedMask;
+    auto& context = chain.owner.GetUnwindContext();
+    auto* stub = &chain.frames[0][56];
+    // C2R/C2N save r15,r14,r13,r12,rbx, unlike the full-save poll stub.
+    // The first managed frame's live R13 is the only pointer to frame 8's slot.
+    *chain.expectedSlot = 0;
+    chain.expectedSlot = stub - 3;
+    *chain.expectedSlot = chain.target;
+    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(RuntimeStubSymbol(stubSymbol)));
+    context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(chain.expectedSlot + 1));
+    context.SetUnwindContextStatus(status);
+    chain.owner.SetStackTopAddr(reinterpret_cast<uintptr_t>(chain.expectedSlot));
+    chain.owner.SetStackSize(reinterpret_cast<uintptr_t>(chain.frames) + sizeof(chain.frames) -
+                            reinterpret_cast<uintptr_t>(chain.expectedSlot));
+    chain.frames[8][54] = reinterpret_cast<uintptr_t>(heap.obj0);
+    // The EH logger also consumes funcdesc strings; supply a real empty
+    // dictionary entry rather than interpreting the stack-map offset as text.
+    const uint32_t emptyName = reinterpret_cast<char*>(&chain.desc.bits[255]) -
+                               reinterpret_cast<char*>(&chain.desc.stackMapOffset);
+    chain.desc.rest[1] = emptyName;
+    chain.desc.rest[2] = emptyName;
+    chain.desc.rest[3] = emptyName;
+    chain.desc.rest[4] = emptyName;
+    // Independent precondition: the product stack-map visitor resolves R13 to
+    // the saving-stub slot, not the deliberately conflicting managed prologue.
+    chain.CheckGrow();
+    GC_EXPECT_FALSE(heap.region0()->livemap().is_marked(heap.region0()->generation_id()));
+    GC_EXPECT_TRUE(ZGeneration::young()->is_phase_mark());
+    GC_EXPECT_TRUE(ZGeneration::old()->is_phase_mark());
+    GC_EXPECT_FALSE(chain.owner.GetStackWatermark().processing_started());
+    const uint32_t* originalReturn = reinterpret_cast<FrameAddress*>(stub)->returnAddress;
+    {
+        // The constructor calls the real BuildEHFrameInfo and then the real
+        // ChangeEHStackInfoLR. In particular, do NOT call the watermark helper
+        // first: removing its product EH call must turn this test red.
+        ExceptionHandling handling(chain.owner.GetExceptionWrapper());
+    }
+    const auto& wrapper = chain.owner.GetExceptionWrapper();
+    GC_EXPECT_TRUE(chain.owner.GetStackWatermark().processing_started());
+    GC_EXPECT_TRUE(chain.owner.GetStackWatermark().IsDone());
+    // Mutator-side ZMark::MarkObject queues an unmarked entry; marking the
+    // bitmap belongs to the concurrent consumer, not this root producer.
+    bool publishedRoot = false;
+    mark.Drain([&](BaseObject* object, bool follow) {
+        if (object == heap.obj0 && follow) { publishedRoot = true; }
+    });
+    GC_EXPECT_TRUE(publishedRoot);
+    GC_EXPECT_EQ(*chain.expectedSlot, chain.target);
+    GC_EXPECT_TRUE(reinterpret_cast<FrameAddress*>(stub)->returnAddress ==
+                   reinterpret_cast<const uint32_t*>(RestoreContextForEH));
+    GC_EXPECT_EQ(wrapper.GetTopManagedPC(), reinterpret_cast<uintptr_t>(originalReturn));
+    GC_EXPECT_EQ(chain.owner.GetExceptionWrapper().GetEHFrameInfos().size(), size_t(13));
+    GC_EXPECT_TRUE(context.frameInfo.mFrame.GetFA() == reinterpret_cast<FrameAddress*>(stub));
+    GC_EXPECT_EQ(context.GetUnwindContextStatus(), status);
+    std::fprintf(stderr, "EH_LIVE_SAVES status=%u stub=%s register_slot=%p target=%p root_published=1 done=1 redirected=1\n",
+                 unsigned(status), stubSymbol, chain.expectedSlot, reinterpret_cast<void*>(chain.target));
+}
+}
+
+GC_OTHER_VM_TEST(ExceptionWatermark, RiskyC2RBeforeRedirect)
+{
+    ExceptionConsumesSavingStub(UnwindContextStatus::RISKY, "CJ_MCC_ThrowException");
+}
+GC_OTHER_VM_TEST(ExceptionWatermark, SignalC2RBeforeRedirect)
+{
+    ExceptionConsumesSavingStub(UnwindContextStatus::SIGNAL_STATUS, "CJ_MCC_ThrowException");
+}
+GC_OTHER_VM_TEST(ExceptionWatermark, C2NLeaveBeforeRedirect)
+{
+    ExceptionConsumesSavingStub(UnwindContextStatus::RISKY, "unwindPCForC2NStubEnd");
+}
+
+namespace {
+extern "C" {
+void InvokeLiveEHThrow(ThreadLocalData*, BaseObject*, BaseObject*, uintptr_t*, uint32_t**);
+void LiveEHManagedEntry();
+extern unsigned char LiveEHThrowReturn[];
+extern unsigned char LiveEHStackMap[128];
+}
+// Only the managed ABI input is hand-written. Register spills, exception
+// discovery, watermark processing, context restoration and catch entry all
+// execute in the linked runtime. The bridge bounds the native frame chain.
+asm(R"(
+.text
+.p2align 4
+.global InvokeLiveEHThrow
+.hidden InvokeLiveEHThrow
+.type InvokeLiveEHThrow,@function
+InvokeLiveEHThrow:
+ pushq %rbp
+ movq %rsp,%rbp
+ pushq %rbx
+ pushq %r12
+ pushq %r13
+ pushq %r14
+ pushq %r15
+ subq $8,%rsp
+ movq %rbp,(%r8)
+ movq %rdi,%r15
+ movq %rsi,%r14
+ movq %rdx,%rbx
+ movq %rcx,%r12
+ call LiveEHManagedEntry
+ addq $8,%rsp
+ popq %r15
+ popq %r14
+ popq %r13
+ popq %r12
+ popq %rbx
+ popq %rbp
+ retq
+.size InvokeLiveEHThrow,.-InvokeLiveEHThrow
+.p2align 4
+.long LiveEHDescriptor-.
+.global LiveEHManagedEntry
+.hidden LiveEHManagedEntry
+.type LiveEHManagedEntry,@function
+LiveEHManagedEntry:
+ pushq %rbp
+ movq %rsp,%rbp
+ subq $32,%rsp
+ leaq LiveEHManagedEntry+9(%rip),%rax
+ movq %rax,-8(%rbp)
+ movq %rbx,-16(%rbp)
+ leaq -16(%rbp),%r13
+ movq %r13,8(%r12)
+ movq %r14,%rdi
+.Llive_throw_call:
+ call *CJ_MCC_ThrowException@GOTPCREL(%rip)
+.global LiveEHThrowReturn
+.hidden LiveEHThrowReturn
+LiveEHThrowReturn:
+ // A normal return is failure, not a substitute for reaching the catch.
+ movq $0,(%r12)
+ jmp .Llive_done
+.Llive_catch:
+ movq $1,(%r12)
+ movq %r13,16(%r12)
+ movq (%r13),%rax
+ movq %rax,24(%r12)
+ xorl %edi,%edi
+ call *CJ_MCC_PostThrowException@GOTPCREL(%rip)
+ movq %rax,32(%r12)
+.Llive_done:
+ leaveq
+ retq
+.Llive_managed_end:
+.size LiveEHManagedEntry,.-LiveEHManagedEntry
+.data
+.p2align 3
+LiveEHDescriptor:
+ .long LiveEHStackMap-.
+ .long .Llive_managed_end-LiveEHManagedEntry
+ .long .Llive_empty-LiveEHDescriptor
+ .long .Llive_empty-LiveEHDescriptor
+ .long .Llive_empty-LiveEHDescriptor
+ .long .Llive_empty-LiveEHDescriptor
+ .long .Llive_lsda-.
+ .long 7
+.Llive_empty:
+ .byte 0
+// The SysV ABI gives global arrays of 16+ bytes at least 16-byte alignment.
+.p2align 4
+.global LiveEHStackMap
+.hidden LiveEHStackMap
+LiveEHStackMap:
+ .zero 128
+.Llive_lsda:
+ .byte 255,0
+ .uleb128 .Llive_types_end-.Llive_type_base
+.Llive_type_base:
+ .byte 1
+ .uleb128 .Llive_sites_end-.Llive_sites
+.Llive_sites:
+ .uleb128 .Llive_throw_call-LiveEHManagedEntry
+ .uleb128 LiveEHThrowReturn-.Llive_throw_call
+ .uleb128 .Llive_catch-LiveEHManagedEntry
+ .uleb128 1
+.Llive_sites_end:
+ .byte 1,0
+ .quad 0
+.Llive_types_end:
+.text
+)");
+}
+
+GC_OTHER_VM_TEST(ExceptionWatermark, RealThrowCatchWithLiveR13DuringMark)
+{
+    const StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_ON);
+    GcHeapFixture heap;
+    MarkPublicationFixture mark;
+    Mutator owner;
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    struct RestoreInputs {
+        ThreadLocalData* tls;
+        Mutator* savedOwner;
+        uintptr_t savedPoll;
+        uint32_t savedEpoch;
+        ~RestoreInputs()
+        {
+            tls->SetMutator(savedOwner);
+            tls->SetPollWord(savedPoll);
+            *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch;
+        }
+    } restore {tls, tls->mutator, tls->GetPollWord(), *ZPointerStoreGoodMaskLowOrderBitsAddr};
+    tls->SetMutator(&owner);
+    owner.SetManagedContext(true);
+    owner.GetUnwindContext().SetUnwindContextStatus(UnwindContextStatus::RELIABLE);
+    uintptr_t observed[5] {};
+    const uintptr_t stackHere = reinterpret_cast<uintptr_t>(observed);
+    owner.SetStackTopAddr(stackHere - 64 * 1024);
+    owner.SetStackSize(128 * 1024);
+    *ZPointerStoreGoodMaskLowOrderBitsAddr = restore.savedEpoch ^ ZPointerRememberedMask;
+    std::memset(LiveEHStackMap, 0, 128);
+    Bits bits {LiveEHStackMap};
+    bits.Var(32); bits.Var(0); bits.Var(0); // frame, format, no managed callee saves
+    bits.Var(1); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0);
+    bits.Put(reinterpret_cast<uintptr_t>(LiveEHThrowReturn) - reinterpret_cast<uintptr_t>(LiveEHManagedEntry), 32);
+    bits.Put(1, 1); bits.Put(1, 1); // fp-16 root; R13 stack pointer (NOT a GC register root)
+    bits.Var(1); bits.Var(16); bits.Put(1u << R13, 16);
+    bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
+    bits.Var(0); bits.Var(0); bits.Var(0);
+    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(LiveEHManagedEntry));
+    GC_EXPECT_FALSE(owner.GetStackWatermark().processing_started());
+    GC_EXPECT_TRUE(ZGeneration::young()->is_phase_mark() && ZGeneration::old()->is_phase_mark());
+    InvokeLiveEHThrow(tls, heap.obj1, heap.obj0, observed, &owner.GetUnwindContext().anchorFA);
+    GC_EXPECT_EQ(observed[0], uintptr_t(1));
+    GC_EXPECT_EQ(observed[1], observed[2]);
+    GC_EXPECT_EQ(observed[3], reinterpret_cast<uintptr_t>(heap.obj0));
+    GC_EXPECT_EQ(observed[4], reinterpret_cast<uintptr_t>(heap.obj1));
+    GC_EXPECT_TRUE(owner.GetExceptionWrapper().GetExceptionRef() == nullptr);
+    GC_EXPECT_TRUE(owner.GetStackWatermark().processing_started());
+    GC_EXPECT_TRUE(owner.GetStackWatermark().IsDone());
+    GC_EXPECT_TRUE(owner.GetUnwindContext().frameInfo.mFrame.GetFA() == nullptr);
+    GC_EXPECT_TRUE(owner.GetUnwindContext().frameInfo.mFrame.GetIP() == nullptr);
+    bool rootPublished = false;
+    bool exceptionPublished = false;
+    mark.Drain([&](BaseObject* object, bool follow) {
+        rootPublished |= object == heap.obj0 && follow;
+        exceptionPublished |= object == heap.obj1 && follow;
+    });
+    GC_EXPECT_TRUE(rootPublished);
+    GC_EXPECT_TRUE(exceptionPublished);
+    std::fprintf(stderr, "EH_REAL_THROW caught=1 r13_preserved=1 stack_root_published=1 exception_published=1 done=1\n");
+}
+
+GC_TEST(ReturnSafepointRegMap, RestoreDrainsIteratorAndRefreshesPoll)
+{
+    PointerChain chain(false);
+    auto& watermark = chain.owner.GetStackWatermark();
+    StackWatermarkSet::on_safepoint(chain.owner);
+    UpdatePollValues(ThreadLocal::GetThreadLocalData());
+    GC_EXPECT_FALSE(watermark.IsDone());
+    GC_EXPECT_NE(ThreadLocal::GetThreadLocalData()->GetPollWord(), ThreadLocalData::DisarmedPollWord);
+    FrameInfo saved = chain.owner.GetUnwindContext().frameInfo;
+    saved.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&chain.frames[12][56]));
+    saved.mFrame.SetIP(chain.desc.pc + 4);
+    saved.mFrame.SetSP(reinterpret_cast<uintptr_t>(&chain.frames[12][0]));
+    watermark.restore_saved_top(saved);
+    GC_EXPECT_TRUE(watermark.IsDone());
+    GC_EXPECT_TRUE(chain.owner.GetUnwindContext().frameInfo.mFrame.GetFA() == saved.mFrame.GetFA());
+    GC_EXPECT_TRUE(chain.owner.GetUnwindContext().frameInfo.mFrame.GetIP() == saved.mFrame.GetIP());
+    GC_EXPECT_EQ(chain.owner.GetUnwindContext().frameInfo.mFrame.GetSP(), saved.mFrame.GetSP());
+    GC_EXPECT_EQ(ThreadLocal::GetThreadLocalData()->GetPollWord(), ThreadLocalData::DisarmedPollWord);
 }
 
 GC_TEST(ReturnSafepointRegMap, PrologueReachesWatermark)

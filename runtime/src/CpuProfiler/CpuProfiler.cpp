@@ -7,7 +7,7 @@
 
 #include "CpuProfiler.h"
 #include "Mutator/MutatorManager.h"
-#include "Mutator/Mutator.inline.h"
+#include "Common/ScopedObjectAccess.h"
 
 namespace MapleRuntime {
 CpuProfiler::~CpuProfiler()
@@ -54,13 +54,15 @@ void CpuProfiler::TryStopSampling()
     // Set false to break the sampling loop.
     generator.SetIsStart(false);
     if (tid.joinable()) {
-        // The caller may itself be the target of the final sample.
-        Mutator* owner = ThreadLocal::GetMutator();
-        const bool entered = owner != nullptr && owner->EnterSaferegion(true);
-        tid.join();
-        if (entered) {
-            owner->LeaveSaferegion();
+        // Native startup/teardown callers need no mutator transition (and may
+        // not have a CJThread from which ScopedEnterSaferegion can find one).
+        if (ThreadLocal::GetMutator() == nullptr) {
+            tid.join();
+            return;
         }
+        // The caller may itself be the target of the final sample.
+        ScopedEnterSaferegion saferegion(false);
+        tid.join();
     }
 }
 

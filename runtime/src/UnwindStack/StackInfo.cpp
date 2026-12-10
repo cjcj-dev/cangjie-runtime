@@ -48,7 +48,7 @@ void InitPtrAuthRAMod(FrameInfo& callerFrameInfo, FrameInfo& calleeFrameInfo)
         auto fa = calleeFrameInfo.mFrame.GetFA();
         const size_t count = prologue.GetSavedRegisterCount();
         callerFrameInfo.mFrame.SetPtrAuthRAMod(stackFrameAlign(reinterpret_cast<uint64_t*>(fa) + count));
-    } else if (calleeFrameInfo.mFrame.IsC2RStubFrame() || calleeFrameInfo.mFrame.IsC2NExceptionStubFrame()) {
+    } else if (calleeFrameInfo.mFrame.IsC2RStubFrame() || calleeFrameInfo.mFrame.IsC2NStubFrame()) {
         auto fa = calleeFrameInfo.mFrame.GetFA();
         auto size = GetRuntimeFrameSize((MachineFrame&)calleeFrameInfo.mFrame);
         callerFrameInfo.mFrame.SetPtrAuthRAMod(

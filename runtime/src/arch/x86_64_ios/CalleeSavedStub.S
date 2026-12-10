@@ -215,12 +215,16 @@ _CJ_MCC_OnFinalizerCreated:
     .global _CJ_MCC_FillInStackTrace
 _CJ_MCC_FillInStackTrace:
     CalleeSavedRegistersStub MCC_FillInStackTraceImpl
+    .global _CJ_MCC_FillInStackTraceImpl
+    .set _CJ_MCC_FillInStackTraceImpl, _CJ_MCC_FillInStackTrace
 
     .text
     .align 2
     .global _CJ_MCC_StringDedupCanonical
 _CJ_MCC_StringDedupCanonical:
     CalleeSavedRegistersStub MCC_StringDedupCanonicalImpl
+    .global _CJ_MCC_StringDedupCanonicalImpl
+    .set _CJ_MCC_StringDedupCanonicalImpl, _CJ_MCC_StringDedupCanonical
 
     .text
     .align 2
@@ -498,6 +502,47 @@ _CJ_MCC_AddLocalFinalizer:
 _CJ_MCC_RemoveLocalFinalizer:
     CalleeSavedRegistersStub MCC_RemoveLocalFinalizer
 
+
+
+    .p2align 2
+    .global _CJ_MCC_ThrowException
+_CJ_MCC_ThrowException:
+    CalleeSavedRegistersStub MCC_ThrowException
+
+    .p2align 2
+    .global _CJ_MCC_ThrowStackOverflowError
+_CJ_MCC_ThrowStackOverflowError:
+    CalleeSavedRegistersStub MCC_ThrowStackOverflowError
+
+    .p2align 2
+    .global _CJ_MCC_LoadPackage
+_CJ_MCC_LoadPackage:
+    CalleeSavedRegistersStub MCC_LoadPackage
+
+    .p2align 2
+    .global _CJ_MCC_GetSubPackages
+_CJ_MCC_GetSubPackages:
+    CalleeSavedRegistersStub MCC_GetSubPackages
+
+    .p2align 2
+    .global _CJ_MCC_StartCpuProfiling
+_CJ_MCC_StartCpuProfiling:
+    CalleeSavedRegistersStub MCC_StartCpuProfiling
+
+    .p2align 2
+    .global _CJ_MCC_StopCpuProfiling
+_CJ_MCC_StopCpuProfiling:
+    CalleeSavedRegistersStub MCC_StopCpuProfiling
+
+    .p2align 2
+    .global _CJ_MCC_SetReferenceMethods
+_CJ_MCC_SetReferenceMethods:
+    CalleeSavedRegistersStub MCC_SetReferenceMethods
+
+    .p2align 2
+    .global _CJ_MRT_PreInitializePackage
+_CJ_MRT_PreInitializePackage:
+    CalleeSavedRegistersStub MRT_PreInitializePackage
 
 .global _unwindPCForC2RStubEnd
 _unwindPCForC2RStubEnd:

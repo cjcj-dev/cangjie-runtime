@@ -36,6 +36,8 @@ CJ_MCC_StackGrowStub:
 
     MRT_X86_STUB_XMMS(MRT_X86_STUB_SAVE_XMM)
 
+    .global unwindPCForStackGrowStubStart
+unwindPCForStackGrowStubStart:
     movq   %rbp,     %rsi
     movq   $1,       %rdx
     movq   %r15,     %rcx
@@ -63,6 +65,8 @@ unwindPCForStackGrowStub:
     callq  MRT_DeleteC2NContext@PLT
 
     // restore callee registers
+    .global unwindPCForStackGrowStubEnd
+unwindPCForStackGrowStubEnd:
     MRT_X86_STUB_XMMS(MRT_X86_STUB_RESTORE_XMM)
 
     // Need to ensure 16-bit alignment

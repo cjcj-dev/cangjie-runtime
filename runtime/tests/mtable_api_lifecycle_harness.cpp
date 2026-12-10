@@ -13,7 +13,7 @@
 
 using namespace MapleRuntime;
 
-extern "C" void* CJ_MCC_LoadPackage(const char* path);
+extern "C" void* MCC_LoadPackage(const char* path);
 extern "C" U32 CJ_MCC_GetPackageNumOfTypeInfos(void* packageInfo);
 extern "C" TypeInfo* CJ_MCC_GetPackageTypeInfo(void* packageInfo, U32 index);
 extern "C" FuncPtr* CJ_MCC_GetMTable(TypeInfo* ti, TypeInfo* itf);
@@ -211,7 +211,7 @@ bool RunStableInterleave(LoaderManager* loader, const char* updatePath0, const c
             // entry.  Its metadata targets the already-loaded class, so the
             // loader must publish a new mtable entry under the same table
             // mutex while this reader owns the stable snapshot.
-            void* updatePackage = CJ_MCC_LoadPackage(updatePaths[api]);
+            void* updatePackage = MCC_LoadPackage(updatePaths[api]);
             auto* updateItf = loader->FindTypeInfoFromLoadedFiles(updateInterfaces[api]);
             bool ok = reinterpret_cast<uintptr_t>(updatePackage) > 3 && updateItf != nullptr &&
                 CJ_MCC_GetMTable(klass, updateItf) != nullptr;
@@ -273,7 +273,7 @@ int Run(const char* plugin)
     }
 
     auto* loader = LoaderManager::GetInstance();
-    void* package = CJ_MCC_LoadPackage(plugin);
+    void* package = MCC_LoadPackage(plugin);
     if (reinterpret_cast<uintptr_t>(package) <= 3) {
         std::fprintf(stderr, "CJ_MCC_LoadPackage failed: %p\n", package);
         (void)FiniCJRuntime();
@@ -309,7 +309,7 @@ int Run(const char* plugin)
     bool reloaded = false;
     bool recovered = false;
     if (unload == E_OK) {
-        package = CJ_MCC_LoadPackage(reloadPath.c_str());
+        package = MCC_LoadPackage(reloadPath.c_str());
         reloaded = reinterpret_cast<uintptr_t>(package) > 3;
         klass = nullptr;
         itf = nullptr;

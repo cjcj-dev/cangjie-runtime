@@ -162,6 +162,8 @@ CJ_MCC_C2NStub:
     cfi_rel_offset (q6, StubCalleeSaveAreaSize+0xc0)
     cfi_rel_offset (q7, StubCalleeSaveAreaSize+0xd0)
 
+    .global unwindPCForC2NStubStart
+unwindPCForC2NStubStart:
     mov  x20, x0
     mov  x21, x1
     mov  x22, x2
@@ -287,6 +289,9 @@ unwindPCForC2NStubExceptionReturn:
     mov  x3, x24
     mov  x8, x25
 
+    .global unwindPCForC2NStubEnd
+unwindPCForC2NStubEnd:
+    .cfi_remember_state
     ldp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
     cfi_restore (d0)
     cfi_restore (d1)
@@ -321,10 +326,15 @@ unwindPCForC2NStubExceptionReturn:
     autiasp
 #endif
     ret
+    .cfi_restore_state
+    .global unwindPCForC2NFailureStart
+unwindPCForC2NFailureStart:
 .L_stack_check_fail:
     bl  MCC_ThrowStackOverflowError
     bl  MRT_GetThreadLocalData
     str x0, [sp, #.Lmrt_a64_callee_x28]
     b   .L_stack_restore
+    .global unwindPCForC2NFailureEnd
+unwindPCForC2NFailureEnd:
     .cfi_endproc
     .size CJ_MCC_C2NStub, .-CJ_MCC_C2NStub

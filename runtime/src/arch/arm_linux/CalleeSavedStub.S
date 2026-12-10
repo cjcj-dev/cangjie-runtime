@@ -291,7 +291,11 @@ unwindPCForC2RStubStart:
     CalleeSavedRegistersStub MCC_ReferenceWaitPending CJ_MCC_ReferenceWaitPending
     CalleeSavedRegistersStub MCC_OnFinalizerCreated CJ_MCC_OnFinalizerCreated
     CalleeSavedRegistersStub MCC_FillInStackTraceImpl CJ_MCC_FillInStackTrace
+    .global CJ_MCC_FillInStackTraceImpl
+    .set CJ_MCC_FillInStackTraceImpl, CJ_MCC_FillInStackTrace
     CalleeSavedRegistersStub MCC_StringDedupCanonicalImpl CJ_MCC_StringDedupCanonical
+    .global CJ_MCC_StringDedupCanonicalImpl
+    .set CJ_MCC_StringDedupCanonicalImpl, CJ_MCC_StringDedupCanonical
     CalleeSavedRegistersStub MCC_GetAllThreadSnapshotImpl CJ_MCC_GetAllThreadSnapshot
     CalleeSavedRegistersStub MCC_GetCurrentThreadSnapshotImpl CJ_MCC_GetCurrentThreadSnapshot
     CalleeSavedRegistersStub CJ_SchedulePreemptCheck CJ_SchedulePreemptCheckStub
@@ -324,10 +328,8 @@ unwindPCForC2RStubStart:
     CalleeSavedRegistersStub MCC_NewAndInitEnumTupleObject CJ_MCC_NewAndInitEnumTupleObject
     CalleeSavedRegistersStub MCC_GetAssociatedValues CJ_MCC_GetAssociatedValues
     CalleeSavedRegistersAndStackArgsStub MCC_DecodeStackTraceImpl CJ_MCC_DecodeStackTrace
-#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
     CalleeSavedRegistersStub MCC_ThrowException CJ_MCC_ThrowException
     CalleeSavedRegistersStub MCC_ThrowStackOverflowError CJ_MCC_ThrowStackOverflowError
-#endif
     LocalRegionStub MCC_StartLocalRegion CJ_MCC_StartLocalRegion
     LocalRegionStub MCC_EndLocalRegion CJ_MCC_EndLocalRegion
     CalleeSavedRegistersStub MCC_NewLocalObject CJ_MCC_NewLocalObject
@@ -344,5 +346,12 @@ unwindPCForC2RStubStart:
     CalleeSavedRegistersStub MCC_AddLocalFinalizer CJ_MCC_AddLocalFinalizer
     CalleeSavedRegistersStub MCC_RemoveLocalFinalizer CJ_MCC_RemoveLocalFinalizer
 
+
+    CalleeSavedRegistersStub MCC_LoadPackage CJ_MCC_LoadPackage
+    CalleeSavedRegistersStub MCC_GetSubPackages CJ_MCC_GetSubPackages
+    CalleeSavedRegistersStub MCC_StartCpuProfiling CJ_MCC_StartCpuProfiling
+    CalleeSavedRegistersStub MCC_StopCpuProfiling CJ_MCC_StopCpuProfiling
+    CalleeSavedRegistersStub MCC_SetReferenceMethods CJ_MCC_SetReferenceMethods
+    CalleeSavedRegistersStub MRT_PreInitializePackage CJ_MRT_PreInitializePackage
     .global unwindPCForC2RStubEnd
 unwindPCForC2RStubEnd:

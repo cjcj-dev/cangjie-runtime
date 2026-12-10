@@ -349,8 +349,6 @@ extern "C" MRT_EXPORT void CJ_MRT_LibraryOnLoad(uint64_t address, bool enableGC)
 __asm__(".global _CJ_MRT_LibraryOnLoad\n\t.set _CJ_MRT_LibraryOnLoad, _MRT_LibraryOnLoad");
 extern "C" MRT_EXPORT void CJ_MRT_LibraryUnLoad(uint64_t address);
 __asm__(".global _CJ_MRT_LibraryUnLoad\n\t.set _CJ_MRT_LibraryUnLoad, _MRT_LibraryUnLoad");
-extern "C" MRT_EXPORT void CJ_MRT_PreInitializePackage(uint64_t address);
-__asm__(".global _CJ_MRT_PreInitializePackage\n\t.set _CJ_MRT_PreInitializePackage, _MRT_PreInitializePackage");
 #else
 extern "C" MRT_EXPORT void CJ_MRT_LibraryOnLoadRetainedV1(
     uint64_t address, bool enableGC, NativeImageRetainerV1 retainer)
@@ -358,8 +356,6 @@ extern "C" MRT_EXPORT void CJ_MRT_LibraryOnLoadRetainedV1(
 extern "C" MRT_EXPORT void CJ_MRT_LibraryOnLoad(uint64_t address, bool enableGC)
     __attribute__((alias("MRT_LibraryOnLoad")));
 extern "C" MRT_EXPORT void CJ_MRT_LibraryUnLoad(uint64_t address) __attribute__((alias("MRT_LibraryUnLoad")));
-extern "C" MRT_EXPORT void CJ_MRT_PreInitializePackage(uint64_t address)
-    __attribute__((alias("MRT_PreInitializePackage")));
 #endif
 
 #if defined(__ANDROID__) && defined(__aarch64__) && defined(__ANDROID_API__) && (__ANDROID_API__ == 23)

@@ -105,12 +105,9 @@ extern "C" __attribute__((noinline)) void MRT_CompleteWindowsExceptionReturn(Fra
     if (mutator == nullptr) { return; }
     ExceptionWrapper& wrapper = mutator->GetExceptionWrapper();
     if (wrapper.GetWindowsReturnFrame() != boundary) { return; }
-    // The native callee has returned; publish the live bridge before walking
-    // or processing roots. Heal the exposed saves before taking their values
-    // into the OS snapshot. MRT_RestoreContext still processes each managed
-    // frame before consuming its stackmap (ZGC sharedRuntime.cpp:573-636).
-    mutator->UpdateUnwindContext();
-    StackWatermarkSet::start_processing(*mutator);
+    // BuildEHFrameInfo normally finished the walk. If native cleanup crossed
+    // a safepoint, finish the new epoch while this bridge still owns its saves.
+    ProcessExceptionStackWatermark(*mutator);
     CONTEXT native{};
     RtlCaptureContext(&native);
     MRT_UnwindWindowsRuntimeReturn(&native, boundary, calleePopBytes);

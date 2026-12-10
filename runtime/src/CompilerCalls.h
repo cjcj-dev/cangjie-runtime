@@ -134,14 +134,7 @@ extern "C" MRT_EXPORT void CJ_MCC_HandleSafepoint(...);
 #ifdef _WIN64
 extern "C" MRT_EXPORT void CJ_MCC_ThrowStackOverflowError();
 #else
-#ifdef __APPLE__
 extern "C" MRT_EXPORT void CJ_MCC_ThrowStackOverflowError(uint32_t size);
-__asm__(
-    ".global _CJ_MCC_ThrowStackOverflowError\n\t.set _CJ_MCC_ThrowStackOverflowError, _MCC_ThrowStackOverflowError");
-#elif !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-extern "C" MRT_EXPORT MRT_OPTIONAL_DISABLE_TAIL_CALL MRT_OPTIONAL_BRANCH_PROTECT_NONE
-void CJ_MCC_ThrowStackOverflowError(uint32_t size) __attribute__((alias("MCC_ThrowStackOverflowError")));
-#endif
 extern "C" MRT_EXPORT sighandler_t CJ_MCC_SignalRegister(int sig, sighandler_t handler);
 extern "C" MRT_EXPORT int CJ_MCC_SignalProcMask(int how, const sigset_t* newSet, sigset_t* oldSet);
 extern "C" MRT_EXPORT void CJ_MCC_SignalKill(pid_t pid, int sig);

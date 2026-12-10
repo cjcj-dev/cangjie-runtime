@@ -62,6 +62,8 @@ CJ_MCC_HandleSafepoint:
     cfi_rel_offset(r9, StubCalleeSaveAreaSize+20)
     cfi_rel_offset(r10, StubCalleeSaveAreaSize+24)
 
+    .global unwindPCForSafepointHandlerStubStart
+unwindPCForSafepointHandlerStubStart:
     bl   MRT_GetThreadLocalData
     mov  r4, r0
     mov  r3, r0
@@ -77,6 +79,8 @@ unwindPCForSafepointHandlerStub:
     bl   MRT_GetThreadLocalData
     bl   MRT_DeleteC2NContext
 
+    .global unwindPCForSafepointHandlerStubEnd
+unwindPCForSafepointHandlerStubEnd:
     // restore all used callee-saved registers.
     ldr  r4, [sp, #StubCalleeSaveAreaSize]
     ldr  r5, [sp, #StubCalleeSaveAreaSize+4]

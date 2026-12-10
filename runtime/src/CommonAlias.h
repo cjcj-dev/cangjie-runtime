@@ -55,16 +55,9 @@ extern "C" MRT_EXPORT size_t CJ_MCC_GetGCCount() __attribute__((alias("MCC_GetGC
 extern "C" MRT_EXPORT bool CJ_MCC_IsGCRunning() __attribute__((alias("MCC_IsGCRunning")));
 extern "C" MRT_EXPORT uint64_t CJ_MCC_GetGCTimeUs() __attribute__((alias("MCC_GetGCTimeUs")));
 extern "C" MRT_EXPORT size_t CJ_MCC_GetGCFreedSize() __attribute__((alias("MCC_GetGCFreedSize")));
-extern "C" MRT_EXPORT size_t CJ_MCC_StartCpuProfiling() __attribute__((alias("MCC_StartCpuProfiling")));
-extern "C" MRT_EXPORT size_t CJ_MCC_StopCpuProfiling(int fd) __attribute__((alias("MCC_StopCpuProfiling")));
 extern "C" MRT_EXPORT void CJ_MCC_SetGCThreshold(uint64_t GCThreshold) __attribute__((alias("MCC_SetGCThreshold")));
 extern "C" MRT_EXPORT void* CJ_MCC_PostThrowException(ExceptionWrapper* mExceptionWrapper)
     __attribute__((alias("MCC_PostThrowException")));
-
-#if !defined(ENABLE_BACKWARD_PTRAUTH_CFI) && !defined(_WIN64)
-extern "C" MRT_EXPORT MRT_OPTIONAL_BRANCH_PROTECT_NONE
-void CJ_MCC_ThrowException(ExceptionRef exception) __attribute__((alias("MCC_ThrowException")));
-#endif
 
 extern "C" MRT_EXPORT void CJ_MCC_RegisterImplicitExceptionRaisers(void* raiser)
     __attribute__((alias("MCC_RegisterImplicitExceptionRaisers")));
@@ -72,10 +65,6 @@ extern "C" MRT_EXPORT void* CJ_MCC_GetExceptionWrapper() __attribute__((alias("M
 extern "C" MRT_EXPORT uint32_t CJ_MCC_GetExceptionTypeID() __attribute__((alias("MCC_GetExceptionTypeID")));
 extern "C" MRT_EXPORT void CJ_MCC_EndCatch() __attribute__((alias("MCC_EndCatch")));
 
-extern "C" MRT_EXPORT ArrayRef CJ_MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const ArrayRef exceptionMessage)
-    __attribute__((alias("MCC_FillInStackTraceImpl")));
-extern "C" MRT_EXPORT ArrayRef CJ_MCC_StringDedupCanonicalImpl(const TypeInfo* arrayInfo, ArrayRef candidate)
-    __attribute__((alias("MCC_StringDedupCanonicalImpl")));
 extern "C" MRT_EXPORT void CJ_MCC_ReleaseRawData(ArrayRef array, void* rawPtr)
     __attribute__((alias("MCC_ReleaseRawData")));
 
@@ -90,16 +79,11 @@ extern "C" MRT_EXPORT bool CJ_MCC_IsWrapperClassForAutoEnv(TypeInfo* ti)
     __attribute__((alias("MCC_IsWrapperClassForAutoEnv")));
 
 // for dynamic loader
-extern "C" MRT_EXPORT void* CJ_MCC_LoadPackage(const char* path) __attribute__((alias("MCC_LoadPackage")));
-
 extern "C" MRT_EXPORT PackageInfo* CJ_MCC_GetPackageByQualifiedName(const char* packageName)
     __attribute__((alias("MCC_GetPackageByQualifiedName")));
 
 extern "C" MRT_EXPORT const char* CJ_MCC_GetPackageVersion(PackageInfo* packageInfo)
     __attribute__((alias("MCC_GetPackageVersion")));
-
-extern "C" MRT_EXPORT void* CJ_MCC_GetSubPackages(PackageInfo* packageInfo)
-    __attribute__((alias("MCC_GetSubPackages")));
 
 extern "C" MRT_EXPORT PackageInfo* CJ_MCC_GetRelatedPackageInfo(PackageInfo* packageInfo)
     __attribute__((alias("MCC_GetRelatedPackageInfo")));

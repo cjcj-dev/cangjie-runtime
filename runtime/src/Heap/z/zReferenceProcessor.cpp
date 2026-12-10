@@ -620,7 +620,7 @@ void FinalizerProcessor::InvokeFinalize(BaseObject* object)
     }
 }
 
-extern "C" MRT_EXPORT void CJ_MCC_SetReferenceMethods(void* registration, void* handler, void* finalizer)
+extern "C" void MCC_SetReferenceMethods(void* registration, void* handler, void* finalizer)
 {
     Heap::GetHeap().GetFinalizerProcessor().SetReferenceMethods(registration, handler, finalizer);
 }

@@ -79,6 +79,7 @@ _CJ_MCC_HandleReturnSafepoint:
     movapd %xmm14, 224(%rsp)
     movapd %xmm15, 240(%rsp)
 
+L_unwindPCForReturnSafepointHandlerStubStart:
     movq   %rbp,     %rsi
     movq   %r15,     %rcx
     movq   $3,       %rdx
@@ -95,6 +96,7 @@ L_unwindPCForReturnSafepointHandlerStub:
     callq  _MRT_DeleteC2NContext
 
     // restore callee registers
+L_unwindPCForReturnSafepointHandlerStubEnd:
     movapd 0(%rsp), %xmm0
     movapd 16(%rsp), %xmm1
     movapd 32(%rsp), %xmm2
@@ -155,3 +157,8 @@ L_unwindPCForReturnSafepointHandlerStub:
 
     .globl _unwindPCForReturnSafepointHandlerStub
 _unwindPCForReturnSafepointHandlerStub = L_unwindPCForReturnSafepointHandlerStub
+
+    .globl _unwindPCForReturnSafepointHandlerStubStart
+_unwindPCForReturnSafepointHandlerStubStart = L_unwindPCForReturnSafepointHandlerStubStart
+    .globl _unwindPCForReturnSafepointHandlerStubEnd
+_unwindPCForReturnSafepointHandlerStubEnd = L_unwindPCForReturnSafepointHandlerStubEnd

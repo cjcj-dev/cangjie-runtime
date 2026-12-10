@@ -148,6 +148,7 @@ _CJ_MCC_C2NStub:
     cfi_rel_offset (q6, StubCalleeSaveAreaSize+0xc0)
     cfi_rel_offset (q7, StubCalleeSaveAreaSize+0xd0)
 
+L_unwindPCForC2NStubStart:
     mov  x20, x0
     mov  x21, x1
     mov  x22, x2
@@ -254,6 +255,8 @@ L_copy_end:
     mov  x3, x24
     mov  x8, x25
 
+L_unwindPCForC2NStubEnd:
+    .cfi_remember_state
     ldp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
     cfi_restore (d0)
     cfi_restore (d1)
@@ -285,12 +288,24 @@ L_stack_restore:
     cfi_restore (x29)
     cfi_restore (x30)
     ret
+    .cfi_restore_state
+L_unwindPCForC2NFailureStart:
 L_stack_check_fail:
     bl  _MCC_ThrowStackOverflowError
     bl  _MRT_GetThreadLocalData
     str x0, [sp, #.Lmrt_a64_callee_x28]
     b   L_stack_restore
+L_unwindPCForC2NFailureEnd:
     .cfi_endproc
 
     .globl _unwindPCForC2NStub
 _unwindPCForC2NStub = L_unwindPCForC2NStub
+
+    .globl _unwindPCForC2NStubStart
+_unwindPCForC2NStubStart = L_unwindPCForC2NStubStart
+    .globl _unwindPCForC2NStubEnd
+_unwindPCForC2NStubEnd = L_unwindPCForC2NStubEnd
+    .globl _unwindPCForC2NFailureStart
+_unwindPCForC2NFailureStart = L_unwindPCForC2NFailureStart
+    .globl _unwindPCForC2NFailureEnd
+_unwindPCForC2NFailureEnd = L_unwindPCForC2NFailureEnd

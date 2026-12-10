@@ -145,6 +145,8 @@ CJ_MCC_C2NStub:
 .L_c2n_args_saved:
 #endif
 
+    .global unwindPCForC2NStubStart
+unwindPCForC2NStubStart:
     callq   CJ_CJThreadStackGuardGet
     // rbx = cpStackSize
     movq    16(%rbp), %rbx
@@ -266,6 +268,9 @@ unwindPCForC2NStub:
 #endif
 
     // delete callee&cpStackSize, Restore the caller stack.
+    .global unwindPCForC2NStubEnd
+unwindPCForC2NStubEnd:
+    .cfi_remember_state
 .L_stack_check:
     movq    0(%rbp),   %r12
     movq    %r12,      16(%rbp)
@@ -284,10 +289,15 @@ unwindPCForC2NStub:
     popq    %rbp
     .cfi_def_cfa %rsp, 8
     retq
+    .cfi_restore_state
+    .global unwindPCForC2NFailureStart
+unwindPCForC2NFailureStart:
 .L_stack_check_fail:
     call    MCC_ThrowStackOverflowError
     callq   MRT_GetThreadLocalData@PLT
     movq    %rax, -8(%rbp)
     jmp     .L_stack_check
+    .global unwindPCForC2NFailureEnd
+unwindPCForC2NFailureEnd:
     .cfi_endproc
     .size CJ_MCC_C2NStub, .-CJ_MCC_C2NStub

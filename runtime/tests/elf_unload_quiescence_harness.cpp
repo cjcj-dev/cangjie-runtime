@@ -42,7 +42,7 @@ extern "C" bool MRT_TestElfUnloadUnrelatedStwHeld();
 extern "C" void MRT_TestElfUnloadReleaseUnrelatedStw();
 extern "C" void MRT_TestElfUnloadHoldUnrelatedStw();
 extern "C" void CJ_MRT_ForceFullGC();
-extern "C" void* CJ_MCC_LoadPackage(const char* path);
+extern "C" void* MCC_LoadPackage(const char* path);
 extern "C" const char* CJ_MCC_GetPackageVersion(void* packageInfo);
 extern "C" const char* CJ_MCC_GetPackageName(void* packageInfo);
 extern "C" uint32_t CJ_MCC_GetPackageNumOfTypeInfos(void* packageInfo);
@@ -574,7 +574,7 @@ int RunPackageInfoUse(const char* plugin)
     MRT_TestElfUnloadEnablePackageReaderPause();
     std::atomic<void*> packageInfo { nullptr };
     std::thread loader([&]() {
-        packageInfo.store(CJ_MCC_LoadPackage(plugin), std::memory_order_release);
+        packageInfo.store(MCC_LoadPackage(plugin), std::memory_order_release);
     });
     bool readerPaused = WaitFor([]() { return MRT_TestElfUnloadPackageReaderPaused(); });
 

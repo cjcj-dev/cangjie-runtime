@@ -69,16 +69,10 @@ extern "C" MRT_EXPORT bool CJ_MCC_IsGCRunning();
 __asm__(".global _CJ_MCC_IsGCRunning\n\t.set _CJ_MCC_IsGCRunning, _MCC_IsGCRunning");
 extern "C" MRT_EXPORT size_t CJ_MCC_GetGCFreedSize();
 __asm__(".global _CJ_MCC_GetGCFreedSize\n\t.set _CJ_MCC_GetGCFreedSize, _MCC_GetGCFreedSize");
-extern "C" MRT_EXPORT size_t CJ_MCC_StartCpuProfiling();
-__asm__(".global _CJ_MCC_StartCpuProfiling\n\t.set _CJ_MCC_StartCpuProfiling, _MCC_StartCpuProfiling");
-extern "C" MRT_EXPORT size_t CJ_MCC_StopCpuProfiling(int fd);
-__asm__(".global _CJ_MCC_StopCpuProfiling\n\t.set _CJ_MCC_StopCpuProfiling, _MCC_StopCpuProfiling");
 extern "C" MRT_EXPORT void CJ_MCC_SetGCThreshold(uint64_t GCThreshold);
 __asm__(".global _CJ_MCC_SetGCThreshold\n\t.set _CJ_MCC_SetGCThreshold, _MCC_SetGCThreshold");
 extern "C" MRT_EXPORT void* CJ_MCC_PostThrowException(ExceptionWrapper* mExceptionWrapper);
 __asm__(".global _CJ_MCC_PostThrowException\n\t.set _CJ_MCC_PostThrowException, _MCC_PostThrowException");
-extern "C" MRT_EXPORT void CJ_MCC_ThrowException(ExceptionRef exception);
-__asm__(".global _CJ_MCC_ThrowException\n\t.set _CJ_MCC_ThrowException, _MCC_ThrowException");
 extern "C" MRT_EXPORT void CJ_MCC_RegisterImplicitExceptionRaisers(void* raiser);
 __asm__(
     ".global _CJ_MCC_RegisterImplicitExceptionRaisers\n\t.set _CJ_MCC_RegisterImplicitExceptionRaisers, "
@@ -89,10 +83,6 @@ extern "C" MRT_EXPORT uint32_t CJ_MCC_GetExceptionTypeID();
 __asm__(".global _CJ_MCC_GetExceptionTypeID\n\t.set _CJ_MCC_GetExceptionTypeID, _MCC_GetExceptionTypeID");
 extern "C" MRT_EXPORT void CJ_MCC_EndCatch();
 __asm__(".global _CJ_MCC_EndCatch\n\t.set _CJ_MCC_EndCatch, _MCC_EndCatch");
-extern "C" MRT_EXPORT ArrayRef CJ_MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const ArrayRef exceptionMessage);
-__asm__(".global _CJ_MCC_FillInStackTraceImpl\n\t.set _CJ_MCC_FillInStackTraceImpl, _MCC_FillInStackTraceImpl");
-extern "C" MRT_EXPORT ArrayRef CJ_MCC_StringDedupCanonicalImpl(const TypeInfo* arrayInfo, ArrayRef candidate);
-__asm__(".global _CJ_MCC_StringDedupCanonicalImpl\n\t.set _CJ_MCC_StringDedupCanonicalImpl, _MCC_StringDedupCanonicalImpl");
 extern "C" MRT_EXPORT void CJ_MCC_ReleaseRawData(ArrayRef array, void* rawPtr);
 __asm__(".global _CJ_MCC_ReleaseRawData\n\t.set _CJ_MCC_ReleaseRawData, _MCC_ReleaseRawData");
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetObjClass(const ObjectPtr obj);
@@ -112,9 +102,6 @@ extern "C" MRT_EXPORT bool MCC_IsWrapperClassForAutoEnv(const TypeInfo* ti);
 __asm__(".global _CJ_MCC_IsWrapperClassForAutoEnv\n\t.set _CJ_MCC_IsWrapperClassForAutoEnv, "
     "_MCC_IsWrapperClassForAutoEnv");
 
-extern "C" MRT_EXPORT void* CJ_MCC_LoadPackage(const char* path);
-__asm__(".global _CJ_MCC_LoadPackage\n\t.set _CJ_MCC_LoadPackage, _MCC_LoadPackage");
-
 extern "C" MRT_EXPORT PackageInfo* CJ_MCC_GetPackageByQualifiedName(const char* packageName);
 __asm__(".global _CJ_MCC_GetPackageByQualifiedName\n\t.set _CJ_MCC_GetPackageByQualifiedName, "
     "_MCC_GetPackageByQualifiedName");
@@ -122,8 +109,6 @@ __asm__(".global _CJ_MCC_GetPackageByQualifiedName\n\t.set _CJ_MCC_GetPackageByQ
 extern "C" MRT_EXPORT const char* CJ_MCC_GetPackageVersion(PackageInfo* packageInfo);
 __asm__(".global _CJ_MCC_GetPackageVersion\n\t.set _CJ_MCC_GetPackageVersion, _MCC_GetPackageVersion");
 
-extern "C" MRT_EXPORT void* CJ_MCC_GetSubPackages(PackageInfo* packageInfo);
-__asm__(".global _CJ_MCC_GetSubPackages\n\t.set _CJ_MCC_GetSubPackages, _MCC_GetSubPackages");
 extern "C" MRT_EXPORT PackageInfo* CJ_MCC_GetRelatedPackageInfo(PackageInfo* packageInfo);
 __asm__(
     ".global _CJ_MCC_GetRelatedPackageInfo\n\t.set _CJ_MCC_GetRelatedPackageInfo, "

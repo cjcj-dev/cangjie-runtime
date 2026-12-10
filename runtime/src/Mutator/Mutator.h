@@ -441,38 +441,8 @@ public:
 
     void MutatorUnlock() { mutatorLock.unlock(); }
 
-    void PreparedToRun(ThreadLocalData*)
-    {
-        RegisterCurrentMarkFlushThread();
-        DoLeaveSaferegion();
-    }
-
-    void PreparedToPark(void* pc, void* fa)
-    {
-        if (UNLIKELY((uwContext.GetUnwindContextStatus() == UnwindContextStatus::RISKY) || InSaferegion())) {
-            SetInSaferegion(SaferegionState::SAFE_REGION_TRUE);
-            handshakeState.enter_safe();
-            return;
-        }
-#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
-        if (LIKELY(uwContext.GetUnwindContextStatus() != UnwindContextStatus::RISKY)) {
-            uwContext.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(pc));
-            uwContext.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(fa));
-        }
-#elif defined(_WIN64)
-        if (LIKELY(uwContext.GetUnwindContextStatus() != UnwindContextStatus::RISKY)) {
-            Uptr rip = reinterpret_cast<Uptr>(pc);
-            Uptr rsp = reinterpret_cast<Uptr>(fa);
-            Runtime& runtime = Runtime::Current();
-            WinModuleManager& winModuleManager = runtime.GetWinModuleManager();
-            FrameInfo curFrame = GetCurFrameInfo(winModuleManager, rip, rsp);
-            UnwindContextStatus ucs = uwContext.GetUnwindContextStatus();
-            uwContext.frameInfo = GetCallerFrameInfo(winModuleManager, curFrame.mFrame, ucs);
-        }
-#endif // platform
-        SetInSaferegion(SaferegionState::SAFE_REGION_TRUE);
-        handshakeState.enter_safe();
-    }
+    void PreparedToRun(ThreadLocalData*);
+    void PreparedToPark(void* pc, void* fa);
 
     // This interface is used for initiating the mutator who is created by foreign thread.
     // This interface must be called by the foreign thread after the tl data is initialized.
@@ -545,6 +515,9 @@ private:
     std::atomic<size_t> observerCnt = { 0 };
     // context for unwinding stack
     UnwindContext uwContext;
+    enum class ParkPreparation { NONE, OUTER_SAFE, ENTERED_SAFE, PUBLISHED_TOP };
+    ParkPreparation parkPreparation = ParkPreparation::NONE;
+    FrameInfo parkedSavedTop;
     // exception object wrapper
     ExceptionWrapper exceptionWrapper;
 #ifndef __WIN64

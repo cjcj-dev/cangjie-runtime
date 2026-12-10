@@ -54,6 +54,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <algorithm>
 #include <mutex>
 #include <string>
@@ -551,13 +552,16 @@ extern "C" void MCC_EndCatch(){};
 
 extern "C" MRT_OPTIONAL_DISABLE_TAIL_CALL void MCC_ThrowStackOverflowError(uint32_t size = 0)
 {
-#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    // get the caller return address since there is an asm stub when cfi is enabled.
-    void* fp = __builtin_frame_address(0);
-    void *ip = *(*reinterpret_cast<void***>(fp) + 1);
-#else
     void* ip = __builtin_return_address(0);
+#ifndef _WIN64
+    // The managed entry adds a saving frame. The C2N failure path calls this
+    // implementation directly and still needs its own return PC.
+    if (MachineFrame(nullptr, static_cast<const uint32_t*>(ip)).IsC2RStubFrame()) {
+        auto* frame = static_cast<FrameAddress*>(__builtin_frame_address(0));
+        ip = const_cast<uint32_t*>(frame->callerFrameAddress->returnAddress);
+    }
 #endif
+    // Preserve a signed managed LR: EHFrameInfo keeps it signed until authentication.
     ExceptionManager::StackOverflow(size, ip);
 }
 
@@ -936,31 +940,32 @@ extern "C" ThreadSnapshot MCC_GetCurrentThreadSnapshotImpl(const TypeInfo* array
         LOG(RTLOG_WARNING, "Current thread is an internal finalizer thread, not a user thread. "
                            "Thread snapshot output may be difficult to interpret.");
     }
-    mutator->EnterSaferegion(true);
+    std::optional<RecordStackInfo> record;
+    {
+        ScopedEnterSaferegion saferegion(false);
+        uint32_t threadId = static_cast<uint32_t>(mutator->GetCJThreadId());
+        CString threadName;
+        if (mutator->GetCJThreadName() != nullptr) {
+            threadName = CString(mutator->GetCJThreadName());
+        }
+        int state = mutator->GetCJThreadState();
+        CHECK_DETAIL(state != 0, "Get invalid thread state idle");
+        // 4: syscall which we treat as 2:running
+        state = state == 4 ? 2 : state;
 
-    uint32_t threadId = static_cast<uint32_t>(mutator->GetCJThreadId());
-    CString threadName;
-    if (mutator->GetCJThreadName() != nullptr) {
-        threadName = CString(mutator->GetCJThreadName());
+        record.emplace(&mutator->GetUnwindContext(), threadId, threadName, state);
+        record->SetProcessingOwner(mutator);
+        record->FillInStackTrace();
     }
-    int state = mutator->GetCJThreadState();
-    CHECK_DETAIL(state != 0, "Get invalid thread state idle");
-    // 4: syscall which we treat as 2:running
-    state = state == 4 ? 2 : state;
-
-    RecordStackInfo record(&(mutator->GetUnwindContext()), threadId, threadName, state);
-    record.SetProcessingOwner(mutator);
-    record.FillInStackTrace();
-    mutator->LeaveSaferegion();
 
     HandleMark handleMark(*mutator);
     ThreadSnapshot snapshot;
     // fill thread snapshot
-    Handle nameHandle(mutator, CreateCharArrayFromCString(charArray, record.GetThreadName()));
-    snapshot.id = record.GetStackTid();
-    snapshot.stackTrace = CreateStackTrace(arrayStackTrace, charArray, record.stacks);
+    Handle nameHandle(mutator, CreateCharArrayFromCString(charArray, record->GetThreadName()));
+    snapshot.id = record->GetStackTid();
+    snapshot.stackTrace = CreateStackTrace(arrayStackTrace, charArray, record->stacks);
     snapshot.name = static_cast<MArray*>(nameHandle());
-    snapshot.state = record.GetThreadState();
+    snapshot.state = record->GetThreadState();
 
     return snapshot;
 }

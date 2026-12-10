@@ -196,10 +196,6 @@ public:
 
     bool IsExclusiveStubFrame() const;
 
-#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    bool IsC2NExceptionStubFrame() const;
-#endif
-
     bool IsStackGrowStubFrame() const;
 
     bool IsSafepointHandlerStubFrame() const;
@@ -471,6 +467,11 @@ public:
     void SetUnwindContextStatus(UnwindContextStatus unwindContextStatus) { this->status = unwindContextStatus; }
 
     UnwindContextStatus GetUnwindContextStatus() const { return status; }
+
+    bool HasStubAnchor() const
+    {
+        return status == UnwindContextStatus::RISKY || status == UnwindContextStatus::SIGNAL_STATUS;
+    }
 
     static void RestoreUnwindContextFromN2CStub(FrameAddress* fa);
 

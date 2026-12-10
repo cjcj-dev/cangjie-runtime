@@ -16,18 +16,23 @@
 #include "UnwindWin.h"
 #endif
 
-extern uintptr_t unwindPCForSafepointHandlerStub;
-#if defined(__x86_64__) || defined(__aarch64__)
-extern uintptr_t unwindPCForReturnSafepointHandlerStub;
-#endif
 extern uintptr_t unwindPCForN2CStub;
-extern uintptr_t unwindPCForC2NStub;
 extern uintptr_t unwindPCForC2RStubStart;
 extern uintptr_t unwindPCForC2RStubEnd;
-extern uintptr_t unwindPCForStackGrowStub;
 extern uintptr_t unwindPCForExclusiveStubFull;
-extern uintptr_t unwindPCForExclusiveStub;
 #ifndef _WIN64
+extern uintptr_t unwindPCForC2NStubStart;
+extern uintptr_t unwindPCForC2NStubEnd;
+extern uintptr_t unwindPCForC2NFailureStart;
+extern uintptr_t unwindPCForC2NFailureEnd;
+extern uintptr_t unwindPCForStackGrowStubStart;
+extern uintptr_t unwindPCForStackGrowStubEnd;
+extern uintptr_t unwindPCForSafepointHandlerStubStart;
+extern uintptr_t unwindPCForSafepointHandlerStubEnd;
+#if defined(__x86_64__) || defined(__aarch64__)
+extern uintptr_t unwindPCForReturnSafepointHandlerStubStart;
+extern uintptr_t unwindPCForReturnSafepointHandlerStubEnd;
+#endif
 extern uintptr_t unwindPCForExclusiveStubStart;
 extern uintptr_t unwindPCForExclusiveStubEnd;
 #endif
@@ -51,18 +56,20 @@ extern uintptr_t windowsC2NFailureEnd;
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
 extern uintptr_t unwindPCForRuntimeStubStart;
 extern uintptr_t unwindPCForRuntimeStubEnd;
-extern uintptr_t unwindPCForC2NStubExceptionReturn;
 extern uintptr_t CalleeSavedStubFrameSize;
 extern uintptr_t C2NStubFrameSize;
 #endif
 namespace MapleRuntime {
-#ifdef _WIN64
-static bool IsWindowsStubBody(const uint32_t* pc, const uintptr_t* begin, const uintptr_t* end)
+// The last call can return to the first restore instruction, with the save area still intact.
+static bool IsStubBody(const uint32_t* pc, const uintptr_t* begin, const uintptr_t* end)
 {
-    const auto address = reinterpret_cast<uintptr_t>(pc);
+    auto address = reinterpret_cast<uintptr_t>(pc);
+#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    address = PtrauthStripInstPointer(address);
+#endif
     return address > reinterpret_cast<uintptr_t>(begin) && address <= reinterpret_cast<uintptr_t>(end);
 }
-#endif
+
 bool MachineFrame::IsN2CStubFrame() const
 {
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
@@ -79,15 +86,9 @@ bool MachineFrame::IsN2CStubFrame() const
 bool MachineFrame::IsExclusiveStubFrame() const
 {
 #ifdef _WIN64
-    return IsWindowsStubBody(ip, &windowsExclusiveBodyStart, &windowsExclusiveBodyEnd);
-#elif defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    uintptr_t strippedIP = PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip));
-    return strippedIP > reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubStart) &&
-        strippedIP < reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubEnd);
+    return IsStubBody(ip, &windowsExclusiveBodyStart, &windowsExclusiveBodyEnd);
 #else
-    uintptr_t ipAddr = reinterpret_cast<uintptr_t>(ip);
-    return ipAddr > reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubStart) &&
-        ipAddr < reinterpret_cast<uintptr_t>(&unwindPCForExclusiveStubEnd);
+    return IsStubBody(ip, &unwindPCForExclusiveStubStart, &unwindPCForExclusiveStubEnd);
 #endif
 }
 
@@ -121,24 +122,20 @@ bool MachineFrame::IsI2NFrame() const
 bool MachineFrame::IsC2NStubFrame() const
 {
 #ifdef _WIN64
-    return IsWindowsStubBody(ip, &windowsC2NBodyStart, &windowsC2NBodyEnd) ||
-        IsWindowsStubBody(ip, &windowsC2NFailureStart, &windowsC2NFailureEnd);
-#elif defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) == reinterpret_cast<uintptr_t>(&unwindPCForC2NStub);
+    return IsStubBody(ip, &windowsC2NBodyStart, &windowsC2NBodyEnd) ||
+        IsStubBody(ip, &windowsC2NFailureStart, &windowsC2NFailureEnd);
 #else
-    return reinterpret_cast<uintptr_t>(ip) == reinterpret_cast<uintptr_t>(&unwindPCForC2NStub);
+    return IsStubBody(ip, &unwindPCForC2NStubStart, &unwindPCForC2NStubEnd) ||
+        IsStubBody(ip, &unwindPCForC2NFailureStart, &unwindPCForC2NFailureEnd);
 #endif
 }
 
 bool MachineFrame::IsStackGrowStubFrame() const
 {
 #ifdef _WIN64
-    return IsWindowsStubBody(ip, &windowsStackGrowBodyStart, &windowsStackGrowBodyEnd);
-#elif defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) ==
-        reinterpret_cast<uintptr_t>(&unwindPCForStackGrowStub);
+    return IsStubBody(ip, &windowsStackGrowBodyStart, &windowsStackGrowBodyEnd);
 #else
-    return reinterpret_cast<uintptr_t>(ip) == reinterpret_cast<uintptr_t>(&unwindPCForStackGrowStub);
+    return IsStubBody(ip, &unwindPCForStackGrowStubStart, &unwindPCForStackGrowStubEnd);
 #endif
 }
 
@@ -147,7 +144,7 @@ bool MachineFrame::IsC2RStubFrame() const
 #ifdef _WIN64
     // The stack-overflow entry has the same seven-register save layout as
     // CalleeSavedRegistersStub; it also returns through the native bridge.
-    if (IsWindowsStubBody(ip, &windowsStackOverflowBodyStart, &windowsStackOverflowBodyEnd)) { return true; }
+    if (IsStubBody(ip, &windowsStackOverflowBodyStart, &windowsStackOverflowBodyEnd)) { return true; }
 #endif
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
     return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) >
@@ -159,32 +156,21 @@ bool MachineFrame::IsC2RStubFrame() const
 #endif
 }
 
-#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-bool MachineFrame::IsC2NExceptionStubFrame() const
-{
-    return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) ==
-        reinterpret_cast<uintptr_t>(&unwindPCForC2NStubExceptionReturn);
-}
-#endif
-
 bool MachineFrame::IsSafepointHandlerStubFrame() const
 {
 #ifdef _WIN64
-    return IsWindowsStubBody(ip, &windowsSafepointBodyStart, &windowsSafepointBodyEnd);
-#elif defined(ENABLE_BACKWARD_PTRAUTH_CFI)
-    return PtrauthStripInstPointer(reinterpret_cast<Uptr>(ip)) ==
-        reinterpret_cast<uintptr_t>(&unwindPCForSafepointHandlerStub);
+    return IsStubBody(ip, &windowsSafepointBodyStart, &windowsSafepointBodyEnd);
 #else
-    return reinterpret_cast<uintptr_t>(ip) == reinterpret_cast<uintptr_t>(&unwindPCForSafepointHandlerStub);
+    return IsStubBody(ip, &unwindPCForSafepointHandlerStubStart, &unwindPCForSafepointHandlerStubEnd);
 #endif
 }
 
 bool MachineFrame::IsReturnSafepointHandlerStubFrame() const
 {
 #ifdef _WIN64
-    return IsWindowsStubBody(ip, &windowsReturnSafepointBodyStart, &windowsReturnSafepointBodyEnd);
+    return IsStubBody(ip, &windowsReturnSafepointBodyStart, &windowsReturnSafepointBodyEnd);
 #elif defined(__x86_64__) || defined(__aarch64__)
-    return reinterpret_cast<uintptr_t>(ip) == reinterpret_cast<uintptr_t>(&unwindPCForReturnSafepointHandlerStub);
+    return IsStubBody(ip, &unwindPCForReturnSafepointHandlerStubStart, &unwindPCForReturnSafepointHandlerStubEnd);
 #else
     return false;
 #endif
@@ -215,7 +201,7 @@ uint64_t GetRuntimeFrameSize(MachineFrame &mFrame)
     uint64_t size = 0;
     if (mFrame.IsC2RStubFrame()) {
         size = CalleeSavedStubFrameSize;
-    } else if (mFrame.IsC2NExceptionStubFrame()) {
+    } else if (mFrame.IsC2NStubFrame()) {
         size = C2NStubFrameSize;
     } else {
         LOG(RTLOG_FATAL, "invalid frame, abort.");

@@ -147,6 +147,8 @@ CJ_MCC_C2NStub:
     cfi_rel_offset (d6, StubCalleeSaveAreaSize+80)
     cfi_rel_offset (d7, StubCalleeSaveAreaSize+88)
 
+    .global unwindPCForC2NStubStart
+unwindPCForC2NStubStart:
     mov  r5, r0
     mov  r6, r1
     mov  r7, r2
@@ -184,6 +186,9 @@ unwindPCForC2NStub:
     str  r0, [sp, #SafeStateOffset+0x4]
 #endif
     
+    // The argument reloads below do not restore the callee-saved GPRs.
+    // Keep the body range live through the native call and MRT_C2N_Leave.
+    .cfi_remember_state
     vldr  d0, [sp, #StubCalleeSaveAreaSize+32]
     vldr  d1, [sp, #StubCalleeSaveAreaSize+40]
     vldr  d2, [sp, #StubCalleeSaveAreaSize+48]
@@ -254,6 +259,8 @@ unwindPCForC2NStubExceptionReturn:
     mov  r0, r6
     mov  r1, r7
 
+    .global unwindPCForC2NStubEnd
+unwindPCForC2NStubEnd:
     vldr  d0, [sp, #StubCalleeSaveAreaSize+32]
     vldr  d1, [sp, #StubCalleeSaveAreaSize+40]
     cfi_restore (d0)
@@ -287,8 +294,13 @@ unwindPCForC2NStubExceptionReturn:
     cfi_adjust_cfa_offset (-8)
     bx lr
 
+    .cfi_restore_state
+    .global unwindPCForC2NFailureStart
+unwindPCForC2NFailureStart:
 .L_stack_check_fail:
     bl  MCC_ThrowStackOverflowError
     b   .L_stack_restore
+    .global unwindPCForC2NFailureEnd
+unwindPCForC2NFailureEnd:
     .cfi_endproc
     .size CJ_MCC_C2NStub, .-CJ_MCC_C2NStub

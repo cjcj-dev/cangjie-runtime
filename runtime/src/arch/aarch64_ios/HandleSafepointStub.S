@@ -109,6 +109,7 @@ _CJ_MCC_HandleSafepoint:
    stp  q28, q29, [sp, #0x2d0]
    stp  q30, q31, [sp, #0x2f0]
 
+L_unwindPCForSafepointHandlerStubStart:
    mov  x1, x29
    mov  x2, #3
    adr  x0, #20 // x0 is addr of unwindPCForSafepointHandlerStub
@@ -124,6 +125,7 @@ L_unwindPCForSafepointHandlerStub:
    bl _MRT_DeleteC2NContext
 
    // restore callee registers
+L_unwindPCForSafepointHandlerStubEnd:
 L_noexception:
    ldp   q0,  q1, [sp, #0x110]
    ldp   q2,  q3, [sp, #0x130]
@@ -214,3 +216,8 @@ L_unwindPCForSafepointStubEnd:
 _unwindPCForSafepointHandlerStub = L_unwindPCForSafepointHandlerStub
    .globl _unwindPCForSafepointStubEnd
 _unwindPCForSafepointStubEnd = L_unwindPCForSafepointStubEnd
+
+    .globl _unwindPCForSafepointHandlerStubStart
+_unwindPCForSafepointHandlerStubStart = L_unwindPCForSafepointHandlerStubStart
+    .globl _unwindPCForSafepointHandlerStubEnd
+_unwindPCForSafepointHandlerStubEnd = L_unwindPCForSafepointHandlerStubEnd

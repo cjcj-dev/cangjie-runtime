@@ -25,15 +25,10 @@ public:
             return;
         }
         UnwindContext& context = mutator.GetUnwindContext();
-        // frame_x86.cpp:710-716 fills the pc from the live stack before the
-        // thread is blocked. RISKY is GoIntoNativeCode; do not replace it.
-        // Only the overwritten frame identity is restored. anchorFA is the walk
-        // stop and stack move writes it on the live context (Mutator.cpp).
-        if (mutator.IsManagedContext() &&
-            context.GetUnwindContextStatus() != UnwindContextStatus::RISKY) {
+        // Save the top frame only. Stack growth and native transitions own anchorFA and status.
+        if (mutator.IsManagedContext() && !context.HasStubAnchor()) {
             mutator.RejectInconsistentUnwindTop();
-            savedIP = context.frameInfo.mFrame.GetIP();
-            savedFA = context.frameInfo.mFrame.GetFA();
+            savedTop = context.frameInfo;
             mutator.UpdateUnwindContext();
             published = true;
         }
@@ -52,7 +47,7 @@ public:
             // An iterator started on this capture must finish before the top
             // changes. Both happen under the watermark lock, so a concurrent
             // start either sees the capture or the restored top.
-            mutator.GetStackWatermark().restore_saved_top(savedIP, savedFA);
+            mutator.GetStackWatermark().restore_saved_top(savedTop);
         }
     }
     MutatorBlockInVMPreprocess(const MutatorBlockInVMPreprocess&) = delete;
@@ -60,8 +55,7 @@ public:
 private:
     Mutator& mutator;
     Preprocess& preprocess;
-    const uint32_t* savedIP = nullptr;
-    FrameAddress* savedFA = nullptr;
+    FrameInfo savedTop;
     bool published = false;
     bool entered = false;
 };
@@ -70,29 +64,40 @@ private:
 class ScopedEnterSaferegion {
 public:
     ScopedEnterSaferegion() = delete;
-    explicit ScopedEnterSaferegion(bool onlyForMutator = false)
+    explicit ScopedEnterSaferegion(bool onlyForMutator = false) : mutator(Mutator::GetMutator())
     {
-        Mutator* mutator = Mutator::GetMutator();
-        ThreadType threadType = ThreadLocal::GetThreadType();
-        if (onlyForMutator &&
-            (threadType == ThreadType::FP_THREAD || threadType == ThreadType::GC_THREAD ||
-             threadType == ThreadType::VM_THREAD)) {
-            stateChanged = false;
-        } else {
-            stateChanged = (mutator != nullptr) ? mutator->EnterSaferegion(true) : false;
+        const ThreadType threadType = ThreadLocal::GetThreadType();
+        if (mutator == nullptr ||
+            (onlyForMutator && (threadType == ThreadType::FP_THREAD || threadType == ThreadType::GC_THREAD ||
+                               threadType == ThreadType::VM_THREAD))) {
+            return;
         }
+
+        UnwindContext& context = mutator->GetUnwindContext();
+        if (!mutator->InSaferegion() && mutator->IsManagedContext() && !context.HasStubAnchor()) {
+            mutator->RejectInconsistentUnwindTop();
+            savedTop = context.frameInfo;
+            mutator->UpdateUnwindContext();
+            published = true;
+        }
+        stateChanged = mutator->EnterSaferegion(false);
     }
 
     ~ScopedEnterSaferegion()
     {
         if (LIKELY(stateChanged)) {
-            Mutator* mutator = Mutator::GetMutator(); // state changed, mutator must be not null
             (void)mutator->LeaveSaferegion();
+        }
+        if (published) {
+            mutator->GetStackWatermark().restore_saved_top(savedTop);
         }
     }
 
 private:
-    bool stateChanged;
+    Mutator* mutator;
+    FrameInfo savedTop;
+    bool stateChanged = false;
+    bool published = false;
 };
 
 class ScopedObjectAccess {

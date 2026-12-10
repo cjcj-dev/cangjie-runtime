@@ -114,6 +114,7 @@ _CJ_MCC_StackGrowStub:
     stp  q28, q29, [sp, #0x2d0]
     stp  q30, q31, [sp, #0x2f0]
 
+L_unwindPCForStackGrowStubStart:
     mov  x1, x29
     mov  x2, #1
     adr  x0, #32 // x0 is addr of unwindPCForSignalHandlerStub
@@ -136,6 +137,7 @@ L_unwindPCForStackGrowStub:
 
     bl _MRT_DeleteC2NContext
 
+L_unwindPCForStackGrowStubEnd:
 L_noexception:
     ldp   q0,  q1, [sp, #0x110]
     ldp   q2,  q3, [sp, #0x130]
@@ -223,3 +225,8 @@ L_noexception:
 
     .globl _unwindPCForStackGrowStub
 _unwindPCForStackGrowStub = L_unwindPCForStackGrowStub
+
+    .globl _unwindPCForStackGrowStubStart
+_unwindPCForStackGrowStubStart = L_unwindPCForStackGrowStubStart
+    .globl _unwindPCForStackGrowStubEnd
+_unwindPCForStackGrowStubEnd = L_unwindPCForStackGrowStubEnd

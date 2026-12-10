@@ -82,12 +82,16 @@ CJ_MCC_StackGrowStub:
     vstr d31, [sp, #204]
     cfi_rel_offset (d31, 204)
 
+    .global unwindPCForStackGrowStubStart
+unwindPCForStackGrowStubStart:
     mov  r0, sp
     ldr  r1, [sp, #SignalStubFrameSize]
     mov  r2, lr
     bl  MRT_StackGrow
     .global unwindPCForStackGrowStub
 unwindPCForStackGrowStub:
+    .global unwindPCForStackGrowStubEnd
+unwindPCForStackGrowStubEnd:
     vldr d31, [sp, #204]
     cfi_restore(d31)
     vldr d30, [sp, #196]

@@ -711,7 +711,6 @@ public:
     }
 
 private:
-    MapleRuntime::ScopedEnterSaferegion safeRegion{false};
     bool entered = false;
 };
 
@@ -733,6 +732,9 @@ int GetTaskRetWithTimeout(const CJThreadHandle handle, void** ret, int64_t timeo
 #endif
     // Declare before the lock: success, timeout and early error returns must
     // release the future mutex before SyscallExit can requeue this cjthread.
+    // Capture a frame that survives the wait, not TaskResultWaitScope's constructor.
+    // SyscallExit must also finish before we restore this unwind top.
+    MapleRuntime::ScopedEnterSaferegion safeRegion(false);
     TaskResultWaitScope waitScope;
     std::unique_lock<std::mutex> lck(fi->g_mtx);
     if (fi->flag != FLAG_DONE && fi->flag != FLAG_WAITING) {

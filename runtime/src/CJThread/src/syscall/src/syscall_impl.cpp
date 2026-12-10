@@ -66,6 +66,9 @@ void *SyscallExit0(struct CJThread *cjthread)
 #ifdef CANGJIE_ASAN_SUPPORT
     MapleRuntime::Sanitizer::AsanEndSwitchThreadContext(CJThreadGet());
 #endif
+    auto& context = cjthread->context;
+    cjthread->mutator->PreparedToPark(reinterpret_cast<void*>(context.GetPC()),
+                                     reinterpret_cast<void*>(context.GetFrameAddress()));
     atomic_store(&cjthread->state, CJTHREAD_READY);
     processor = ProcessorAlloc(cjthread->schedule, nullptr);
     // If there are no idle processors, join the global running queue.

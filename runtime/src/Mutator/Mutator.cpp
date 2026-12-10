@@ -261,6 +261,50 @@ Mutator::~Mutator()
     }
 }
 
+void Mutator::PreparedToRun(ThreadLocalData*)
+{
+    RegisterCurrentMarkFlushThread();
+    const ParkPreparation preparation = parkPreparation;
+    parkPreparation = ParkPreparation::NONE;
+    if (preparation == ParkPreparation::OUTER_SAFE) {
+        // The caller that entered the outer saferegion still owns its exit.
+        return;
+    }
+    const FrameInfo savedTop = parkedSavedTop;
+    parkedSavedTop.Reset();
+    // An unstarted mutator also arrives here on its first dispatch.
+    DoLeaveSaferegion();
+    if (preparation == ParkPreparation::PUBLISHED_TOP) {
+        GetStackWatermark().restore_saved_top(savedTop);
+    }
+}
+
+void Mutator::PreparedToPark(void* pc, void* fa)
+{
+    if (parkPreparation != ParkPreparation::NONE) {
+        return;
+    }
+    if (InSaferegion()) {
+        parkPreparation = ParkPreparation::OUTER_SAFE;
+    } else if (uwContext.HasStubAnchor()) {
+        parkPreparation = ParkPreparation::ENTERED_SAFE;
+    } else {
+        parkedSavedTop = uwContext.frameInfo;
+#ifdef _WIN64
+        WinModuleManager& modules = Runtime::Current().GetWinModuleManager();
+        const FrameInfo current = GetCurFrameInfo(modules, reinterpret_cast<Uptr>(pc), reinterpret_cast<Uptr>(fa));
+        auto status = uwContext.GetUnwindContextStatus();
+        uwContext.frameInfo = GetCallerFrameInfo(modules, current.mFrame, status);
+#else
+        uwContext.frameInfo.mFrame.SetIP(static_cast<const uint32_t*>(pc));
+        uwContext.frameInfo.mFrame.SetFA(static_cast<FrameAddress*>(fa));
+#endif
+        parkPreparation = ParkPreparation::PUBLISHED_TOP;
+    }
+    SetInSaferegion(SAFE_REGION_TRUE);
+    handshakeState.enter_safe();
+}
+
 void Mutator::ResetMutator()
 {
     if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
@@ -268,6 +312,8 @@ void Mutator::ResetMutator()
     SetManagedContext(false);
     ReleaseAllocBuffer();
     uwContext.Reset();
+    parkPreparation = ParkPreparation::NONE;
+    parkedSavedTop.Reset();
     // ClearInfo below clears the throwing-SOF marker; pair the stack-guard Recover that
     // BeginCatch would have performed, or the guard stays expanded with nothing left to
     // say so. All three callers run on the mutator's own thread, so recovering here

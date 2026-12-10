@@ -242,6 +242,9 @@ private:
 #endif
 };
 
+class Mutator;
+void ProcessExceptionStackWatermark(Mutator& owner);
+
 class ExceptionHandling {
 public:
     ExceptionHandling() = delete;
