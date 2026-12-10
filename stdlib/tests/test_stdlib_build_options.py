@@ -8,6 +8,7 @@
 """Exercise the stdlib build CLI, generated compiler commands and install rules."""
 
 from itertools import product
+import os
 from pathlib import Path
 import runpy
 import shlex
@@ -36,12 +37,12 @@ DEBUG_CASES = [
 ]
 
 
-def run(*argv):
-    return subprocess.run(argv, check=True, text=True, stdout=subprocess.PIPE).stdout
+def run(*argv, env=None):
+    return subprocess.run(argv, check=True, text=True, stdout=subprocess.PIPE, env=env).stdout
 
 
-def ninja_commands(source, build, target, *flags):
-    run("cmake", "-S", source, "-B", build, "-G", "Ninja", *flags)
+def ninja_commands(source, build, target, *flags, env=None):
+    run("cmake", "-S", source, "-B", build, "-G", "Ninja", *flags, env=env)
     return [shlex.split(line) for line in run("ninja", "-C", build, "-t", "commands", target).splitlines()]
 
 
@@ -68,6 +69,9 @@ class StdlibBuildOptions(unittest.TestCase):
         (source / "CMakeLists.txt").write_text(
             """cmake_minimum_required(VERSION 3.16.5)
 project(StdlibBuildOptions NONE)
+if(SIMULATE_WINDOWS_COMPILER)
+    set(CMAKE_HOST_WIN32 ON)
+endif()
 set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
 set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_x86_64)
 include("@MODULE@")
@@ -89,6 +93,41 @@ add_cangjie_library(sample IS_PACKAGE IS_STDLIB IS_CJNATIVE_BACKEND
             commands = ninja_commands(source, build, "all", "-DCMAKE_BUILD_TYPE=Release", *flags)
             cls.commands[mode] = cjc_commands(commands)
             cls.install[mode] = (build / "cmake_install.cmake").read_text(encoding="utf-8")
+
+    def test_cangjie_compiler_launcher(self):
+        cmake_launcher = "CMAKE_CANGJIE_COMPILER_LAUNCHER"
+        env_launcher = "CANGJIE_COMPILER_LAUNCHER"
+        env = {k: v for k, v in os.environ.items() if k not in (cmake_launcher, env_launcher)}
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            fallback = str(Path(tmp) / "Program Files" / "sccache.exe")
+            explicit = str(Path(tmp) / "other tools" / "sccache.exe")
+            launcher_env = {**env, env_launcher: fallback}
+            for compiler, flags in [("cjc", []), ("cjc.exe", ["-DSIMULATE_WINDOWS_COMPILER=ON"])]:
+                # Separate build directories keep their compiler suffix across reconfigure.
+                out = build / compiler
+                def commands(config_env, *extra):
+                    return [cmd for cmd in ninja_commands(
+                        self.archive_source, out, "all", *flags, *extra, env=config_env
+                    ) if compiler in cmd]
+
+                direct = commands(env)
+                self.assertEqual(len(direct), 2)  # native archive and LTO bitcode
+                for cmd in direct:
+                    self.assertTrue(cmd[cmd.index(compiler) - 1].startswith("LIBRARY_PATH="))
+                for settings, extra, prefix in [
+                    (launcher_env, [], [fallback]),
+                    ({**launcher_env, cmake_launcher: explicit}, [], [explicit]),
+                    (launcher_env, [f"-D{cmake_launcher}={explicit};--flag;two words"],
+                     [explicit, "--flag", "two words"]),
+                    (launcher_env, [f"-D{cmake_launcher}="], []),
+                ]:
+                    with self.subTest(compiler=compiler, prefix=prefix):
+                        expected = []
+                        for cmd in direct:
+                            i = cmd.index(compiler)
+                            expected.append(cmd[:i] + prefix + cmd[i:])
+                        self.assertEqual(commands(settings, *extra), expected)
 
     def test_debug_flag(self):
         for mode, expected in [("default", False), ("debug_info", True),
@@ -202,7 +241,13 @@ make_cangjie_lib(std-sample IS_SHARED)
 
     def test_build_cli_reconfigures_both_cache_values(self):
         main = runpy.run_path(str(STDLIB / "build.py"))["main"]
-        with tempfile.TemporaryDirectory() as build_dir, patch.object(subprocess, "Popen") as popen:
+        launchers = {
+            f"CMAKE_{lang}_COMPILER_LAUNCHER": "/path with spaces/launcher;--flag"
+            for lang in ("C", "CXX", "CANGJIE")
+        }
+        with (tempfile.TemporaryDirectory() as build_dir,
+              patch.object(subprocess, "Popen") as popen,
+              patch.dict(os.environ, launchers)):
             cmake_build_dir = str(Path(build_dir) / "build")
             popen.return_value.stdout.readline.return_value = b""
             popen.return_value.returncode = 0
@@ -227,6 +272,8 @@ make_cangjie_lib(std-sample IS_SHARED)
                         cmake_calls = [call for call in popen.call_args_list if call.args[0][0] == "cmake"]
                         self.assertEqual(len(cmake_calls), 1, popen.call_args_list)
                         self.assertEqual(cmake_calls[0].kwargs["cwd"], cmake_build_dir)
+                        for key, value in launchers.items():
+                            self.assertEqual(cmake_calls[0].kwargs["env"][key], value)
                         cmake_args = cmake_calls[0].args[0]
                         for option, value in [(DEBUG, debug_info), (BITCODE, bitcode)]:
                             self.assertEqual([arg for arg in cmake_args if arg.startswith(f"-D{option}=")],

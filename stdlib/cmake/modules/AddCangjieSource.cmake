@@ -4,6 +4,16 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+# A CMake setting (including an empty one) overrides the environment defaults.
+# Interpret the launcher as a semicolon-separated argv prefix so paths can contain spaces.
+if(NOT DEFINED CMAKE_CANGJIE_COMPILER_LAUNCHER)
+    if(DEFINED ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER})
+        set(CMAKE_CANGJIE_COMPILER_LAUNCHER "$ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER}")
+    else()
+        set(CMAKE_CANGJIE_COMPILER_LAUNCHER "$ENV{CANGJIE_COMPILER_LAUNCHER}")
+    endif()
+endif()
+
 set(cangjie_compile_job_pool)
 if(NOT "${CANGJIE_MAX_COMPILER_PROCESSES}" STREQUAL "")
     if(NOT "${CANGJIE_MAX_COMPILER_PROCESSES}" MATCHES "^[1-9][0-9]*$")
@@ -389,7 +399,7 @@ function(add_cangjie_library target_name)
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/${output_dir}
         ${MKDIR_TEMP_FILES_CMD}
         COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_PATH=${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}"  "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
-                ${COMPILE_CMD}
+                ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
         DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
         COMMENT "Generating ${target_name}"
         VERBATIM)
@@ -416,7 +426,7 @@ function(add_cangjie_library target_name)
             ${cangjie_compile_job_pool}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/${output_bc_dir}
             COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_PATH=${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}" "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
-                     ${COMPILE_BC_CMD}
+                     ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_BC_CMD}
             # ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
             # compile the same package, which means they may write the same bc cache file. Running simultaneously
             # may cause IO error on windows in some cases.
