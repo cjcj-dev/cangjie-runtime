@@ -596,13 +596,21 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         match (fmt) {
             case FormatYear(length) => sb.append(toYearString(length, false))
             case FormatISOYear(length) => sb.append(toYearString(length, true))
-            case FormatMonth(length) => sb.append(toMonthString(length))
-            case FormatDayOfMonth(length) => sb.append(this.dayOfMonth.toString().padStart(length, padding: "0"))
-            case FormatHourIn24(length) => sb.append(this.hour.toString().padStart(length, padding: "0"))
+            case FormatMonth(length) =>
+                if (length <= 2) {
+                    sb.appendDecimal(UInt64(this.month.toInteger()), length)
+                } else {
+                    sb.append(toMonthString(length))
+                }
+            case FormatDayOfMonth(length) => sb.appendDecimal(UInt64(this.dayOfMonth), length)
+            case FormatHourIn24(length) => sb.appendDecimal(UInt64(this.hour), length)
             case FormatHourIn12(length) => sb.append(toHourIn12String(length))
-            case FormatMinute(length) => sb.append(this.minute.toString().padStart(length, padding: "0"))
-            case FormatSecond(length) => sb.append(this.second.toString().padStart(length, padding: "0"))
-            case FormatSecondFraction(length) => sb.append(toSecondFractionString(length))
+            case FormatMinute(length) => sb.appendDecimal(UInt64(this.minute), length)
+            case FormatSecond(length) => sb.appendDecimal(UInt64(this.second), length)
+            case FormatSecondFraction(length) =>
+                let width = 3 * length
+                let fraction = Int64(d.ns) / (10 ** UInt64(9 - width))
+                sb.appendDecimal(UInt64(fraction), width)
             case FormatOffset(length) => sb.append(toOffsetString(length))
             case FormatZoneInfo(length) => sb.append(toZoneInfoString(length))
             case FormatGMTOffset(length) => sb.append(toGMTOffsetString(length))
@@ -1045,17 +1053,6 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         } else {
             (this.hour % HOUR_12_INTERVAL).toString().padStart(length, padding: "0")
         }
-    }
-
-    func toSecondFractionString(length: Int64): String {
-        /**
-         * length = 1, use millisecond to format
-         * length = 2, use microsecond to format
-         * length = 3, use nanosecond to format
-         */
-        let width = 3 * length
-        let fraction = Int64(d.ns) / (10 ** UInt64(9 - width))
-        return fraction.toString().padStart(width, padding: "0")
     }
 
     func toDayOfWeekString(length: Int64): String {

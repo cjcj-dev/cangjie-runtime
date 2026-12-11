@@ -1544,17 +1544,19 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let hash: Int64 = getHash(key.hashCode())
         let index: Int64 = getIndex(hash, buckets.size)
         var bucket: Int64 = buckets[index]
+        var table = entries
         while (bucket >= 0) {
-            let entryHash: Int64 = entries[bucket].hash
-            if (hash == entryHash) {
-                let entry = entries[bucket]
-                if (key == entry.key) {
-                    return true
-                }
-                bucket = entry.next
+            if (hash != table[bucket].hash) {
+                bucket = table[bucket].next
                 continue
             }
-            bucket = entries[bucket].next
+            let entry = table[bucket]
+            if (key == entry.key) {
+                return true
+            }
+            bucket = entry.next
+            // Equality may resize the map. Read through the current table after the callback.
+            table = entries
         }
         return false
     }

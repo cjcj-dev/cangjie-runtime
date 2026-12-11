@@ -416,10 +416,23 @@ public class StringBuilder <: ToString {
     @OverflowWrapping
     @Frozen
     public func append(n: UInt64): Unit {
-        var numLen = calcNumLen(n)
+        let numLen = calcNumLen(n)
         this.grow(numLen)
         numberToString(n, numLen, Array<Byte>(this.data.rawptr, this.endIndex, numLen))
         this.endIndex += numLen
+    }
+
+    @Frozen
+    protected func appendDecimal(n: UInt64, minWidth: Int64): Unit {
+        let digits = calcNumLen(n)
+        let width = if (minWidth > digits) { minWidth } else { digits }
+        this.grow(width)
+        let numberStart = this.endIndex + width - digits
+        for (i in this.endIndex..numberStart) {
+            this.data[i] = b'0'
+        }
+        numberToString(n, digits, Array<Byte>(this.data.rawptr, numberStart, digits))
+        this.endIndex += width
     }
 
     @Frozen

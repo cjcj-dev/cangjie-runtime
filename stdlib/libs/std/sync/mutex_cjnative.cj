@@ -114,7 +114,7 @@ class MutexCondition <: Condition {
      * @throws IllegalArgumentException if `timeout <= Duration.Zero`
      */
     public func wait(timeout!: Duration): Bool {
-        let timeoutNanos = getTimeoutNanos(timeout)
+        let timeoutNanos = syncTimeoutNanos(timeout)
         checkMutexOwned(mutex)
         return monitorWait(carrier, timeoutNanos)
     }
@@ -136,7 +136,7 @@ class MutexCondition <: Condition {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
     public func waitUntil(predicate: () -> Bool, timeout!: Duration): Bool {
-        let timeoutNanos = getTimeoutNanos(timeout)
+        let timeoutNanos = syncTimeoutNanos(timeout)
         checkMutexOwned(mutex)
 
         let monitor = carrier
@@ -173,16 +173,16 @@ class MutexCondition <: Condition {
         checkMutexOwned(mutex)
         monitorNotifyAll(carrier)
     }
+}
 
-    func getTimeoutNanos(timeout: Duration): Int64 {
-        if (timeout <= Duration.Zero) {
-            throwInvalidSyncTimeout(timeout)
-        }
-        return match (timeout > MAX_TIMEOUT_DURATION) {
-            case true => MAX_TIMEOUT_NS
-            case false => timeout.toNanoseconds()
-        }
+func syncTimeoutNanos(timeout: Duration): Int64 {
+    if (timeout > MAX_TIMEOUT_DURATION) {
+        return MAX_TIMEOUT_NS
     }
+    if (timeout <= Duration.Zero) {
+        throwInvalidSyncTimeout(timeout)
+    }
+    return timeout.toNanoseconds()
 }
 
 func throwInvalidSyncTimeout(timeout: Duration): Nothing {

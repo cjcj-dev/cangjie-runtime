@@ -1875,6 +1875,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (totalWidth > Int64(UInt32.Max)) {
             throw IllegalArgumentException("String size '${totalWidth}' exceeds maximum allowed size '${UInt32.Max}'.")
         }
+        if (runeLen == 1) {
+            let byte = arrayGetUnchecked(padding.myData, Int64(padding.start))
+            let bytes = Array<Byte>(totalWidth, repeat: byte)
+            intrinsicBuiltInCopyTo<UInt8>(this.myData, bytes.rawptr, Int64(this.start), totalWidth - this.size, this.size)
+            return String(bytes)
+        }
         let padLen: Int64 = (totalWidth - this.size + runeLen - 1) / runeLen
         let totalBytes: Int64 = runeLen * padLen + size
         if (totalBytes > Int64(UInt32.Max)) {

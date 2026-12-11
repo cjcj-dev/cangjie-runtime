@@ -138,7 +138,7 @@ public class Matcher {
      * Reset the region and find all match data in range of this matcher's region.
      */
     public func findAll(): Option<Array<MatchData>> {
-        let list = regex.findAll(input, group: true)
+        let list = iterator.findAll()
         return if (list.isEmpty()) {
             None
         } else {
@@ -151,7 +151,7 @@ public class Matcher {
      * @return number of records.
      */
     public func allCount(): Int64 {
-        return regex.allCount(input, this.begin, this.end)
+        return iterator.allCount(this.begin, this.end)
     }
 
     /**

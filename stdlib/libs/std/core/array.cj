@@ -827,6 +827,10 @@ public struct Array<T> {
         if (copyLen > this.len - srcStart || copyLen > dst.size - dstStart) {
             throw IndexOutOfBoundsException(arrayCopyLengthOutOfBoundsExceptionMessage(copyLen, this.len, srcStart, dst.size, dstStart))
         }
+        if (copyLen == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start + dstStart, arrayGetUnchecked<T>(this.rawptr, this.start + srcStart))
+            return
+        }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start + srcStart, dst.start + dstStart, copyLen)
     }
 
@@ -851,6 +855,10 @@ public struct Array<T> {
         if (copyLen > this.len - srcStart || copyLen > dst.size - dstStart) {
             throw IndexOutOfBoundsException("Copy length out of bounds: copyLen is '${copyLen}', but available source length is '${this.len - srcStart}' and available destination length is '${dst.size - dstStart}'.")
         }
+        if (copyLen == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start + dstStart, arrayGetUnchecked<T>(this.rawptr, this.start + srcStart))
+            return
+        }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start + srcStart, dst.start + dstStart, copyLen)
     }
 
@@ -861,6 +869,10 @@ public struct Array<T> {
         }
         if (dst.size < this.len) {
             throw IllegalArgumentException("Destination array size '${dst.size}' is less than source array size '${this.len}'.")
+        }
+        if (this.len == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start, arrayGetUnchecked<T>(this.rawptr, this.start))
+            return
         }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len)
     }
@@ -874,6 +886,10 @@ public struct Array<T> {
         }
         if (dst.size < this.len) {
             throw IllegalArgumentException("Destination array size '${dst.size}' is less than source array size '${this.len}'.")
+        }
+        if (this.len == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start, arrayGetUnchecked<T>(this.rawptr, this.start))
+            return
         }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len)
         }
@@ -1754,6 +1770,10 @@ extend<T> Array<T> where T <: Copyable {
         if (dst.size < this.len) {
             throw IllegalArgumentException("Destination array size '${dst.size}' is less than source array size '${this.len}'.")
         }
+        if (this.len == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start, arrayGetUnchecked<T>(this.rawptr, this.start))
+            return
+        }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len)
     }
 
@@ -1776,6 +1796,10 @@ extend<T> Array<T> where T <: Copyable {
         }
         if (copyLen > this.len - srcStart || copyLen > dst.size - dstStart) {
             throw IndexOutOfBoundsException("Copy length out of bounds: copyLen is '${copyLen}', but available source length is '${this.len - srcStart}' and available destination length is '${dst.size - dstStart}'.")
+        }
+        if (copyLen == 1) {
+            arraySetUnchecked<T>(dst.rawptr, dst.start + dstStart, arrayGetUnchecked<T>(this.rawptr, this.start + srcStart))
+            return
         }
         intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start + srcStart, dst.start + dstStart, copyLen)
     }

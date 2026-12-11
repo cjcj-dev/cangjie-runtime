@@ -62,18 +62,37 @@ extern pcre2_match_data* CJ_REGEX_CreateMatchData(const pcre2_code* re)
     return pcre2_match_data_create_from_pattern(re, NULL);
 }
 
+extern pcre2_match_context* CJ_REGEX_CreateMatchContext(void)
+{
+    pcre2_match_context* context = pcre2_match_context_create(NULL);
+    if (context != NULL) {
+        pcre2_set_match_limit(context, CJ_REGEX_MATCH_LIMIT);
+        pcre2_set_recursion_limit(context, CJ_REGEX_RECURSION_LIMIT);
+    }
+    return context;
+}
+
+extern void CJ_REGEX_FreeMatchContext(pcre2_match_context* context)
+{
+    pcre2_match_context_free(context);
+}
+
+extern int64_t CJ_REGEX_MatchWithContext(const pcre2_code* re, const unsigned char* subject, const PCRE2_SIZE length,
+    const PCRE2_SIZE offset, pcre2_match_data* matchData, pcre2_match_context* context)
+{
+    return (int64_t)pcre2_match(re, subject, length, offset, 0, matchData, context);
+}
+
 extern int64_t CJ_REGEX_Match(const pcre2_code* re, const unsigned char* subject, const PCRE2_SIZE length,
     const PCRE2_SIZE offset, pcre2_match_data* matchData)
 {
-    pcre2_match_context* mcontext = pcre2_match_context_create(NULL);
-    if (mcontext == NULL) {
+    pcre2_match_context* context = CJ_REGEX_CreateMatchContext();
+    if (context == NULL) {
         return PCRE2_ERROR_NOMEMORY;
     }
-    pcre2_set_match_limit(mcontext, CJ_REGEX_MATCH_LIMIT);
-    pcre2_set_recursion_limit(mcontext, CJ_REGEX_RECURSION_LIMIT);
-    int result = pcre2_match(re, subject, length, offset, 0, matchData, mcontext);
-    pcre2_match_context_free(mcontext);
-    return (int64_t)result;
+    int64_t result = CJ_REGEX_MatchWithContext(re, subject, length, offset, matchData, context);
+    CJ_REGEX_FreeMatchContext(context);
+    return result;
 }
 
 extern PCRE2_SIZE* CJ_REGEX_GetOvector(pcre2_match_data* matchData)
@@ -145,12 +164,10 @@ extern void CJ_REGEX_FreeMatchData(pcre2_match_data* md)
 extern int64_t CJ_REGEX_Count(const pcre2_code* re, const unsigned char* subject, const PCRE2_SIZE length,
     const PCRE2_SIZE offset, const PCRE2_SIZE end, pcre2_match_data* matchData)
 {
-    pcre2_match_context* mcontext = pcre2_match_context_create(NULL);
+    pcre2_match_context* mcontext = CJ_REGEX_CreateMatchContext();
     if (mcontext == NULL) {
         return PCRE2_ERROR_NOMEMORY;
     }
-    pcre2_set_match_limit(mcontext, CJ_REGEX_MATCH_LIMIT);
-    pcre2_set_recursion_limit(mcontext, CJ_REGEX_RECURSION_LIMIT);
     
     PCRE2_SIZE startOffset = offset;
     int64_t count = 0;
@@ -161,7 +178,7 @@ extern int64_t CJ_REGEX_Count(const pcre2_code* re, const unsigned char* subject
         startOffset = ovector[1] + (startOffset == ovector[1]);
         count++;
     }
-    pcre2_match_context_free(mcontext);
+    CJ_REGEX_FreeMatchContext(mcontext);
     
     if (matchResult == PCRE2_ERROR_MATCHLIMIT) {
         return PCRE2_ERROR_MATCHLIMIT;

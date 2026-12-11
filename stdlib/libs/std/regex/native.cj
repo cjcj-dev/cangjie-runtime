@@ -12,6 +12,8 @@ type Pcre2CodePtr = CPointer<Unit>
 
 type Pcre2MatchDataPtr = CPointer<Unit>
 
+type Pcre2MatchContextPtr = CPointer<Unit>
+
 type Pcre2OvectorPtr = CPointer<UIntNative>
 
 @C
@@ -31,6 +33,15 @@ foreign func CJ_REGEX_CreateMatchData(re: Pcre2CodePtr): Pcre2MatchDataPtr
 
 foreign func CJ_REGEX_Match(re: Pcre2CodePtr, cinput: CString, length: UIntNative, offset: UIntNative,
     matchData: Pcre2MatchDataPtr): Int64
+
+@FastNative
+foreign func CJ_REGEX_CreateMatchContext(): Pcre2MatchContextPtr
+
+@FastNative
+foreign func CJ_REGEX_FreeMatchContext(context: Pcre2MatchContextPtr): Unit
+
+foreign func CJ_REGEX_MatchWithContext(re: Pcre2CodePtr, cinput: CString, length: UIntNative, offset: UIntNative,
+    matchData: Pcre2MatchDataPtr, context: Pcre2MatchContextPtr): Int64
 
 @FastNative
 foreign func CJ_REGEX_GetOvector(matchData: Pcre2MatchDataPtr): Pcre2OvectorPtr

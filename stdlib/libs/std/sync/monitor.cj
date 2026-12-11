@@ -37,14 +37,7 @@ public class Monitor <: ReentrantMutex {
      */
     public func wait(timeout!: Duration = Duration.Max): Bool {
         checkMutexStatus()
-        if (timeout <= Duration.Zero) {
-            throwInvalidSyncTimeout(timeout)
-        }
-        let timeoutNanos = if (timeout > MAX_TIMEOUT_DURATION) {
-            MAX_TIMEOUT_NS
-        } else {
-            timeout.toNanoseconds()
-        }
+        let timeoutNanos = syncTimeoutNanos(timeout)
         return monitorWait(carrier, timeoutNanos)
     }
 
@@ -120,14 +113,7 @@ public class MultiConditionMonitor <: ReentrantMutex {
             throw IllegalSynchronizationStateException("Invalid condition: not created by this monitor.")
         }
         checkMutexStatus()
-        if (timeout <= Duration.Zero) {
-            throwInvalidSyncTimeout(timeout)
-        }
-        let timeoutNanos = if (timeout > MAX_TIMEOUT_DURATION) {
-            MAX_TIMEOUT_NS
-        } else {
-            timeout.toNanoseconds()
-        }
+        let timeoutNanos = syncTimeoutNanos(timeout)
         return unsafe { multiConditionMonitorWait(this, condID.waitQueue, timeoutNanos) }
     }
 
