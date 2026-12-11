@@ -343,6 +343,10 @@ void StringDedup::Table::CleanupEnd()
 
 // StringDedupProcessor.cpp:69-115,177-188. There is no HotSpot JavaThread
 // carrier here. The existing STS supplies its between-step safepoint boundary.
+#if defined(MRT_TESTABLE_INTERNALS)
+std::atomic<void (*)()> StringDedup::cleanupStarted{nullptr};
+#endif
+
 class StringDedup::Processor final : public ZThread {
     StringDedup& owner;
     template<class Operation>
@@ -363,6 +367,9 @@ class StringDedup::Processor final : public ZThread {
     void CleanupTable(bool growOnly, bool force)
     {
         if (!WithTable([&] { return owner.table.CleanupStartIfNeeded(growOnly, force); })) return;
+#if defined(MRT_TESTABLE_INTERNALS)
+        if (auto observe = owner.cleanupStarted.load(std::memory_order_acquire)) { observe(); }
+#endif
         while (WithTable([&] { return owner.table.CleanupStep(); })) {}
         WithTable([&] { owner.table.CleanupEnd(); return true; });
     }

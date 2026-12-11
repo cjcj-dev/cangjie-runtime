@@ -7,11 +7,6 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
-#include <fstream>
-#include <filesystem>
-#include <string>
-#include <unistd.h>
-#include <sys/wait.h>
 #include "CangjieRuntime.h"
 #include "gc_worker_fixture.hpp"
 #include "Common/ScopedObjectAccess.h"
@@ -33,6 +28,15 @@ using namespace MapleRuntime::GcUnit;
 namespace MapleRuntime {
 extern "C" ArrayRef MCC_NewArray8(const TypeInfo*, MIndex);
 extern "C" ArrayRef MCC_StringDedupCanonicalImpl(const TypeInfo* arrayInfo, ArrayRef candidate);
+
+class ZRelocateQueueTest {
+public:
+    static int Pending(ZRelocateQueue& queue)
+    {
+        std::lock_guard<std::mutex> lock(queue.lock);
+        return queue.queue.length();
+    }
+};
 
 class StringDedupTest {
 public:
@@ -72,6 +76,10 @@ public:
         auto& dedup = StringDedup::Instance();
         std::lock_guard<std::mutex> lock(dedup.tableMutex);
         return dedup.table.numberOfBuckets;
+    }
+    static void SetCleanupObserver(void (*observer)())
+    {
+        StringDedup::Instance().cleanupStarted.store(observer, std::memory_order_release);
     }
     static void ObserveOldReports(unsigned& firstState, unsigned& secondState)
     {
@@ -586,77 +594,35 @@ GC_RUNTIME_OTHER_VM_TEST(StringDedup, ResizeThenOldCallbacksShrink)
 }
 
 namespace {
-std::filesystem::path LocateDedupSource(const std::filesystem::path& recorded,
-                                        const std::filesystem::path& executableDirectory)
+// The processor calls this between CleanupStart and its first CleanupStep,
+// outside both the table lock and STS membership.
+std::mutex windowMutex;
+std::condition_variable windowChanged;
+bool windowReady = false;
+bool windowReleased = false;
+
+void HoldMaintenanceWindow()
 {
-    std::error_code error;
-    if (recorded.is_relative()) {
-        for (auto directory = executableDirectory; !directory.empty();) {
-            const auto candidate = directory / recorded;
-            if (std::filesystem::is_regular_file(candidate, error)) return candidate;
-            const auto parent = directory.parent_path();
-            if (parent == directory) break;
-            directory = parent;
-        }
-        return {};
-    }
-    if (std::filesystem::is_regular_file(recorded, error)) return recorded;
-    return {};
+    std::unique_lock<std::mutex> lock(windowMutex);
+    windowReady = true;
+    windowChanged.notify_all();
+    windowChanged.wait(lock, [] { return windowReleased; });
 }
-std::filesystem::path ResolveDedupSource(const char* executable)
-{
-    auto source = LocateDedupSource(__FILE__, std::filesystem::path(executable).parent_path());
-    if (source.empty()) return {};
-    source = std::filesystem::absolute(source);
-    std::error_code error;
-    if (!source.is_absolute() || !std::filesystem::is_regular_file(source, error)) return {};
-    return source;
-}
-bool RunMaintenanceSchedule(const char* fixture)
-{
-    if (std::getenv("DEDUP_MAINTENANCE_FILE") != nullptr) return false;
-    char executable[4096]{};
-    const auto length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-    GC_EXPECT_TRUE(length > 0);
-    executable[length] = '\0';
-    const auto source = ResolveDedupSource(executable);
-    std::printf("DEDUP_ASSET_SOURCE %s\n", source.string().c_str());
-    std::fflush(stdout);
-    GC_EXPECT_TRUE(!source.empty() && std::filesystem::is_regular_file(source));
-    const auto scheduler = source.parent_path() / "test_string_dedup_maintenance_gdb.py";
-    GC_EXPECT_TRUE(std::filesystem::is_regular_file(scheduler));
-    const std::string prefix = std::string(executable) + ".maintenance-" + std::to_string(getpid());
-    const pid_t child = fork();
-    GC_EXPECT_TRUE(child >= 0);
-    if (child == 0) {
-        setenv("DEDUP_MAINTENANCE_FILE", prefix.c_str(), 1);
-        setenv("DEDUP_MAINTENANCE_FIXTURE", fixture, 1);
-        setenv("DEDUP_MAINTENANCE_SOURCE", source.c_str(), 1);
-        execlp("timeout", "timeout", "90", "gdb", "-nx", "-batch", "-x", scheduler.c_str(),
-               "--args", executable, static_cast<char*>(nullptr));
-        _exit(127);
-    }
-    int status = 0;
-    const auto waited = waitpid(child, &status, 0);
-    GC_EXPECT_TRUE(waited == child && WIFEXITED(status));
-    GC_EXPECT_EQ(WEXITSTATUS(status), 0);
-    return true;
-}
+
 bool WaitMaintenanceWindow()
 {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    const std::string prefix = std::getenv("DEDUP_MAINTENANCE_FILE");
-    while (std::chrono::steady_clock::now() < end) {
-        if (std::filesystem::exists(prefix + ".ready")) return true;
-        std::this_thread::yield();
-    }
-    return false;
+    std::unique_lock<std::mutex> lock(windowMutex);
+    return windowChanged.wait_for(lock, std::chrono::seconds(20), [] { return windowReady; });
 }
+
 void ReleaseMaintenanceWindow()
 {
-    const std::string prefix = std::getenv("DEDUP_MAINTENANCE_FILE");
-    std::ofstream(prefix + ".release") << "release\n";
+    StringDedupTest::SetCleanupObserver(nullptr);
+    std::lock_guard<std::mutex> lock(windowMutex);
+    windowReleased = true;
+    windowChanged.notify_all();
 }
+
 struct OldBucketProbe {
     ArrayRef found = nullptr;
     ArrayRef expected = nullptr;
@@ -674,7 +640,7 @@ void* ProbeOldBucket(void* argument)
 }
 GC_RUNTIME_OTHER_VM_TEST(StringDedup, CleanupReportStateTransitions)
 {
-    if (RunMaintenanceSchedule("StringDedup.CleanupReportStateTransitions")) return;
+    StringDedupTest::SetCleanupObserver(HoldMaintenanceWindow);
     StartDedupRuntime();
     ConcurrentGCBreakpoints::AcquireControl();
     DedupBatch batch;
@@ -700,7 +666,6 @@ GC_RUNTIME_OTHER_VM_TEST(StringDedup, CleanupReportStateTransitions)
 }
 GC_RUNTIME_OTHER_VM_TEST(StringDedup, ShrinkingOldBucketKeepsCanonicalIdentity)
 {
-    if (RunMaintenanceSchedule("StringDedup.ShrinkingOldBucketKeepsCanonicalIdentity")) return;
     StartDedupRuntime();
     ConcurrentGCBreakpoints::AcquireControl();
     DedupBatch batch;
@@ -710,6 +675,7 @@ GC_RUNTIME_OTHER_VM_TEST(StringDedup, ShrinkingOldBucketKeepsCanonicalIdentity)
     RunDedupTask(InstallDedupBatch, &batch);
     const bool grown = WaitDedupSize(batch.count, true);
     DedupOldCycle();
+    StringDedupTest::SetCleanupObserver(HoldMaintenanceWindow);
     DedupOldCycle();
     const bool window = WaitMaintenanceWindow();
     OldBucketProbe probe;
@@ -742,42 +708,6 @@ GC_RUNTIME_OTHER_VM_TEST(StringDedup, ShrinkingOldBucketKeepsCanonicalIdentity)
 // publishes the moved object and completes its page.
 GC_OTHER_VM_TEST(StringDedup, RelocationWaitAllowsWorkerAndStop)
 {
-    // Queue observations belong to the debugger, not to a product-only
-    // PendingCount API (ZGC zRelocate.cpp:134-191). Run this same fixture under
-    // the read-only observer; all original behavioral assertions remain below.
-    if (std::getenv("DEDUP_QUEUE_OBSERVER_FILE") == nullptr) {
-        char executable[4096]{};
-        const auto length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-        GC_EXPECT_TRUE(length > 0);
-        executable[length] = '\0';
-        const std::string snapshot = std::string(executable) + ".queue-observation-" + std::to_string(getpid());
-        const auto source = ResolveDedupSource(executable);
-        std::printf("DEDUP_ASSET_SOURCE %s\n", source.string().c_str());
-        std::fflush(stdout);
-        GC_EXPECT_TRUE(!source.empty() && std::filesystem::is_regular_file(source));
-        const auto observer = source.parent_path() / "test_string_dedup_queue_gdb.py";
-        GC_EXPECT_TRUE(std::filesystem::is_regular_file(observer));
-        const pid_t child = fork();
-        GC_EXPECT_TRUE(child >= 0);
-        if (child == 0) {
-            setenv("DEDUP_QUEUE_OBSERVER_FILE", snapshot.c_str(), 1);
-            setenv("DEDUP_QUEUE_OBSERVER_SOURCE", source.c_str(), 1);
-            execlp("gdb", "gdb", "-nx", "-batch", "-x", observer.c_str(),
-                   "--args", executable, static_cast<char*>(nullptr));
-            _exit(127);
-        }
-        int status = 0;
-        const auto waited = waitpid(child, &status, 0);
-        std::ifstream receipt(snapshot + ".receipt");
-        std::string qualification;
-        receipt >> qualification;
-        unlink(snapshot.c_str());
-        unlink((snapshot + ".receipt").c_str());
-        GC_EXPECT_TRUE(waited == child && WIFEXITED(status));
-        GC_EXPECT_EQ(WEXITSTATUS(status), 0);
-        GC_EXPECT_TRUE(qualification == "qualified");
-        return;
-    }
     ByteArrays arrays;
     auto& heap = Heap::GetHeap();
     auto& old = heap.old();
@@ -811,14 +741,6 @@ GC_OTHER_VM_TEST(StringDedup, RelocationWaitAllowsWorkerAndStop)
     old.set_phase(ZGeneration::Phase::Relocate);
     ZRelocate::StartRelocationTasks(old.id());
     auto& queue = *old.relocate().queue();
-    const auto pendingCount = [&] {
-        // All threads are frozen at this source line. GDB reads queue.queue._len
-        // and writes only its result file; this code does not read private data.
-        std::ifstream snapshot(std::getenv("DEDUP_QUEUE_OBSERVER_FILE")); // DEDUP_QUEUE_SNAPSHOT
-        size_t count = 0;
-        GC_EXPECT_TRUE(static_cast<bool>(snapshot >> count));
-        return count;
-    };
     std::atomic<bool> finished{false};
     MArray* answer = nullptr;
     std::thread waiter([&] {
@@ -829,9 +751,9 @@ GC_OTHER_VM_TEST(StringDedup, RelocationWaitAllowsWorkerAndStop)
         finished.store(true, std::memory_order_release);
     });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (pendingCount() == 0 && !finished.load(std::memory_order_acquire) &&
+    while (ZRelocateQueueTest::Pending(queue) == 0 && !finished.load(std::memory_order_acquire) &&
            std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-    const bool queued = pendingCount() == 1 && !finished.load(std::memory_order_acquire);
+    const bool queued = ZRelocateQueueTest::Pending(queue) == 1 && !finished.load(std::memory_order_acquire);
     std::atomic<bool> stopEntered{false};
     std::atomic<bool> stopped{false};
     std::atomic<bool> rendezvousDone{false};
@@ -859,7 +781,7 @@ GC_OTHER_VM_TEST(StringDedup, RelocationWaitAllowsWorkerAndStop)
     const bool returned = answer != nullptr && answer != arrays.second && answer != arrays.first &&
         answer->GetLength() == 2 && answer->GetPrimitiveElement<I8>(0) == 7 &&
         answer->GetPrimitiveElement<I8>(1) == 9;
-    const bool done = owner->is_done() && pendingCount() == 0;
+    const bool done = owner->is_done() && ZRelocateQueueTest::Pending(queue) == 0;
     const size_t remaining = StringDedup::Instance().WeakStorage().AllocationCount();
     std::printf("DEDUP_WAIT_TARGET installed=%d queued=%d returned=%d done=%d stopped_slots=%zu "
                 "waiting_for_publication=%d stopped=%d rendezvous_done=%d\n", installed, queued, returned,
