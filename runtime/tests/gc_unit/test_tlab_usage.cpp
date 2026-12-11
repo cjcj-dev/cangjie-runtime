@@ -1608,3 +1608,162 @@ GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, SingleSliceDemandBoundsFirstRefill)
     GC_EXPECT_TRUE(state.second >= 64 && state.second < state.first && state.grew);
 }
 #endif
+
+#if defined(__linux__) && defined(MRT_PRODUCT_TESTABLE_INTERNALS)
+#include "Mutator/VMOperation.h"
+#include "Heap/z/zJNICritical.hpp"
+#include "gc_product_access_test.hpp"
+
+namespace {
+class HoldConcurrentVMOperation final : public VMOperation {
+public:
+    const char* name() const override { return "HoldConcurrentVMOperation"; }
+    bool evaluate_at_safepoint() const override { return false; }
+    void doit() override
+    {
+        entered.store(true);
+        while (!release.load()) { std::this_thread::yield(); }
+    }
+    std::atomic<bool> entered{false};
+    std::atomic<bool> release{false};
+};
+
+struct DelayedFlush {
+    CarrierCycle carrier;
+    HoldConcurrentVMOperation gate;
+    std::atomic<bool> done{false};
+    std::unique_ptr<HandshakeState> delayedQueue;
+    std::unique_ptr<HandshakeOperation> delayedOperation;
+    bool discarded = false;
+    bool reused = false;
+    bool seeded = false;
+    bool drained = false;
+};
+
+void* EnqueueBeforeParking(void* arg)
+{
+    auto& state = *static_cast<DelayedFlush*>(arg);
+    FirstCarrierTask(&state.carrier);
+    // Use an independent queue so the exiting task cannot consume the entry
+    // in an unrelated safepoint poll before the next logical task runs.
+    state.delayedQueue = std::make_unique<HandshakeState>(state.carrier.first);
+    state.delayedOperation = std::make_unique<HandshakeOperation>(state.carrier.previous.get(), nullptr);
+    state.delayedQueue->add_operation(state.delayedOperation.get());
+    return nullptr;
+}
+
+void* SeedReattachedCarrier(void* arg)
+{
+    auto& state = *static_cast<DelayedFlush*>(arg);
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    state.delayedQueue->process_by_self();
+    state.discarded = state.delayedOperation->is_completed() && state.carrier.previous->calls.load() == 0;
+    state.reused = owner == state.carrier.first && owner->Incarnation() > state.carrier.generation;
+    auto object = MCC_NewObject(TLABTestType(), 64);
+    auto& stripes = Heap::GetHeap().young().Mark().Stripes();
+    auto& stack = owner->GetGCData().markStacks[0];
+    stack.Push(stripes, stripes.At(0), MarkStackEntry(untype(ZAddress::offset(from_object(object))),
+                                                     true, true, true, false), false);
+    state.seeded = !stack.IsEmpty();
+    {
+        ScopedEnterSaferegion safe(true);
+        state.gate.release.store(true);
+        while (!state.done.load()) { std::this_thread::yield(); }
+        state.drained = stack.IsEmpty();
+    }
+    return nullptr;
+}
+
+void* DriveDelayedFlush(void* arg)
+{
+    auto& state = *static_cast<DelayedFlush*>(arg);
+    Mutator::GetMutator()->SetManagedContext(false);
+    if (!AwaitCarrierTask(EnqueueBeforeParking, &state)) { return nullptr; }
+    std::thread blocker([&] { VMThread::execute(&state.gate); });
+    while (!state.gate.entered.load()) { std::this_thread::yield(); }
+    std::thread flush([&] {
+        ZMark::FlushAllGenerations();
+        state.done.store(true);
+    });
+    while (!VMThread::HasWaitingOperationNamed("ZMarkFlushStacks")) { std::this_thread::yield(); }
+    AwaitCarrierTask(SeedReattachedCarrier, &state);
+    state.gate.release.store(true);
+    blocker.join();
+    flush.join();
+    return nullptr;
+}
+
+void* ExitWithRawDataHolds(void* arg)
+{
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    *static_cast<Mutator**>(arg) = owner;
+    auto object = MCC_NewObject(TLABTestType(), 64);
+    for (int i = 0; i <= Mutator::kRawDataSlots; ++i) {
+        ZJNICritical::enter(*owner, reinterpret_cast<uintptr_t>(object));
+    }
+    return nullptr;
+}
+
+void* CheckParkedHolds(void* arg)
+{
+    Mutator::GetMutator()->SetManagedContext(false);
+    Mutator* owner = nullptr;
+    if (AwaitCarrierTask(ExitWithRawDataHolds, &owner)) {
+        ThreadsListHandle list;
+        *static_cast<bool*>(arg) = list.includes(owner) && owner->IsGCDetached() &&
+            ZJNICritical::holds(*owner) == 0;
+    }
+    return nullptr;
+}
+}
+
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, GlobalFlushIncludesReattachBeforeVMOperation)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    DelayedFlush state;
+    auto task = RunCJTask(DriveDelayedFlush, &state);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(state.reused);
+    GC_EXPECT_TRUE(state.discarded);
+    GC_EXPECT_TRUE(state.seeded);
+    GC_EXPECT_TRUE(state.drained);
+}
+
+extern "C" void* CJ_CJThreadAndArgsMemAlloc();
+extern "C" void CJ_CJThreadMemFree(void*);
+
+GC_OTHER_VM_TEST(CarrierLifecycle, FreeBeforeDestructorHookRegistration)
+{
+    // This isolated scheduler has no runtime destructor hook installed.
+    void* carrier = CJ_CJThreadAndArgsMemAlloc();
+    GC_EXPECT_TRUE(carrier != nullptr);
+    Mutator owner;
+    owner.SetCjthreadPtr(carrier);
+    MutatorManagerTest::ParkOnCarrier(owner);
+    CJ_CJThreadMemFree(carrier);
+    owner.SetCjthreadPtr(nullptr);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ParkRetiresRawDataSlotsAndOverflow)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool clean = false;
+    auto task = RunCJTask(CheckParkedHolds, &clean);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(clean);
+}
+#endif

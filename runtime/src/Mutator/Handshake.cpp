@@ -14,8 +14,7 @@
 namespace MapleRuntime {
 namespace {
 thread_local HandshakeState nativeHandshakeState{nullptr};
-// HotSpot handshake.cpp:495-497.
-bool all_ops_filter(HandshakeOperation*) { return true; }
+
 }
 
 HandshakeState& Handshake::Current()
@@ -26,14 +25,9 @@ HandshakeState& Handshake::Current()
 
 HandshakeOperation::HandshakeOperation(HandshakeClosure* cl, Mutator* target)
     : cl_(cl), target_(target), requester_(ThreadLocal::GetMutator()),
-      incarnationLimit_(Mutator::LatestIncarnation()) {}
+      targetIncarnation_(target == nullptr ? 0 : target->Incarnation()) {}
 
-bool HandshakeOperation::accepts(Mutator* thread) const
-{
-    return thread == nullptr || (!thread->IsGCDetached() && thread->Incarnation() <= incarnationLimit_);
-}
-
-void HandshakeOperation::execute_on(Mutator* thread, Mutator* executor)
+void HandshakeOperation::execute_on(Mutator* thread, Mutator* executor, uint64_t expectedIncarnation)
 {
     if (thread == nullptr) {
         prepare(nullptr, executor);
@@ -41,7 +35,7 @@ void HandshakeOperation::execute_on(Mutator* thread, Mutator* executor)
         return;
     }
     auto lock = thread->LockLifecycle();
-    if (accepts(thread)) {
+    if (!thread->IsGCDetached() && thread->Incarnation() == expectedIncarnation) {
         prepare(thread, executor);
         do_handshake(thread);
     } else {
@@ -72,15 +66,18 @@ void HandshakeOperation::do_handshake(Mutator* thread)
 // owned by its requester, so only the queue nodes are released.
 HandshakeState::~HandshakeState()
 {
+    auto all = [](const Entry&) { return true; };
     while (has_operation()) {
-        (void)queue_.pop(all_ops_filter);
+        (void)queue_.pop(all);
     }
 }
 
 void HandshakeState::add_operation(HandshakeOperation* op)
 {
     // HotSpot handshake.cpp:515-519: adds are done lock free and so is arming.
-    enqueue_operation(op);
+    const uint64_t incarnation = op->target() != nullptr ? op->target_incarnation() :
+        (handshakee_ == nullptr ? 0 : handshakee_->Incarnation());
+    enqueue_operation(op, incarnation);
     // UpdatePollValues disarms its poll word, fences, and rereads the queue
     // head. HotSpot's conservative cmpxchg in push ends in a full barrier; the
     // seq_cst compare-exchange here does not order the release store that
@@ -99,21 +96,16 @@ bool HandshakeState::operation_pending(HandshakeOperation* op)
     return queue_.contains(mo);
 }
 
-HandshakeOperation* HandshakeState::get_op_for_self()
-{
-    return queue_.peek();
-}
-
 HandshakeOperation* HandshakeState::get_op()
 {
-    return get_op_for_self();
+    return queue_.peek().op;
 }
 
 void HandshakeState::remove_op(HandshakeOperation* op)
 {
     MatchOp mo(op);
-    HandshakeOperation* removed = queue_.pop(mo);
-    MRT_ASSERT(removed == op, "handshake operation was not queued");
+    const Entry removed = queue_.pop(mo);
+    MRT_ASSERT(removed.op == op, "handshake operation was not queued");
     (void)removed;
 }
 
@@ -121,14 +113,15 @@ bool HandshakeState::process_by_self()
 {
     for (;;) {
         std::lock_guard<std::mutex> lock(lock_);
-        HandshakeOperation* op = get_op_for_self();
+        const Entry entry = queue_.peek();
+        HandshakeOperation* op = entry.op;
         if (op == nullptr) {
             break;
         }
         if (op->target() != nullptr && op->target() != handshakee_) {
             break;
         }
-        op->execute_on(handshakee_, handshakee_);
+        op->execute_on(handshakee_, handshakee_, entry.expectedIncarnation);
         remove_op(op);
     }
     // All current operations are synchronous; only an asynchronous operation
@@ -172,7 +165,8 @@ bool HandshakeState::try_process()
         lock_.unlock();
         return false;
     }
-    HandshakeOperation* op = get_op();
+    const Entry entry = queue_.peek();
+    HandshakeOperation* op = entry.op;
     if (op == nullptr) {
         lock_.unlock();
         return false;
@@ -181,7 +175,7 @@ bool HandshakeState::try_process()
         lock_.unlock();
         return false;
     }
-    op->execute_on(handshakee_, ThreadLocal::GetMutator());
+    op->execute_on(handshakee_, ThreadLocal::GetMutator(), entry.expectedIncarnation);
     remove_op(op);
     lock_.unlock();
     return true;
@@ -226,8 +220,10 @@ public:
         ThreadsListHandle threads;
         size_t issued = 0;
         for (size_t i = 0; i < threads.length(); ++i) {
-            if (!op_->accepts(threads.thread_at(i))) { continue; }
-            threads.thread_at(i)->GetHandshakeState().enqueue_operation(op_);
+            Mutator* thread = threads.thread_at(i);
+            auto lock = thread->LockLifecycle();
+            if (thread->IsGCDetached()) { continue; }
+            thread->GetHandshakeState().enqueue_operation(op_, thread->Incarnation());
             ++issued;
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);

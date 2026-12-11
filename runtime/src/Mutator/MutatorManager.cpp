@@ -244,7 +244,14 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
         mutator.RetireAllocationState();
         BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
         CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
-        if (!park) { ThreadsSMRSupport::remove_thread(&mutator); }
+        if (park) {
+            // Raw-data holds belong to the exiting logical task. Retire them
+            // before the parked identity can be observed or reused.
+            for (auto& slot : mutator.rawDataSlots) { slot.store(0, std::memory_order_release); }
+            mutator.rawDataOverflow.store(0, std::memory_order_release);
+        } else {
+            ThreadsSMRSupport::remove_thread(&mutator);
+        }
         mutator.SetGCDetached();
         mutator.parkedListed = park;
         if (park && mainThreadHandle.load(std::memory_order_relaxed) == mutator.GetCjthreadPtr()) {

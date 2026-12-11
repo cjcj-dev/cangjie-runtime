@@ -26,8 +26,8 @@ class HandshakeOperation {
 public:
     HandshakeOperation(HandshakeClosure* cl, Mutator* target);
     void prepare(Mutator* target, Mutator* executingThread);
-    bool accepts(Mutator* thread) const;
-    void execute_on(Mutator* thread, Mutator* executor);
+    uint64_t target_incarnation() const { return targetIncarnation_; }
+    void execute_on(Mutator* thread, Mutator* executor, uint64_t expectedIncarnation);
     HandshakeClosure* closure() const { return cl_; }
     Mutator* target() const { return target_; }
     void do_handshake(Mutator* thread);
@@ -38,7 +38,7 @@ private:
     HandshakeClosure* cl_;
     Mutator* target_;
     Mutator* requester_;
-    const uint64_t incarnationLimit_;
+    const uint64_t targetIncarnation_;
     std::atomic<int> pending_{1};
 };
 
@@ -51,11 +51,13 @@ public:
 
     void add_operation(HandshakeOperation* op);
     // A batch issuer must fence and arm all carrier polls after the last enqueue.
-    void enqueue_operation(HandshakeOperation* op) { queue_.push(op); }
+    void enqueue_operation(HandshakeOperation* op, uint64_t expectedIncarnation)
+    {
+        queue_.push({op, expectedIncarnation});
+    }
     // HotSpot handshake.hpp:130: a lock-free acquire of the queue head.
     bool has_operation() { return !queue_.is_empty(); }
     bool operation_pending(HandshakeOperation* op);
-    HandshakeOperation* get_op_for_self();
     HandshakeOperation* get_op();
     void remove_op(HandshakeOperation* op);
     bool process_by_self();
@@ -83,11 +85,16 @@ public:
     bool observed_safe() const { return inSafe_.load(std::memory_order_seq_cst) != 0; }
 
 private:
+    struct Entry {
+        HandshakeOperation* op = nullptr;
+        uint64_t expectedIncarnation = 0;
+    };
+
     // HotSpot handshake.hpp:115-122.
     class MatchOp {
     public:
         explicit MatchOp(HandshakeOperation* op) : op_(op) {}
-        bool operator()(HandshakeOperation* op) { return op == op_; }
+        bool operator()(const Entry& entry) const { return entry.op == op_; }
 
     private:
         HandshakeOperation* op_;
@@ -99,7 +106,7 @@ private:
     std::mutex lock_;
     // HotSpot handshake.hpp:98-101: adds are lock free; peek, pop and contains
     // stay serialized by lock_.
-    FilterQueue<HandshakeOperation*> queue_;
+    FilterQueue<Entry> queue_;
     std::atomic<int> inSafe_ = { 1 };
 };
 

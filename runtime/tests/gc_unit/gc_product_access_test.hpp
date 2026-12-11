@@ -12,6 +12,7 @@ public:
 };
 class MutatorManagerTest {
 public:
+    static void ParkOnCarrier(Mutator& owner) { MutatorManager::CacheCarrierMutator(&owner); }
     static size_t RegistrySize(MutatorManager& manager) {
         size_t nativeThreads = 0;
         manager.VisitAllMutators([&](Mutator& mutator) {

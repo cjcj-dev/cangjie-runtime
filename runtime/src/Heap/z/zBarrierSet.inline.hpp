@@ -351,6 +351,7 @@ inline bool DecodeInlineElementOffsets(GCTib layout, std::byte* address, size_t 
 {
     out.count = 0;
     out.overflows = false;
+    if (layout.tag == 0) { return true; }
     const uintptr_t start = reinterpret_cast<uintptr_t>(address);
     layout.ForEachBitmapWordInRange(start, [&](RefField<>& slot) {
         if (out.count == InlineElementOffsets::kCapacity) {
@@ -420,8 +421,13 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
     // (zBarrierSet.inline.hpp:395-424). Decode before either loop rewrites src.
     const size_t stride = layout->GetElementSize();
     if (length == 0 || src == dst || stride == 0) { return; }
+    auto* component = layout->GetComponentTypeInfo();
+    if (!component->HasRefField() || component->GetGCTib().tag == 0) {
+        CopyRefFreeElements(dst, src, stride, length);
+        return;
+    }
     InlineElementOffsets shared;
-    const bool decoded = DecodeInlineElementOffsets(layout->GetComponentTypeInfo()->GetGCTib(), src, stride, shared);
+    const bool decoded = DecodeInlineElementOffsets(component->GetGCTib(), src, stride, shared);
     if (decoded && shared.count == 0) {
         CopyRefFreeElements(dst, src, stride, length);
         return;
@@ -450,7 +456,7 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
             }
             if ((observed & ZPointerLoadBadMask) == 0 && (previous & ZPointerStoreBadMask) == 0) {
                 for (size_t i = 0; i < batch; ++i) {
-                    const auto good = to_zpointer((raw(refs[i]) & ~ZPointerAllMetadataMask) | ZPointerStoreGoodMask);
+                    const auto good = to_zpointer((raw(refs[i]) & ~(ZPointerAllMetadataMask | ZPointerReservedMask)) | ZPointerStoreGoodMask);
                     Raw::store(reinterpret_cast<zpointer*>(destination + i * step), good);
                 }
             } else {
@@ -470,6 +476,7 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
                 // String and other two-word records: keep the stride constant
                 // and move the single primitive word with atomic word accesses.
                 const size_t ref = shared.slots[0];
+                DCHECK(ref == 0 || ref == sizeof(zpointer));
                 copyRefs(destination + ref, source + ref, 2 * sizeof(zpointer));
                 const size_t primitive = sizeof(zpointer) - ref;
                 for (size_t i = 0; i < batch; ++i) {

@@ -83,7 +83,8 @@ void ScanHolds(const ZRawDataSelection& selection, std::vector<ZPage*>& held, bo
     ThreadsListHandle threads;
     for (size_t t = 0; t < threads.length(); ++t) {
         const Mutator& mutator = *threads.thread_at(t);
-        if (mutator.IsGCDetached()) { continue; }
+        // Scan even parked identities: only the seq_cst hold loads pair
+        // with enter() across a concurrent reattachment.
         if (mutator.rawDataOverflow.load(std::memory_order_seq_cst) != 0) {
             overflow = true;
         }
@@ -300,7 +301,7 @@ int64_t ZJNICritical::count_snapshot()
     ThreadsListHandle threads;
     for (size_t t = 0; t < threads.length(); ++t) {
         const Mutator& mutator = *threads.thread_at(t);
-        holders += !mutator.IsGCDetached() && holds(mutator) != 0 ? 1 : 0;
+        holders += holds(mutator) != 0 ? 1 : 0;
     }
     return holders;
 }

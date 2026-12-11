@@ -202,7 +202,9 @@ void CJThreadStackMemFree(struct CJThread *cjthread, char *stackTopAddr, size_t 
 void CJThreadMemFree(struct CJThread *cjthread)
 {
     if (cjthread->parkedMutator != nullptr) {
-        g_scheduleManager.destructorFunc(cjthread->parkedMutator);
+        if (g_scheduleManager.destructorFunc != nullptr) {
+            g_scheduleManager.destructorFunc(cjthread->parkedMutator);
+        }
         cjthread->parkedMutator = nullptr;
     }
     CJThreadStackMemFree(cjthread, cjthread->stack.stackTopAddr, cjthread->stack.stackSize);

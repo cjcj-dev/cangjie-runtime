@@ -86,7 +86,6 @@ public:
     void ResetMutator();
     void ReattachToGC();
     uint64_t Incarnation() const { return incarnation.load(std::memory_order_acquire); }
-    static uint64_t LatestIncarnation() { return lastIncarnation.load(std::memory_order_acquire); }
     // SMR protects the allocation. This lock also protects the execution
     // state against detach and re-attach while a concurrent visitor uses it.
     std::unique_lock<std::recursive_mutex> LockLifecycle() { return std::unique_lock(lifecycleLock); }
@@ -605,7 +604,6 @@ public:
 private:
     HandshakeState handshakeState{this};
     std::recursive_mutex lifecycleLock;
-    static std::atomic<uint64_t> lastIncarnation;
     std::atomic<uint64_t> incarnation{0};
     void RetireAllocationState();
     friend class MutatorManager;

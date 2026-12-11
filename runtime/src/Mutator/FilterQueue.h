@@ -159,7 +159,7 @@ public:
         Node* match_prev = nullptr;
 
         if (cur == nullptr) {
-            return static_cast<E>(nullptr);
+            return E{};
         }
         SpinYield yield(SpinYield::default_spin_limit * 10); // Very unlikely with multiple failed CAS.
         do {
@@ -173,7 +173,7 @@ public:
             } while (cur != nullptr);
 
             if (match == nullptr) {
-                return static_cast<E>(nullptr);
+                return E{};
             }
 
             if (match_prev == nullptr) {
@@ -208,7 +208,7 @@ public:
         Node* match = nullptr;
 
         if (cur == nullptr) {
-            return static_cast<E>(nullptr);
+            return E{};
         }
         do {
             if (match_func(cur->data_)) {
@@ -218,7 +218,7 @@ public:
         } while (cur != nullptr);
 
         if (match == nullptr) {
-            return static_cast<E>(nullptr);
+            return E{};
         }
         return match->data_;
     }

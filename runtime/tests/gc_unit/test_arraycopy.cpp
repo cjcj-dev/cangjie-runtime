@@ -286,7 +286,7 @@ GC_TEST(ArrayCopyStructBulk, RefAndPrimitiveElementsKeepEveryBarrier)
 
 // String layout, two batches and a scalar tail. In one direction mix a
 // store-bad destination into a batch that otherwise qualifies for bulk copy.
-static void CheckStringCopy(bool backward, bool bad)
+static void CheckStringCopy(bool backward, bool bad, bool reserved = false)
 {
     GcHeapFixture heap;
     heap.region0()->reset(PageAge::old);
@@ -298,7 +298,7 @@ static void CheckStringCopy(bool backward, bool bad)
     auto target = [&](size_t i) { return i % 3 == 0 ? nullptr : i % 3 == 1 ? heap.obj1 : heap.obj0; };
     for (size_t i = 0; i <= count; ++i) {
         const zpointer value = target(i) == nullptr ? zpointer::null : StoreGoodPointer(target(i));
-        HeapSlotAt<>(address(i)).StoreColoured(value);
+        HeapSlotAt<>(address(i)).StoreColoured(reserved && i == 2 ? to_zpointer(raw(value) | ZPointerReserved0) : value);
         reinterpret_cast<uintptr_t*>(address(i))[1] = 700 + i;
     }
     const size_t src = backward ? 0 : 1;
@@ -316,6 +316,24 @@ static void CheckStringCopy(bool backward, bool bad)
                                      reinterpret_cast<volatile zpointer*>(address(marked)), previous));
     }
 }
+GC_TEST(ArrayCopyStructBulk, ClearReservedSourceBits) { CheckStringCopy(false, false, true); }
+GC_TEST(ArrayCopyStructBulk, ZeroGCTibCopiesRefFreePayload)
+{
+    GcHeapFixture heap;
+    ArrayCopyMutatorScope scope;
+    constexpr size_t stride = 2 * sizeof(uintptr_t);
+    StructArrayLayout layout(heap, stride, 0, 2);
+    GCTib absent{};
+    absent.tag = 0;
+    layout.array->GetComponentTypeInfo()->SetGCTib(absent);
+    auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+    words[0] = 17;
+    words[1] = 29;
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content + stride, stride, layout.array, layout.content, stride);
+    GC_EXPECT_EQ(words[2], uintptr_t(17));
+    GC_EXPECT_EQ(words[3], uintptr_t(29));
+}
+
 GC_TEST(ArrayCopyStructBulk, StringOverlapsForward) { CheckStringCopy(false, false); }
 GC_TEST(ArrayCopyStructBulk, StringOverlapsBackward) { CheckStringCopy(true, false); }
 GC_TEST(ArrayCopyStructBulk, StringMixedDestinationColors) { CheckStringCopy(false, true); }

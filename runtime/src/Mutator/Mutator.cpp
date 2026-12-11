@@ -233,8 +233,6 @@ void Mutator::Init()
 #endif
 }
 
-std::atomic<uint64_t> Mutator::lastIncarnation{0};
-
 void Mutator::ReattachToGC()
 {
     CHECK(parkedListed && IsGCDetached() && InSaferegion());
@@ -251,11 +249,9 @@ void Mutator::ReattachToGC()
 #ifdef _WIN64
     stackGrowFrameSize = 0;
 #endif
-    for (auto& slot : rawDataSlots) { slot.store(0, std::memory_order_relaxed); }
-    rawDataOverflow.store(0, std::memory_order_relaxed);
     Init();
     AttachToGC();
-    incarnation.store(lastIncarnation.fetch_add(1, std::memory_order_acq_rel) + 1, std::memory_order_release);
+    incarnation.store(Incarnation() + 1, std::memory_order_release);
     gcDetached.store(false, std::memory_order_release);
 }
 
