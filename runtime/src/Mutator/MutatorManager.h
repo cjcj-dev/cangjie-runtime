@@ -67,9 +67,6 @@ public:
     // Scheduler-owned construction; an empty carrier gets a new logical
     // identity before first execution or foreign re-entry after logical exit.
     static void ConstructMutator(void* carrier);
-private:
-    static void CacheCarrierMutator(Mutator* mutator);
-public:
 
     void Fini() {}
 
@@ -100,7 +97,6 @@ public:
     // threads.cpp:1089-1114: single removal transaction (detach publication,
     // list removal, GC-detached transition) in the pause-exclusive section.
     void RemoveMutator(Mutator& mutator);
-    void DetachMutator(Mutator& mutator, bool park);
 
 
     static void VisitMuatorHelper(void* argPtr, void* handle)
@@ -237,6 +233,8 @@ public:
 
     private:
 
+    static void CacheCarrierMutator(Mutator* mutator);
+    void DetachMutator(Mutator& mutator, bool park);
     void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;

@@ -244,6 +244,10 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
         if (!park) { ThreadsSMRSupport::remove_thread(&mutator); }
         mutator.SetGCDetached();
         mutator.parkedListed = park;
+        if (park && mainThreadHandle.load(std::memory_order_relaxed) == mutator.GetCjthreadPtr()) {
+            CJThreadHandle expected = mutator.GetCjthreadPtr();
+            mainThreadHandle.compare_exchange_strong(expected, nullptr);
+        }
     } else if (mutator.parkedListed) {
         // A parked logical thread was detached without removing its carrier.
         ThreadsSMRSupport::remove_thread(&mutator);
@@ -699,9 +703,14 @@ void MutatorManager::SampleMainThread()
 {
     class SampleStack final : public HandshakeClosure {
     public:
-        SampleStack() : HandshakeClosure("CPU profile") {}
-        void do_thread(Mutator* thread) override { thread->SampleStackForCpuProfile(); }
-    } sample;
+        explicit SampleStack(uint64_t incarnation) : HandshakeClosure("CPU profile"), incarnation(incarnation) {}
+        void do_thread(Mutator* thread) override
+        {
+            if (thread->Incarnation() == incarnation) { thread->SampleStackForCpuProfile(); }
+        }
+    private:
+        const uint64_t incarnation;
+    };
 
     const CJThreadHandle main = GetMainThreadHandle();
     if (main == nullptr) { return; }
@@ -709,7 +718,10 @@ void MutatorManager::SampleMainThread()
     ThreadsListHandle threads;
     for (size_t i = 0; i < threads.length(); ++i) {
         Mutator* thread = threads.thread_at(i);
-        if (thread != finalizer && !thread->IsGCDetached() && thread->GetCjthreadPtr() == main) {
+        const uint64_t generation = thread->Incarnation();
+        if (thread != finalizer && !thread->IsGCDetached() && thread->GetCjthreadPtr() == main &&
+            GetMainThreadHandle() == main) {
+            SampleStack sample(generation);
             Handshake::execute(&sample, thread);
             return;
         }
