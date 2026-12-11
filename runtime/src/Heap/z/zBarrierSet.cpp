@@ -69,16 +69,18 @@ ValuePayload::ValuePayload(std::byte* address, size_t size, std::vector<size_t> 
 
 void ZBarrierSet::on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLocalData*)
 {
-    const auto masks = ThreadGCData::PublishedMasks();
-    // Native bootstrap may precede heap/color initialization. A later binding
-    // retries attachment before this owner can produce managed references.
-    if (masks.storeGood == 0) { return; }
-    // ZGC zBarrierSet.cpp:256-267. The lifecycle owner publishes the data.
-    data.InstallMasks(masks);
+    // Managed attach holds the phase read lock. Every installed mask is
+    // determined by storeGood, so a parked owner in the same phase already
+    // has the complete tuple (zAddress.cpp:78-94, zBarrierSet.cpp:256-267).
+    if (owner == nullptr || data.storeGoodMask == 0 || data.storeGoodMask != ZPointerStoreGoodMask) {
+        const auto masks = ThreadGCData::PublishedMasks();
+        if (masks.storeGood == 0) { return; } // native pre-heap bootstrap
+        data.InstallMasks(masks);
+    }
     if (data.storeBarrierBuffer == nullptr) { on_thread_create(data); }
     CHECK(data.storeBarrierBuffer->IsEmpty());
     data.storeBarrierBuffer->owner = owner;
-    data.storeBarrierBuffer->Initialize(masks.storeGood);
+    data.storeBarrierBuffer->Initialize(data.storeGoodMask);
     if (owner != nullptr) {
         owner->GetStackWatermark().Reset();
     }

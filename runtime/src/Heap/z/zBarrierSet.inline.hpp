@@ -443,6 +443,35 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
     // raw copy: publish only the captured words that passed the color check.
     if (reuse && !ZVerifyOops && (decorators & IS_DEST_UNINITIALIZED) == 0 &&
         ((from | to) % alignof(uintptr_t)) == 0 && (!overlap || distance % stride == 0)) {
+        const bool twoWords = stride == 2 * sizeof(zpointer) && shared.count == 1;
+        if (twoWords && !overlap) {
+            const size_t ref = shared.slots[0];
+            DCHECK(ref == 0 || ref == sizeof(zpointer));
+            auto* fromRef = reinterpret_cast<zpointer*>(src + ref);
+            auto* toRef = reinterpret_cast<zpointer*>(dst + ref);
+            const size_t primitive = sizeof(zpointer) - ref;
+            auto* fromPrimitive = reinterpret_cast<uintptr_t*>(src + primitive);
+            auto* toPrimitive = reinterpret_cast<uintptr_t*>(dst + primitive);
+            // A disjoint copy needs no directional dependencies. Keep the
+            // captured reference in a register through the check and store.
+            const uintptr_t loadBad = ZPointerLoadBadMask;
+            const uintptr_t storeBad = ZPointerStoreBadMask;
+            const uintptr_t storeGood = ZPointerStoreGoodMask;
+            for (size_t i = 0; i < length; ++i) {
+                const size_t word = 2 * i;
+                const uintptr_t observed = raw(Raw::load(fromRef + word));
+                const uintptr_t previous = raw(Raw::load(toRef + word));
+                if (LIKELY(((observed & loadBad) | (previous & storeBad)) == 0)) {
+                    const uintptr_t address = observed & ~(ZPointerAllMetadataMask | ZPointerReservedMask);
+                    Raw::store(toRef + word, to_zpointer(address | storeGood));
+                } else {
+                    oop_copy_one(toRef + word, fromRef + word);
+                }
+                __atomic_store_n(toPrimitive + word, __atomic_load_n(fromPrimitive + word, __ATOMIC_RELAXED),
+                                 __ATOMIC_RELAXED);
+            }
+            return;
+        }
         constexpr size_t batch = 4;
         const bool backward = overlap && from < to;
         auto copyRefs = [&](std::byte* destination, std::byte* source, size_t step) {
@@ -467,7 +496,6 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
                 }
             }
         };
-        const bool twoWords = stride == 2 * sizeof(zpointer) && shared.count == 1;
         while (length >= batch) {
             const size_t base = backward ? (length - batch) * stride : 0;
             std::byte* source = src + base;

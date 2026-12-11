@@ -1767,3 +1767,62 @@ GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ParkRetiresRawDataSlotsAndOverflow)
     GC_EXPECT_TRUE(clean);
 }
 #endif
+
+#if defined(__linux__)
+namespace {
+struct ReattachMasks {
+    Mutator* owner = nullptr;
+    uintptr_t parkedColor = 0;
+    bool sameCarrier = false;
+    bool phaseChanged = false;
+    bool installed = false;
+};
+
+void* ObserveCarrierMasks(void* arg)
+{
+    auto& state = *static_cast<ReattachMasks*>(arg);
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    const auto& data = owner->GetGCData();
+    if (state.owner == nullptr) {
+        state.owner = owner;
+        state.parkedColor = data.storeGoodMask;
+    } else {
+        const auto phase = ThreadGCData::PublishedMasks();
+        state.sameCarrier = state.owner == owner;
+        state.phaseChanged = state.parkedColor != phase.storeGood;
+        state.installed = data.loadGoodMask == phase.loadGood && data.loadBadMask == phase.loadBad &&
+            data.markBadMask == phase.markBad && data.storeGoodMask == phase.storeGood &&
+            data.storeBadMask == phase.storeBad;
+    }
+    return nullptr;
+}
+
+void* FlipWhileCarrierParked(void* arg)
+{
+    Mutator::GetMutator()->SetManagedContext(false);
+    if (AwaitCarrierTask(ObserveCarrierMasks, arg)) {
+        Heap::GetHeap().RequestGC(GC_REASON_YOUNG);
+        AwaitCarrierTask(ObserveCarrierMasks, arg);
+    }
+    return nullptr;
+}
+}
+
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ReattachInstallsPhaseAfterParkedCollection)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    ReattachMasks state;
+    auto task = RunCJTask(FlipWhileCarrierParked, &state);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(state.sameCarrier);
+    GC_EXPECT_TRUE(state.phaseChanged);
+    GC_EXPECT_TRUE(state.installed);
+}
+#endif

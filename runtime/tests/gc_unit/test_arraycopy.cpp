@@ -317,6 +317,39 @@ static void CheckStringCopy(bool backward, bool bad, bool reserved = false)
     }
 }
 GC_TEST(ArrayCopyStructBulk, ClearReservedSourceBits) { CheckStringCopy(false, false, true); }
+GC_TEST(ArrayCopyStructBulk, DisjointTwoWordRecordsCheckBothReferenceColumns)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    ArrayCopyMutatorScope scope;
+    constexpr size_t count = 9;
+    constexpr size_t stride = 2 * sizeof(zpointer);
+    const uintptr_t loadBad = ZPointerLoadBadMask & ZPointerRemappedMask;
+    for (size_t column : {0u, 1u}) {
+        StructArrayLayout layout(heap, stride, 1u << column, 2 * count);
+        auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+        auto ref = [&](size_t row) { return reinterpret_cast<zpointer*>(&words[2 * row + column]); };
+        auto primitive = [&](size_t row) -> uintptr_t& { return words[2 * row + 1 - column]; };
+        const zpointer badDestination = to_zpointer(raw(StoreGoodPointer(heap.obj0)) ^ ZPointerMarkedOldMask);
+        for (size_t i = 0; i < count; ++i) {
+            *ref(i) = i == 0 ? zpointer::null : StoreGoodPointer(heap.obj1);
+            *ref(count + i) = StoreGoodPointer(heap.obj0);
+            primitive(i) = 100 + i;
+            primitive(count + i) = 0;
+        }
+        *ref(2) = ColouredPointer(heap.obj1, loadBad & (~loadBad + 1));
+        *ref(count + 5) = badDestination;
+        CJ_MCC_ArrayCopyStruct(layout.array, layout.content + count * stride, count * stride,
+                               layout.array, layout.content, count * stride);
+        for (size_t i = 0; i < count; ++i) {
+            GC_EXPECT_EQ(*ref(count + i), StoreGoodPointer(i == 0 ? nullptr : heap.obj1));
+            GC_EXPECT_EQ(primitive(count + i), 100 + i);
+        }
+        GC_EXPECT_TRUE(ZPointer::is_load_good(*ref(2)));
+        GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer, ref(count + 5), badDestination));
+    }
+}
+
 GC_TEST(ArrayCopyStructBulk, ZeroGCTibCopiesRefFreePayload)
 {
     GcHeapFixture heap;
