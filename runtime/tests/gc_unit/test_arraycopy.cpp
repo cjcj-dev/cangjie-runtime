@@ -350,6 +350,56 @@ GC_TEST(ArrayCopyStructBulk, DisjointTwoWordRecordsCheckBothReferenceColumns)
     }
 }
 
+// Exercise each reference lane in a four-vector batch, plus a clean batch and a tail.
+static void CheckDisjointVectorCopy(size_t stride, size_t column, bool dirtyDestination)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    ArrayCopyMutatorScope scope;
+    constexpr size_t count = 65;
+    StructArrayLayout layout(heap, stride * sizeof(uintptr_t), 1u << column, 2 * count);
+    auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+    auto ref = [&](size_t row) { return reinterpret_cast<zpointer*>(words + row * stride + column); };
+    const uintptr_t stale = ZPointerLoadBadMask & ZPointerRemappedMask;
+    const zpointer previous = to_zpointer(raw(StoreGoodPointer(heap.obj0)) ^ ZPointerMarkedOldMask);
+    const auto copy = stride == 2 ? CJ_MCC_ArrayCopyStruct : CJ_MCC_ArrayCopyRef;
+    const size_t bytes = count * stride * sizeof(uintptr_t);
+    for (size_t lane = 0; lane < 32 / stride; ++lane) {
+        for (size_t i = 0; i < count; ++i) {
+            *ref(i) = zpointer::null;
+            *ref(count + i) = StoreGoodPointer(heap.obj0);
+            if (stride == 2) {
+                words[2 * i + 1 - column] = (i << 16) | 0xffffu;
+                words[2 * (count + i) + 1 - column] = 0;
+            }
+        }
+        if (dirtyDestination) { *ref(count + lane) = previous; }
+        else { *ref(lane) = ColouredPointer(heap.obj1, stale & (~stale + 1)); }
+        copy(layout.array, layout.content + bytes, bytes, layout.array, layout.content, bytes);
+        if (dirtyDestination) {
+            GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer, ref(count + lane), previous));
+        } else {
+            GC_EXPECT_TRUE(ZPointer::is_load_good(*ref(lane)));
+        }
+        for (size_t i = 0; i < count; ++i) {
+            GC_EXPECT_EQ(*ref(count + i), StoreGoodPointer(i == lane && !dirtyDestination ? heap.obj1 : nullptr));
+            if (stride == 2) { GC_EXPECT_EQ(words[2 * (count + i) + 1 - column], (i << 16) | 0xffffu); }
+        }
+    }
+}
+GC_TEST(ArrayCopyVector, LoadHealing)
+{
+    CheckDisjointVectorCopy(2, 0, false);
+    CheckDisjointVectorCopy(2, 1, false);
+    CheckDisjointVectorCopy(1, 0, false);
+}
+GC_TEST(ArrayCopyVector, StoreBuffering)
+{
+    CheckDisjointVectorCopy(2, 0, true);
+    CheckDisjointVectorCopy(2, 1, true);
+    CheckDisjointVectorCopy(1, 0, true);
+}
+
 GC_TEST(ArrayCopyStructBulk, ZeroGCTibCopiesRefFreePayload)
 {
     GcHeapFixture heap;

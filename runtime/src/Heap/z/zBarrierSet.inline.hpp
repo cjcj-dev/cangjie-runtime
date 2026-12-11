@@ -3,6 +3,7 @@
 
 #include "Heap/z/zBarrier.inline.hpp"
 #include "Heap/z/zBarrierSet.hpp"
+#include "Heap/z/zArrayCopy.inline.hpp"
 #include "Heap/z/accessBarrierSupport.inline.hpp"
 #include "ObjectModel/MArray.h"
 #include <algorithm>
@@ -303,22 +304,19 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_arraycopy_i
     zpointer* dst, zpointer* src, size_t length)
 {
     // ZGC zBarrierSet.inline.hpp:395-424. These entry points permit overlap.
-    if (src > dst) {
-        for (const zpointer* const end = src + length; src < end; src++, dst++) {
-            oop_copy_one(dst, src);
-        }
-        return;
+    if (src == dst || length == 0) { return; }
+    const auto from = reinterpret_cast<uintptr_t>(src);
+    const auto to = reinterpret_cast<uintptr_t>(dst);
+    const size_t distance = from < to ? to - from : from - to;
+    if (!ZVerifyOops && !(decorators & IS_DEST_UNINITIALIZED) &&
+        (from | to) % alignof(zpointer) == 0 && distance / sizeof(zpointer) >= length) {
+        ZArrayCopy::Disjoint(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
+                             length, 1, 0, oop_copy_one);
+    } else if (from > to) {
+        for (size_t i = 0; i < length; ++i) { oop_copy_one(dst + i, src + i); }
+    } else {
+        for (size_t i = length; i > 0; --i) { oop_copy_one(dst + i - 1, src + i - 1); }
     }
-    if (src < dst) {
-        const zpointer* const end = src;
-        src += length - 1;
-        dst += length - 1;
-        for (; src >= end; src--, dst--) {
-            oop_copy_one(dst, src);
-        }
-        return;
-    }
-    // src and dst are the same; nothing to do.
 }
 // ZGC zBarrierSet.inline.hpp:451-459: each primitive segment shares the
 // atomic value-content backend with the no-oop Raw branch.
@@ -337,7 +335,7 @@ static inline void copy_primitive_payload(std::byte* src, std::byte* dst, size_t
 // reference would spill on OffsetList copy, so that call keeps the per-element decode.
 struct InlineElementOffsets {
     static constexpr size_t kCapacity = ValuePayload::OffsetList::INLINE_CAPACITY;
-    size_t slots[kCapacity]{};
+    size_t slots[kCapacity];
     size_t count = 0;
     bool overflows = false;
 };
@@ -415,11 +413,8 @@ inline void CopyRefFreeElements(std::byte* dst, std::byte* src, size_t stride, s
 
 template<DecoratorSet decorators, typename BarrierSetT>
 inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycopy_in_heap_no_check_cast(
-    MArray* layout, std::byte* dst, std::byte* src, size_t length)
+    MArray* layout, std::byte* dst, std::byte* src, size_t length, size_t stride)
 {
-    // Same direction selection as ZGC oop_arraycopy_in_heap_no_check_cast
-    // (zBarrierSet.inline.hpp:395-424). Decode before either loop rewrites src.
-    const size_t stride = layout->GetElementSize();
     if (length == 0 || src == dst || stride == 0) { return; }
     auto* component = layout->GetComponentTypeInfo();
     if (!component->HasRefField() || component->GetGCTib().tag == 0) {
@@ -427,7 +422,16 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
         return;
     }
     InlineElementOffsets shared;
-    const bool decoded = DecodeInlineElementOffsets(component->GetGCTib(), src, stride, shared);
+    const GCTib tib = component->GetGCTib();
+    bool decoded;
+    if (stride == 2 * sizeof(zpointer) && reinterpret_cast<uintptr_t>(src) % alignof(zpointer) == 0 &&
+        tib.IsGCTibWord() && (tib.tag == (SIGN_BIT | 1) || tib.tag == (SIGN_BIT | 2))) {
+        shared.slots[0] = (tib.tag & 1) ? 0 : sizeof(zpointer);
+        shared.count = 1;
+        decoded = true;
+    } else {
+        decoded = DecodeInlineElementOffsets(tib, src, stride, shared);
+    }
     if (decoded && shared.count == 0) {
         CopyRefFreeElements(dst, src, stride, length);
         return;
@@ -447,29 +451,7 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
         if (twoWords && !overlap) {
             const size_t ref = shared.slots[0];
             DCHECK(ref == 0 || ref == sizeof(zpointer));
-            auto* fromRef = reinterpret_cast<zpointer*>(src + ref);
-            auto* toRef = reinterpret_cast<zpointer*>(dst + ref);
-            const size_t primitive = sizeof(zpointer) - ref;
-            auto* fromPrimitive = reinterpret_cast<uintptr_t*>(src + primitive);
-            auto* toPrimitive = reinterpret_cast<uintptr_t*>(dst + primitive);
-            // A disjoint copy needs no directional dependencies. Keep the
-            // captured reference in a register through the check and store.
-            const uintptr_t loadBad = ZPointerLoadBadMask;
-            const uintptr_t storeBad = ZPointerStoreBadMask;
-            const uintptr_t storeGood = ZPointerStoreGoodMask;
-            for (size_t i = 0; i < length; ++i) {
-                const size_t word = 2 * i;
-                const uintptr_t observed = raw(Raw::load(fromRef + word));
-                const uintptr_t previous = raw(Raw::load(toRef + word));
-                if (LIKELY(((observed & loadBad) | (previous & storeBad)) == 0)) {
-                    const uintptr_t address = observed & ~(ZPointerAllMetadataMask | ZPointerReservedMask);
-                    Raw::store(toRef + word, to_zpointer(address | storeGood));
-                } else {
-                    oop_copy_one(toRef + word, fromRef + word);
-                }
-                __atomic_store_n(toPrimitive + word, __atomic_load_n(fromPrimitive + word, __ATOMIC_RELAXED),
-                                 __ATOMIC_RELAXED);
-            }
+            ZArrayCopy::Disjoint(dst, src, length * 2, 2, ref / sizeof(zpointer), oop_copy_one);
             return;
         }
         constexpr size_t batch = 4;
@@ -622,19 +604,19 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_arraycopy_i
 
 template<DecoratorSet decorators, typename BarrierSetT>
 inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::value_arraycopy_in_heap(
-    MArray* layout, std::byte* src, std::byte* dst, size_t length)
+    MArray* layout, std::byte* src, std::byte* dst, size_t length, size_t stride, bool srcHeap, bool dstHeap)
 {
     if (layout == nullptr) {
         Raw::value_arraycopy(layout, src, dst, length);
         return;
     }
-    const size_t stride = layout->GetElementSize();
-    if (Heap::IsHeapAddress(src) && Heap::IsHeapAddress(dst)) {
-        struct_arraycopy_in_heap_no_check_cast(layout, dst, src, length);
+    if (srcHeap && dstHeap) {
+        struct_arraycopy_in_heap_no_check_cast(layout, dst, src, length, stride);
         return;
     }
     if (src == dst) { return; }
-    const auto srcKind = Heap::IsHeapAddress(src) ? ValuePayload::Kind::Heap : ValuePayload::Kind::Uncolored;
+    const auto srcKind = srcHeap ? ValuePayload::Kind::Heap : ValuePayload::Kind::Uncolored;
+    const auto dstKind = dstHeap ? ValuePayload::Kind::Heap : ValuePayload::Kind::Uncolored;
     InlineElementOffsets shared;
     const bool reuse = ElementStrideReusesOffsets(length, src, dst, stride) &&
         DecodeInlineElementOffsets(layout->GetComponentTypeInfo()->GetGCTib(), src, stride, shared);
@@ -642,12 +624,12 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::value_arraycopy
         const size_t offset = (std::less<>{}(dst, src) ? i : length - i - 1) * stride;
         if (!reuse) {
             ValuePayload source(src + offset, stride, layout->GetComponentTypeInfo()->GetGCTib(), srcKind);
-            value_copy_in_heap(source, ValuePayload(dst + offset, stride));
+            value_copy_in_heap(source, ValuePayload(dst + offset, stride, dstKind));
             continue;
         }
         ValuePayload source(src + offset, stride, srcKind);
         CopyInlineElementOffsets(source, shared);
-        value_copy_in_heap(source, ValuePayload(dst + offset, stride));
+        value_copy_in_heap(source, ValuePayload(dst + offset, stride, dstKind));
     }
 }
 

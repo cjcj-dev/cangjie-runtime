@@ -55,9 +55,11 @@ public:
         static void value_copy_in_heap(const ValuePayload& src, const ValuePayload& dst);
         static void oop_arraycopy_in_heap(BaseObject* srcObj, std::byte* src,
                                          BaseObject* dstObj, std::byte* dst, size_t length);
-        static void value_arraycopy_in_heap(MArray* layout, std::byte* src, std::byte* dst, size_t length);
+        static void value_arraycopy_in_heap(MArray* layout, std::byte* src, std::byte* dst, size_t length,
+                                            size_t stride, bool srcHeap, bool dstHeap);
         static void struct_copy_one(MArray* layout, std::byte* dst, std::byte* src);
-        static void struct_arraycopy_in_heap_no_check_cast(MArray* layout, std::byte* dst, std::byte* src, size_t length);
+        static void struct_arraycopy_in_heap_no_check_cast(MArray* layout, std::byte* dst, std::byte* src,
+                                                      size_t length, size_t stride);
     };
 };
 

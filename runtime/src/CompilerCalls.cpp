@@ -407,7 +407,10 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
 {
     MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
     CHECK(srcSize <= dstSize);
-    auto* layout = static_cast<MArray*>(Heap::IsHeapAddress(dstField) || IsLocalAddress(dstObj) ? dstObj : srcObj);
+    const bool dstHeap = Heap::IsHeapAddress(dstField);
+    const bool srcHeap = Heap::IsHeapAddress(srcField);
+    const bool dstLocal = !dstHeap && IsLocalAddress(dstObj);
+    auto* layout = static_cast<MArray*>(dstHeap || dstLocal ? dstObj : srcObj);
     // Headerless native payloads have no array metadata; retain their byte-sized elements.
     const size_t stride = layout == nullptr ? 1 : layout->GetElementSize();
     CHECK(stride != 0 && srcSize % stride == 0);
@@ -415,7 +418,7 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
     if (length == 0) {
         return;
     }
-    if (IsLocalAddress(dstObj) || IsLocalAddress(srcObj)) {
+    if (dstLocal || (!srcHeap && IsLocalAddress(srcObj))) {
         auto* array = static_cast<MArray*>(dstObj != nullptr ? dstObj : srcObj);
         CHECK_DETAIL(array != nullptr, "modal array copy has no layout");
         GCTib tib = array->GetTypeInfo()->GetComponentTypeInfo()->GetGCTib();
@@ -426,7 +429,8 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
         }
         return;
     }
-    HeapAccess<>::value_arraycopy(layout, reinterpret_cast<std::byte*>(srcField), reinterpret_cast<std::byte*>(dstField), length);
+    HeapAccess<>::value_arraycopy(layout, reinterpret_cast<std::byte*>(srcField), reinterpret_cast<std::byte*>(dstField),
+                                  length, stride, srcHeap, dstHeap);
 }
 template<typename Operation>
 static auto ReferenceAccessOrder(MemoryOrder order, Operation operation)

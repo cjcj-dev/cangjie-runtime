@@ -73,8 +73,14 @@ public:
     }
     static void value_arraycopy(MArray* layout, std::byte* src, std::byte* dst, size_t length)
     {
+        value_arraycopy(layout, src, dst, length, layout ? layout->GetElementSize() : 1,
+                        Heap::IsHeapAddress(src), Heap::IsHeapAddress(dst));
+    }
+    static void value_arraycopy(MArray* layout, std::byte* src, std::byte* dst, size_t length,
+                                size_t stride, bool srcHeap, bool dstHeap)
+    {
         if constexpr (decorators & AS_RAW) { Raw::value_arraycopy(layout, src, dst, length); }
-        else { Barrier::value_arraycopy_in_heap(layout, src, dst, length); }
+        else { Barrier::value_arraycopy_in_heap(layout, src, dst, length, stride, srcHeap, dstHeap); }
     }
     static void oop_arraycopy(zpointer* src, zpointer* dst, size_t length)
     {
