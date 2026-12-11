@@ -194,7 +194,7 @@ set(REGEX_DEPENDENCIES
     ${STD_CORE_DEPENDENCIES}
     cangjie${BACKEND_TYPE}Core
     cangjie${BACKEND_TYPE}Collection
-    cangjie${BACKEND_TYPE}Sync)
+    cangjie${BACKEND_TYPE}Runtime)
 
 
 set(SERIALIZATIONBASE_DEPENDENCIES

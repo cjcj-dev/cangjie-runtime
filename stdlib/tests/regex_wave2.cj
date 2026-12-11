@@ -1,0 +1,106 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ * This source file is part of the Cangjie project, licensed under Apache-2.0
+ * with Runtime Library Exception.
+ */
+
+import std.regex.*
+import std.unittest.*
+
+@Test
+class RegexWave2 {
+    @TestCase
+    func replacementLimitsAndEmptyMatches(): Unit {
+        let regex = Regex("[0-9]+", [])
+        let input = "prefix éabc suffix"[7..12]
+        @Assert(regex.replaceAll(input, "#") == input)
+        @Assert(regex.replaceAll("x1y", "#"), "x#y")
+        @Assert(regex.replaceAll("1-22-333", "#"), "#-#-#")
+        @Assert(regex.replaceAll("1-22-333", "#", 2), "#-#-333")
+        @Assert(regex.replaceAll("1-22-333", "#", 0), "1-22-333")
+        @Assert(Regex("", []).replaceAll("ab", "-"), "-a-b-")
+        @Assert(Regex("^$", []).replaceAll("", "#"), "#")
+        @Assert(Regex("x$", []).replaceAll("abx", "#"), "ab#")
+        @Assert(Regex("b", []).replaceAll("a\0b", "#"), "a\0#")
+    }
+
+    @TestCase
+    func matcherInitializesSearchAtItsCurrentRegion(): Unit {
+        let matcher = Matcher(Regex("[0-9]+", []), "é1-22-333")
+        @Assert(matcher.replaceAll("#") == "é#-#-#")
+        @Assert(matcher.split().size, 4)
+        matcher.setRegion(4, 6)
+        @Assert(matcher.find().getOrThrow().matchString(), "22")
+        @Assert(matcher.find().isNone())
+        matcher.resetRegion()
+        @Assert(matcher.find().getOrThrow().matchString(), "1")
+        matcher.resetString("4..55")
+        @Assert(matcher.replaceAll("#"), "#..#")
+        @Assert(matcher.split(2)[1], "..55")
+        @Assert(matcher.find().getOrThrow().matchString(), "4")
+        @Assert(matcher.find(2).getOrThrow().matchString(), "55")
+        let anchored = Matcher(Regex("abc", []), "abc abc")
+        @Assert(anchored.fullMatch().isNone())
+        @Assert(anchored.matchStart().getOrThrow().matchString(), "abc")
+        @Assert(anchored.find().getOrThrow().matchPosition().start, 0)
+        @Assert(anchored.resetString("abc").fullMatch().isSome())
+    }
+
+    @TestCase
+    func replacingDoesNotMoveTheFindCursor(): Unit {
+        let matcher = Matcher(Regex("a", []), "a-a")
+        @Assert(matcher.replace("#"), "#-a")
+        @Assert(matcher.find().isNone())
+        @Assert(matcher.find().getOrThrow().matchPosition().start, 2)
+    }
+
+    @TestCase
+    func jitAndInterpreterAgreeOnCapturesAndUtfChecks(): Unit {
+        let pattern = #"(?<=é)(?<letters>\p{L}+)\k<letters>(?=!)"#
+        let compiled = Regex(pattern, [RegexFlag.Unicode])
+        let interpreted = Regex("(*NO_JIT)" + pattern, [RegexFlag.Unicode])
+        let input = "xé猫猫! yéää!"
+        let fast = compiled.findAll(input, group: true)
+        let slow = interpreted.findAll(input, group: true)
+        @Assert(fast.size, 2)
+        @Assert(slow.size, fast.size)
+        for (i in 0..fast.size) {
+            @Assert(fast[i].matchPosition().start, slow[i].matchPosition().start)
+            @Assert(fast[i].matchPosition().end, slow[i].matchPosition().end)
+            @Assert(fast[i].matchString("letters") == slow[i].matchString("letters"))
+        }
+        @Assert(compiled.replaceAll(input, "_") == interpreted.replaceAll(input, "_"))
+        let invalid = unsafe { String.fromUtf8Unchecked([0xFFu8]) }
+        @Assert(!compiled.matches(invalid))
+        @Assert(!interpreted.matches(invalid))
+        @Assert(compiled.findAll(invalid).isEmpty())
+        let matcher = Matcher(compiled, input)
+        @Assert(matcher.find(2).isNone())
+        @Assert(Regex("abc", []).find("ab").isNone())
+        @AssertThrows[RegexException](Regex("(", []))
+        @Assert(Regex(#"(*UTF)\C"#, []).matches("x"))
+        @AssertThrows[RegexException](Regex("(*LIMIT_DEPTH=1)(a|b)+", []).matches("aaaa"))
+    }
+
+    @TestCase
+    func sharesCompiledPatternAcrossConcurrentTasks(): Unit {
+        let regex = Regex(#"(?<=:)\d+"#, [])
+        let workers = Array(16, { _ =>
+            spawn {
+                for (_ in 0..32) {
+                    if (regex.replaceAll("x:12 y:34 z:", "#") != "x:# y:# z:") {
+                        return false
+                    }
+                    let found = regex.findAll("x:12 y:34 z:")
+                    if (found.size != 2 || found[1].matchString() != "34") {
+                        return false
+                    }
+                }
+                return true
+            }
+        })
+        for (worker in workers) {
+            @Assert(worker.get())
+        }
+    }
+}

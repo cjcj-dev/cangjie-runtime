@@ -12,8 +12,6 @@ type Pcre2CodePtr = CPointer<Unit>
 
 type Pcre2MatchDataPtr = CPointer<Unit>
 
-type Pcre2MatchContextPtr = CPointer<Unit>
-
 type Pcre2OvectorPtr = CPointer<UIntNative>
 
 @C
@@ -26,25 +24,34 @@ struct NameTableInfo {
     NameTableInfo(let nameCount: UInt32, let nameEntrySize: UInt32, let nameTable: CPointer<UInt8>) {}
 }
 
-foreign func CJ_REGEX_Compile(pattern: CString, options: UInt32): CPointer<CompileResult>
+@C
+struct MatchSpan {
+    MatchSpan(let start: UIntNative, let end: UIntNative, let matchedPairs: UIntNative) {}
+}
+
+@C
+struct MatchBatch {
+    var spans = VArray<MatchSpan, $64>({_: Int64 => MatchSpan(0, 0, 0)})
+}
+
+foreign func CJ_REGEX_Compile(pattern: CString, options: UInt32, result: CPointer<CompileResult>): Unit
 
 @FastNative
 foreign func CJ_REGEX_CreateMatchData(re: Pcre2CodePtr): Pcre2MatchDataPtr
 
-foreign func CJ_REGEX_Match(re: Pcre2CodePtr, cinput: CString, length: UIntNative, offset: UIntNative,
+@FastNative
+foreign func CJ_REGEX_Match(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative, offset: UIntNative,
     matchData: Pcre2MatchDataPtr): Int64
 
 @FastNative
-foreign func CJ_REGEX_CreateMatchContext(): Pcre2MatchContextPtr
-
-@FastNative
-foreign func CJ_REGEX_FreeMatchContext(context: Pcre2MatchContextPtr): Unit
-
-foreign func CJ_REGEX_MatchWithContext(re: Pcre2CodePtr, cinput: CString, length: UIntNative, offset: UIntNative,
-    matchData: Pcre2MatchDataPtr, context: Pcre2MatchContextPtr): Int64
-
-@FastNative
 foreign func CJ_REGEX_GetOvector(matchData: Pcre2MatchDataPtr): Pcre2OvectorPtr
+
+@FastNative
+foreign func CJ_REGEX_GetOvectorCount(matchData: Pcre2MatchDataPtr): UInt32
+
+@FastNative
+foreign func CJ_REGEX_MatchBatch(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative,
+    offset: CPointer<UIntNative>, matchData: Pcre2MatchDataPtr, limit: Int64, batch: CPointer<MatchBatch>): Int64
 
 @FastNative
 foreign func CJ_REGEX_GetErrorMsg(errorCode: Int32): CString
@@ -58,7 +65,8 @@ foreign func CJ_REGEX_FreeCode(re: Pcre2CodePtr): Unit
 @FastNative
 foreign func CJ_REGEX_FreeMatchData(md: Pcre2MatchDataPtr): Unit
 
-foreign func CJ_REGEX_Count(re: Pcre2CodePtr, cinput: CString, length: UIntNative, offset: UIntNative, end: UIntNative,
+@FastNative
+foreign func CJ_REGEX_Count(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative, offset: UIntNative, end: UIntNative,
     matchData: Pcre2MatchDataPtr): Int64
 
 const PCRE2_ERROR_NOMATCH = -1

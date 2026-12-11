@@ -12,15 +12,7 @@
 package std.regex
 
 import std.collection.*
-import std.sync.AtomicReference
-
-func release(cString: CString) {
-    unsafe {
-        if (!cString.isNull()) {
-            LibC.free(cString)
-        }
-    }
-}
+import std.runtime.blackBox
 
 func release(pcre2md: Pcre2MatchDataPtr) {
     unsafe {
@@ -36,56 +28,31 @@ class FindIterator <: Iterator<MatchData> {
 
     private let regex: Regex
     private let input: String
-    private let inputCString: CString
     private let group: Bool
     private let pcre2md: Pcre2MatchDataPtr
 
     init(regex: Regex, input: String, group!: Bool = false) {
         this.regex = regex
         this.input = input
-        this.inputCString = unsafe { LibC.mallocCString(input) }
-        if (this.inputCString.isNull()) {
-            throw RegexException("Failed to allocate memory for input string.")
-        }
-        this.pcre2md = unsafe { CJ_REGEX_CreateMatchData(regex.re) }
-        if (pcre2md.isNull()) {
-            release(inputCString)
-            throw RegexException("Failed to create match data for pattern '${regex.pattern}'.")
-        }
+        this.pcre2md = regex.createMatchData()
         this.group = group
     }
 
     ~init() {
-        release(inputCString)
         release(pcre2md)
     }
 
-    func findAll(): Array<MatchData> {
-        try {
-            return regex.findAllWithSubject(input, inputCString, group: group)
-        } finally {
-            keepAlive(this)
-        }
-    }
-
-    func allCount(begin: Int64, end: Int64): Int64 {
-        try {
-            return regex.allCount(input, inputCString, begin, end)
-        } finally {
-            keepAlive(this)
-        }
-    }
-
     public func next(): Option<MatchData> {
-        let result = regex.find(input, inputCString, pcre2md, offset, group: group)
-        if (let Some(md) <- result) {
-            if (offset == md.matchPosition().end) {
-                offset = md.matchPosition().end + 1
-            } else {
-                offset = md.matchPosition().end
+        try {
+            let result = regex.find(input, pcre2md, offset, group: group)
+            if (let Some(md) <- result) {
+                offset = nextMatchOffset(offset, md.matchPosition().end)
             }
+            return result
+        } finally {
+            // This iterator owns the native match data borrowed by find.
+            let _ = blackBox(this)
         }
-        return result
     }
 }
 
@@ -114,14 +81,9 @@ public class Regex {
                 throw RegexException("Failed to allocate memory for pattern.")
             }
 
-            let resultCPointer: CPointer<CompileResult> = CJ_REGEX_Compile(patternCString, options)
+            var result = CompileResult(CPointer<Unit>(), 0, 0)
+            CJ_REGEX_Compile(patternCString, options, inout result)
             LibC.free(patternCString)
-            if (resultCPointer.isNull()) {
-                throw RegexException("Failed to compile pattern '${pattern}'.")
-            }
-
-            let result: CompileResult = resultCPointer.read()
-            LibC.free(resultCPointer)
             if (result.re.isNull()) {
                 let errorMsgCString = CJ_REGEX_GetErrorMsg(result.errorCode)
                 if (errorMsgCString.isNull()) {
@@ -136,7 +98,6 @@ public class Regex {
                 }
             }
             this.re = result.re
-            keepAlive(this)
         }
     }
 
@@ -156,33 +117,44 @@ public class Regex {
         return Matcher(this, input)
     }
 
-    private func createInputCString(input: String): CString {
-        unsafe {
-            let inputCString = LibC.mallocCString(input)
-            if (inputCString.isNull()) {
-                throw RegexException("Failed to allocate memory for input string.")
-            }
-            return inputCString
+    func createMatchData(): Pcre2MatchDataPtr {
+        let pcre2md = unsafe { CJ_REGEX_CreateMatchData(this.re) }
+        let _ = blackBox(this)
+        if (pcre2md.isNull()) {
+            throw RegexException("Failed to create match data for pattern '${pattern}'.")
         }
+        return pcre2md
     }
 
-    private func createMatchData(): Pcre2MatchDataPtr {
-        unsafe {
-            let pcre2md = CJ_REGEX_CreateMatchData(this.re)
-            if (pcre2md.isNull()) {
-                throw RegexException("Failed to create match data for pattern '${pattern}'.")
+    private func matchSubject(input: String, offset: Int64, pcre2md: Pcre2MatchDataPtr): Int64 {
+        let length = UIntNative(input.size)
+        let start = UIntNative(offset)
+        let rc = unsafe {
+            let subject = acquireArrayRawData(input.rawData())
+            try {
+                CJ_REGEX_Match(this.re, subject.pointer, length, start, pcre2md)
+            } finally {
+                releaseArrayRawData(subject)
+                // The compiled pattern is owned by this Regex and borrowed by the native call.
+                let _ = blackBox(this)
             }
-            return pcre2md
         }
+        throwIfMatchError(rc)
+        return rc
     }
 
-    private func createMatchData(inputCString: CString): Pcre2MatchDataPtr {
-        try {
-            return createMatchData()
-        } catch (e: RegexException) {
-            release(inputCString)
-            throw e
+    private unsafe func matchBatch(input: String, offset: CPointer<UIntNative>, pcre2md: Pcre2MatchDataPtr,
+        limit: Int64, batch: CPointer<MatchBatch>): Int64 {
+        let length = UIntNative(input.size)
+        let subject = acquireArrayRawData(input.rawData())
+        let count = try {
+            CJ_REGEX_MatchBatch(this.re, subject.pointer, length, offset, pcre2md, limit, batch)
+        } finally {
+            releaseArrayRawData(subject)
+            let _ = blackBox(this)
         }
+        throwIfMatchError(count)
+        return count
     }
 
     private func throwIfMatchError(result: Int64): Unit {
@@ -203,18 +175,11 @@ public class Regex {
      * @return Bool indicates the check result
      */
     public func matches(input: String): Bool {
-        unsafe {
-            let inputCString = createInputCString(input)
-            let pcre2md = createMatchData(inputCString)
-            try {
-                let rc = CJ_REGEX_Match(this.re, inputCString, UIntNative(input.size), UIntNative(0), pcre2md)
-                throwIfMatchError(rc)
-                keepAlive(this)
-                return rc >= 0
-            } finally {
-                release(inputCString)
-                release(pcre2md)
-            }
+        let pcre2md = createMatchData()
+        try {
+            return matchSubject(input, 0, pcre2md) >= 0
+        } finally {
+            release(pcre2md)
         }
     }
 
@@ -227,37 +192,41 @@ public class Regex {
         if (let Some(map) <- namedGroups) {
             return map
         }
-        unsafe {
-            let nameTableInfoCPointer: CPointer<NameTableInfo> = CJ_REGEX_GetNameTableInfo(this.re)
-            keepAlive(this)
-            if (nameTableInfoCPointer.isNull()) {
-                throw RegexException("Failed to get name table info for pattern '${pattern}'.")
-            }
-            let nameTableInfo = nameTableInfoCPointer.read()
-            LibC.free(nameTableInfoCPointer)
-            let nameCount = Int64(nameTableInfo.nameCount)
-            let nameEntrySize = Int64(nameTableInfo.nameEntrySize)
-            // nameTable cannot be `free()` because it's not created by `malloc()`
-            let nameTable = nameTableInfo.nameTable
-            let map = HashMap<String, Int64>(nameCount)
-            if (nameTable.isNull()) {
+        try {
+            unsafe {
+                let nameTableInfoCPointer: CPointer<NameTableInfo> = CJ_REGEX_GetNameTableInfo(this.re)
+                if (nameTableInfoCPointer.isNull()) {
+                    throw RegexException("Failed to get name table info for pattern '${pattern}'.")
+                }
+                let nameTableInfo = nameTableInfoCPointer.read()
+                LibC.free(nameTableInfoCPointer)
+                let nameCount = Int64(nameTableInfo.nameCount)
+                let nameEntrySize = Int64(nameTableInfo.nameEntrySize)
+                // nameTable cannot be `free()` because it's not created by `malloc()`
+                let nameTable = nameTableInfo.nameTable
+                let map = HashMap<String, Int64>(nameCount)
+                if (nameTable.isNull()) {
+                    return map
+                }
+                var entryIndex = 0
+                for (_ in 0..nameCount) {
+                    let high = Int64(nameTable.read(entryIndex + 0))
+                    let low = Int64(nameTable.read(entryIndex + 1))
+                    let index = (high << 8) | low
+                    let nameRawData = Array<UInt8>(nameEntrySize - 2, repeat: 0)
+                    for (i in 2..nameEntrySize) {
+                        nameRawData[i - 2] = nameTable.read(entryIndex + i)
+                    }
+                    let name = String.fromUtf8Unchecked(nameRawData).trimEnd(r'\0')
+                    map[name] = index
+                    entryIndex += nameEntrySize
+                }
+                namedGroups = map
                 return map
             }
-            var entryIndex = 0
-            for (_ in 0..nameCount) {
-                let high = Int64(nameTable.read(entryIndex + 0))
-                let low = Int64(nameTable.read(entryIndex + 1))
-                let index = (high << 8) | low
-                let nameRawData = Array<UInt8>(nameEntrySize - 2, repeat: 0)
-                for (i in 2..nameEntrySize) {
-                    nameRawData[i - 2] = nameTable.read(entryIndex + i)
-                }
-                let name = String.fromUtf8Unchecked(nameRawData).trimEnd(r'\0')
-                map[name] = index
-                entryIndex += nameEntrySize
-            }
-            namedGroups = map
-            return map
+        } finally {
+            // The name table is stored inside the compiled pattern.
+            let _ = blackBox(this)
         }
     }
 
@@ -276,54 +245,46 @@ public class Regex {
      * @return Option<MatchData> indicates the match.
      */
     public func find(input: String, group!: Bool = false): Option<MatchData> {
-        let inputCString = createInputCString(input)
-        let pcre2md = createMatchData(inputCString)
-        let result: Option<MatchData>
+        return findFrom(input, 0, group: group)
+    }
+
+    func findFrom(input: String, offset: Int64, group!: Bool): Option<MatchData> {
+        let pcre2md = createMatchData()
         try {
-            result = find(input, inputCString, pcre2md, 0, group: group)
+            return find(input, pcre2md, offset, group: group)
         } finally {
-            release(inputCString)
             release(pcre2md)
         }
-        return result
     }
 
-    /**
-     * Method of `internal` version with parameters `inputCString` & `offset`
-     * @param inputCString indicates cached CString of input sequenece
-     * @param offset indicates the offset of `pcre2_match()`, which used by `FindIterator` and `Matcher`
-     */
-    func find(input: String, inputCString: CString, pcre2md: Pcre2MatchDataPtr, offset: Int64, group!: Bool = false): Option<MatchData> {
-        unsafe {
-            var md: Option<MatchData> = None
-            let rc = CJ_REGEX_Match(this.re, inputCString, UIntNative(input.size), UIntNative(offset), pcre2md)
-            throwIfMatchError(rc)
-            if (rc < 0) {
-                return md
-            }
-            // ovector cannot be `free()` because it's not created by `malloc`
-            let ovector: CPointer<UIntNative> = CJ_REGEX_GetOvector(pcre2md)
-            if (ovector.isNull()) {
-                throw RegexException("Failed to process matched data.")
-            }
-            let positions: Array<Position>
-            if (group) {
-                positions = Array<Position>(rc, {i => Position(ovector.read(2 * i), ovector.read(2 * i + 1))})
-                md = MatchData(input, positions, rc, nameToIndex: nameToIndex)
-            } else {
-                positions = [Position(ovector.read(0), ovector.read(1))]
-                md = MatchData(input, positions, rc)
-            }
-            keepAlive(this)
-            return md
+    func find(input: String, pcre2md: Pcre2MatchDataPtr, offset: Int64, group!: Bool): Option<MatchData> {
+        let rc = matchSubject(input, offset, pcre2md)
+        if (rc < 0) {
+            return None
         }
+        let ovector = unsafe { CJ_REGEX_GetOvector(pcre2md) }
+        if (group) {
+            let positions = Array<Position>(rc, {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
+            return MatchData(input, positions, rc, nameToIndex: nameToIndex)
+        }
+        let positions = [unsafe { Position(ovector.read(0), ovector.read(1)) }]
+        return MatchData(input, positions, rc)
     }
 
-    func allCount(input: String, inputCString: CString, begin: Int64, end: Int64): Int64 {
+    func allCount(input: String, begin: Int64, end: Int64): Int64 {
+        let length = UIntNative(input.size)
+        let start = UIntNative(begin)
+        let stop = UIntNative(end)
         let pcre2md = createMatchData()
         try {
             let count = unsafe {
-                CJ_REGEX_Count(this.re, inputCString, UIntNative(input.size), UIntNative(begin), UIntNative(end), pcre2md)
+                let subject = acquireArrayRawData(input.rawData())
+                try {
+                    CJ_REGEX_Count(this.re, subject.pointer, length, start, stop, pcre2md)
+                } finally {
+                    releaseArrayRawData(subject)
+                    let _ = blackBox(this)
+                }
             }
             throwIfMatchError(count)
             return count
@@ -339,67 +300,44 @@ public class Regex {
      * @return Array<MatchData> indicates the matches.
      */
     public func findAll(input: String, group!: Bool = false): Array<MatchData> {
-        let inputCString = createInputCString(input)
-        try {
-            return findAllWithSubject(input, inputCString, group: group)
-        } finally {
-            keepAlive(this)
-            release(inputCString)
-        }
-    }
-
-    func findAllWithSubject(input: String, inputCString: CString, group!: Bool): Array<MatchData> {
         let list = ArrayList<MatchData>()
         let resolveName: (String) -> Int64 = if (group) {
             nameToIndex
         } else {
             {_: String => throw IllegalArgumentException("Capture group not enabled.")}
         }
-        // MatchData retains its own view of these backing arrays after matching.
-        // Never overwrite a slot that has already been returned to the caller.
-        var singles = Array<Position>()
-        var used = 0
-        var blockSize = 4
         let pcre2md = createMatchData()
-        var context = CPointer<Unit>()
         try {
-            context = unsafe { CJ_REGEX_CreateMatchContext() }
-            if (context.isNull()) {
-                throwIfMatchError(PCRE2_ERROR_NOMEMORY)
-            }
-            var offset = 0
-            while (true) {
-                let rc = unsafe {
-                    CJ_REGEX_MatchWithContext(this.re, inputCString, UIntNative(input.size), UIntNative(offset),
-                        pcre2md, context)
-                }
-                throwIfMatchError(rc)
-                if (rc < 0) {
-                    break
-                }
+            if (group && unsafe { CJ_REGEX_GetOvectorCount(pcre2md) } > 1) {
+                var offset = 0
                 let ovector = unsafe { CJ_REGEX_GetOvector(pcre2md) }
-                if (ovector.isNull()) {
-                    throw RegexException("Failed to process matched data.")
-                }
-
-                let whole = unsafe { Position(ovector.read(0), ovector.read(1)) }
-                let positions = if (group && rc != 1) {
-                    Array<Position>(rc, {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
-                } else {
-                    if (used == singles.size) {
-                        singles = Array<Position>(blockSize, repeat: Position.empty)
-                        if (blockSize < 64) {
-                            blockSize *= 4
-                        }
-                        used = 0
+                while (offset <= input.size) {
+                    let rc = matchSubject(input, offset, pcre2md)
+                    if (rc < 0) {
+                        break
                     }
-                    singles[used] = whole
-                    let view = singles.slice(used, 1)
-                    used += 1
-                    view
+                    let positions = Array<Position>(rc,
+                        {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
+                    list.add(MatchData(input, positions, rc, nameToIndex: resolveName))
+                    offset = nextMatchOffset(offset, positions[0].end)
                 }
-                list.add(MatchData(input, positions, rc, nameToIndex: resolveName))
-                offset = whole.end + (if (offset == whole.end) { 1 } else { 0 })
+            } else {
+                var offset = UIntNative(0)
+                var batch = MatchBatch()
+                while (offset <= UIntNative(input.size)) {
+                    let count = unsafe {
+                        matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, -1,
+                            CPointer<MatchBatch>(inout batch))
+                    }
+                    // MatchData retains a view into this batch's managed array.
+                    let positions = Array<Position>(count, repeat: Position.empty)
+                    for (i in 0..count) {
+                        let span = batch.spans[i]
+                        positions[i] = Position(span.start, span.end)
+                        list.add(MatchData(input, positions.slice(i, 1), Int64(span.matchedPairs),
+                            nameToIndex: resolveName))
+                    }
+                }
             }
             return if (list.size == list.capacity) {
                 unsafe { list.getRawArray() }
@@ -407,7 +345,6 @@ public class Regex {
                 list.toArray()
             }
         } finally {
-            unsafe { CJ_REGEX_FreeMatchContext(context) }
             release(pcre2md)
         }
     }
@@ -450,27 +387,7 @@ public class Regex {
             throw IndexOutOfBoundsException("Index out of bounds: index is ${index}, but size is ${input.size}.")
         }
 
-        let sb = if (input.size == 0) {
-            StringBuilder()
-        } else {
-            StringBuilder(input.size)
-        }
-        var offset = 0
-        let inputCString = createInputCString(input)
-        let pcre2md = createMatchData(inputCString)
-        try {
-            if (let Some(md) <- find(input, inputCString, pcre2md, index, group: false)) {
-                let position = md.matchPosition()
-                sb.append(input[offset..position.start])
-                sb.append(replacement)
-                offset = position.end
-            }
-            sb.append(input[offset..])
-            return sb.toString()
-        } finally {
-            release(inputCString)
-            release(pcre2md)
-        }
+        return replaceFrom(input, replacement, index, 1)
     }
 
     /**
@@ -503,25 +420,48 @@ public class Regex {
             return input
         }
 
-        let sb = if (input.size == 0) {
-            StringBuilder()
-        } else {
-            StringBuilder(input.size)
-        }
-        var offset = 0
-        var count = 0
-        for (md in lazyFindAll(input, group: false)) {
-            if (limit > 0 && count >= limit) {
-                break
+        return replaceFrom(input, replacement, 0, limit)
+    }
+
+    private func replaceFrom(input: String, replacement: String, index: Int64, limit: Int64): String {
+        let pcre2md = createMatchData()
+        try {
+            var offset = UIntNative(index)
+            var batch = MatchBatch()
+            var remaining = limit
+            var matched = unsafe {
+                matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, remaining, CPointer<MatchBatch>(inout batch))
             }
-            let position = md.matchPosition()
-            sb.append(input[offset..position.start])
-            sb.append(replacement)
-            offset = position.end
-            count += 1
+            if (matched == 0) {
+                return input
+            }
+
+            let sb = if (input.isEmpty()) { StringBuilder() } else { StringBuilder(input.size) }
+            var previousEnd = 0
+            while (matched > 0) {
+                for (i in 0..matched) {
+                    let span = batch.spans[i]
+                    let start = Int64(span.start)
+                    sb.append(input[previousEnd..start])
+                    sb.append(replacement)
+                    previousEnd = Int64(span.end)
+                }
+                if (remaining > 0) {
+                    remaining -= matched
+                }
+                if (remaining == 0 || offset > UIntNative(input.size)) {
+                    break
+                }
+                matched = unsafe {
+                    matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, remaining,
+                        CPointer<MatchBatch>(inout batch))
+                }
+            }
+            sb.append(input[previousEnd..])
+            return sb.toString()
+        } finally {
+            release(pcre2md)
         }
-        sb.append(input[offset..])
-        return sb.toString()
     }
 
     /**
@@ -532,16 +472,7 @@ public class Regex {
      * around matches of this pattern
      */
     public func split(input: String): Array<String> {
-        let mds = findAll(input, group: false)
-        let list = ArrayList<String>(mds.size + 1)
-        var offset = 0
-        for (i in 0..mds.size) {
-            let position = mds[i].matchPosition()
-            list.add(input[offset..position.start])
-            offset = position.end
-        }
-        list.add(input[offset..])
-        return unsafe { list.getRawArray() }
+        return split(input, -1)
     }
 
     /**
@@ -556,26 +487,33 @@ public class Regex {
      * around matches of this pattern
      */
     public func split(input: String, limit: Int64): Array<String> {
-        if (limit <= 0) {
-            return split(input)
+        if (limit == 1) {
+            return [input]
         }
-        let list = ArrayList<String>(limit)
-        var offset = 0
-        var count = 0
-        for (md in lazyFindAll(input, group: false)) {
-            if (count >= limit - 1) {
-                break
+        let pcre2md = createMatchData()
+        try {
+            let list = ArrayList<String>()
+            let ovector = unsafe { CJ_REGEX_GetOvector(pcre2md) }
+            var offset = 0
+            var previousEnd = 0
+            while (offset <= input.size && (limit <= 0 || list.size < limit - 1)) {
+                if (matchSubject(input, offset, pcre2md) < 0) {
+                    break
+                }
+                let start = unsafe { Int64(ovector.read(0)) }
+                let end = unsafe { Int64(ovector.read(1)) }
+                list.add(input[previousEnd..start])
+                previousEnd = end
+                offset = nextMatchOffset(offset, end)
             }
-            let position = md.matchPosition()
-            list.add(input[offset..position.start])
-            offset = position.end
-            count += 1
-        }
-        list.add(input[offset..])
-        return if (list.size == list.capacity) {
-            unsafe { list.getRawArray() }
-        } else {
-            list.toArray()
+            list.add(input[previousEnd..])
+            return if (list.size == list.capacity) {
+                unsafe { list.getRawArray() }
+            } else {
+                list.toArray()
+            }
+        } finally {
+            release(pcre2md)
         }
     }
 
@@ -584,10 +522,6 @@ public class Regex {
     }
 }
 
-let _phantom = Object()
-let _rf = AtomicReference<Object>(_phantom)
-
-func keepAlive(o: Object) {
-    _rf.store(o)
-    _rf.store(_phantom)
+private func nextMatchOffset(offset: Int64, end: Int64): Int64 {
+    return if (offset == end) { end + 1 } else { end }
 }

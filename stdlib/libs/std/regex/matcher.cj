@@ -24,7 +24,9 @@ public class Matcher {
     private var begin: Int64 = 0
     private var end: Int64
 
-    private var iterator: FindIterator
+    private var iterator: ?FindIterator = None
+    // Replacing advances begin independently of the find cursor.
+    private var iteratorOffset: Int64 = 0
 
     private var replacedOption: Option<String> = None
     private var replaceRegexOption: Option<Regex> = None
@@ -34,7 +36,6 @@ public class Matcher {
     public init(regex: Regex, input: String) {
         this.regex = regex
         this.input = input
-        this.iterator = FindIterator(regex, input, group: true)
         end = input.size
     }
 
@@ -54,23 +55,7 @@ public class Matcher {
     }
 
     private func findFromBegin(): Option<MatchData> {
-        let inputCString = unsafe { LibC.mallocCString(input) }
-        if (inputCString.isNull()) {
-            throw RegexException("Failed to allocate memory for input string.")
-        }
-        let pcre2md = unsafe { CJ_REGEX_CreateMatchData(this.regex.re) }
-        if (pcre2md.isNull()) {
-            release(inputCString)
-            throw RegexException("Failed to create match data for pattern '${this.regex.pattern}'.")
-        }
-        let result: Option<MatchData>
-        try {
-            result = regex.find(input, inputCString, pcre2md, this.begin, group: true)
-        } finally {
-            release(inputCString)
-            release(pcre2md)
-        }
-        return result
+        return regex.findFrom(input, begin, group: true)
     }
 
     /**
@@ -111,7 +96,15 @@ public class Matcher {
      *
      */
     public func find(): Option<MatchData> {
-        let mdOption = iterator.next()
+        let current = if (let Some(existing) <- iterator) {
+            existing
+        } else {
+            let created = FindIterator(regex, input, group: true)
+            created.offset = iteratorOffset
+            iterator = Some(created)
+            created
+        }
+        let mdOption = current.next()
         if (checkBounds(mdOption)) {
             return mdOption
         }
@@ -138,7 +131,7 @@ public class Matcher {
      * Reset the region and find all match data in range of this matcher's region.
      */
     public func findAll(): Option<Array<MatchData>> {
-        let list = iterator.findAll()
+        let list = regex.findAll(input, group: true)
         return if (list.isEmpty()) {
             None
         } else {
@@ -151,7 +144,7 @@ public class Matcher {
      * @return number of records.
      */
     public func allCount(): Int64 {
-        return iterator.allCount(this.begin, this.end)
+        return regex.allCount(input, begin, end)
     }
 
     /**
@@ -284,7 +277,10 @@ public class Matcher {
 
         begin = beginIndex
         end = endIndex
-        iterator.offset = beginIndex
+        iteratorOffset = beginIndex
+        if (let Some(current) <- iterator) {
+            current.offset = beginIndex
+        }
 
         return this
     }
@@ -307,7 +303,10 @@ public class Matcher {
     public func resetRegion(): Matcher {
         begin = 0
         end = input.size
-        iterator.offset = begin
+        iteratorOffset = 0
+        if (let Some(current) <- iterator) {
+            current.offset = begin
+        }
         replaceOffsetOption = None
         replaceIteraorOption = None
         replaceRegexOption = None
@@ -324,7 +323,7 @@ public class Matcher {
      */
     public func resetString(input: String): Matcher {
         this.input = input
-        this.iterator = FindIterator(regex, input, group: true)
+        this.iterator = None
         resetRegion()
         return this
     }

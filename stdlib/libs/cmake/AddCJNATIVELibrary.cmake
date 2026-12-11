@@ -411,10 +411,13 @@ elseif(MINGW)
 else()
     set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:lib${pcre2_lib}${CMAKE_SHARED_LIBRARY_SUFFIX})
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT OHOS)
+    list(APPEND pcre2_lib -pthread)
+endif()
 make_cangjie_lib(
     std-regex IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Regex cangjie-std-regexFFIwithoutPCRE2
-    CANGJIE_STD_LIB_DEPENDS std-core std-collection std-sync
+    CANGJIE_STD_LIB_DEPENDS std-core std-collection std-runtime
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
     OBJECTS ${output_cj_object_dir}/std/regex.o $<TARGET_OBJECTS:cangjie-std-regexFFIwithoutPCRE2-objs>
     FLAGS ${pcre2_lib})

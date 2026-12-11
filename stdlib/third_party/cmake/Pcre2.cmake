@@ -22,11 +22,43 @@ endif()
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
 
+set(pcre2_source ${CANGJIE_PCRE2_SOURCE_DIR}/pcre2)
+set(pcre2_jit ON)
+# iOS does not provide executable memory to ordinary applications.
+if(IOS OR CANGJIE_WASM)
+    set(pcre2_jit OFF)
+elseif(NOT EXISTS "${pcre2_source}/deps/sljit/sljit_src/sljitLir.c")
+    if(CANGJIE_DOWNLOAD_DEPS)
+        # The OpenHarmony copy of PCRE2 10.46 omits its SLJIT submodule. Use the
+        # revision recorded by upstream 10.46 and leave the source checkout intact.
+        include(FetchContent)
+        FetchContent_Declare(pcre2_sljit
+            URL https://codeload.github.com/zherczeg/sljit/tar.gz/e51eabbfb8eabc6526f56e4e88b29fb10d1ee048
+            URL_HASH SHA256=5caf31959f4c2dfa9fdbaf290b0e16538527d929d5c1c5bd1a3e6df01436c1cf)
+        FetchContent_GetProperties(pcre2_sljit)
+        if(NOT pcre2_sljit_POPULATED)
+            FetchContent_Populate(pcre2_sljit)
+        endif()
+        set(pcre2_jit_source "${PCRE2_BUILD_DIR}/source")
+        file(COPY "${pcre2_source}/" DESTINATION "${pcre2_jit_source}" PATTERN ".git" EXCLUDE)
+        file(COPY "${pcre2_sljit_SOURCE_DIR}/" DESTINATION "${pcre2_jit_source}/deps/sljit")
+        set(pcre2_source "${pcre2_jit_source}")
+    else()
+        message(STATUS "PCRE2 JIT disabled because SLJIT sources are unavailable in the offline build")
+        set(pcre2_jit OFF)
+    endif()
+endif()
+
 set(pcre2_android_args)
 if(ANDROID)
     list(APPEND pcre2_android_args
         "-DCMAKE_ANDROID_NDK=${CMAKE_ANDROID_NDK}"
         "-DCMAKE_ANDROID_API=${CMAKE_ANDROID_API}")
+endif()
+
+set(pcre2_toolchain_file "${CMAKE_TOOLCHAIN_FILE}")
+if(NOT IS_ABSOLUTE "${pcre2_toolchain_file}" AND EXISTS "${CMAKE_BINARY_DIR}/${pcre2_toolchain_file}")
+    get_filename_component(pcre2_toolchain_file "${pcre2_toolchain_file}" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
 endif()
 
 execute_process(
@@ -35,7 +67,7 @@ execute_process(
         -G Ninja
         ${pcre2_android_args}
         -DCANGJIE_TARGET_TOOLCHAIN=${CANGJIE_TARGET_TOOLCHAIN}
-        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+        "-DCMAKE_TOOLCHAIN_FILE=${pcre2_toolchain_file}"
         -DCMAKE_SYSROOT=${CANGJIE_TARGET_SYSROOT}
         -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
         -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
@@ -50,11 +82,12 @@ execute_process(
         # the debug policy is applied right after its project() call.
         -DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/Pcre2KeepDebug.cmake
         -DPCRE2_STATIC_PIC=ON
+        -DPCRE2_SUPPORT_JIT=${pcre2_jit}
         -DBUILD_SHARED_LIBS=ON
         -DPCRE2_BUILD_PCRE2GREP=OFF
         -DPCRE2_BUILD_TESTS=OFF
         -DCMAKE_INSTALL_PREFIX=${PCRE2_INSTALL_DIR}
-        ${CANGJIE_PCRE2_SOURCE_DIR}/pcre2
+        "${pcre2_source}"
     WORKING_DIRECTORY ${PCRE2_BUILD_DIR}
     RESULT_VARIABLE config_result
     OUTPUT_VARIABLE config_stdout
