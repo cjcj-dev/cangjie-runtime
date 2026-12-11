@@ -202,6 +202,119 @@ GC_TEST(ArrayCopyBarrier, RefLoadHealsSource) { CheckBarriers(false, false); }
 GC_TEST(ArrayCopyBarrier, StructStorePreservesPrevious) { CheckBarriers(true, true); }
 GC_TEST(ArrayCopyBarrier, StructLoadHealsSource) { CheckBarriers(true, false); }
 
+namespace {
+// Struct-array bulk copy (zBarrierSet.inline.hpp:494-517): every reference word
+// of every element takes the store barrier, the load barrier and store-good
+// publication; primitive words are copied exactly; direction follows overlap.
+struct StructArrayLayout {
+    alignas(TypeInfo) unsigned char componentStorage[sizeof(TypeInfo)]{};
+    alignas(TypeInfo) unsigned char arrayStorage[sizeof(TypeInfo)]{};
+    MArray* array = nullptr;
+    MAddress content = 0;
+    StructArrayLayout(GcHeapFixture& heap, size_t elementSize, uint64_t refWords, size_t length)
+    {
+        auto* component = reinterpret_cast<TypeInfo*>(componentStorage);
+        component->SetType(TypeKind::TYPE_KIND_STRUCT);
+        component->SetInstanceSize(elementSize);
+        GCTib bitmap{};
+        bitmap.tag = SIGN_BIT | refWords;
+        component->SetGCTib(bitmap);
+        if (refWords != 0) { component->SetFlagHasRefField(); }
+        auto* type = reinterpret_cast<TypeInfo*>(arrayStorage);
+        type->SetType(TypeKind::TYPE_KIND_RAWARRAY);
+        type->SetComponentTypeInfo(component);
+        array = reinterpret_cast<MArray*>(heap.heapStart + 256);
+        *reinterpret_cast<uintptr_t*>(array) = reinterpret_cast<uintptr_t>(type);
+        array->SetLength(length);
+        content = reinterpret_cast<MAddress>(array->ConvertToCArray());
+    }
+};
+
+bool BufferRecords(StoreBarrierBuffer* buffer, volatile zpointer* slot, zpointer previous)
+{
+    if (buffer == nullptr) { return false; }
+    for (size_t i = buffer->Current(); i < kStoreBarrierBufferLength; ++i) {
+        if (buffer->buffer[i].p == slot && raw(buffer->buffer[i].prev) == raw(previous)) { return true; }
+    }
+    return false;
+}
+}
+
+// String-like element: reference word at 0, two primitive words after it.
+GC_TEST(ArrayCopyStructBulk, RefAndPrimitiveElementsKeepEveryBarrier)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    ArrayCopyMutatorScope scope;
+    constexpr size_t stride = 3 * sizeof(zpointer);
+    constexpr size_t count = 2;
+    StructArrayLayout layout(heap, stride, 1, 2 * count);
+    const uintptr_t stale = static_cast<uintptr_t>(::g_cjLoadBadMask) & ZPointerRemappedMask;
+    BaseObject* const targets[count] = {heap.obj1, heap.obj0};
+    zpointer previousDestination[count];
+    for (size_t i = 0; i < count; ++i) {
+        const MAddress src = layout.content + i * stride;
+        const MAddress dst = layout.content + (count + i) * stride;
+        HeapSlotAt<>(src).StoreColoured(ColouredPointer(targets[i], stale & (~stale + 1)));
+        reinterpret_cast<uint64_t*>(src)[1] = 0x1111000000000000ULL + i;
+        reinterpret_cast<uint64_t*>(src)[2] = 0x2222000000000000ULL + i;
+        previousDestination[i] = to_zpointer(raw(StoreGoodPointer(targets[count - 1 - i])) ^ ZPointerMarkedOldMask);
+        HeapSlotAt<>(dst).StoreColoured(previousDestination[i]);
+        reinterpret_cast<uint64_t*>(dst)[1] = 0;
+        reinterpret_cast<uint64_t*>(dst)[2] = 0;
+    }
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content + count * stride, count * stride,
+                           layout.array, layout.content, count * stride);
+    auto* buffer = ThreadLocal::GetGCData().storeBarrierBuffer;
+    size_t good = 0, healed = 0, recorded = 0, primitives = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const MAddress src = layout.content + i * stride;
+        const MAddress dst = layout.content + (count + i) * stride;
+        good += raw(HeapSlotAt<>(dst).GetFieldValue()) == raw(StoreGoodPointer(targets[i]));
+        healed += ZPointer::is_load_good(HeapSlotAt<>(src).GetFieldValue());
+        recorded += BufferRecords(buffer, reinterpret_cast<volatile zpointer*>(dst), previousDestination[i]);
+        primitives += reinterpret_cast<uint64_t*>(dst)[1] == 0x1111000000000000ULL + i &&
+            reinterpret_cast<uint64_t*>(dst)[2] == 0x2222000000000000ULL + i;
+    }
+    std::fprintf(stderr, "ARRAYCOPY_STRUCT_BULK good=%zu healed=%zu recorded=%zu primitives=%zu\n",
+                 good, healed, recorded, primitives);
+    GC_EXPECT_EQ(good, count);
+    GC_EXPECT_EQ(healed, count);
+    GC_EXPECT_EQ(recorded, count);
+    GC_EXPECT_EQ(primitives, count);
+}
+
+// Reference-free 12-byte element: disjoint and both overlap directions.
+GC_TEST(ArrayCopyStructBulk, RefFreeOddStrideHonoursOverlap)
+{
+    GcHeapFixture heap;
+    ArrayCopyMutatorScope scope;
+    constexpr size_t stride = 12;
+    constexpr size_t length = 6;
+    StructArrayLayout layout(heap, stride, 0, length);
+    auto* bytes = reinterpret_cast<unsigned char*>(layout.content);
+    auto reset = [&] { for (size_t i = 0; i < stride * length; ++i) { bytes[i] = static_cast<unsigned char>(i + 1); } };
+    auto element = [&](size_t index, size_t original) {
+        for (size_t b = 0; b < stride; ++b) {
+            if (bytes[index * stride + b] != static_cast<unsigned char>(original * stride + b + 1)) { return false; }
+        }
+        return true;
+    };
+    size_t failures = 0;
+    reset();
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content + stride, 4 * stride, layout.array, layout.content, 4 * stride);
+    for (size_t i = 0; i < 4; ++i) { failures += !element(i + 1, i); }
+    failures += !element(0, 0) + !element(5, 5);
+    reset();
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content, 4 * stride, layout.array, layout.content + 2 * stride, 4 * stride);
+    for (size_t i = 0; i < 4; ++i) { failures += !element(i, i + 2); }
+    reset();
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content + 4 * stride, 2 * stride, layout.array, layout.content, 2 * stride);
+    for (size_t i = 0; i < 2; ++i) { failures += !element(i + 4, i) + !element(i, i); }
+    std::fprintf(stderr, "ARRAYCOPY_STRUCT_REFFREE failures=%zu\n", failures);
+    GC_EXPECT_EQ(failures, size_t(0));
+}
+
 // Header-only template arm: the product template itself supplies the slot bits.
 GC_TEST(AccessBarrier976, ClearOnePublishesColorNull)
 {

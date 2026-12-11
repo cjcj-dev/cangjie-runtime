@@ -379,6 +379,39 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_copy_one
     value_copy_in_heap(source, destination);
 }
 
+// Decoded slot offsets must describe disjoint, ascending words inside one
+// element. Checked once per copy instead of once per element and slot.
+inline void CheckInlineElementOffsets(const InlineElementOffsets& offsets, size_t stride)
+{
+    size_t copied = 0;
+    for (size_t index = 0; index < offsets.count; ++index) {
+        const size_t offset = offsets.slots[index];
+        CHECK(copied <= offset && offset + sizeof(zpointer) <= stride);
+        copied = offset + sizeof(zpointer);
+    }
+}
+
+// Elements without reference slots: ZGC zBarrierSet.inline.hpp:451-459 sends a
+// value without oops to the raw value backend. Disjoint ranges are one payload;
+// overlapping ranges keep per-element copies in the caller's direction.
+inline void CopyRefFreeElements(std::byte* dst, std::byte* src, size_t stride, size_t length)
+{
+    const size_t size = stride * length;
+    if (src + size <= dst || dst + size <= src) {
+        AccessInternal::value_copy_internal(src, dst, size);
+        return;
+    }
+    if (std::less<>{}(dst, src)) {
+        for (size_t i = 0; i < length; ++i) {
+            AccessInternal::value_copy_internal(src + i * stride, dst + i * stride, stride);
+        }
+    } else {
+        for (size_t i = length; i > 0; --i) {
+            AccessInternal::value_copy_internal(src + (i - 1) * stride, dst + (i - 1) * stride, stride);
+        }
+    }
+}
+
 template<DecoratorSet decorators, typename BarrierSetT>
 inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycopy_in_heap_no_check_cast(
     MArray* layout, std::byte* dst, std::byte* src, size_t length)
@@ -386,24 +419,38 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
     // Same direction selection as ZGC oop_arraycopy_in_heap_no_check_cast
     // (zBarrierSet.inline.hpp:395-424). Decode before either loop rewrites src.
     const size_t stride = layout->GetElementSize();
+    if (length == 0 || src == dst || stride == 0) { return; }
     InlineElementOffsets shared;
-    const bool reuse = ElementStrideReusesOffsets(length, src, dst, stride) &&
-        DecodeInlineElementOffsets(layout->GetComponentTypeInfo()->GetGCTib(), src, stride, shared);
+    const bool decoded = DecodeInlineElementOffsets(layout->GetComponentTypeInfo()->GetGCTib(), src, stride, shared);
+    if (decoded && shared.count == 0) {
+        CopyRefFreeElements(dst, src, stride, length);
+        return;
+    }
+    const bool reuse = decoded && stride % sizeof(RefField<>) == 0;
+    if (reuse) { CheckInlineElementOffsets(shared, stride); }
+    // zBarrierSet.inline.hpp:494-517: per element, primitive gaps go to the raw
+    // value backend and every reference slot takes oop_copy_one (store barrier on
+    // the destination, load barrier on the source, store-good publication).
     auto copyOne = [&](std::byte* destination, std::byte* source) {
         if (!reuse) {
             struct_copy_one(layout, destination, source);
             return;
         }
-        ValuePayload sourcePayload(source, stride, ValuePayload::Kind::Heap);
-        CopyInlineElementOffsets(sourcePayload, shared);
-        ValuePayload destinationPayload(destination, stride, ValuePayload::Kind::Heap);
-        value_copy_in_heap(sourcePayload, destinationPayload);
+        size_t copied = 0;
+        for (size_t index = 0; index < shared.count; ++index) {
+            const size_t offset = shared.slots[index];
+            copy_primitive_payload(source, destination, offset - copied, copied);
+            oop_copy_one(reinterpret_cast<volatile zpointer*>(destination + offset),
+                         reinterpret_cast<volatile zpointer*>(source + offset));
+            copied = offset + sizeof(zpointer);
+        }
+        copy_primitive_payload(source, destination, stride - copied, copied);
     };
     if (std::less<>{}(dst, src)) {
         for (size_t i = 0; i < length; ++i) {
             copyOne(dst + i * stride, src + i * stride);
         }
-    } else if (std::less<>{}(src, dst)) {
+    } else {
         for (size_t i = length; i > 0; --i) {
             const size_t offset = (i - 1) * stride;
             copyOne(dst + offset, src + offset);
