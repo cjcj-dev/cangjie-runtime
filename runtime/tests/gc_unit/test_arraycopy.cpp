@@ -284,6 +284,42 @@ GC_TEST(ArrayCopyStructBulk, RefAndPrimitiveElementsKeepEveryBarrier)
     GC_EXPECT_EQ(primitives, count);
 }
 
+// String layout, two batches and a scalar tail. In one direction mix a
+// store-bad destination into a batch that otherwise qualifies for bulk copy.
+static void CheckStringCopy(bool backward, bool bad)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    ArrayCopyMutatorScope scope;
+    constexpr size_t count = 9;
+    constexpr size_t stride = 2 * sizeof(zpointer);
+    StructArrayLayout layout(heap, stride, 1, count + 1);
+    auto address = [&](size_t i) { return layout.content + i * stride; };
+    auto target = [&](size_t i) { return i % 3 == 0 ? nullptr : i % 3 == 1 ? heap.obj1 : heap.obj0; };
+    for (size_t i = 0; i <= count; ++i) {
+        const zpointer value = target(i) == nullptr ? zpointer::null : StoreGoodPointer(target(i));
+        HeapSlotAt<>(address(i)).StoreColoured(value);
+        reinterpret_cast<uintptr_t*>(address(i))[1] = 700 + i;
+    }
+    const size_t src = backward ? 0 : 1;
+    const size_t dst = backward ? 1 : 0;
+    const size_t marked = 5;
+    const auto previous = to_zpointer(raw(StoreGoodPointer(target(marked))) ^ ZPointerMarkedOldMask);
+    if (bad) { HeapSlotAt<>(address(marked)).StoreColoured(previous); }
+    CJ_MCC_ArrayCopyStruct(layout.array, address(dst), count * stride, layout.array, address(src), count * stride);
+    for (size_t i = 0; i < count; ++i) {
+        GC_EXPECT_EQ(raw(HeapSlotAt<>(address(dst + i)).GetFieldValue()), raw(StoreGoodPointer(target(src + i))));
+        GC_EXPECT_EQ(reinterpret_cast<uintptr_t*>(address(dst + i))[1], 700 + src + i);
+    }
+    if (bad) {
+        GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer,
+                                     reinterpret_cast<volatile zpointer*>(address(marked)), previous));
+    }
+}
+GC_TEST(ArrayCopyStructBulk, StringOverlapsForward) { CheckStringCopy(false, false); }
+GC_TEST(ArrayCopyStructBulk, StringOverlapsBackward) { CheckStringCopy(true, false); }
+GC_TEST(ArrayCopyStructBulk, StringMixedDestinationColors) { CheckStringCopy(false, true); }
+
 // Reference-free 12-byte element: disjoint and both overlap directions.
 GC_TEST(ArrayCopyStructBulk, RefFreeOddStrideHonoursOverlap)
 {

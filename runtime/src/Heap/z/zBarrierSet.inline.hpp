@@ -428,6 +428,56 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
     }
     const bool reuse = decoded && stride % sizeof(RefField<>) == 0;
     if (reuse) { CheckInlineElementOffsets(shared, stride); }
+    // Two-word records with one oop (including String). Test four old
+    // destination colors and four captured source colors per branch. Publish
+    // exactly the captured references: checking and then reloading a source
+    // for a raw copy would race a concurrent store. A safepoint cannot flip
+    // the masks inside this leaf. Bad lanes take the ordinary barriers.
+    const uintptr_t alignment = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst);
+    if (reuse && stride == 2 * sizeof(zpointer) && shared.count == 1 && !ZVerifyOops &&
+        (decorators & IS_DEST_UNINITIALIZED) == 0 && (alignment % alignof(uintptr_t)) == 0 &&
+        (shared.slots[0] == 0 || shared.slots[0] == sizeof(zpointer))) {
+        constexpr size_t batch = 4;
+        const size_t ref = shared.slots[0];
+        const size_t primitive = sizeof(zpointer) - ref;
+        const bool backward = std::less<>{}(src, dst) && std::less<>{}(dst, src + length * stride);
+        while (length >= batch) {
+            const size_t base = backward ? length - batch : 0;
+            zpointer refs[batch];
+            uintptr_t values[batch];
+            uintptr_t previous = 0;
+            uintptr_t observed = 0;
+            for (size_t i = 0; i < batch; ++i) {
+                const size_t offset = (base + i) * stride;
+                refs[i] = Raw::load(reinterpret_cast<zpointer*>(src + offset + ref));
+                observed |= raw(refs[i]);
+                previous |= raw(Raw::load(reinterpret_cast<zpointer*>(dst + offset + ref)));
+                values[i] = __atomic_load_n(reinterpret_cast<uintptr_t*>(src + offset + primitive), __ATOMIC_RELAXED);
+            }
+            if ((observed & ZPointerLoadBadMask) == 0 && (previous & ZPointerStoreBadMask) == 0) {
+                for (size_t i = 0; i < batch; ++i) {
+                    const size_t offset = (base + i) * stride;
+                    // The address has the same fixed shift in every color.
+                    const auto good = to_zpointer((raw(refs[i]) & ~ZPointerAllMetadataMask) | ZPointerStoreGoodMask);
+                    Raw::store(reinterpret_cast<zpointer*>(dst + offset + ref), good);
+                    __atomic_store_n(reinterpret_cast<uintptr_t*>(dst + offset + primitive), values[i], __ATOMIC_RELAXED);
+                }
+            } else {
+                for (size_t i = 0; i < batch; ++i) {
+                    const size_t offset = (base + (backward ? batch - i - 1 : i)) * stride;
+                    oop_copy_one(reinterpret_cast<zpointer*>(dst + offset + ref),
+                                 reinterpret_cast<zpointer*>(src + offset + ref));
+                    __atomic_store_n(reinterpret_cast<uintptr_t*>(dst + offset + primitive),
+                                     values[backward ? batch - i - 1 : i], __ATOMIC_RELAXED);
+                }
+            }
+            if (!backward) {
+                src += batch * stride;
+                dst += batch * stride;
+            }
+            length -= batch;
+        }
+    }
     // zBarrierSet.inline.hpp:494-517: per element, primitive gaps go to the raw
     // value backend and every reference slot takes oop_copy_one (store barrier on
     // the destination, load barrier on the source, store-good publication).

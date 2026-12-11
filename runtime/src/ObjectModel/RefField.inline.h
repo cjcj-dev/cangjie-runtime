@@ -20,12 +20,13 @@ template<bool isAtomic>
 void HeapSlot<isAtomic>::StoreColoured(zpointer value, std::memory_order order)
 {
     MAddress newVal = raw(value);
+#if defined(MRT_DEBUG) && MRT_DEBUG == 1
 #if defined(CANGJIE_TSAN_SUPPORT)
     RefFieldValue oldVal = static_cast<RefFieldValue>(Sanitizer::TsanAtomicLoad(&fieldVal, std::memory_order_relaxed));
 #else
     RefFieldValue oldVal = __atomic_load_n(&fieldVal, std::memory_order_relaxed);
 #endif
-    (void)oldVal;
+#endif
 
 #if defined(CANGJIE_TSAN_SUPPORT)
     Sanitizer::TsanAtomicStore(&fieldVal, static_cast<RefFieldValue>(newVal), order);
