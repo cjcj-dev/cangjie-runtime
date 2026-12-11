@@ -19,6 +19,8 @@ class StringDedup {
     friend class ImmortalWrapper<StringDedup>;
 #if defined(MRT_TESTABLE_INTERNALS)
     friend class StringDedupTest;
+#endif
+#if defined(MRT_TESTABLE_INTERNALS) || defined(MRT_GC_UNIT_TESTS)
     static std::atomic<void (*)()> cleanupStarted;
 #endif
     class Table {
