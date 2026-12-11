@@ -1452,9 +1452,9 @@ void* NextCarrierTask(void* arg)
     owner->PopNativeFrameRootsTo(depth);
     return nullptr;
 }
-bool AwaitCarrierTask(CJTaskFunc task, CarrierCycle& state)
+bool AwaitCarrierTask(CJTaskFunc task, void* state)
 {
-    auto handle = RunCJTask(task, &state);
+    auto handle = RunCJTask(task, state);
     if (!handle) { return false; }
     // Yield the only processor to the newly enqueued child. Returning to the
     // parent puts the completed child's carrier on this processor's free list.
@@ -1469,7 +1469,7 @@ void* DriveCarrierCycle(void* arg)
     auto& state = *static_cast<CarrierCycle*>(arg);
     Mutator::GetMutator()->SetManagedContext(false);
     state.duringMark = ConcurrentGCBreakpoints::RunTo("BEFORE MARKING COMPLETED");
-    if (!AwaitCarrierTask(FirstCarrierTask, state)) { return nullptr; }
+    if (!AwaitCarrierTask(FirstCarrierTask, &state)) { return nullptr; }
     {
         ThreadsListHandle list;
         if (!list.includes(state.first)) { return nullptr; }
@@ -1480,7 +1480,7 @@ void* DriveCarrierCycle(void* arg)
     }
     Handshake::execute(state.previous.get());
     state.hidden = state.previous->calls.load() == 0;
-    AwaitCarrierTask(NextCarrierTask, state);
+    AwaitCarrierTask(NextCarrierTask, &state);
     state.handshake &= state.previous->calls.load() == 0;
     return nullptr;
 }
@@ -1523,5 +1523,64 @@ GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ShutdownRemovesParkedIdentity)
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
     ThreadsListHandle after;
     GC_EXPECT_TRUE(!after.includes(state.first));
+}
+#endif
+
+#if defined(__linux__)
+namespace {
+struct SingleSliceCase {
+    Mutator* owner = nullptr;
+    bool reused = false;
+    size_t first = 0;
+    size_t second = 0;
+    bool grew = false;
+};
+void* AllocateSingleSlice(void* arg)
+{
+    auto& state = *static_cast<SingleSliceCase*>(arg);
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    alignas(TypeInfo) static unsigned char storage[sizeof(TypeInfo)]{};
+    auto* type = reinterpret_cast<TypeInfo*>(storage);
+    type->SetType(TypeKind::TYPE_KIND_CLASS);
+    type->SetInstanceSize(64 - TYPEINFO_PTR_SIZE);
+    TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(storage), sizeof(storage));
+    MCC_NewObject(type, 64);
+    if (!state.owner) {
+        state.owner = owner;
+        state.first = owner->tlab()->TLABSize();
+    } else {
+        state.reused = state.owner == owner;
+        state.second = owner->tlab()->TLABSize();
+        for (size_t i = 0; i < 128; ++i) { MCC_NewObject(type, 64); }
+        state.grew = owner->tlab()->TLABSize() > state.second;
+    }
+    return nullptr;
+}
+void* DriveSingleSlice(void* arg)
+{
+    auto& state = *static_cast<SingleSliceCase*>(arg);
+    Mutator::GetMutator()->SetManagedContext(false);
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!AwaitCarrierTask(AllocateSingleSlice, &state)) { break; }
+    }
+    return nullptr;
+}
+}
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, SingleSliceDemandBoundsFirstRefill)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    SingleSliceCase state;
+    auto task = RunCJTask(DriveSingleSlice, &state);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    std::fprintf(stderr, "CARRIER_SLICE first=%zu second=%zu grew=%d\n", state.first, state.second, state.grew);
+    GC_EXPECT_TRUE(state.reused);
+    GC_EXPECT_TRUE(state.second >= 64 && state.second < state.first && state.grew);
 }
 #endif

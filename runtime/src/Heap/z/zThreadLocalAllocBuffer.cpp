@@ -129,6 +129,9 @@ void AllocBuffer::Fini()
 {
     if (!initialized) { return; }
     initialized = false;
+    const size_t used = tlab.top - tlab.start;
+    initialSliceBytes = used != 0 && used <= MinTLABSize && tlabRefills.load(std::memory_order_relaxed) == 1
+        ? static_cast<uint16_t>(AlignUp(used, size_t{64})) : 0;
     // Mark stacks and store buffers are flushed by on_thread_detach.
     FlushRegion();
     // JavaThread::exit calls retire_tlab() without a statistics destination
@@ -144,6 +147,7 @@ void AllocBuffer::FillTLAB(uintptr_t start, size_t size)
 
 void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
 {
+    initialSliceBytes = 0;
     tlabPrecleared = precleared;
     tlab.start = start;
     tlab.top = start;
@@ -196,6 +200,11 @@ size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const
 {
     maxSize = AlignDown(maxSize, size_t{8});
     if (objectSize > maxSize || maxSize < MinTLABSize) { return 0; }
+    // Reused carriers frequently need a single small allocation followed by
+    // exit. Size only their first refill using the last single-slice execution.
+    if (initialSliceBytes != 0 && objectSize <= MinTLABSize) {
+        return AlignUp(std::max<size_t>(objectSize, initialSliceBytes), size_t{8});
+    }
     constexpr size_t largeThreshold = 64 * 1024;
     constexpr size_t largeSlack = 8 * 1024;
     const bool busy = refillRate.IsBusy();

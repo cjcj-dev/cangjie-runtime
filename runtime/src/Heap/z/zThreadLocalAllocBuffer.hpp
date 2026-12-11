@@ -166,6 +166,8 @@ private:
     TLAB tlab;
     bool initialized = false;
     bool tlabPrecleared = false;
+    // Only a byte count crosses executions. The previous slice is retired.
+    uint16_t initialSliceBytes = 0;
     static constexpr size_t MinTLABSize = 2 * 1024;
     uintptr_t AllocateInTLAB(size_t size);
 
