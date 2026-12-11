@@ -275,8 +275,7 @@ Mutator::Mutator() : cjthread(nullptr)
 
 Mutator::~Mutator()
 {
-    if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
-    ReleaseAllocBuffer();
+    RetireAllocationState();
     tid = 0;
     stackBoundAddr = nullptr;
 #ifdef INTERPRETER_ENABLED
@@ -335,10 +334,8 @@ void Mutator::PreparedToPark(void* pc, void* fa)
 
 void Mutator::ResetMutator()
 {
-    if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
     CHECK_DETAIL(nativeFrameRoots.empty(), "native frame roots are not released");
     SetManagedContext(false);
-    ReleaseAllocBuffer();
     uwContext.Reset();
     parkPreparation = ParkPreparation::NONE;
     parkedSavedTop.Reset();
@@ -1050,6 +1047,12 @@ void Mutator::SampleStackForCpuProfile()
     StackManager::PrintStackTraceForCpuProfile(&(GetUnwindContext()), GetCJThreadId(), this);
     DecObserver();
     MutatorUnlock();
+}
+
+void Mutator::RetireAllocationState()
+{
+    if (GetLocalObjectAllocatorData() != nullptr) { LocalObjectAllocator::Instance().OnMutatorExit(*this); }
+    ReleaseAllocBuffer();
 }
 
 void Mutator::ReleaseAllocBuffer()

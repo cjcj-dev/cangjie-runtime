@@ -239,6 +239,9 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
         // Lock acquisition can span a phase change on the final transition.
         if (current == &mutator) { StackWatermarkSet::on_safepoint(mutator); }
         StackWatermarkSet::start_processing(mutator);
+        // javaThread.cpp:831: retire the TLAB while the collector can still
+        // see its owner. The same phase lock covers local-region removal.
+        mutator.RetireAllocationState();
         BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
         CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
         if (!park) { ThreadsSMRSupport::remove_thread(&mutator); }

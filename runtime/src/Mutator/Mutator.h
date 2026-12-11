@@ -607,6 +607,7 @@ private:
     std::recursive_mutex lifecycleLock;
     static std::atomic<uint64_t> lastIncarnation;
     std::atomic<uint64_t> incarnation{0};
+    void RetireAllocationState();
     friend class MutatorManager;
     bool reusableCarrier = false;
     bool parkedListed = false;

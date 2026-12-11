@@ -16,6 +16,7 @@
 #include "gc_heap_fixture.hpp"
 #include "mark_consumer_fixture.hpp"
 #include "Heap/shared/collectedHeap.hpp"
+#include "Heap/Allocator/LocalObjectAllocator.h"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/concurrentGCBreakpoints.hpp"
@@ -1567,6 +1568,29 @@ void* DriveSingleSlice(void* arg)
     return nullptr;
 }
 }
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, DetachRetiresAllocationBeforeOwnerDisappears)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    auto& manager = MutatorManager::Instance();
+    auto* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    owner->DoLeaveSaferegion();
+    MCC_NewObject(TLABTestType(), 64);
+    LocalObjectAllocator::Instance().StartRegion(*owner, nullptr);
+    const bool active = owner->tlab()->TLABSize() != 0 && owner->GetLocalObjectAllocatorData() != nullptr;
+    manager.RemoveMutator(*owner);
+    // The phase writer can now acquire the lock and skip this identity. No
+    // destructor, logical-task reset or scheduler free has run at this point.
+    const bool retired = owner->tlab()->TLABSize() == 0 && owner->GetLocalObjectAllocatorData() == nullptr;
+    const bool detached = owner->IsGCDetached();
+    manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    std::fprintf(stderr, "DETACH_ALLOCATION active=%d detached=%d retired=%d\n", active, detached, retired);
+    GC_EXPECT_TRUE(active && detached && retired);
+}
+
 GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, SingleSliceDemandBoundsFirstRefill)
 {
     RuntimeParam param{};
