@@ -705,7 +705,7 @@ bool ZMark::Flush(ThreadGCData& data)
         std::lock_guard<std::mutex> lock(data.nativeFlushLock);
         return data.FlushMarkStacks(*this);
     }
-    data.storeBarrierBuffer->Flush();
+    if (!data.storeBarrierBuffer->IsEmpty()) { data.storeBarrierBuffer->Flush(); }
     return data.FlushMarkStacks(*this);
 }
 

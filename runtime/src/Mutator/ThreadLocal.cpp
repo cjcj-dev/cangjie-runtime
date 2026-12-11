@@ -88,9 +88,9 @@ ThreadGCData& ThreadLocal::GetNativeGCData()
     return GetCleaner().nativeData;
 }
 
-void ThreadLocalData::SetMutator(Mutator* newMutator)
+void ThreadLocalData::SetMutatorForDispatch(Mutator* newMutator)
 {
-    ThreadLocal::InitializeCleaner();
+    if (UNLIKELY(!cleanerRegistered)) { ThreadLocal::InitializeCleanerSlow(); }
     mutator = newMutator;
     // One publication point for all scheduler binding paths. The logical
     // thread owns its TLAB; generated allocation code borrows this ABI slot.
@@ -105,7 +105,14 @@ void ThreadLocalData::SetMutator(Mutator* newMutator)
 #ifdef INTERPRETER_ENABLED
     interpreterCJThreadData = newMutator != nullptr ? newMutator->interpreterCJThreadData : nullptr;
 #endif
-    if (newMutator != nullptr) {
+}
+
+void ThreadLocalData::SetMutator(Mutator* newMutator)
+{
+    SetMutatorForDispatch(newMutator);
+    if (newMutator != nullptr && (GetPollWord() != DisarmedPollWord || GlobalPoll() ||
+        newMutator->HasAnySuspensionRequest() || newMutator->GetHandshakeState().has_operation() ||
+        !newMutator->GetStackWatermark().IsDone(StackWatermark::epoch_id()))) {
         ArmThreadPoll(this);
     }
 }
@@ -157,7 +164,7 @@ void ThreadLocal::FlushCurrentThreadMarkStacks()
     }
 }
 
-void ThreadLocal::InitializeCleaner()
+void ThreadLocal::InitializeCleanerSlow()
 {
     auto& cleaner = GetCleaner();
     ThreadLocalData* tls = GetThreadLocalData();
@@ -212,6 +219,7 @@ void CleanThreadLocalData::AddToList(ThreadLocalData* tls)
     next.store(list.head.load(std::memory_order_relaxed), std::memory_order_release);
     list.head.store(this, std::memory_order_release);
     registered = true;
+    tls->cleanerRegistered = true;
 }
 
 void CleanThreadLocalData::RemoveFromList()
@@ -229,6 +237,7 @@ void CleanThreadLocalData::RemoveFromList()
                 break;
             }
         }
+        nativeTLS->cleanerRegistered = false;
         registered = false;
     }
     std::lock_guard<std::mutex> lock(list.syncMutex);

@@ -1191,7 +1191,7 @@ void ExclusiveExecutor(struct Thread* thread, struct CJThread* newCJThread)
     MapleRuntime::ThreadLocalData* tlData = reinterpret_cast<MapleRuntime::ThreadLocalData*>(threadData);
     tlData->cjthread = reinterpret_cast<uint8_t*>(newCJThread);
     MapleRuntime::Mutator* mutator = newCJThread->mutator;
-    tlData->SetMutator(mutator);
+    tlData->SetMutatorForDispatch(mutator);
     mutator->PreparedToRun(tlData);
 #if defined(__ANDROID__)
     MapleRuntime::CString traceInfo = MapleRuntime::TraceInfoFormat(TRACE_CJTHREAD_EXEC, CJThreadGetId(newCJThread));
@@ -1467,7 +1467,7 @@ void *CJThreadMpark(struct CJThread *parkCJThread)
             atomic_store_explicit(&parkCJThread->state, CJTHREAD_RUNNING, std::memory_order_relaxed);
             parkCJThread->result = error;
             MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
-            tlData->SetMutator(mutator);
+            tlData->SetMutatorForDispatch(mutator);
             mutator->PreparedToRun(tlData);
             if (g_scheduleManager.trace.openType && (g_scheduleManager.trace.openType & TRACE_EV_CJTHREAD_UNBLOCK)) {
                 ScheduleTraceEventOrigin(TRACE_EV_CJTHREAD_UNBLOCK, TRACE_STACK_1, nullptr, 1,
@@ -1517,7 +1517,7 @@ int CJThreadParkInForeignThread(CJThread* cjthread, ParkCallbackFunc func, void 
         cjthread->result = error;
         thread->state = THREAD_RUNNING;
         MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
-        tlData->SetMutator(mutator);
+        tlData->SetMutatorForDispatch(mutator);
         mutator->PreparedToRun(tlData);
         return cjthread->result;
     }
@@ -1546,7 +1546,7 @@ int CJThreadParkInForeignThread(CJThread* cjthread, ParkCallbackFunc func, void 
 
     atomic_store_explicit(&cjthread->state, CJTHREAD_RUNNING, std::memory_order_relaxed);
     MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
-    tlData->SetMutator(mutator);
+    tlData->SetMutatorForDispatch(mutator);
     mutator->PreparedToRun(tlData);
     thread->state = THREAD_RUNNING;
     return cjthread->result;
@@ -1651,7 +1651,7 @@ void *CJThreadMRAW(struct CJThread *parkCJThread)
             // Execute the thread
             MapleRuntime::Mutator* mutator = nextCJThread->mutator;
             MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
-            tlData->SetMutator(mutator);
+            tlData->SetMutatorForDispatch(mutator);
             mutator->PreparedToRun(tlData);
 #ifdef CANGJIE_ASAN_SUPPORT
             // target to next cj thread, just switch

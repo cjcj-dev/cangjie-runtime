@@ -88,6 +88,8 @@ void ZBarrierSet::on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLoc
 
 void ZBarrierSet::on_thread_detach(ThreadGCData& data)
 {
+    if (data.managedOwner && data.storeBarrierBuffer->IsEmpty() &&
+        data.markStacks[0].IsEmpty() && data.markStacks[1].IsEmpty()) { return; }
     Heap::GetHeap().mark_flush(data);
 }
 

@@ -199,13 +199,21 @@ public:
     // by StopTheWorld before it owns the mutator management lock, so a thread that
     // still holds that lock would otherwise spin in HandleSuspensionRequest while
     // the requester waits for the lock.
+    // Native-only participants may span an epoch with no Java-style poll.
+    // Managed returns validate the request/stack watermark handoff themselves.
+    bool NativeWatermarkNeedsProcessing() const
+    {
+        return !IsManagedContext() && !GetStackWatermark().processing_started();
+    }
+
     template<class Preprocess>
     __attribute__((always_inline)) inline void DoLeaveSaferegion(Preprocess& preprocess)
     {
         PublishLeaveSaferegion();
         ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
         if (UNLIKELY(HasAnySuspensionRequest() || MarkFlushPendingForCurrentThread() ||
-                     HasPendingSafepoint(tls) || (tls != nullptr && tls->IsPollArmed()))) {
+                     HasPendingSafepoint(tls) || NativeWatermarkNeedsProcessing() ||
+                     (tls != nullptr && tls->IsPollArmed()))) {
             preprocess();
             ArmThreadPoll(tls);
             ProcessSafepointIfRequested(tls);
@@ -215,7 +223,7 @@ public:
     __attribute__((always_inline)) inline void DoLeaveSaferegion(HandshakeState* boundHandshake = nullptr)
     {
         PublishLeaveSaferegion(boundHandshake);
-        if (UNLIKELY(HasAnySuspensionRequest() ||
+        if (UNLIKELY(GlobalPoll() || HasAnySuspensionRequest() || NativeWatermarkNeedsProcessing() ||
                      (boundHandshake != nullptr ? boundHandshake->has_operation() : MarkFlushPendingForCurrentThread()))) {
             ArmThreadPoll(ThreadLocal::GetThreadLocalData());
         }
@@ -231,13 +239,13 @@ public:
     // the current holder by taking the lock, as the unconditional lock did.
     __attribute__((always_inline)) inline void PublishLeaveSaferegion(HandshakeState* boundHandshake = nullptr)
     {
-        if (boundHandshake != nullptr) {
-            boundHandshake->leave_safe();
-        } else {
-            MarkFlushBeginLeaveSaferegion();
-        }
-        SetInSaferegion(SAFE_REGION_FALSE);
-        MarkFlushEndLeaveSaferegion();
+        auto& handshake = boundHandshake != nullptr ? *boundHandshake : Handshake::Current();
+        handshake.publish_unsafe();
+        inSaferegion.store(SAFE_REGION_FALSE, std::memory_order_release);
+        // Both state stores precede the SC fence. The paired SC queue/observer
+        // checks exclude remote execution under either state indicator.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        handshake.wait_for_handshaker();
         if (UNLIKELY(HasObserver())) {
             MutatorLock();
             MutatorUnlock();
@@ -542,6 +550,7 @@ public:
     // MCC_AcquireRawData (nesting = several slots). Written only by the owning
     // mutator; read by the collector when it selects a relocation set.
     static constexpr int kRawDataSlots = 8;
+    bool hasRawDataHolds = false; // owner writes, retired under phase admission
     std::atomic<uintptr_t> rawDataSlots[kRawDataSlots]{};
     std::atomic<uint32_t> rawDataOverflow{ 0 };
 private:

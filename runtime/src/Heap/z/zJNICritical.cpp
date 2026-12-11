@@ -138,6 +138,7 @@ void ZJNICritical::initialize()
 
 bool ZJNICritical::enter(Mutator& mutator, uintptr_t array)
 {
+    mutator.hasRawDataHolds = true;
     int slot = -1;
     for (int i = 0; i < Mutator::kRawDataSlots; ++i) {
         if (mutator.rawDataSlots[i].load(std::memory_order_relaxed) == 0) {

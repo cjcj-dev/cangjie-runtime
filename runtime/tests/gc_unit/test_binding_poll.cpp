@@ -442,3 +442,93 @@ GC_COMPONENT_OTHER_VM_TEST(InterpreterWatermark, RegistersLoadedInterpreterCode)
     GC_EXPECT_FALSE(native);
 }
 #endif
+
+GC_TEST(ManagementAdmission, WriterDrainsEveryCarrier)
+{
+    MutatorManager manager;
+    constexpr size_t readers = 4;
+    std::atomic<size_t> entered{0};
+    std::atomic<size_t> release{0};
+    std::atomic<size_t> left{0};
+    std::thread carriers[readers];
+    for (size_t i = 0; i < readers; ++i) {
+        carriers[i] = std::thread([&, i] {
+            manager.MutatorManagementRLock();
+            entered.fetch_add(1);
+            while (release.load() <= i) { std::this_thread::yield(); }
+            manager.MutatorManagementRUnlock();
+            left.fetch_add(1);
+        });
+    }
+    while (entered.load() != readers) { std::this_thread::yield(); }
+    manager.AnnounceMgmtWriterPending();
+    bool excluded = true;
+    for (size_t i = 0; i < readers; ++i) {
+        if (manager.TryAcquireMutatorManagementWLock()) {
+            excluded = false;
+            manager.MutatorManagementWUnlock();
+        }
+        release.store(i + 1);
+        while (left.load() <= i) { std::this_thread::yield(); }
+    }
+    for (auto& carrier : carriers) { carrier.join(); }
+    GC_EXPECT_TRUE(excluded);
+    GC_EXPECT_TRUE(manager.TryAcquireMutatorManagementWLock());
+    GC_EXPECT_FALSE(manager.TryAcquireMutatorManagementRLock());
+    manager.MutatorManagementWUnlock();
+    manager.WithdrawMgmtWriterPending();
+    GC_EXPECT_TRUE(manager.TryAcquireMutatorManagementRLock());
+    manager.MutatorManagementRUnlock();
+}
+
+GC_RUNTIME_OTHER_VM_TEST(BindingPoll, UnbindPreservesPendingPoll)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool preserved = false;
+    std::thread carrier([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+        ArmThreadPoll(tls);
+        manager.UnbindMutator(*owner);
+        preserved = tls->IsPollArmed();
+        manager.BindMutator(*owner);
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    carrier.join();
+    GC_EXPECT_TRUE(preserved);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(BindingPoll, ResumeFindsQueuedHandshakeWithDisarmedPoll)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool completed = false;
+    std::thread carrier([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        struct Closure final : HandshakeClosure {
+            Closure() : HandshakeClosure("disarmed resume") {}
+            Mutator* observed = nullptr;
+            void do_thread(Mutator* thread) override { observed = thread; }
+        } closure;
+        HandshakeOperation op(&closure, owner);
+        owner->GetHandshakeState().enqueue_operation(&op, owner->Incarnation());
+        tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+        owner->PreparedToRun(tls);
+        completed = op.is_completed() && closure.observed == owner;
+        (void)MRT_EnterSaferegion(false);
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    carrier.join();
+    GC_EXPECT_TRUE(completed);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}

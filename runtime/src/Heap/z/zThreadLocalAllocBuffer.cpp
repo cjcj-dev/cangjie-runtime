@@ -14,6 +14,7 @@ namespace MapleRuntime {
 ZPerWorker<TLABStatistics>* ZThreadLocalAllocBuffer::statistics = nullptr;
 
 static std::mutex sizingHistoryLock;
+static std::atomic<uint64_t> sizingGeneration{1};
 // Snapshot of requestedFraction / allocatingThreads, published under
 // sizingHistoryLock and read lock-free by every thread-private TLAB resize.
 static std::atomic<double> fallbackFractionPerThread{0.1};
@@ -27,6 +28,7 @@ void ZThreadLocalAllocBuffer::initialize()
     allocatingThreads.Sample(1);
     requestedFraction.Sample(0.1);
     fallbackFractionPerThread.store(0.1, std::memory_order_relaxed);
+    sizingGeneration.fetch_add(1, std::memory_order_release);
     delete statistics;
     statistics = new ZPerWorker<TLABStatistics>();
     reset_statistics();
@@ -61,6 +63,7 @@ void ZThreadLocalAllocBuffer::publish_statistics()
         const size_t threads = std::max(static_cast<size_t>(allocatingThreads.Average() + 0.5), size_t{1});
         fallbackFractionPerThread.store(requestedFraction.Average() / threads, std::memory_order_relaxed);
     }
+    sizingGeneration.fetch_add(1, std::memory_order_release);
     VLOG(REPORT, "TLAB totals: used=%zu capacity=%zu allocated=%zu refills=%zu refill-waste=%zu gc-waste=%zu threads=%zu slow-allocations=%zu",
          Heap::GetHeap().tlab_used(), capacity, total.allocatedSize, total.refills, total.refillWaste, total.gcWaste,
          total.allocatingThreads, total.slowAllocations);
@@ -82,6 +85,7 @@ void ZThreadLocalAllocBuffer::update_stats(Mutator& thread)
 
 void AllocBuffer::AccumulateTLABStatistics(TLABStatistics& total, size_t used, size_t capacity)
 {
+    initSizingGeneration = 0; // the per-owner allocation fraction may change
     const size_t requested = tlabStatistics.Used();
     if (requested != 0) {
         if (used > 0.5 * capacity) {
@@ -122,7 +126,13 @@ void AllocBuffer::Init()
     static_assert(offsetof(TLAB, end) == 8, "compiler TLAB end ABI");
     tlab = TLAB{};
     ThreadLocal::InitializeCleaner();
-    ZThreadLocalAllocBuffer::resize(*this);
+    const auto generation = sizingGeneration.load(std::memory_order_acquire);
+    if (initSizingGeneration != generation) {
+        ZThreadLocalAllocBuffer::resize(*this);
+        initSizingGeneration = generation;
+    } else {
+        refillWasteLimit = InitialRefillWasteLimit();
+    }
 }
 
 void AllocBuffer::Fini()
@@ -176,8 +186,11 @@ void AllocBuffer::RetireTLAB(bool gcWaste)
     // Preserve refillRate across GC retirements: active high-rate threads keep
     // their 64/256 KiB TLAB tier across short GC intervals, while idle threads
     // naturally decay once elapsed > 4 * windowNs.
+    if (tlab.start == 0) {
+        if (refillRate.HasHistory()) { refillRate.Observe(0, TimeUtil::NanoSeconds()); }
+        return;
+    }
     refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
-    if (tlab.start == 0) { return; }
     const size_t waste = tlab.end - tlab.top;
     // The tail [top, end) was cleared on refill and never handed out, so only
     // the filler header is needed. HotSpot zaps fillers only in debug builds

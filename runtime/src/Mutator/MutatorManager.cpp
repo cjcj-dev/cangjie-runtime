@@ -151,7 +151,12 @@ void MutatorManager::UnbindMutator(Mutator& mutator) const
     ThreadLocalData* tlData = ThreadLocal::GetThreadLocalData();
     MRT_ASSERT(tlData->mutator == &mutator, "mutator in ThreadLocalData doesn't match in cjthread");
     tlData->SetMutator(nullptr);
-    UpdatePollValues(tlData);
+    // Replace an inherited return boundary. A concurrent arm always wins.
+    uint64_t previous = tlData->GetPollWord();
+    if (previous != ThreadLocalData::DisarmedPollWord && !(previous & ThreadLocalData::PollBit)) {
+        __atomic_compare_exchange_n(&tlData->pollingWord, &previous, ThreadLocalData::DisarmedPollWord,
+                                    false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
 }
 
 Mutator* MutatorManager::CreateMutator()
@@ -247,8 +252,11 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
         if (park) {
             // Raw-data holds belong to the exiting logical task. Retire them
             // before the parked identity can be observed or reused.
-            for (auto& slot : mutator.rawDataSlots) { slot.store(0, std::memory_order_release); }
-            mutator.rawDataOverflow.store(0, std::memory_order_release);
+            if (mutator.hasRawDataHolds) {
+                for (auto& slot : mutator.rawDataSlots) { slot.store(0, std::memory_order_release); }
+                mutator.rawDataOverflow.store(0, std::memory_order_release);
+                mutator.hasRawDataHolds = false;
+            }
         } else {
             ThreadsSMRSupport::remove_thread(&mutator);
         }
@@ -367,12 +375,33 @@ void MutatorManager::AcquireMutatorManagementRLockForMutator(Mutator& mutator)
     }
 }
 
+MutatorManager::ReaderSlot& MutatorManager::CarrierReaderSlot(ThreadLocalData* tls)
+{
+    // Mix the address bits above page alignment so similarly placed TLS blocks
+    // on different pthread stacks usually acquire independent reader slots.
+    const auto address = reinterpret_cast<uintptr_t>(tls);
+    return readerSlots[((address >> 6) ^ (address >> 12) ^ (address >> 22)) % ReaderSlots];
+}
+
+bool MutatorManager::ManagementReadersActive() const
+{
+    if (overflowReaders.load() != 0) { return true; }
+    for (const ReaderSlot& slot : readerSlots) {
+        if (slot.owner.load() != nullptr) { return true; }
+    }
+    return false;
+}
+
 bool MutatorManager::TryAcquireMutatorManagementWLock()
 {
     std::unique_lock<std::mutex> lock(managementMutex, std::try_to_lock);
     if (!lock || managementWriter) { return false; }
-    size_t expected = mgmtWritersWaiting != 0 ? ManagementWriterGate : 0;
-    if (!managementAdmissions.compare_exchange_strong(expected, ManagementWriterGate, std::memory_order_acq_rel)) {
+    managementWriterGate.store(true);
+    if (ManagementReadersActive()) {
+        if (mgmtWritersWaiting == 0) {
+            managementWriterGate.store(false);
+            managementChanged.notify_all();
+        }
         return false;
     }
     managementWriter = true;
@@ -381,11 +410,16 @@ bool MutatorManager::TryAcquireMutatorManagementWLock()
 
 bool MutatorManager::TryAcquireMutatorManagementRLock()
 {
-    size_t readers = managementAdmissions.load(std::memory_order_relaxed);
-    while ((readers & ManagementWriterGate) == 0) {
-        if (managementAdmissions.compare_exchange_weak(readers, readers + 1, std::memory_order_acquire,
-                                                       std::memory_order_relaxed)) { return true; }
+    if (managementWriterGate.load(std::memory_order_acquire)) { return false; }
+    ThreadLocalData* empty = nullptr;
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    if (!CarrierReaderSlot(tls).owner.compare_exchange_strong(empty, tls)) {
+        overflowReaders.fetch_add(1);
     }
+    // Dekker: publish admission before reading the gate. The writer publishes
+    // the gate before scanning, so one side must observe the other.
+    if (!managementWriterGate.load()) { return true; }
+    MutatorManagementRUnlock();
     return false;
 }
 
@@ -393,15 +427,22 @@ void MutatorManager::MutatorManagementRLock()
 {
     if (TryAcquireMutatorManagementRLock()) { return; }
     std::unique_lock<std::mutex> lock(managementMutex);
-    managementChanged.wait(lock, [&] { return TryAcquireMutatorManagementRLock(); });
+    managementChanged.wait(lock, [&] { return !managementWriterGate.load(); });
+    // Gate transitions take managementMutex.
+    CHECK(TryAcquireMutatorManagementRLock());
 }
 
 void MutatorManager::MutatorManagementRUnlock()
 {
-    const size_t previous = managementAdmissions.fetch_sub(1, std::memory_order_release);
-    CHECK((previous & ~ManagementWriterGate) != 0);
-    if (previous == ManagementWriterGate + 1) {
-        // Serialize the last-reader notification with the writer's wait predicate.
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    auto& slot = CarrierReaderSlot(tls);
+    if (slot.owner.load(std::memory_order_relaxed) == tls) {
+        slot.owner.store(nullptr);
+    } else {
+        const size_t previous = overflowReaders.fetch_sub(1);
+        CHECK(previous != 0);
+    }
+    if (managementWriterGate.load()) {
         std::lock_guard<std::mutex> lock(managementMutex);
         managementChanged.notify_all();
     }
@@ -412,7 +453,7 @@ void MutatorManager::MutatorManagementWUnlock()
     std::lock_guard<std::mutex> lock(managementMutex);
     CHECK(managementWriter);
     managementWriter = false;
-    if (mgmtWritersWaiting == 0) { managementAdmissions.store(0, std::memory_order_release); }
+    if (mgmtWritersWaiting == 0) { managementWriterGate.store(false); }
     managementChanged.notify_all();
 }
 
@@ -420,14 +461,14 @@ void MutatorManager::AnnounceMgmtWriterPending()
 {
     std::lock_guard<std::mutex> lock(managementMutex);
     ++mgmtWritersWaiting;
-    managementAdmissions.fetch_or(ManagementWriterGate, std::memory_order_acq_rel);
+    managementWriterGate.store(true);
 }
 
 void MutatorManager::WithdrawMgmtWriterPending()
 {
     std::lock_guard<std::mutex> lock(managementMutex);
     if (--mgmtWritersWaiting == 0 && !managementWriter) {
-        managementAdmissions.fetch_and(~ManagementWriterGate, std::memory_order_release);
+        managementWriterGate.store(false);
         managementChanged.notify_all();
     }
 }
@@ -436,9 +477,9 @@ void MutatorManager::WaitForManagementWriter(bool watchdog)
 {
     std::unique_lock<std::mutex> lock(managementMutex);
     ++mgmtWritersWaiting;
-    managementAdmissions.fetch_or(ManagementWriterGate, std::memory_order_acq_rel);
+    managementWriterGate.store(true);
     auto available = [&] {
-        return !managementWriter && managementAdmissions.load(std::memory_order_acquire) == ManagementWriterGate;
+        return !managementWriter && !ManagementReadersActive();
     };
     if (!available()) {
         if (watchdog) {
@@ -801,7 +842,10 @@ bool MarkFlushPendingForCurrentThread()
 
 void RegisterCurrentMarkFlushThread()
 {
-    MutatorManager::Instance().RegisterMarkFlushThread(ThreadLocal::GetThreadLocalData());
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    if (!tls->markFlushRegistered || !tls->cleanerRegistered) {
+        MutatorManager::Instance().RegisterMarkFlushThread(tls);
+    }
 }
 
 #ifdef __APPLE__

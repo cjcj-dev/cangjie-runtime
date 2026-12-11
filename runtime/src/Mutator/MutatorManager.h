@@ -238,10 +238,15 @@ public:
     void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;
-    // A writer closes admission and drains the readers that entered before it.
-    // Both decisions share one modification order, including on weakly ordered CPUs.
-    static constexpr size_t ManagementWriterGate = size_t{1} << (sizeof(size_t) * 8 - 1);
-    std::atomic<size_t> managementAdmissions{0};
+    // Each active carrier claims a private cache line. Oversubscription and
+    // nested admissions can use the overflow count without allocating in STW.
+    struct alignas(64) ReaderSlot { std::atomic<ThreadLocalData*> owner{nullptr}; };
+    static constexpr size_t ReaderSlots = 128;
+    ReaderSlot readerSlots[ReaderSlots];
+    std::atomic<size_t> overflowReaders{0};
+    alignas(64) std::atomic<bool> managementWriterGate{false};
+    ReaderSlot& CarrierReaderSlot(ThreadLocalData* tls);
+    bool ManagementReadersActive() const;
     size_t mgmtWritersWaiting = 0;
     bool managementWriter = false;
 

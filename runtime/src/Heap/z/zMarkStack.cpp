@@ -229,7 +229,8 @@ MarkThreadLocalStacks::~MarkThreadLocalStacks()
 
 bool MarkThreadLocalStacks::IsEmpty() const
 {
-    for (size_t i = 0; i < stackCount; ++i) {
+    if (activeMask != 0) { return false; }
+    for (size_t i = 64; i < stackCount; ++i) {
         if (stacks[i] != nullptr) {
             return false;
         }
@@ -254,6 +255,7 @@ size_t MarkThreadLocalStacks::Population() const
 
 bool MarkThreadLocalStacks::Flush(MarkStripeSet& stripes)
 {
+    if (IsEmpty()) { return false; }
     bool flushed = false;
     for (size_t i = 0; i < stackCount; ++i) {
         MarkStripeStack*& stack = stacks[i];
@@ -264,6 +266,7 @@ bool MarkThreadLocalStacks::Flush(MarkStripeSet& stripes)
         stack = nullptr;
         flushed = true;
     }
+    activeMask = 0;
     return flushed;
 }
 

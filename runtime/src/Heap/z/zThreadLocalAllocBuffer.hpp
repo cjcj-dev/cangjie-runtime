@@ -101,6 +101,7 @@ public:
         start = now;
     }
 
+    bool HasHistory() const { return start != 0; }
     bool IsBusy() const { return busyRate || highWindows > 0; }
 
     size_t SmallObjectCap(bool busy = false) const
@@ -173,6 +174,7 @@ private:
 
     // HotSpot ThreadLocalAllocBuffer: thread-owned statistics survive refills
     // and reset only at a young-cycle boundary.
+    uint64_t initSizingGeneration = 0;
     size_t refillWasteLimit = 0;
     TLABStatistics tlabStatistics;
     TLABAllocationAverage tlabAllocationFraction;

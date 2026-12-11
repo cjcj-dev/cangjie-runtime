@@ -284,19 +284,30 @@ Mutator::~Mutator()
     }
 }
 
-void Mutator::PreparedToRun(ThreadLocalData*)
+void Mutator::PreparedToRun(ThreadLocalData* tls)
 {
-    RegisterCurrentMarkFlushThread();
+    if (tls == nullptr) { tls = ThreadLocal::GetThreadLocalData(); }
+    if (UNLIKELY(!tls->markFlushRegistered)) { RegisterCurrentMarkFlushThread(); }
     const ParkPreparation preparation = parkPreparation;
     parkPreparation = ParkPreparation::NONE;
     if (preparation == ParkPreparation::OUTER_SAFE) {
-        // The caller that entered the outer saferegion still owns its exit.
+        // The outer saferegion owns its exit. Retire any poll bound inherited from the previous owner.
+        if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord ||
+            !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
+            ArmThreadPoll(tls);
+        }
         return;
     }
     const FrameInfo savedTop = parkedSavedTop;
     parkedSavedTop.Reset();
     // An unstarted mutator also arrives here on its first dispatch.
-    DoLeaveSaferegion();
+    PublishLeaveSaferegion(&handshakeState);
+    if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
+        HasAnySuspensionRequest() || handshakeState.has_operation() ||
+        !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
+        ArmThreadPoll(tls);
+        ProcessSafepointIfRequested(tls);
+    }
     if (preparation == ParkPreparation::PUBLISHED_TOP) {
         GetStackWatermark().restore_saved_top(savedTop);
     }

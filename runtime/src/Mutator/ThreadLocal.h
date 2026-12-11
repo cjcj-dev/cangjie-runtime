@@ -50,6 +50,7 @@ struct ThreadLocalData {
     bool isCJProcessor : 1;
     // Both flags belong to this physical carrier. Preserve the compiler TLS layout.
     bool markFlushRegistered : 1;
+    bool cleanerRegistered : 1;
     // HotSpot thread.hpp:209-230: identity bookkeeping exists only in ASSERT builds.
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
     bool isSuspendibleThread;
@@ -78,6 +79,7 @@ public:
     }
     bool IsPollArmed() const { return (GetPollWord() & PollBit) != 0; }
     void SetMutator(Mutator* newMutator);
+    void SetMutatorForDispatch(Mutator* newMutator);
 };
 
 static_assert(offsetof(ThreadLocalData, buffer) == 0, "compiler TLS buffer ABI");
@@ -124,7 +126,11 @@ private:
 class ThreadLocal { // merge this to ThreadLocalData.
 public:
     static ThreadLocalData* GetThreadLocalData();
-    static void InitializeCleaner();
+    static void InitializeCleaner()
+    {
+        if (UNLIKELY(!GetThreadLocalData()->cleanerRegistered)) { InitializeCleanerSlow(); }
+    }
+    static void InitializeCleanerSlow();
     static ThreadGCData& GetGCData();
     static ThreadGCData& GetNativeGCData();
     static void FlushCurrentThreadMarkStacks();

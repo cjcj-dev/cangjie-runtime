@@ -167,6 +167,9 @@ private:
     // ZGC zMarkStack.hpp:126-128 stores the stripe slots in the thread data.
     // Explicit oversized stripe sets still use their requested capacity.
     MarkStripeStack* local[ZMarkStripesMax]{};
+    uint64_t activeMask = 0;
+    void Activate(size_t i) { if (i < 64) { activeMask |= uint64_t{1} << i; } }
+    void Deactivate(size_t i) { if (i < 64) { activeMask &= ~(uint64_t{1} << i); } }
     const size_t stackCount;
     MarkStripeStack** const stacks;
 };

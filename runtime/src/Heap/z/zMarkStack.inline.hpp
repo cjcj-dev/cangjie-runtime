@@ -115,6 +115,7 @@ void MarkThreadLocalStacks::Push(MarkStripeSet& stripes, MarkStripe* stripe, con
     }
 
     slot = MarkStripeStack::Create(previous == nullptr);
+    Activate(stripeId);
     CHECK_DETAIL(slot != nullptr, "failed to allocate local mark stripe stack");
 #if defined(MRT_TESTABLE_INTERNALS)
     if (auto breakpoint = pushCreatedBreakpoint.load(std::memory_order_acquire)) { breakpoint(); }
@@ -133,9 +134,11 @@ bool MarkThreadLocalStacks::Pop(MarkingSMR& smr, size_t workerId, MarkStripeSet&
         if (slot == nullptr) {
             return false;
         }
+        Activate(stripeId);
     }
     entry = slot->Pop();
     if (slot->IsEmpty()) {
+        Deactivate(stripeId);
         MarkStripeStack::Destroy(slot);
         slot = nullptr;
     }
@@ -148,6 +151,7 @@ MarkStripeStack* MarkThreadLocalStacks::StealLocal(MarkStripeSet& stripes, MarkS
     CHECK_DETAIL(stripeId < stackCount, "invalid steal-local stripe=%zu count=%zu", stripeId, stackCount);
     MarkStripeStack* const result = stacks[stripeId];
     stacks[stripeId] = nullptr;
+    Deactivate(stripeId);
     return result;
 }
 
@@ -157,6 +161,7 @@ void MarkThreadLocalStacks::Install(MarkStripeSet& stripes, MarkStripe* stripe, 
     CHECK_DETAIL(stripeId < stackCount, "invalid install stripe=%zu count=%zu", stripeId, stackCount);
     CHECK_DETAIL(stacks[stripeId] == nullptr, "install target stripe=%zu is not empty", stripeId);
     stacks[stripeId] = stack;
+    if (stack != nullptr) { Activate(stripeId); }
 }
 
 

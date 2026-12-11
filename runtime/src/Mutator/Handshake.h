@@ -78,6 +78,11 @@ public:
     void leave_safe()
     {
         inSafe_.store(0, std::memory_order_seq_cst);
+        wait_for_handshaker();
+    }
+    void publish_unsafe() { inSafe_.store(0, std::memory_order_release); }
+    void wait_for_handshaker()
+    {
         if (!queue_.is_empty_seq_cst()) {
             leave_safe_slow();
         }
