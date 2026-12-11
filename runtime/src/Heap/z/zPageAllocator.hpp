@@ -205,7 +205,6 @@ public:
     size_t uncommit_physical(const ZVirtualMemory& vmem);
     void map_virtual(const ZVirtualMemory& vmem);
     void unmap_virtual(const ZVirtualMemory& vmem);
-    void populate_virtual(const ZVirtualMemory& vmem);
     void sort_segments_physical(const ZVirtualMemory& vmem);
     ZVirtualMemory prepare_harvested_and_claim_virtual(ZMemoryAllocation* allocation);
     void commit_increased_capacity(ZMemoryAllocation* allocation, const ZVirtualMemory& vmem);

@@ -303,10 +303,6 @@ void ZPhysicalMemoryManager::unmap(const ZVirtualMemory& vmem) const {
   assert(unmapped == size);
 }
 
-void ZPhysicalMemoryManager::populate(const ZVirtualMemory& vmem) const {
-  _backing.populate(ZOffset::address_unsafe(vmem.start()), vmem.size());
-}
-
 void ZPhysicalMemoryManager::copy_physical_segments(const ZVirtualMemory& to, const ZVirtualMemory& from) {
   assert(to.size() == from.size());
 

@@ -294,10 +294,9 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         }
         if (committed > 0) {
             const ZVirtualMemory mapped = vmem.first_part(committed);
+            // Prepare the mapped cache for allocation. Touching speculative
+            // reserve pages here competes with the mutator and GC workers.
             selected->map_virtual(mapped);
-            if (!ZHeuristics::use_dynamic_soft_max() || soft_max_capacity() > 40 * MB) {
-                selected->populate_virtual(mapped);
-            }
         }
     }
 #if defined(MRT_TESTABLE_INTERNALS)
@@ -395,7 +394,6 @@ size_t ZPartition::commit_physical(const ZVirtualMemory& vmem) { return regionMa
 size_t ZPartition::uncommit_physical(const ZVirtualMemory& vmem) { return regionManager.physicalMemory->uncommit(vmem); }
 void ZPartition::map_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->map(vmem, numaId); }
 void ZPartition::unmap_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->unmap(vmem); }
-void ZPartition::populate_virtual(const ZVirtualMemory& vmem) { regionManager.physicalMemory->populate(vmem); }
 void ZPartition::sort_segments_physical(const ZVirtualMemory& vmem)
 {
     regionManager.physicalMemory->sort_segments_physical(vmem);
