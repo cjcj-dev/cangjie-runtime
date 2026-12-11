@@ -17,6 +17,24 @@ def run(binary, log_path):
     deadline = time.monotonic() + 60
     acknowledged = False
     pending = b""
+    needs_newline = False
+
+    def flush_pending(log):
+        nonlocal pending, needs_newline
+        if not pending:
+            return
+        log.write(pending)
+        needs_newline = not pending.endswith(b"\n")
+        pending = b""
+
+    def write_marker(log, marker):
+        nonlocal needs_newline
+        if needs_newline:
+            log.write(b"\n")
+            needs_newline = False
+        log.write(marker)
+        log.flush()
+
     with tempfile.TemporaryDirectory(prefix="cycle-ack-", dir=Path(log_path).parent) as directory, \
             open(log_path, "wb") as log, subprocess.Popen(
         [binary, str(Path(directory) / "completed")], stdin=subprocess.DEVNULL,
@@ -33,32 +51,39 @@ def run(binary, log_path):
                     if not chunk:
                         selector.unregister(key.fileobj)
                         continue
-                    log.write(chunk)
-                    log.flush()
                     pending += chunk
                     while b"\n" in pending:
                         line, pending = pending.split(b"\n", 1)
+                        log.write(line + b"\n")
+                        needs_newline = False
                         if acknowledged or not line.startswith(b"[GCLOG] ") or b" rec=generation " not in line:
                             continue
                         records = parse_gclog(line.decode("utf-8"))
                         for cycle in records.generations:
                             if cycle.event == "end" and cycle.gc_tag == "y" and cycle.name == "Young_Generation" and cycle.seq > 0:
-                                (Path(directory) / "completed").write_text(f"seq={cycle.seq}\n")
                                 acknowledged = True
                                 log.write(f"PHASE_ENTRY_CYCLE_ACK seq={cycle.seq}\n".encode())
                                 log.flush()
+                                receipt_tmp = Path(directory) / ".completed.tmp"
+                                receipt_tmp.write_text(f"seq={cycle.seq}\n")
+                                os.replace(receipt_tmp, Path(directory) / "completed")
+                                break
+                    log.flush()
+            flush_pending(log)
+            log.flush()
             rc = process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            log.write(b"PHASE_ENTRY_WAIT_FAIL timeout=60\n")
+            flush_pending(log)
+            write_marker(log, b"PHASE_ENTRY_WAIT_FAIL timeout=60\n")
             return 124
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
         if not acknowledged:
-            log.write(b"PHASE_ENTRY_WAIT_FAIL completed_minor=missing\n")
+            write_marker(log, b"PHASE_ENTRY_WAIT_FAIL completed_minor=missing\n")
             return rc or 1
         return rc if rc >= 0 else 128 - rc
 
