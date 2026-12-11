@@ -14,6 +14,7 @@
 #include <vector>
 #include "Base/Macros.h"
 
+#include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zMarkStackEntry.hpp"
 #include "Heap/z/zAttachedArray.hpp"
 
@@ -143,7 +144,7 @@ extern std::atomic<void (*)()> pushCreatedBreakpoint;
 
 class MarkThreadLocalStacks {
 public:
-    MarkThreadLocalStacks() : MarkThreadLocalStacks(16) {}
+    MarkThreadLocalStacks() : MarkThreadLocalStacks(ZMarkStripesMax) {}
     explicit MarkThreadLocalStacks(size_t stripeCount);
     ~MarkThreadLocalStacks();
     MarkThreadLocalStacks(const MarkThreadLocalStacks&) = delete;
@@ -163,7 +164,11 @@ public:
 #endif
 
 private:
-    std::vector<MarkStripeStack*> stacks;
+    // ZGC zMarkStack.hpp:126-128 stores the stripe slots in the thread data.
+    // Explicit oversized stripe sets still use their requested capacity.
+    MarkStripeStack* local[ZMarkStripesMax]{};
+    const size_t stackCount;
+    MarkStripeStack** const stacks;
 };
 
 // ZGC ZMarkCache analogue. Mark-bit claims remain atomic; only the page/region

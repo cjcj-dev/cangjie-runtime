@@ -14,10 +14,10 @@ results = []
 
 def population(address):
     data = gdb.Value(address).cast(gdb.lookup_type('MapleRuntime::ThreadGCData').pointer())
-    vector = data['markStacks'][1]['stacks']['_M_impl']
-    begin, end = vector['_M_start'], vector['_M_finish']
+    owner = data['markStacks'][1]
+    begin = owner['stacks']
     return sum(int((begin + i).dereference()['top'])
-               for i in range(int(end - begin)) if int((begin + i).dereference()))
+               for i in range(int(owner['stackCount'])) if int((begin + i).dereference()))
 
 
 class BeforeWorkerFlush(gdb.FinishBreakpoint):

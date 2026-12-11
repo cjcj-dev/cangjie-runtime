@@ -22,12 +22,12 @@ snapshot = []
 def population(address):
     global snapshot
     # Read the product-owned stack receipts without executing inferior calls.
-    stacks = gdb.Value(address).cast(gdb.lookup_type(
-        'MapleRuntime::MarkThreadLocalStacks').pointer()).dereference()['stacks']['_M_impl']
-    begin, end = stacks['_M_start'], stacks['_M_finish']
+    owner = gdb.Value(address).cast(gdb.lookup_type(
+        'MapleRuntime::MarkThreadLocalStacks').pointer()).dereference()
+    begin = owner['stacks']
     sizes = []
     snapshot = []
-    for index in range(int(end - begin)):
+    for index in range(int(owner['stackCount'])):
         stack = (begin + index).dereference()
         if int(stack):
             top = int(stack.dereference()['top'])

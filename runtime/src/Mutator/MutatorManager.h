@@ -90,7 +90,6 @@ public:
     void AnnounceMgmtWriterPending();
     void WithdrawMgmtWriterPending();
     void AcquireMutatorManagementWLock();
-    void AcquireMutatorManagementWLockForExit(Mutator& mutator);
     // mutex.cpp:87-113 for the read side: a registered mutator that is not
     // safepoint-safe waits for the management lock inside its saferegion,
     // since StopTheWorld holds the write side for the whole pause.

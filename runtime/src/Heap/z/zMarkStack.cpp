@@ -211,21 +211,26 @@ MarkStripe* MarkStripeSet::StripeForWorker(size_t nworkers, size_t workerId)
                                (static_cast<double>(active) / static_cast<double>(spilloverWorkers))));
 }
 
-MarkThreadLocalStacks::MarkThreadLocalStacks(size_t stripeCount) : stacks(stripeCount, nullptr) {}
+MarkThreadLocalStacks::MarkThreadLocalStacks(size_t stripeCount)
+    : stackCount(stripeCount),
+      stacks(stripeCount > ZMarkStripesMax ? new MarkStripeStack*[stripeCount]{} : local)
+{}
 
 MarkThreadLocalStacks::~MarkThreadLocalStacks()
 {
-    for (MarkStripeStack* stack : stacks) {
+    for (size_t i = 0; i < stackCount; ++i) {
+        MarkStripeStack* stack = stacks[i];
         if (stack != nullptr) {
             MarkStripeStack::Destroy(stack);
         }
     }
+    if (stacks != local) { delete[] stacks; }
 }
 
 bool MarkThreadLocalStacks::IsEmpty() const
 {
-    for (MarkStripeStack* stack : stacks) {
-        if (stack != nullptr) {
+    for (size_t i = 0; i < stackCount; ++i) {
+        if (stacks[i] != nullptr) {
             return false;
         }
     }
@@ -235,7 +240,8 @@ bool MarkThreadLocalStacks::IsEmpty() const
 size_t MarkThreadLocalStacks::Population() const
 {
     size_t population = 0;
-    for (MarkStripeStack* stack : stacks) {
+    for (size_t i = 0; i < stackCount; ++i) {
+        MarkStripeStack* stack = stacks[i];
         if (stack != nullptr) {
             // ZGC treats an installed (even empty) local chunk as non-empty;
             // normally Pop destroys it immediately, so one here is a leaked
@@ -249,7 +255,7 @@ size_t MarkThreadLocalStacks::Population() const
 bool MarkThreadLocalStacks::Flush(MarkStripeSet& stripes)
 {
     bool flushed = false;
-    for (size_t i = 0; i < stacks.size(); ++i) {
+    for (size_t i = 0; i < stackCount; ++i) {
         MarkStripeStack*& stack = stacks[i];
         if (stack == nullptr) {
             continue;

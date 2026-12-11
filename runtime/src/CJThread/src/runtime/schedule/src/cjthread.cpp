@@ -41,11 +41,14 @@ void MutatorManager::ConstructMutator(void* carrier)
     // threads.cpp:1048-1064: construct before publishing; attach the GC
     // state and the SMR list in the same phase. This also applies when a
     // foreign OS thread reuses its carrier after the previous logical exit.
-    ScopedEnterSaferegion safe(false);
     cjthread->mutator = Mutator::NewMutator();
     cjthread->mutator->SetCjthreadPtr(cjthread);
     auto& manager = MutatorManager::Instance();
-    manager.MutatorManagementRLock();
+    if (Mutator* current = ThreadLocal::GetMutator()) {
+        manager.AcquireMutatorManagementRLockForMutator(*current);
+    } else {
+        manager.MutatorManagementRLock();
+    }
     cjthread->mutator->AttachToGC();
     ThreadsSMRSupport::add_thread(cjthread->mutator);
     manager.MutatorManagementRUnlock();

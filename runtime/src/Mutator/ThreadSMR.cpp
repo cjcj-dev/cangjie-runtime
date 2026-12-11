@@ -17,6 +17,7 @@ struct SMRState {
     std::atomic<ThreadsList*> current{&bootstrap};
     ThreadsList* retired = nullptr;
     std::list<SMRThread*> executors;
+    std::vector<uintptr_t> hazards;
 };
 SMRState& State()
 {
@@ -74,7 +75,8 @@ void ThreadsSMRSupport::add_thread(Mutator* thread)
     auto* old = get_java_thread_list();
     CHECK_DETAIL(!old->includes(thread), "thread already registered");
     auto* next = new ThreadsList;
-    next->threads = old->threads;
+    next->threads.reserve(old->threads.size() + 1);
+    next->threads.insert(next->threads.end(), old->threads.begin(), old->threads.end());
     next->threads.push_back(thread);
     State().current.store(next);
     free_list(old);
@@ -84,11 +86,12 @@ void ThreadsSMRSupport::remove_thread(Mutator* thread)
 {
     std::lock_guard<std::mutex> lock(State().mutex);
     auto* old = get_java_thread_list();
-    CHECK_DETAIL(old->includes(thread), "thread not registered");
+    const auto removed = std::find(old->threads.begin(), old->threads.end(), thread);
+    CHECK_DETAIL(removed != old->threads.end(), "thread not registered");
     auto* next = new ThreadsList;
-    for (auto* entry : old->threads) {
-        if (entry != thread) { next->threads.push_back(entry); }
-    }
+    next->threads.reserve(old->threads.size() - 1);
+    next->threads.insert(next->threads.end(), old->threads.begin(), removed);
+    next->threads.insert(next->threads.end(), removed + 1, old->threads.end());
     State().current.store(next);
     free_list(old);
 }
@@ -106,7 +109,8 @@ void ThreadsSMRSupport::free_list(ThreadsList* list)
     // barrier, and only then read the nested reference counters. Reading the
     // counters before the hazards can miss a nested handoff that bumps the
     // counter after we read it but before we scan the hazard.
-    std::vector<uintptr_t> hazards;
+    auto& hazards = state.hazards;
+    hazards.clear();
     hazards.reserve(state.executors.size());
     for (auto* executor : state.executors) {
         hazards.push_back(executor->hazard.load() & ~TAG);

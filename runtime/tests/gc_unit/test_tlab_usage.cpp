@@ -1037,7 +1037,7 @@ GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierReleasesIdentity)
 // threads.cpp:1089-1114: while a pause holds the safepoint-exclusive lock,
 // the unstarted-carrier destructor cannot complete its removal; once the
 // pause releases it, the identity leaves the thread list.
-GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierFreeExcludesPauseLock)
+static void CheckUnstartedCarrierFreeLock(bool exclusive)
 {
     RuntimeParam param{};
     param.heapParam.heapSize = 512 * 1024;
@@ -1050,15 +1050,31 @@ GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierFreeExcludesPauseLock)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     auto& manager = MutatorManager::Instance();
-    manager.MutatorManagementWLock();
+    if (exclusive) {
+        manager.MutatorManagementWLock();
+    } else {
+        manager.MutatorManagementRLock();
+    }
     state.proceed.store(true, std::memory_order_release);
     while (!state.freeStarted.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    // Give the worker ample time to reach the removal transaction.
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // The exclusive arm must block removal. The shared arm must let it
+    // finish while the other reader still holds the lock.
+    if (exclusive) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    } else {
+        while (!state.freeDone.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+    }
     const bool doneWhileLocked = state.freeDone.load(std::memory_order_acquire);
-    manager.MutatorManagementWUnlock();
+    if (exclusive) {
+        manager.MutatorManagementWUnlock();
+    } else {
+        manager.MutatorManagementRUnlock();
+    }
     void* result = nullptr;
     GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
     ReleaseHandle(task);
@@ -1068,13 +1084,23 @@ GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierFreeExcludesPauseLock)
         removed = state.identity.load() != nullptr && !list.includes(state.identity.load());
     }
     std::fprintf(stderr,
-                 "THREAD_SNAPSHOT_FREE_EXCLUSION executed=1 ready=%d started=%d done_while_locked=%d removed=%d\n",
-                 state.ready.load(), state.freeStarted.load(), doneWhileLocked, removed);
+                 "THREAD_SNAPSHOT_FREE_EXCLUSION executed=1 exclusive=%d ready=%d started=%d done_while_locked=%d removed=%d\n",
+                 exclusive, state.ready.load(), state.freeStarted.load(), doneWhileLocked, removed);
     GC_EXPECT_TRUE(state.ready.load());
     GC_EXPECT_TRUE(state.freeStarted.load());
-    GC_EXPECT_FALSE(doneWhileLocked);
+    GC_EXPECT_EQ(doneWhileLocked, !exclusive);
     GC_EXPECT_TRUE(removed);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierFreeExcludesPauseLock)
+{
+    CheckUnstartedCarrierFreeLock(true);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(ThreadSnapshot, UnstartedCarrierFreeCanOverlapReader)
+{
+    CheckUnstartedCarrierFreeLock(false);
 }
 // javaThread.cpp:898 + threads.cpp:1090-1114: failed-attach removal and
 // the actual mark-end safepoint share the same exclusion protocol.

@@ -102,7 +102,7 @@ void MarkThreadLocalStacks::Push(MarkStripeSet& stripes, MarkStripe* stripe, con
                                  bool publish)
 {
     const size_t stripeId = stripes.StripeId(stripe);
-    CHECK_DETAIL(stripeId < stacks.size(), "invalid local mark stripe=%zu count=%zu", stripeId, stacks.size());
+    CHECK_DETAIL(stripeId < stackCount, "invalid local mark stripe=%zu count=%zu", stripeId, stackCount);
     MarkStripeStack*& slot = stacks[stripeId];
     MarkStripeStack* const previous = slot;
     if (previous != nullptr) {
@@ -126,7 +126,7 @@ bool MarkThreadLocalStacks::Pop(MarkingSMR& smr, size_t workerId, MarkStripeSet&
                                 MarkStackEntry& entry)
 {
     const size_t stripeId = stripes.StripeId(stripe);
-    CHECK_DETAIL(stripeId < stacks.size(), "invalid pop mark stripe=%zu count=%zu", stripeId, stacks.size());
+    CHECK_DETAIL(stripeId < stackCount, "invalid pop mark stripe=%zu count=%zu", stripeId, stackCount);
     MarkStripeStack*& slot = stacks[stripeId];
     if (slot == nullptr) {
         slot = stripe->StealStack(smr, workerId);
@@ -145,7 +145,7 @@ bool MarkThreadLocalStacks::Pop(MarkingSMR& smr, size_t workerId, MarkStripeSet&
 MarkStripeStack* MarkThreadLocalStacks::StealLocal(MarkStripeSet& stripes, MarkStripe* stripe)
 {
     const size_t stripeId = stripes.StripeId(stripe);
-    CHECK_DETAIL(stripeId < stacks.size(), "invalid steal-local stripe=%zu count=%zu", stripeId, stacks.size());
+    CHECK_DETAIL(stripeId < stackCount, "invalid steal-local stripe=%zu count=%zu", stripeId, stackCount);
     MarkStripeStack* const result = stacks[stripeId];
     stacks[stripeId] = nullptr;
     return result;
@@ -154,7 +154,7 @@ MarkStripeStack* MarkThreadLocalStacks::StealLocal(MarkStripeSet& stripes, MarkS
 void MarkThreadLocalStacks::Install(MarkStripeSet& stripes, MarkStripe* stripe, MarkStripeStack* stack)
 {
     const size_t stripeId = stripes.StripeId(stripe);
-    CHECK_DETAIL(stripeId < stacks.size(), "invalid install stripe=%zu count=%zu", stripeId, stacks.size());
+    CHECK_DETAIL(stripeId < stackCount, "invalid install stripe=%zu count=%zu", stripeId, stackCount);
     CHECK_DETAIL(stacks[stripeId] == nullptr, "install target stripe=%zu is not empty", stripeId);
     stacks[stripeId] = stack;
 }

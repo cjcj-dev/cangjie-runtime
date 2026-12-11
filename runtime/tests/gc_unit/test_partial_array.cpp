@@ -123,7 +123,8 @@ void ExpectPartition(ZMark& domain, Slot* addr, size_t length,
     size_t pending = 0;
     bool inRange = true;
     bool aligned = true;
-    std::vector<MarkStripeStack*> chunks = domain.Stacks().stacks;
+    auto& local = domain.Stacks();
+    std::vector<MarkStripeStack*> chunks(local.stacks, local.stacks + local.stackCount);
     // The fixture has one executing worker, paused between drain calls. Full
     // local chunks may have moved to either product-owned shared list; observe
     // both without popping, relocating or synthesizing their entries.

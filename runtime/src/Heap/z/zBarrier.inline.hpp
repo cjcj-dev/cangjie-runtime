@@ -217,7 +217,9 @@ inline void ZBarrier::promote_barrier_on_young_oop_field(volatile zpointer* p)
 
 inline ZGeneration* ZBarrier::remap_generation(zpointer ptr)
 {
-    CHECK_DETAIL(!ZPointer::is_load_good(ptr), "load-good reference does not need remap");
+    // ZGC zBarrier.inline.hpp:110-130. Callers already took the load-bad
+    // branch, so decode the stale word without classifying its store bits.
+    assert(!ZPointer::is_load_good(ptr));
     if (ZPointer::is_old_load_good(ptr)) {
         return &(*ZGeneration::young());
     }
@@ -227,7 +229,7 @@ inline ZGeneration* ZBarrier::remap_generation(zpointer ptr)
     if ((raw(ptr) & ZPointerRememberedMask) == ZPointerRememberedMask) {
         return &(*ZGeneration::old());
     }
-    const zaddress_unsafe address = HeapSlot<>(ptr).GetAddressUnsafe();
+    const zaddress_unsafe address = ZPointer::uncolor_unsafe(ptr);
     if ((*ZGeneration::young()).forwarding_table().get(address) != nullptr) {
         return &(*ZGeneration::young());
     }
@@ -285,7 +287,7 @@ inline zaddress ZBarrier::make_load_good(zpointer ptr)
     if (ZPointer::is_load_good_or_null(ptr)) {
         return RefField<>(ptr).GetTargetObject();
     }
-    return relocate_or_remap(HeapSlot<>(ptr).GetAddressUnsafe(), remap_generation(ptr));
+    return relocate_or_remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
 }
 
 inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
@@ -296,7 +298,7 @@ inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
     if (ZPointer::is_load_good_or_null(ptr)) {
         return RefField<>(ptr).GetTargetObject();
     }
-    return remap(HeapSlot<>(ptr).GetAddressUnsafe(), remap_generation(ptr));
+    return remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
 }
 
 inline void ZBarrier::assert_transition_monotonicity(zpointer oldPtr, zpointer newPtr)

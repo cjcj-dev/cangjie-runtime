@@ -54,6 +54,7 @@ namespace {
 // Waitqueue callbacks read only the atomic predicate (no graph-lock inversion).
 struct InitCoordinator {
     std::mutex mutex;
+    std::atomic<bool> hasActiveOwners{false};
     std::unordered_map<CJThreadHandle, PackageInitState*> waitingOn;
     std::unordered_map<uintptr_t, PackageInitState*> tokens;
     uintptr_t nextToken { 1 };
@@ -142,6 +143,7 @@ void FinishToken(void* token, InitStatus status, uint32_t failure) noexcept
                  "package initializer token belongs to another logical CJThread");
     Publish(state, status, failure);
     graph.tokens.erase(found);
+    graph.hasActiveOwners.store(!graph.tokens.empty(), std::memory_order_relaxed);
 }
 } // namespace
 
@@ -196,6 +198,7 @@ PackageInitResult PackageInitTable::Begin(const void* package, const void* unit,
     CHECK_DETAIL(graph.nextToken != std::numeric_limits<uintptr_t>::max(), "package initializer token overflow");
     const uintptr_t identity = graph.nextToken++;
     graph.tokens.emplace(identity, state);
+    graph.hasActiveOwners.store(true, std::memory_order_relaxed);
     state->admission = std::move(admission);
     state->owner = caller;
     state->status.store(InitStatus::Initializing, std::memory_order_relaxed);
@@ -219,8 +222,13 @@ void PackageInitTable::OwnerExit() noexcept
     if (caller == nullptr) {
         return;
     }
-    ScopedEnterSaferegion safe(false);
     auto& graph = Coordinator();
+    // An exiting initializer published its token on this logical CJThread.
+    // A thread without a token can only be in waitingOn while inside Begin.
+    if (!graph.hasActiveOwners.load(std::memory_order_relaxed)) {
+        return;
+    }
+    ScopedEnterSaferegion safe(false);
     std::lock_guard<std::mutex> lock(graph.mutex);
     for (auto it = graph.tokens.begin(); it != graph.tokens.end();) {
         if (it->second->owner == caller) {
@@ -231,6 +239,7 @@ void PackageInitTable::OwnerExit() noexcept
         }
     }
     graph.waitingOn.erase(caller);
+    graph.hasActiveOwners.store(!graph.tokens.empty(), std::memory_order_relaxed);
 }
 
 extern "C" uint32_t MCC_PackageInitBegin(const void* packageEntry, const void* unitEntry,
