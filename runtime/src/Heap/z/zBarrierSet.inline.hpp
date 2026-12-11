@@ -428,47 +428,72 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
     }
     const bool reuse = decoded && stride % sizeof(RefField<>) == 0;
     if (reuse) { CheckInlineElementOffsets(shared, stride); }
-    // Two-word records with one oop (including String). Test four old
-    // destination colors and four captured source colors per branch. Publish
-    // exactly the captured references: checking and then reloading a source
-    // for a raw copy would race a concurrent store. A safepoint cannot flip
-    // the masks inside this leaf. Bad lanes take the ordinary barriers.
-    const uintptr_t alignment = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst);
-    if (reuse && stride == 2 * sizeof(zpointer) && shared.count == 1 && !ZVerifyOops &&
-        (decorators & IS_DEST_UNINITIALIZED) == 0 && (alignment % alignof(uintptr_t)) == 0 &&
-        (shared.slots[0] == 0 || shared.slots[0] == sizeof(zpointer))) {
+    const uintptr_t from = reinterpret_cast<uintptr_t>(src);
+    const uintptr_t to = reinterpret_cast<uintptr_t>(dst);
+    const uintptr_t distance = from < to ? to - from : from - to;
+    const bool overlap = distance < length * stride;
+    // Each reference field and primitive gap is an independent column when
+    // overlaps are element-aligned. Never precheck then reread an oop for a
+    // raw copy: publish only the captured words that passed the color check.
+    if (reuse && !ZVerifyOops && (decorators & IS_DEST_UNINITIALIZED) == 0 &&
+        ((from | to) % alignof(uintptr_t)) == 0 && (!overlap || distance % stride == 0)) {
         constexpr size_t batch = 4;
-        const size_t ref = shared.slots[0];
-        const size_t primitive = sizeof(zpointer) - ref;
-        const bool backward = std::less<>{}(src, dst) && std::less<>{}(dst, src + length * stride);
-        while (length >= batch) {
-            const size_t base = backward ? length - batch : 0;
+        const bool backward = overlap && from < to;
+        auto copyRefs = [&](std::byte* destination, std::byte* source, size_t step) {
             zpointer refs[batch];
-            uintptr_t values[batch];
-            uintptr_t previous = 0;
             uintptr_t observed = 0;
+            uintptr_t previous = 0;
             for (size_t i = 0; i < batch; ++i) {
-                const size_t offset = (base + i) * stride;
-                refs[i] = Raw::load(reinterpret_cast<zpointer*>(src + offset + ref));
+                refs[i] = Raw::load(reinterpret_cast<zpointer*>(source + i * step));
                 observed |= raw(refs[i]);
-                previous |= raw(Raw::load(reinterpret_cast<zpointer*>(dst + offset + ref)));
-                values[i] = __atomic_load_n(reinterpret_cast<uintptr_t*>(src + offset + primitive), __ATOMIC_RELAXED);
+                previous |= raw(Raw::load(reinterpret_cast<zpointer*>(destination + i * step)));
             }
             if ((observed & ZPointerLoadBadMask) == 0 && (previous & ZPointerStoreBadMask) == 0) {
                 for (size_t i = 0; i < batch; ++i) {
-                    const size_t offset = (base + i) * stride;
-                    // The address has the same fixed shift in every color.
                     const auto good = to_zpointer((raw(refs[i]) & ~ZPointerAllMetadataMask) | ZPointerStoreGoodMask);
-                    Raw::store(reinterpret_cast<zpointer*>(dst + offset + ref), good);
-                    __atomic_store_n(reinterpret_cast<uintptr_t*>(dst + offset + primitive), values[i], __ATOMIC_RELAXED);
+                    Raw::store(reinterpret_cast<zpointer*>(destination + i * step), good);
                 }
             } else {
                 for (size_t i = 0; i < batch; ++i) {
-                    const size_t offset = (base + (backward ? batch - i - 1 : i)) * stride;
-                    oop_copy_one(reinterpret_cast<zpointer*>(dst + offset + ref),
-                                 reinterpret_cast<zpointer*>(src + offset + ref));
-                    __atomic_store_n(reinterpret_cast<uintptr_t*>(dst + offset + primitive),
-                                     values[backward ? batch - i - 1 : i], __ATOMIC_RELAXED);
+                    const size_t offset = (backward ? batch - 1 - i : i) * step;
+                    oop_copy_one(reinterpret_cast<zpointer*>(destination + offset),
+                                 reinterpret_cast<zpointer*>(source + offset));
+                }
+            }
+        };
+        const bool twoWords = stride == 2 * sizeof(zpointer) && shared.count == 1;
+        while (length >= batch) {
+            const size_t base = backward ? (length - batch) * stride : 0;
+            std::byte* source = src + base;
+            std::byte* destination = dst + base;
+            if (twoWords) {
+                // String and other two-word records: keep the stride constant
+                // and move the single primitive word with atomic word accesses.
+                const size_t ref = shared.slots[0];
+                copyRefs(destination + ref, source + ref, 2 * sizeof(zpointer));
+                const size_t primitive = sizeof(zpointer) - ref;
+                for (size_t i = 0; i < batch; ++i) {
+                    const size_t offset = (backward ? batch - 1 - i : i) * 2 * sizeof(zpointer) + primitive;
+                    auto* input = reinterpret_cast<uintptr_t*>(source + offset);
+                    __atomic_store_n(reinterpret_cast<uintptr_t*>(destination + offset),
+                                     __atomic_load_n(input, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+                }
+            } else {
+                size_t copied = 0;
+                // The sentinel at stride accounts for a trailing primitive gap.
+                for (size_t index = 0; index <= shared.count; ++index) {
+                    const bool atEnd = index == shared.count;
+                    const size_t ref = atEnd ? stride : shared.slots[index];
+                    if (ref != copied) {
+                        for (size_t i = 0; i < batch; ++i) {
+                            const size_t offset = (backward ? batch - 1 - i : i) * stride + copied;
+                            AccessInternal::value_copy_internal(source + offset, destination + offset, ref - copied);
+                        }
+                    }
+                    if (!atEnd) {
+                        copyRefs(destination + ref, source + ref, stride);
+                        copied = ref + sizeof(zpointer);
+                    }
                 }
             }
             if (!backward) {

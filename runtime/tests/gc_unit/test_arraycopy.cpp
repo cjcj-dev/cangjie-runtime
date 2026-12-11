@@ -320,6 +320,45 @@ GC_TEST(ArrayCopyStructBulk, StringOverlapsForward) { CheckStringCopy(false, fal
 GC_TEST(ArrayCopyStructBulk, StringOverlapsBackward) { CheckStringCopy(true, false); }
 GC_TEST(ArrayCopyStructBulk, StringMixedDestinationColors) { CheckStringCopy(false, true); }
 
+GC_TEST(ArrayCopyStructBulk, MultipleReferenceColumnsAndPrimitiveGaps)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    ArrayCopyMutatorScope scope;
+    constexpr size_t words = 5;
+    constexpr size_t stride = words * sizeof(zpointer);
+    constexpr size_t count = 9;
+    // Primitive words surround and separate two independent references.
+    StructArrayLayout layout(heap, stride, (1 << 1) | (1 << 3), count + 1);
+    auto word = [&](size_t row, size_t col) { return layout.content + row * stride + col * sizeof(zpointer); };
+    auto target = [&](size_t row, size_t col) { return (row + col) % 3 ? heap.obj1 : heap.obj0; };
+    for (bool reverse : {false, true}) {
+        for (size_t row = 0; row <= count; ++row) {
+            for (size_t col = 0; col < words; ++col) {
+                if (col == 1 || col == 3) { HeapSlotAt<>(word(row, col)).StoreColoured(StoreGoodPointer(target(row, col))); }
+                else { *reinterpret_cast<uintptr_t*>(word(row, col)) = row * words + col; }
+            }
+        }
+        const size_t src = reverse ? 0 : 1;
+        const size_t dst = reverse ? 1 : 0;
+        const size_t dirty = reverse ? count : 0; // destination-only row
+        const zpointer previous = to_zpointer(raw(StoreGoodPointer(heap.obj0)) ^ ZPointerMarkedOldMask);
+        HeapSlotAt<>(word(dirty, 3)).StoreColoured(previous);
+        CJ_MCC_ArrayCopyStruct(layout.array, word(dst, 0), count * stride, layout.array, word(src, 0), count * stride);
+        for (size_t row = 0; row < count; ++row) {
+            for (size_t col = 0; col < words; ++col) {
+                if (col == 1 || col == 3) {
+                    GC_EXPECT_EQ(raw(HeapSlotAt<>(word(dst + row, col)).GetFieldValue()), raw(StoreGoodPointer(target(src + row, col))));
+                } else {
+                    GC_EXPECT_EQ(*reinterpret_cast<uintptr_t*>(word(dst + row, col)), (src + row) * words + col);
+                }
+            }
+        }
+        GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer,
+                                     reinterpret_cast<volatile zpointer*>(word(dirty, 3)), previous));
+    }
+}
+
 // Reference-free 12-byte element: disjoint and both overlap directions.
 GC_TEST(ArrayCopyStructBulk, RefFreeOddStrideHonoursOverlap)
 {
