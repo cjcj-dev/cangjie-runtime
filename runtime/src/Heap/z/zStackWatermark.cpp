@@ -451,6 +451,8 @@ ZStackWatermark::ZStackWatermark(Mutator& owner) : StackWatermark(owner) { Reset
 void ZStackWatermark::Reset()
 {
     StackWatermark::Reset();
+    pendingFields.clear();
+    processedEnd = 0;
     oldWatermarks[0] = { ZPointerStoreBadMask, 1 };
     oldWatermarks[1] = {};
     oldWatermarks[2] = {};
@@ -688,7 +690,9 @@ void StackWatermarkSet::safepoint_synchronize_begin()
     if (VMThread::is_VM_thread() && VMThread::vm_operation()->skip_thread_oop_barriers()) { return; }
     ThreadsListHandle threads;
     for (size_t i = 0; i < threads.length(); ++i) {
-        start_processing(*threads.thread_at(i));
+        Mutator& thread = *threads.thread_at(i);
+        auto lock = thread.LockLifecycle();
+        if (!thread.IsGCDetached()) { start_processing(thread); }
     }
 }
 

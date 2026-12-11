@@ -33,24 +33,38 @@
 #endif
 
 namespace MapleRuntime {
+void MutatorManager::CacheCarrierMutator(Mutator* mutator)
+{
+    static_cast<CJThread*>(mutator->GetCjthreadPtr())->parkedMutator = mutator;
+}
+
 void MutatorManager::ConstructMutator(void* carrier)
 {
     auto* cjthread = static_cast<CJThread*>(carrier);
     CHECK_DETAIL(cjthread != nullptr && cjthread->mutator == nullptr,
                  "logical mutator construction requires an empty carrier");
-    // threads.cpp:1048-1064: construct before publishing; attach the GC
-    // state and the SMR list in the same phase. This also applies when a
-    // foreign OS thread reuses its carrier after the previous logical exit.
-    cjthread->mutator = Mutator::NewMutator();
-    cjthread->mutator->SetCjthreadPtr(cjthread);
+    Mutator* mutator = cjthread->parkedMutator;
+    const bool reuse = mutator != nullptr;
+    if (!reuse) {
+        mutator = Mutator::NewMutator();
+        mutator->SetCjthreadPtr(cjthread);
+        mutator->reusableCarrier = cjthread->schedule != nullptr && cjthread->schedule->scheduleType == SCHEDULE_DEFAULT;
+    }
     auto& manager = MutatorManager::Instance();
     if (Mutator* current = ThreadLocal::GetMutator()) {
         manager.AcquireMutatorManagementRLockForMutator(*current);
     } else {
         manager.MutatorManagementRLock();
     }
-    cjthread->mutator->AttachToGC();
-    ThreadsSMRSupport::add_thread(cjthread->mutator);
+    if (reuse) {
+        auto lock = mutator->LockLifecycle();
+        mutator->ReattachToGC();
+        cjthread->parkedMutator = nullptr;
+    } else {
+        mutator->AttachToGC();
+        ThreadsSMRSupport::add_thread(mutator);
+    }
+    cjthread->mutator = mutator;
     manager.MutatorManagementRUnlock();
 }
 } // namespace MapleRuntime
@@ -187,6 +201,10 @@ void CJThreadStackMemFree(struct CJThread *cjthread, char *stackTopAddr, size_t 
 
 void CJThreadMemFree(struct CJThread *cjthread)
 {
+    if (cjthread->parkedMutator != nullptr) {
+        g_scheduleManager.destructorFunc(cjthread->parkedMutator);
+        cjthread->parkedMutator = nullptr;
+    }
     CJThreadStackMemFree(cjthread, cjthread->stack.stackTopAddr, cjthread->stack.stackSize);
     cjthread->uncoloredRootLock.~recursive_mutex();
     free(cjthread);
@@ -537,7 +555,7 @@ static char* StableStackAlloc(CJThread* thread, size_t initial, bool protect, si
 }
 
 // Called only when acquiring an inactive cached carrier, before CJThreadInit.
-// Its former Mutator has already been destroyed by CJThreadFree.
+// Its former logical execution has detached from GC.
 static bool StableStackReset(CJThread* thread)
 {
     const size_t initial = thread->stackInitialSize;

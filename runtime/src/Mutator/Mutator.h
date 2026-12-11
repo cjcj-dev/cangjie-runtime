@@ -84,6 +84,12 @@ public:
     bool IsGCDetached() const { return gcDetached.load(std::memory_order_acquire); }
     void SetGCDetached() { gcDetached.store(true, std::memory_order_release); }
     void ResetMutator();
+    void ReattachToGC();
+    uint64_t Incarnation() const { return incarnation.load(std::memory_order_acquire); }
+    static uint64_t LatestIncarnation() { return lastIncarnation.load(std::memory_order_acquire); }
+    // SMR protects the allocation. This lock also protects the execution
+    // state against detach and re-attach while a concurrent visitor uses it.
+    std::unique_lock<std::recursive_mutex> LockLifecycle() { return std::unique_lock(lifecycleLock); }
 
 
     static Mutator* GetMutator() noexcept;
@@ -588,6 +594,7 @@ public:
 
     // Pointer to data used during hotfix interpreter execution
     DYN_CJThreadSpecificData interpreterCJThreadData;
+    bool interpreterStarted = false;
     bool isRuntimeMutator = false;
 
     void markAsRuntimeMutator()
@@ -597,6 +604,12 @@ public:
 #endif
 private:
     HandshakeState handshakeState{this};
+    std::recursive_mutex lifecycleLock;
+    static std::atomic<uint64_t> lastIncarnation;
+    std::atomic<uint64_t> incarnation{0};
+    friend class MutatorManager;
+    bool reusableCarrier = false;
+    bool parkedListed = false;
 
 };
 

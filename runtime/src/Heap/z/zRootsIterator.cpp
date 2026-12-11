@@ -175,7 +175,9 @@ void JavaThreadsIterator::Apply(const std::function<void(Mutator&)>& visitor)
         if (index >= threads.length()) {
             return;
         }
-        visitor(*threads.thread_at(index));
+        Mutator& thread = *threads.thread_at(index);
+        auto lock = thread.LockLifecycle();
+        if (!thread.IsGCDetached()) { visitor(thread); }
     }
 }
 

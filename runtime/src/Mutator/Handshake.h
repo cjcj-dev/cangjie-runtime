@@ -26,6 +26,8 @@ class HandshakeOperation {
 public:
     HandshakeOperation(HandshakeClosure* cl, Mutator* target);
     void prepare(Mutator* target, Mutator* executingThread);
+    bool accepts(Mutator* thread) const;
+    void execute_on(Mutator* thread, Mutator* executor);
     HandshakeClosure* closure() const { return cl_; }
     Mutator* target() const { return target_; }
     void do_handshake(Mutator* thread);
@@ -36,6 +38,7 @@ private:
     HandshakeClosure* cl_;
     Mutator* target_;
     Mutator* requester_;
+    const uint64_t incarnationLimit_;
     std::atomic<int> pending_{1};
 };
 

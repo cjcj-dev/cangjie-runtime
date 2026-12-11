@@ -915,7 +915,9 @@ bool CJFileLoader::HasActiveImageFrames(BaseFile* baseFile) const
             : HandshakeClosure("ELF active-image preflight"), imageAddress(image)
         {
             for (size_t i = 0; i < threads.length(); ++i) {
-                scanned.emplace(threads.thread_at(i), false);
+                Mutator* thread = threads.thread_at(i);
+                auto guard = thread->LockLifecycle();
+                if (!thread->IsGCDetached()) { scanned.emplace(thread, ScanState{thread->Incarnation(), false}); }
             }
             remaining = scanned.size();
         }
@@ -939,9 +941,15 @@ bool CJFileLoader::HasActiveImageFrames(BaseFile* baseFile) const
     private:
         void Scan(Mutator* mutator, bool requireSafe)
         {
+            auto guard = mutator->LockLifecycle();
             std::lock_guard<std::mutex> resultLock(lock);
             auto it = scanned.find(mutator);
-            if (active || it == scanned.end() || it->second) { return; }
+            if (active || it == scanned.end() || it->second.complete) { return; }
+            if (mutator->IsGCDetached() || mutator->Incarnation() != it->second.incarnation) {
+                it->second.complete = true;
+                --remaining;
+                return;
+            }
             mutator->MutatorLock();
             // Pairs with PublishLeaveSaferegion and HandleSuspensionRequest:
             // announce before reading the saferegion state, so a parked
@@ -968,14 +976,15 @@ bool CJFileLoader::HasActiveImageFrames(BaseFile* baseFile) const
                     }
                 }
             }
-            it->second = true;
+            it->second.complete = true;
             --remaining;
             mutator->DecObserver();
             mutator->MutatorUnlock();
         }
 
         const Uptr imageAddress;
-        std::unordered_map<Mutator*, bool> scanned;
+        struct ScanState { uint64_t incarnation; bool complete; };
+        std::unordered_map<Mutator*, ScanState> scanned;
         std::mutex lock;
         size_t remaining = 0;
         bool active = false;

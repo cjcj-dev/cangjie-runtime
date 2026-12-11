@@ -182,18 +182,23 @@ void MutatorManager::TransitMutatorToExit()
     Mutator* mutator = Mutator::GetMutator();
     CHECK_DETAIL(mutator != nullptr, "Mutator has not initialized or has been fini: %p", mutator);
     PackageInitTable::OwnerExit();
-    // Complete this identity's phase processing before detaching its roots.
-    // threads.cpp:1099-1114 keeps the watermark alive through the last transition.
-    StackWatermarkSet::on_safepoint(*mutator);
     // threads.cpp:1089-1104 (Threads::remove): final publication and removal
     // must both complete before the exiting thread becomes safepoint-safe.
-    RemoveMutator(*mutator);
+    const bool park = mutator->reusableCarrier;
+    DetachMutator(*mutator, park);
     (void)mutator->EnterSaferegion(false);
     mutator->ResetMutator();
+#ifdef INTERPRETER_ENABLED
+    if (park) { mutator->DestroyInterpreterPart(); }
+#endif
     UnbindMutator(*mutator);
     if (mutator->GetCjthreadPtr() != nullptr) {
         ConcurrencyModel::SetMutator(nullptr);
-        ThreadsSMRSupport::smr_delete(mutator);
+        if (park) {
+            CacheCarrierMutator(mutator);
+        } else {
+            ThreadsSMRSupport::smr_delete(mutator);
+        }
     }
 }
 
@@ -216,6 +221,11 @@ void MutatorManager::DestroyMutator(Mutator* mutator)
 // Mutator has one exit owner, so distinct identities can flush in parallel.
 void MutatorManager::RemoveMutator(Mutator& mutator)
 {
+    DetachMutator(mutator, false);
+}
+
+void MutatorManager::DetachMutator(Mutator& mutator, bool park)
+{
     Mutator* current = Mutator::GetMutator();
     if (current != nullptr) {
         // mutex.cpp:87-127: safepoint-cooperative blocking acquisition.
@@ -223,14 +233,21 @@ void MutatorManager::RemoveMutator(Mutator& mutator)
     } else {
         MutatorManagementRLock();
     }
+    auto lifecycle = mutator.LockLifecycle();
     if (!mutator.IsGCDetached()) {
         // OpenJDK handshake.cpp:323-328 and zBarrierSet.cpp:270-272.
         // Lock acquisition can span a phase change on the final transition.
+        if (current == &mutator) { StackWatermarkSet::on_safepoint(mutator); }
         StackWatermarkSet::start_processing(mutator);
         BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
         CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
-        ThreadsSMRSupport::remove_thread(&mutator);
+        if (!park) { ThreadsSMRSupport::remove_thread(&mutator); }
         mutator.SetGCDetached();
+        mutator.parkedListed = park;
+    } else if (mutator.parkedListed) {
+        // A parked logical thread was detached without removing its carrier.
+        ThreadsSMRSupport::remove_thread(&mutator);
+        mutator.parkedListed = false;
     }
     MutatorManagementRUnlock();
 }
@@ -339,31 +356,41 @@ void MutatorManager::AcquireMutatorManagementRLockForMutator(Mutator& mutator)
 bool MutatorManager::TryAcquireMutatorManagementWLock()
 {
     std::unique_lock<std::mutex> lock(managementMutex, std::try_to_lock);
-    if (!lock || managementWriter || managementReaders != 0) { return false; }
+    if (!lock || managementWriter) { return false; }
+    size_t expected = mgmtWritersWaiting != 0 ? ManagementWriterGate : 0;
+    if (!managementAdmissions.compare_exchange_strong(expected, ManagementWriterGate, std::memory_order_acq_rel)) {
+        return false;
+    }
     managementWriter = true;
     return true;
 }
 
 bool MutatorManager::TryAcquireMutatorManagementRLock()
 {
-    std::unique_lock<std::mutex> lock(managementMutex, std::try_to_lock);
-    if (!lock || managementWriter || mgmtWritersWaiting != 0) { return false; }
-    ++managementReaders;
-    return true;
+    size_t readers = managementAdmissions.load(std::memory_order_relaxed);
+    while ((readers & ManagementWriterGate) == 0) {
+        if (managementAdmissions.compare_exchange_weak(readers, readers + 1, std::memory_order_acquire,
+                                                       std::memory_order_relaxed)) { return true; }
+    }
+    return false;
 }
 
 void MutatorManager::MutatorManagementRLock()
 {
+    if (TryAcquireMutatorManagementRLock()) { return; }
     std::unique_lock<std::mutex> lock(managementMutex);
-    managementChanged.wait(lock, [&] { return !managementWriter && mgmtWritersWaiting == 0; });
-    ++managementReaders;
+    managementChanged.wait(lock, [&] { return TryAcquireMutatorManagementRLock(); });
 }
 
 void MutatorManager::MutatorManagementRUnlock()
 {
-    std::lock_guard<std::mutex> lock(managementMutex);
-    CHECK(managementReaders > 0);
-    if (--managementReaders == 0 && mgmtWritersWaiting != 0) { managementChanged.notify_all(); }
+    const size_t previous = managementAdmissions.fetch_sub(1, std::memory_order_release);
+    CHECK((previous & ~ManagementWriterGate) != 0);
+    if (previous == ManagementWriterGate + 1) {
+        // Serialize the last-reader notification with the writer's wait predicate.
+        std::lock_guard<std::mutex> lock(managementMutex);
+        managementChanged.notify_all();
+    }
 }
 
 void MutatorManager::MutatorManagementWUnlock()
@@ -371,6 +398,7 @@ void MutatorManager::MutatorManagementWUnlock()
     std::lock_guard<std::mutex> lock(managementMutex);
     CHECK(managementWriter);
     managementWriter = false;
+    if (mgmtWritersWaiting == 0) { managementAdmissions.store(0, std::memory_order_release); }
     managementChanged.notify_all();
 }
 
@@ -378,19 +406,26 @@ void MutatorManager::AnnounceMgmtWriterPending()
 {
     std::lock_guard<std::mutex> lock(managementMutex);
     ++mgmtWritersWaiting;
+    managementAdmissions.fetch_or(ManagementWriterGate, std::memory_order_acq_rel);
 }
 
 void MutatorManager::WithdrawMgmtWriterPending()
 {
     std::lock_guard<std::mutex> lock(managementMutex);
-    if (--mgmtWritersWaiting == 0) { managementChanged.notify_all(); }
+    if (--mgmtWritersWaiting == 0 && !managementWriter) {
+        managementAdmissions.fetch_and(~ManagementWriterGate, std::memory_order_release);
+        managementChanged.notify_all();
+    }
 }
 
 void MutatorManager::WaitForManagementWriter(bool watchdog)
 {
     std::unique_lock<std::mutex> lock(managementMutex);
     ++mgmtWritersWaiting;
-    auto available = [&] { return !managementWriter && managementReaders == 0; };
+    managementAdmissions.fetch_or(ManagementWriterGate, std::memory_order_acq_rel);
+    auto available = [&] {
+        return !managementWriter && managementAdmissions.load(std::memory_order_acquire) == ManagementWriterGate;
+    };
     if (!available()) {
         if (watchdog) {
             using Clock = std::chrono::steady_clock;
@@ -423,7 +458,9 @@ void MutatorManager::VisitAllMutators(MutatorVisitor func)
 {
     ThreadsListHandle threads;
     for (size_t i = 0; i < threads.length(); ++i) {
-        func(*threads.thread_at(i));
+        Mutator& thread = *threads.thread_at(i);
+        auto lock = thread.LockLifecycle();
+        if (!thread.IsGCDetached()) { func(thread); }
     }
 }
 
@@ -668,11 +705,15 @@ void MutatorManager::SampleMainThread()
 
     const CJThreadHandle main = GetMainThreadHandle();
     if (main == nullptr) { return; }
-    VisitAllMutatorsExceptFinalizer([&](Mutator& thread) {
-        if (thread.GetCjthreadPtr() == main) {
-            Handshake::execute(&sample, &thread);
+    Mutator* finalizer = Heap::GetHeap().GetFinalizerProcessor().GetMutator();
+    ThreadsListHandle threads;
+    for (size_t i = 0; i < threads.length(); ++i) {
+        Mutator* thread = threads.thread_at(i);
+        if (thread != finalizer && !thread->IsGCDetached() && thread->GetCjthreadPtr() == main) {
+            Handshake::execute(&sample, thread);
+            return;
         }
-    });
+    }
 }
 
 void MutatorManager::DumpMutators(uint32_t timeoutTimes)

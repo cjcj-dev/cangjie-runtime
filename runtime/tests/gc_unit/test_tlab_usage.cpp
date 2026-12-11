@@ -18,6 +18,7 @@
 #include "Heap/shared/collectedHeap.hpp"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/z/zMark.hpp"
+#include "Heap/z/concurrentGCBreakpoints.hpp"
 #include "UnwindStack/StackFrameCursor.h"
 #include "TypeInfoManager.h"
 #include "ObjectModel/MObject.h"
@@ -1386,5 +1387,141 @@ GC_RUNTIME_OTHER_VM_TEST(TLABRefill, RetainsUsefulTailAndRaisesWasteLimit)
 GC_RUNTIME_OTHER_VM_TEST(TLABRefill, WasteLimitEqualityRefills)
 {
     CheckTLABWasteLimit(false);
+}
+#endif
+
+#if defined(__linux__)
+namespace {
+class CountCarrier final : public HandshakeClosure {
+public:
+    explicit CountCarrier(Mutator* owner) : HandshakeClosure("count carrier incarnation"), target(owner) {}
+    void do_thread(Mutator* thread) override { if (thread == target) { ++calls; } }
+    Mutator* target;
+    std::atomic<unsigned> calls{0};
+};
+
+struct CarrierCycle {
+    Mutator* first = nullptr;
+    Mutator* second = nullptr;
+    uint64_t generation = 0;
+    bool duringMark = false;
+    std::unique_ptr<CountCarrier> previous;
+    std::unique_ptr<HandshakeOperation> stale;
+    bool parked = false;
+    bool clean = false;
+    bool hidden = false;
+    bool rearmed = false;
+    bool handshake = false;
+    bool root = false;
+};
+
+void* FirstCarrierTask(void* arg)
+{
+    auto& state = *static_cast<CarrierCycle*>(arg);
+    auto* owner = Mutator::GetMutator();
+    owner->SetManagedContext(false);
+    state.first = owner;
+    state.previous = std::make_unique<CountCarrier>(owner);
+    state.stale = std::make_unique<HandshakeOperation>(state.previous.get(), owner);
+    state.generation = owner->Incarnation();
+    MCC_NewObject(TLABTestType(), 4096);
+    return nullptr;
+}
+void* NextCarrierTask(void* arg)
+{
+    auto& state = *static_cast<CarrierCycle*>(arg);
+    auto* owner = Mutator::GetMutator();
+    state.second = owner;
+    if (owner != state.first) { return nullptr; }
+    owner->SetManagedContext(false);
+    state.rearmed = !owner->IsGCDetached() && owner->Incarnation() > state.generation &&
+        owner->GetGCData().storeGoodMask == ThreadGCData::PublishedMasks().storeGood;
+    owner->GetHandshakeState().add_operation(state.stale.get());
+    owner->GetHandshakeState().process_by_self();
+    CountCarrier current(owner);
+    Handshake::execute(&current);
+    state.handshake = state.stale->is_completed() && current.calls.load() == 1;
+    auto* type = TLABTestType();
+    const size_t depth = owner->NativeFrameRootCount();
+    auto* object = MCC_NewObject(type, 4096);
+    auto* slot = owner->AddNativeFrameRoot(object);
+    ConcurrentGCBreakpoints::RunToIdle();
+    Heap::GetHeap().RequestGC(GC_REASON_YOUNG);
+    auto* live = to_object(safe(slot->LoadPlain()));
+    state.root = live != nullptr && live->GetTypeInfo() == type;
+    owner->PopNativeFrameRootsTo(depth);
+    return nullptr;
+}
+bool AwaitCarrierTask(CJTaskFunc task, CarrierCycle& state)
+{
+    auto handle = RunCJTask(task, &state);
+    if (!handle) { return false; }
+    // Yield the only processor to the newly enqueued child. Returning to the
+    // parent puts the completed child's carrier on this processor's free list.
+    CJThreadResched();
+    void* result = nullptr;
+    const bool ok = GetTaskRet(handle, &result) == E_OK;
+    ReleaseHandle(handle);
+    return ok;
+}
+void* DriveCarrierCycle(void* arg)
+{
+    auto& state = *static_cast<CarrierCycle*>(arg);
+    Mutator::GetMutator()->SetManagedContext(false);
+    state.duringMark = ConcurrentGCBreakpoints::RunTo("BEFORE MARKING COMPLETED");
+    if (!AwaitCarrierTask(FirstCarrierTask, state)) { return nullptr; }
+    {
+        ThreadsListHandle list;
+        if (!list.includes(state.first)) { return nullptr; }
+        state.parked = state.first->IsGCDetached();
+        auto& data = state.first->GetGCData();
+        state.clean = data.storeBarrierBuffer->IsEmpty() && data.markStacks[0].IsEmpty() &&
+            data.markStacks[1].IsEmpty() && state.first->tlab()->TLABSize() == 0;
+    }
+    Handshake::execute(state.previous.get());
+    state.hidden = state.previous->calls.load() == 0;
+    AwaitCarrierTask(NextCarrierTask, state);
+    state.handshake &= state.previous->calls.load() == 0;
+    return nullptr;
+}
+}
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ReuseAcrossCollectionAndHandshake)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    CarrierCycle state;
+    ConcurrentGCBreakpoints::AcquireControl();
+    auto task = RunCJTask(DriveCarrierCycle, &state);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    ConcurrentGCBreakpoints::ReleaseControl();
+    const bool same = state.first != nullptr && state.first == state.second;
+    std::fprintf(stderr, "CARRIER_CYCLE same=%d parked=%d clean=%d hidden=%d rearmed=%d handshake=%d root=%d\n",
+        same, state.parked, state.clean, state.hidden, state.rearmed, state.handshake, state.root);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(state.duringMark && same && state.parked && state.clean && state.hidden && state.rearmed && state.handshake && state.root);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(CarrierLifecycle, ShutdownRemovesParkedIdentity)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    CarrierCycle state;
+    auto task = RunCJTask(FirstCarrierTask, &state);
+    void* result = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &result), E_OK);
+    ReleaseHandle(task);
+    {
+        ThreadsListHandle before;
+        GC_EXPECT_TRUE(before.includes(state.first) && state.first->IsGCDetached());
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    ThreadsListHandle after;
+    GC_EXPECT_TRUE(!after.includes(state.first));
 }
 #endif

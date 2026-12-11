@@ -181,6 +181,7 @@ struct CJThread {
     std::vector<unsigned long long> threadStackTopList;
 #endif
     MapleRuntime::CreatorFrameInfo creatorFrame; // Keep assembly and generated-code offsets stable.
+    MapleRuntime::Mutator* parkedMutator; // Owned by the free carrier until reuse or destruction.
 };
 
 // These fields are consumed by generated code and the context-switch assembly.

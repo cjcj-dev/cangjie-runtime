@@ -25,7 +25,29 @@ HandshakeState& Handshake::Current()
 }
 
 HandshakeOperation::HandshakeOperation(HandshakeClosure* cl, Mutator* target)
-    : cl_(cl), target_(target), requester_(ThreadLocal::GetMutator()) {}
+    : cl_(cl), target_(target), requester_(ThreadLocal::GetMutator()),
+      incarnationLimit_(Mutator::LatestIncarnation()) {}
+
+bool HandshakeOperation::accepts(Mutator* thread) const
+{
+    return thread == nullptr || (!thread->IsGCDetached() && thread->Incarnation() <= incarnationLimit_);
+}
+
+void HandshakeOperation::execute_on(Mutator* thread, Mutator* executor)
+{
+    if (thread == nullptr) {
+        prepare(nullptr, executor);
+        do_handshake(nullptr);
+        return;
+    }
+    auto lock = thread->LockLifecycle();
+    if (accepts(thread)) {
+        prepare(thread, executor);
+        do_handshake(thread);
+    } else {
+        pending_.fetch_sub(1, std::memory_order_release);
+    }
+}
 
 // HotSpot handshake.cpp:316-330: closures may read both target stack oops
 // and handles owned by the requester, before either thread resumes.
@@ -106,8 +128,7 @@ bool HandshakeState::process_by_self()
         if (op->target() != nullptr && op->target() != handshakee_) {
             break;
         }
-        op->prepare(handshakee_, handshakee_);
-        op->do_handshake(handshakee_);
+        op->execute_on(handshakee_, handshakee_);
         remove_op(op);
     }
     // All current operations are synchronous; only an asynchronous operation
@@ -160,8 +181,7 @@ bool HandshakeState::try_process()
         lock_.unlock();
         return false;
     }
-    op->prepare(handshakee_, ThreadLocal::GetMutator());
-    op->do_handshake(handshakee_);
+    op->execute_on(handshakee_, ThreadLocal::GetMutator());
     remove_op(op);
     lock_.unlock();
     return true;
@@ -206,6 +226,7 @@ public:
         ThreadsListHandle threads;
         size_t issued = 0;
         for (size_t i = 0; i < threads.length(); ++i) {
+            if (!op_->accepts(threads.thread_at(i))) { continue; }
             threads.thread_at(i)->GetHandshakeState().enqueue_operation(op_);
             ++issued;
         }

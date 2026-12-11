@@ -48,7 +48,8 @@ void ThreadGCData::VisitOwners(
         ThreadsListHandle threads;
         for (size_t i = 0; i < threads.length(); ++i) {
             Mutator* owner = threads.thread_at(i);
-            visitor(owner->GetGCData(), owner, nullptr);
+            auto lock = owner->LockLifecycle();
+            if (!owner->IsGCDetached()) { visitor(owner->GetGCData(), owner, nullptr); }
         }
     }
     VisitNativeOwners([&](ThreadGCData& data, ThreadLocalData* tls) { visitor(data, nullptr, tls); });

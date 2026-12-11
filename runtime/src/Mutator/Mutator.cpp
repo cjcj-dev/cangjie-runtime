@@ -189,16 +189,18 @@ void Mutator::InitInterpreterPart()
 
     DLOG(INTERPRETER, "[Mutator] init interpreter part for cjThread %p\n", this);
     InterpreterCJThreadStart(&(this->interpreterCJThreadData));
+    interpreterStarted = true;
 }
 
 void Mutator::DestroyInterpreterPart()
 {
-    if (isRuntimeMutator) {
+    if (!interpreterStarted) {
         return;
     }
 
     DLOG(INTERPRETER, "[Mutator] destruct interpreter part for cjThread %p\n", this);
     InterpreterCJThreadDestroy(&(this->interpreterCJThreadData));
+    interpreterStarted = false;
 }
 #endif
 
@@ -229,6 +231,32 @@ void Mutator::Init()
 #ifdef INTERPRETER_ENABLED
     InitInterpreterPart();
 #endif
+}
+
+std::atomic<uint64_t> Mutator::lastIncarnation{0};
+
+void Mutator::ReattachToGC()
+{
+    CHECK(parkedListed && IsGCDetached() && InSaferegion());
+    parkedListed = false;
+    CHECK(gcData.invisible_root() == nullptr && nativeFrameRoots.empty());
+    tid = 0;
+    stackBoundAddr = nullptr;
+    stackBaseAddr = stackTopAddr = stackSize = 0;
+    entryGrowArmed = false;
+    entryGrowRequiredLow = nativeGrowRequiredLow = 0;
+    entryGrowReceiver = nullptr;
+    enumYoung.store(0, std::memory_order_relaxed);
+    suspensionFlag.store(0, std::memory_order_relaxed);
+#ifdef _WIN64
+    stackGrowFrameSize = 0;
+#endif
+    for (auto& slot : rawDataSlots) { slot.store(0, std::memory_order_relaxed); }
+    rawDataOverflow.store(0, std::memory_order_relaxed);
+    Init();
+    AttachToGC();
+    incarnation.store(lastIncarnation.fetch_add(1, std::memory_order_acq_rel) + 1, std::memory_order_release);
+    gcDetached.store(false, std::memory_order_release);
 }
 
 void Mutator::AttachToGC()

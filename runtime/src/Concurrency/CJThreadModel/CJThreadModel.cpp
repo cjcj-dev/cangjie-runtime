@@ -134,6 +134,8 @@ extern "C" void MRT_DestroyMutator(void* mutator)
 extern "C" bool MRT_CheckMutatorStatus(void* mutator)
 {
     Mutator *curMutator = reinterpret_cast<Mutator*>(mutator);
+    auto lock = curMutator->LockLifecycle();
+    if (curMutator->IsGCDetached()) { return false; }
     auto status = curMutator->GetUnwindContext().GetUnwindContextStatus();
     if (status == UnwindContextStatus::RISKY && curMutator->InSaferegion()) {
         curMutator->SetSuspensionFlag(Mutator::SuspensionType::SUSPENSION_FOR_EXIT);

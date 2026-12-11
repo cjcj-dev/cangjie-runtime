@@ -113,6 +113,10 @@ void AllocBuffer::Init()
 {
     if (initialized) { return; }
     initialized = true;
+    tlabStatistics = {};
+    tlabAllocationFraction = {};
+    tlabRefills.store(0, std::memory_order_relaxed);
+    refillRate = {};
     static_assert(offsetof(AllocBuffer, tlab) == 0, "compiler TLAB inline ABI");
     static_assert(offsetof(TLAB, top) == 0, "compiler TLAB top ABI");
     static_assert(offsetof(TLAB, end) == 8, "compiler TLAB end ABI");
