@@ -9,6 +9,7 @@
 #include "Cangjie.h"
 #include "TypeInfoManager.h"
 #include "gc_unittest.hpp"
+#include "gc_product_access_test.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zAddress.hpp"
 #include "Mutator/Mutator.h"
@@ -442,6 +443,42 @@ GC_COMPONENT_OTHER_VM_TEST(InterpreterWatermark, RegistersLoadedInterpreterCode)
     GC_EXPECT_FALSE(native);
 }
 #endif
+
+GC_TEST(ManagementAdmission, PendingWriterWaitsForOutermostReader)
+{
+    MutatorManager manager;
+    std::promise<void> pending, innerReleased, checked, outerReleased;
+    manager.MutatorManagementRLock();
+    auto* outer = ThreadLocal::GetThreadLocalData();
+    bool rolledBack = false;
+    bool excluded = false;
+    bool acquired = false;
+    std::thread writer([&] {
+        manager.AnnounceMgmtWriterPending();
+        rolledBack = !MutatorManagerTest::TryPublishCollidingReader(manager, outer);
+        pending.set_value();
+        innerReleased.get_future().wait();
+        excluded = !manager.TryAcquireMutatorManagementWLock();
+        if (!excluded) { manager.MutatorManagementWUnlock(); }
+        checked.set_value();
+        outerReleased.get_future().wait();
+        acquired = manager.TryAcquireMutatorManagementWLock();
+        if (acquired) { manager.MutatorManagementWUnlock(); }
+        manager.WithdrawMgmtWriterPending();
+    });
+    pending.get_future().wait();
+    const bool nested = manager.TryAcquireMutatorManagementRLock();
+    if (nested) { manager.MutatorManagementRUnlock(); }
+    innerReleased.set_value();
+    checked.get_future().wait();
+    manager.MutatorManagementRUnlock();
+    outerReleased.set_value();
+    writer.join();
+    GC_EXPECT_TRUE(rolledBack);
+    GC_EXPECT_TRUE(nested);
+    GC_EXPECT_TRUE(excluded);
+    GC_EXPECT_TRUE(acquired);
+}
 
 GC_TEST(ManagementAdmission, WriterDrainsEveryCarrier)
 {

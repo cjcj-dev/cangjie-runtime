@@ -279,9 +279,15 @@ static void LockFutureQueue(CJFuture* future)
 {
     int state = future->isWaitQueueInit.load(std::memory_order_relaxed);
     for (;;) {
-        if (state != -1 && future->isWaitQueueInit.compare_exchange_weak(state, -1, std::memory_order_acquire)) {
+        if (state != -1 && future->isWaitQueueInit.compare_exchange_weak(state, -1, std::memory_order_seq_cst,
+                                                                          std::memory_order_relaxed)) {
             return;
         }
+#if defined(__x86_64__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
         state = future->isWaitQueueInit.load(std::memory_order_relaxed);
     }
 }
@@ -377,7 +383,7 @@ void MRT_FutureWait(const void* ptr, int64_t timeout)
             future->waitNative = node;
         }
         if (node) { node->busy.fetch_add(1); }
-        future->isWaitQueueInit.store(node ? 1 : 0, std::memory_order_release);
+        future->isWaitQueueInit.store(node ? 1 : 0, std::memory_order_seq_cst);
         if (node) { break; }
     }
     if (!node) {

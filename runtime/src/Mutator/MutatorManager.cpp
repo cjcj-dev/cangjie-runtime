@@ -411,16 +411,27 @@ bool MutatorManager::TryAcquireMutatorManagementWLock()
 
 bool MutatorManager::TryAcquireMutatorManagementRLock()
 {
-    if (managementWriterGate.load(std::memory_order_acquire)) { return false; }
-    ThreadLocalData* empty = nullptr;
     auto* tls = ThreadLocal::GetThreadLocalData();
-    if (!CarrierReaderSlot(tls).owner.compare_exchange_strong(empty, tls)) {
-        overflowReaders.fetch_add(1);
+    if (tls->managementReadDepth != 0) {
+        CHECK(tls->managementReadDepth != UINT16_MAX);
+        ++tls->managementReadDepth;
+        return true;
     }
-    // Dekker: publish admission before reading the gate. The writer publishes
-    // the gate before scanning, so one side must observe the other.
-    if (!managementWriterGate.load()) { return true; }
-    MutatorManagementRUnlock();
+    if (managementWriterGate.load(std::memory_order_acquire)) { return false; }
+    return TryPublishReader(CarrierReaderSlot(tls), tls);
+}
+
+bool MutatorManager::TryPublishReader(ReaderSlot& slot, ThreadLocalData* tls)
+{
+    ThreadLocalData* empty = nullptr;
+    const bool claimedSlot = slot.owner.compare_exchange_strong(empty, tls);
+    if (!claimedSlot) { overflowReaders.fetch_add(1); }
+    // The writer publishes its gate before scanning the reader publications.
+    if (!managementWriterGate.load()) {
+        tls->managementReadDepth = 1;
+        return true;
+    }
+    ReleaseReaderPublication(slot, claimedSlot);
     return false;
 }
 
@@ -437,7 +448,15 @@ void MutatorManager::MutatorManagementRUnlock()
 {
     auto* tls = ThreadLocal::GetThreadLocalData();
     auto& slot = CarrierReaderSlot(tls);
-    if (slot.owner.load(std::memory_order_relaxed) == tls) {
+    CHECK(tls->managementReadDepth != 0);
+    if (--tls->managementReadDepth == 0) {
+        ReleaseReaderPublication(slot, slot.owner.load(std::memory_order_relaxed) == tls);
+    }
+}
+
+void MutatorManager::ReleaseReaderPublication(ReaderSlot& slot, bool claimedSlot)
+{
+    if (claimedSlot) {
         slot.owner.store(nullptr);
     } else {
         const size_t previous = overflowReaders.fetch_sub(1);

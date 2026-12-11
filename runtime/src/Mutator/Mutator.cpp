@@ -288,7 +288,7 @@ Mutator::~Mutator()
 void Mutator::PreparedToRun(ThreadLocalData* tls)
 {
     if (tls == nullptr) { tls = ThreadLocal::GetThreadLocalData(); }
-    if (UNLIKELY(!tls->markFlushRegistered)) { RegisterCurrentMarkFlushThread(); }
+    if (UNLIKELY(!tls->markFlushRegistered || !tls->cleanerRegistered)) { RegisterCurrentMarkFlushThread(); }
     const ParkPreparation preparation = parkPreparation;
     parkPreparation = ParkPreparation::NONE;
     if (preparation == ParkPreparation::OUTER_SAFE) {

@@ -238,14 +238,16 @@ public:
     void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;
-    // Each active carrier claims a private cache line. Oversubscription and
-    // nested admissions can use the overflow count without allocating in STW.
+    // Each active carrier claims a private cache line. Collisions share the overflow count.
+    // Nested admissions reuse the outer publication.
     struct alignas(64) ReaderSlot { std::atomic<ThreadLocalData*> owner{nullptr}; };
     static constexpr size_t ReaderSlots = 128;
     ReaderSlot readerSlots[ReaderSlots];
     std::atomic<size_t> overflowReaders{0};
     alignas(64) std::atomic<bool> managementWriterGate{false};
     ReaderSlot& CarrierReaderSlot(ThreadLocalData* tls);
+    bool TryPublishReader(ReaderSlot& slot, ThreadLocalData* tls);
+    void ReleaseReaderPublication(ReaderSlot& slot, bool claimedSlot);
     bool ManagementReadersActive() const;
     size_t mgmtWritersWaiting = 0;
     bool managementWriter = false;

@@ -53,10 +53,11 @@ struct ThreadLocalData {
     bool cleanerRegistered : 1;
     // HotSpot thread.hpp:209-230: identity bookkeeping exists only in ASSERT builds.
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
-    bool isSuspendibleThread;
-    bool isIndirectlySuspendibleThread;
-    bool isIndirectlySafepointThread;
+    bool isSuspendibleThread : 1;
+    bool isIndirectlySuspendibleThread : 1;
+    bool isIndirectlySafepointThread : 1;
 #endif
+    uint16_t managementReadDepth; // Physical carrier, including admissions in the overflow count.
     void* threadCache;
 #ifndef INTERPRETER_ENABLED
     void* gcDataOffsetPadding;

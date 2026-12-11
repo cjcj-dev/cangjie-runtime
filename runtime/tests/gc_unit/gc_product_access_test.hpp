@@ -12,6 +12,12 @@ public:
 };
 class MutatorManagerTest {
 public:
+    // Resume an optimistic admission after its first gate check. Select the
+    // occupied slot explicitly so the collision is independent of TLS placement.
+    static bool TryPublishCollidingReader(MutatorManager& manager, ThreadLocalData* outer)
+    {
+        return manager.TryPublishReader(manager.CarrierReaderSlot(outer), ThreadLocal::GetThreadLocalData());
+    }
     static void ParkOnCarrier(Mutator& owner) { MutatorManager::CacheCarrierMutator(&owner); }
     static size_t RegistrySize(MutatorManager& manager) {
         size_t nativeThreads = 0;

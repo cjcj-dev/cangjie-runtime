@@ -23,13 +23,21 @@ inline void Scalar(std::byte* dst, std::byte* src, size_t words, size_t stride, 
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+template<size_t bytes> struct VectorType;
+template<> struct VectorType<32> {
+    typedef uintptr_t Type __attribute__((vector_size(32), aligned(8), may_alias));
+};
+template<> struct VectorType<64> {
+    typedef uintptr_t Type __attribute__((vector_size(64), aligned(8), may_alias));
+};
+
 // zBarrierSetAssembler_x86.cpp:635-946. The volatile access captures each
 // vector once. Only reference lanes participate in checking and recoloring.
 template<size_t bytes>
 __attribute__((always_inline)) inline void VectorCopy(std::byte* dst, std::byte* src, size_t words,
                                                       size_t stride, size_t ref, CopyRef copy)
 {
-    typedef uintptr_t Vector __attribute__((vector_size(bytes), aligned(8), may_alias));
+    using Vector = typename VectorType<bytes>::Type;
     constexpr size_t lanes = bytes / sizeof(uintptr_t);
     constexpr size_t batch = 4 * lanes;
     const uintptr_t even = ref == 0 ? UINTPTR_MAX : 0;
