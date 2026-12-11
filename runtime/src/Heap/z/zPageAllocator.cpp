@@ -1122,6 +1122,13 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
     // ZGC zPageAllocator.cpp:2053-2075 creates the page and accounts generation usage here.
     ZPage* const page = ZPage::InitRegion(IndexOf(vmem), vmem.size(),
                                         static_cast<ZPageType>(allocation->GetRole()), allocation->Age());
+    // A cached or harvested extent can contain old objects. Only a full
+    // private anonymous commit (new mapping or successful DONTNEED) supplies
+    // zero bytes by construction. Publish before installing the page table entry.
+    if (allocation->single_partition_allocation()->allocation()->committed_capacity() == vmem.size() &&
+        physicalMemory->commits_zeroed_memory()) {
+        page->_zeroed_tail.store(true, std::memory_order_relaxed);
+    }
     if (page->is_medium()) {
         mediumPagesByShift[medium_size_class(vmem.size())].fetch_add(1, std::memory_order_relaxed);
         mediumPages.fetch_add(1, std::memory_order_relaxed);

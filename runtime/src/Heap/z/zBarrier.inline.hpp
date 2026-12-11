@@ -285,7 +285,7 @@ inline zaddress ZBarrier::make_load_good(zpointer ptr)
         return zaddress::null;
     }
     if (ZPointer::is_load_good_or_null(ptr)) {
-        return RefField<>(ptr).GetTargetObject();
+        return ZPointer::uncolor(ptr);
     }
     return relocate_or_remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
 }
@@ -296,7 +296,7 @@ inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
         return zaddress::null;
     }
     if (ZPointer::is_load_good_or_null(ptr)) {
-        return RefField<>(ptr).GetTargetObject();
+        return ZPointer::uncolor(ptr);
     }
     return remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
 }
@@ -341,7 +341,7 @@ inline zaddress ZBarrier::barrier(ZBarrierFastPath fast_path, SlowPath slow_path
     z_verify_safepoints_are_blocked();
 #endif
     if (fast_path(o)) {
-        return RefField<>(o).GetTargetObject();
+        return ZPointer::uncolor(o);
     }
     const zaddress load_good_addr = make_load_good(o);
     const zaddress good_addr = slow_path(load_good_addr);

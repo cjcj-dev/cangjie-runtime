@@ -36,6 +36,13 @@ public:
   ZPhysicalMemoryManager(size_t max_capacity);
 
   bool is_initialized() const;
+  bool commits_zeroed_memory() const {
+#if defined(__linux__) || defined(hongmeng)
+    return _backing.uses_anonymous_backing();
+#else
+    return false;
+#endif
+  }
 
   void warn_commit_limits(size_t max_capacity) const;
   void try_enable_uncommit(size_t min_capacity, size_t max_capacity);

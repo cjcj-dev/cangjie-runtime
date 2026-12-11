@@ -36,7 +36,7 @@ int ProcessorGlobalWrite(struct CJThread *cjthreadList[], unsigned int num)
     struct Schedule *sch;
     unsigned long length;
     unsigned long i;
-    void *buf[PROCESSOR_QUEUE_CAPACITY] = {nullptr};
+    void *buf[PROCESSOR_QUEUE_CAPACITY];
     struct Processor *processor;
 
     processor = ProcessorGet();
@@ -218,7 +218,7 @@ struct CJThread *ProcessorCJThreadSteal(struct Processor *localProcessor, struct
 {
     unsigned long stealNum;
     unsigned long pushNum;
-    void *buf[PROCESSOR_QUEUE_CAPACITY] = {nullptr};
+    void *buf[PROCESSOR_QUEUE_CAPACITY];
     struct Queue *localRunq;
 
     // Stealing cjthreads from other processor queues.

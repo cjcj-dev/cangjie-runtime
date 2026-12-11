@@ -259,6 +259,7 @@ bool ZPage::undo_alloc_object(uintptr_t addr, size_t size)
     const size_t aligned = AlignUp<size_t>(size, object_alignment());
     const zoffset_end newTop = top() - aligned;
     if (newTop != offset) { return false; }
+    _zeroed_tail.store(false, std::memory_order_release);
     _top = newTop;
     return true;
 }
@@ -272,6 +273,7 @@ bool ZPage::undo_alloc_object_atomic(uintptr_t addr, size_t size)
     for (;;) {
         zoffset_end newTop = oldTop - aligned;
         if (newTop != offset) { return false; }
+        _zeroed_tail.store(false, std::memory_order_release);
         if (__atomic_compare_exchange(&_top, &oldTop, &newTop, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             return true;
         }

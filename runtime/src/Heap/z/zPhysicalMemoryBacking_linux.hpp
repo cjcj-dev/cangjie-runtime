@@ -60,6 +60,7 @@ public:
   ~ZPhysicalMemoryBacking();
 
   bool is_initialized() const;
+  bool uses_anonymous_backing() const { return _use_anon; }
 
   void warn_commit_limits(size_t max_capacity) const;
 

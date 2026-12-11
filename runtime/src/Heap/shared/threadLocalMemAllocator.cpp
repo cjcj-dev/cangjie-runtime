@@ -42,7 +42,9 @@ MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow() const
     // Clear the new TLAB before its bounds are published.
     // allocate_new_tlab returned exactly actualSize owned bytes at start, so
     // the checked memset_s bound is redundant here.
-    std::memset(reinterpret_cast<void*>(start), 0, actualSize);
+    if (!Heap::page(to_zaddress_unsafe(start))->has_zeroed_tail()) {
+        std::memset(reinterpret_cast<void*>(start), 0, actualSize);
+    }
     tlab->FillTLAB(start, actualSize, true);
     return tlab->Allocate(_size, _type);
 }
@@ -63,8 +65,9 @@ MAddress ThreadLocalMemAllocator::mem_allocate(bool& alreadyZeroed) const
         const MAddress addr = mem_allocate_inside_tlab_slow();
         if (addr != 0) { alreadyZeroed = true; return addr; }
     }
-    alreadyZeroed = false;
-    return mem_allocate_outside_tlab();
+    const MAddress addr = mem_allocate_outside_tlab();
+    alreadyZeroed = addr != 0 && Heap::page(to_zaddress_unsafe(addr))->has_zeroed_tail();
+    return addr;
 }
 MAddress ThreadLocalMemAllocator::allocate() const
 {

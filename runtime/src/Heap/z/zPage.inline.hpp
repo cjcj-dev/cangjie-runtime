@@ -478,7 +478,7 @@ inline void ZPage::InitZPage(size_t pageSize, ZPageType uClass, PageAge age, boo
         CHECK(ContainsReservedRange(GetRegionStart(), pageSize));
         CHECK(ZPageTable::heap_table().get(ZOffset::address_unsafe(start())) == nullptr);
 
-        _top = to_zoffset_end(start());
+        reset_top_for_allocation();
         reset(age);
         if (age == PageAge::old && !_remembered_set.is_initialized()) {
             remset_alloc();

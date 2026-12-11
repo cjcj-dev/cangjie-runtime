@@ -65,6 +65,10 @@ private:
     uint32_t _partition_id;
     const ZVirtualMemory _virtual;
     volatile zoffset_end _top;
+    friend class RegionManager;
+    // Initially true only for entirely new anonymous backing. Revoked before
+    // any allocation-top rewind can hand out bytes previously owned by an object.
+    std::atomic<bool> _zeroed_tail{false};
     ZLiveMap _livemap;
     ZRememberedSet _remembered_set;
     bool _relocate_promoted;
@@ -95,7 +99,12 @@ public:
 
     ZPageType type() const { return _type; }
     uint32_t partition_id() const { return _partition_id; }
-    void reset_top_for_allocation() { _top = to_zoffset_end(start()); }
+    bool has_zeroed_tail() const { return _zeroed_tail.load(std::memory_order_acquire); }
+    void reset_top_for_allocation()
+    {
+        _zeroed_tail.store(false, std::memory_order_release);
+        _top = to_zoffset_end(start());
+    }
     PageAge age() const { return _age; }
     bool is_young() const { return IsYoungRegion(); }
     bool allows_raw_null() const;
@@ -293,7 +302,11 @@ public:
 
     MAddress GetRegionEnd() const;
 
-    void SetRegionAllocPtr(MAddress addr) { _top = to_zoffset_end(addr - ZAddressHeapBase); }
+    void SetRegionAllocPtr(MAddress addr)
+    {
+        _zeroed_tail.store(false, std::memory_order_release);
+        _top = to_zoffset_end(addr - ZAddressHeapBase);
+    }
 
     MAddress GetRegionAllocPtr() const;
 

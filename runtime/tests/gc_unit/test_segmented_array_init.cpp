@@ -23,6 +23,7 @@
 #if defined(__linux__)
 #include <sched.h>
 #include <sys/wait.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -242,6 +243,33 @@ public:
 };
 
 constexpr MIndex kLargeRefLength = 1024 * 1024;
+
+#if defined(__linux__)
+void* CheckDemandPagedArray(void*)
+{
+    Mutator::GetMutator()->SetManagedContext(false);
+    constexpr size_t length = 32 * 1024 * 1024;
+    MArray* array = MCC_NewArray8(GetByteArrayTypeInfos().array, length);
+    if (!array || array->GetLength() != length) { return reinterpret_cast<void*>(1); }
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    auto* interior = reinterpret_cast<unsigned char*>(AlignUp(
+        reinterpret_cast<uintptr_t>(array->ConvertToCArray()), page));
+    constexpr size_t pages = 256;
+    unsigned char residency[pages];
+    if (mincore(interior, pages * page, residency) != 0) { return reinterpret_cast<void*>(2); }
+    size_t resident = 0;
+    for (auto value : residency) { resident += value & 1; }
+    for (size_t i = 0; i < pages; ++i) {
+        if (interior[i * page] != 0) { return reinterpret_cast<void*>(3); }
+        interior[i * page] = 17;
+    }
+    if (mincore(interior, pages * page, residency) != 0) { return reinterpret_cast<void*>(4); }
+    size_t touched = 0;
+    for (auto value : residency) { touched += value & 1; }
+    std::fprintf(stderr, "DEMAND_PAGED_ARRAY before=%zu after=%zu pages=%zu\n", resident, touched, pages);
+    return reinterpret_cast<void*>(resident == 0 && touched == pages ? 0 : 5);
+}
+#endif
 
 void* RunDirtySmallArrayCase(void*)
 {
@@ -1031,6 +1059,14 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, SmallPrimitiveArrayKeepsFastPath)
 {
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 3), 0);
 }
+#if defined(__linux__)
+GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, FreshAnonymousPrimitiveArrayFaultsOnDemand)
+{
+    GC_EXPECT_EQ(setenv("cjHeapBacking", "anon", 1), 0);
+    GC_EXPECT_EQ(setenv("cjUseTransparentHugePages", "0", 1), 0);
+    GC_EXPECT_EQ(RunRuntimeCase(CheckDemandPagedArray, 0), 0);
+}
+#endif
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, DirtySmallPrimitiveArrayClearsAlignedExtent)
 {
     GC_EXPECT_EQ(RunRuntimeCase(RunDirtySmallArrayCase, 0), 0);
