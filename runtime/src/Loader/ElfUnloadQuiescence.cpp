@@ -54,6 +54,16 @@ void WakeAdmissionWaiters()
     CHECK_DETAIL(rc == 0 || rc == ERRNO_QUEUE_IS_EMPTY, "ELF admission wake failed: %d", rc);
 }
 std::array<std::atomic<Uptr>, MAX_LINKED_IMAGES> linkedImages {};
+// Repeated spawn PCs and descriptors are queried by every processor. Writers
+// publish exact positive addresses under the directory mutex. Last unlink
+// invalidates them under that same mutex, before another miss can refill.
+constexpr size_t LINKED_ADDRESS_CACHE_SIZE = 256;
+std::array<std::atomic<Uptr>, LINKED_ADDRESS_CACHE_SIZE> linkedAddresses {};
+std::atomic<Uptr>& LinkedAddressSlot(Uptr address)
+{
+    return linkedAddresses[((address >> 3) ^ (address >> 12)) % linkedAddresses.size()];
+}
+
 struct ImageDirectory {
     std::mutex mutex;
     std::vector<std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap>> images;
@@ -473,7 +483,10 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     auto& maps = ImageMaps();
     std::lock_guard<std::mutex> lock(maps.mutex);
     for (const auto& image : maps.images) {
-        if (image->Contains(address)) { return image; }
+        if (image->Contains(address)) {
+            LinkedAddressSlot(address).store(address, std::memory_order_release);
+            return image;
+        }
     }
     return nullptr;
 }
@@ -981,16 +994,20 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     std::lock_guard<std::mutex> lock(maps.mutex);
     // Concurrent native registration may have retained the same immutable
     // image while our platform queries ran without runtime catalog locks.
+    bool identityLinked = false;
     for (const auto& existing : maps.images) {
         if (existing->metadata == imageAddress) { return existing; }
+        identityLinked |= existing->identity == image->identity;
     }
     maps.images.push_back(image);
+    if (identityLinked) { return image; }
+    // One identity slot covers all its metadata owners, even when an earlier
+    // slot became free between registrations.
     for (auto& slot : linkedImages) {
-        Uptr observed = slot.load(std::memory_order_acquire);
-        if (observed == image->identity) { return image; }
-        if (observed == 0 && slot.compare_exchange_strong(observed, image->identity,
-                                                          std::memory_order_release,
-                                                          std::memory_order_relaxed)) { return image; }
+        if (slot.load(std::memory_order_relaxed) == 0) {
+            slot.store(image->identity, std::memory_order_release);
+            return image;
+        }
     }
     CHECK_DETAIL(false, "ELF linked-image registry capacity %zu exhausted", MAX_LINKED_IMAGES);
     return image;
@@ -1012,6 +1029,9 @@ void ElfUnloadQuiescence::UnlinkImage(Uptr imageAddress)
     for (auto& slot : linkedImages) {
         if (slot.load(std::memory_order_acquire) == identity) {
             slot.store(0, std::memory_order_release);
+            // zUnload.cpp:126-173: unlink derived lookup state as part of
+            // removing the image. Readers never dereference a cached map.
+            for (auto& cached : linkedAddresses) { cached.store(0, std::memory_order_release); }
             return;
         }
     }
@@ -1020,19 +1040,9 @@ void ElfUnloadQuiescence::UnlinkImage(Uptr imageAddress)
 
 bool ElfUnloadQuiescence::IsLinkedAddress(Uptr address)
 {
-    if (address != 0) {
-        if (const auto image = RegisteredImageForAddress(address)) {
-            const Uptr registered = image->identity;
-            if (unloadWriter && unloadWriterImage == registered) {
-                return true;
-            }
-            for (auto& slot : linkedImages) {
-                if (slot.load(std::memory_order_acquire) == registered) {
-                    return true;
-                }
-            }
-        }
-    }
+    if (address == 0) { return false; }
+    if (LinkedAddressSlot(address).load(std::memory_order_acquire) == address ||
+        RegisteredImageForAddress(address) != nullptr) { return true; }
     Uptr identity = ResolveImageIdentity(address);
     if (identity == 0) {
         return false;

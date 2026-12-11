@@ -968,6 +968,32 @@ void CheckTokenMisuse(bool nonOwner)
 }
 GC_RUNTIME_TEST(PackageInit, DuplicateTokenRejected) { CheckTokenMisuse(false); }
 GC_RUNTIME_TEST(PackageInit, NonOwnerTokenRejected) { CheckTokenMisuse(true); }
+GC_RUNTIME_OTHER_VM_TEST(PackageInit, LinkedAddressCacheFollowsLastMetadataOwner)
+{
+    using Images = ElfUnloadQuiescence;
+    const Uptr temporary = reinterpret_cast<Uptr>(&metadata);
+    // Both libc symbols have a single image identity and distinct addresses.
+    const Uptr first = reinterpret_cast<Uptr>(dlsym(RTLD_DEFAULT, "fgetc"));
+    const Uptr second = reinterpret_cast<Uptr>(dlsym(RTLD_DEFAULT, "fputs"));
+    Target("two-native-entries", first != 0 && second != 0 && first != second);
+    Target("native-image-starts-unlinked", !Images::IsLinkedAddress(first));
+    const auto earlier = Images::LinkImage(temporary);
+    const auto owner = Images::LinkImage(first);
+    Target("distinct-native-images", earlier->identity != owner->identity);
+    Images::UnlinkImage(temporary); // leave a free identity slot before libc
+    Target("same-native-image", Images::LinkImage(second)->identity == owner->identity);
+    Images::UnlinkImage(first);
+    std::thread reader([&] {
+        Target("remaining-native-owner", Images::IsLinkedAddress(first) && Images::IsLinkedAddress(second));
+    });
+    reader.join();
+    Images::UnlinkImage(second);
+    Target("last-unlink-revokes-cache", !Images::IsLinkedAddress(first) && !Images::IsLinkedAddress(second));
+    Images::LinkImage(second);
+    Target("relink-is-discoverable", Images::IsLinkedAddress(first));
+    Images::UnlinkImage(second);
+}
+
 GC_RUNTIME_OTHER_VM_TEST(PackageInit, MultipleMetadataOwnersRequireExactIdentity)
 {
     metadata.namedType.typeInfoName = "gc.lock:RemainingMetadataOwner";
