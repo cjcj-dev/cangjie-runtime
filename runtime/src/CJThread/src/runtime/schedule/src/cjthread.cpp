@@ -62,7 +62,7 @@ void MutatorManager::ConstructMutator(void* carrier)
         cjthread->parkedMutator = nullptr;
     } else {
         mutator->AttachToGC();
-        ThreadsSMRSupport::add_thread(mutator);
+        ThreadsSMRSupport::add_thread(mutator, mutator->listActivity);
     }
     cjthread->mutator = mutator;
     manager.MutatorManagementRUnlock();
@@ -152,6 +152,57 @@ void CJThreadStackMemFree(struct CJThread *cjthread, char *stackTopAddr, size_t 
     }
 }
 #else
+#if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
+struct StackReservationSlab {
+    static constexpr size_t slots = 16;
+    char* base;
+    size_t used;
+    size_t live;
+};
+static std::mutex stackSlabMutex;
+static StackReservationSlab* allocatingSlab = nullptr;
+
+static void* ReserveStackSlot(CJThread* thread, size_t length)
+{
+    std::lock_guard<std::mutex> lock(stackSlabMutex);
+    if (allocatingSlab == nullptr) {
+        auto* slab = new (std::nothrow) StackReservationSlab{};
+        if (!slab) { return MAP_FAILED; }
+        const size_t bytes = length * StackReservationSlab::slots;
+        void* mapping = mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mapping == MAP_FAILED) { delete slab; return MAP_FAILED; }
+        slab->base = static_cast<char*>(mapping);
+        MRT_PRCTL(mapping, bytes, "cj-stack");
+        allocatingSlab = slab;
+    }
+    auto* slab = allocatingSlab;
+    thread->stackSlab = slab;
+    ++slab->live;
+    char* slot = slab->base + length * slab->used++;
+    if (slab->used == StackReservationSlab::slots) { allocatingSlab = nullptr; }
+    return slot;
+}
+
+static void ReleaseStackRange(CJThread* thread, void* base, size_t length)
+{
+    if (munmap(base, length) != 0) { LOG_ERROR(errno, "stable cjthread stack munmap failed"); }
+    auto* slab = thread->stackSlab;
+    if (!slab) { return; }
+    thread->stackSlab = nullptr;
+    std::lock_guard<std::mutex> lock(stackSlabMutex);
+    if (--slab->live == 0) {
+        if (slab == allocatingSlab) {
+            allocatingSlab = nullptr;
+            const size_t remaining = StackReservationSlab::slots - slab->used;
+            if (munmap(slab->base + length * slab->used, length * remaining) != 0) {
+                LOG_ERROR(errno, "stable stack slab tail munmap failed");
+            }
+        }
+        delete slab;
+    }
+}
+#endif
+
 void StackMemFreeInternel(void* stackAddr, size_t stackSize)
 {
     if (stackSize >= HUGE_PAGE) {
@@ -174,9 +225,7 @@ void CJThreadStackMemFree(struct CJThread *cjthread, char *stackTopAddr, size_t 
 #endif
 #if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
     if (cjthread->stackReservation != nullptr) {
-        if (munmap(cjthread->stackReservation, cjthread->stackReservationSize) != 0) {
-            LOG_ERROR(errno, "stable cjthread stack munmap failed");
-        }
+        ReleaseStackRange(cjthread, cjthread->stackReservation, cjthread->stackReservationSize);
         cjthread->stackReservation = nullptr;
         cjthread->stackReservationSize = 0;
         return;
@@ -208,7 +257,7 @@ void CJThreadMemFree(struct CJThread *cjthread)
         cjthread->parkedMutator = nullptr;
     }
     CJThreadStackMemFree(cjthread, cjthread->stack.stackTopAddr, cjthread->stack.stackSize);
-    cjthread->uncoloredRootLock.~recursive_mutex();
+    cjthread->uncoloredRootLock.~CarrierLock();
     free(cjthread);
 }
 
@@ -265,12 +314,22 @@ void CJThreadFree(struct CJThread *cjthread, bool reuse)
  **/
 unsigned long long CJThreadNewId(void)
 {
-    return atomic_fetch_add(&g_scheduleManager.cjthreadIdGen, 1llu);
+    auto* current = CJThreadGet();
+    auto* processor = current && current->thread ? static_cast<Processor*>(current->thread->processor) : nullptr;
+    if (processor == nullptr || !MapleRuntime::ThreadLocal::GetThreadLocalData()->isCJProcessor) {
+        return g_scheduleManager.cjthreadIdGen.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (processor->nextThreadId == processor->endThreadId) {
+        constexpr unsigned long long batch = 64;
+        processor->nextThreadId = g_scheduleManager.cjthreadIdGen.fetch_add(batch, std::memory_order_relaxed);
+        processor->endThreadId = processor->nextThreadId + batch;
+    }
+    return processor->nextThreadId++;
 }
 
 MRT_STATIC_INLINE int CJThreadInit(struct CJThread *newCJThread, struct ArgAttr *argAttr)
 {
-    std::lock_guard<std::recursive_mutex> lock(newCJThread->uncoloredRootLock);
+    std::lock_guard<MapleRuntime::CarrierLock> lock(newCJThread->uncoloredRootLock);
     int error;
     char *argBuffer;
     newCJThread->argSize = argAttr->argSize;
@@ -367,7 +426,7 @@ struct CJThread *CJThreadAndArgsMemAlloc()
         HILOG_ERROR(error, "cjthread memset_s failed");
         return nullptr;
     }
-    new (&cjthread->uncoloredRootLock) std::recursive_mutex;
+    new (&cjthread->uncoloredRootLock) MapleRuntime::CarrierLock;
     return cjthread;
 }
 
@@ -535,12 +594,15 @@ static char* StableStackAlloc(CJThread* thread, size_t initial, bool protect, si
     if (initial == 0 || initial > CJTHREAD_MAX_STACK_SIZE || initial % page != 0 ||
         CJTHREAD_MAX_STACK_SIZE > SIZE_MAX - page) { return nullptr; }
     const size_t length = CJTHREAD_MAX_STACK_SIZE + page;
-    void* mapping = mmap(nullptr, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* mapping = protect ? MAP_FAILED : ReserveStackSlot(thread, length);
+    if (mapping == MAP_FAILED) {
+        mapping = mmap(nullptr, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
     if (mapping == MAP_FAILED) { return nullptr; }
     char* top = static_cast<char*>(mapping) + length - initial;
     if (mprotect(top, initial, PROT_READ | PROT_WRITE) != 0) {
         const int failure = errno;
-        munmap(mapping, length);
+        ReleaseStackRange(thread, mapping, length);
         errno = failure;
         return nullptr;
     }
@@ -549,7 +611,7 @@ static char* StableStackAlloc(CJThread* thread, size_t initial, bool protect, si
     thread->stackInitialSize = initial;
     thread->stack.protectAddr = protect ? top - page : nullptr;
     *total = initial + (protect ? page : 0);
-    MRT_PRCTL(mapping, length, "cj-stack");
+    if (!thread->stackSlab) { MRT_PRCTL(mapping, length, "cj-stack"); }
 #ifdef CANGJIE_HWASAN_SUPPORT
     MapleRuntime::Sanitizer::UntagMemory(top, initial);
 #endif
@@ -648,7 +710,7 @@ struct CJThread *CJThreadMemAlloc(struct Schedule *schedule, struct StackAttr *s
             stackAddr = CJThreadStackMemAlloc(schedule, cjthread, stackAttr->stackSizeAlign, &totalSize);
         }
         if (stackAddr == nullptr) {
-            cjthread->uncoloredRootLock.~recursive_mutex();
+            cjthread->uncoloredRootLock.~CarrierLock();
             free(cjthread);
             return nullptr;
         }
@@ -768,7 +830,7 @@ void *CJThreadMexit(struct CJThread *delCJThread)
 #endif
 
     {
-        std::lock_guard<std::recursive_mutex> lock(delCJThread->uncoloredRootLock);
+        std::lock_guard<MapleRuntime::CarrierLock> lock(delCJThread->uncoloredRootLock);
         delCJThread->argStart = nullptr;
         delCJThread->uncoloredRootColor = 0;
     }
@@ -1263,7 +1325,7 @@ void ExclusiveRestore(struct CJThread* oldCJThread, struct Thread* thread,
 #endif
     // Free cjthread and scheduler
     ScheduleAllCJThreadListRemove(newCJThread);
-    newCJThread->uncoloredRootLock.~recursive_mutex();
+    newCJThread->uncoloredRootLock.~CarrierLock();
     free(newCJThread);
     ExclusiveScheduleFree(newSchedule);
 #if defined(__ANDROID__)

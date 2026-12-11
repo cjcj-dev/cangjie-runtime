@@ -5,7 +5,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <functional>
+#include <memory>
 
 namespace MapleRuntime {
 class Mutator;
@@ -26,12 +27,16 @@ struct SMRThread {
 class ThreadsList {
     friend class ThreadsSMRSupport;
     friend class SafeThreadsListPtr;
-    std::vector<Mutator*> threads;
+    struct Node;
+    std::shared_ptr<const Node> root;
+    static constexpr size_t slotAlignment = alignof(void*);
+    static uintptr_t slot(const Mutator* thread) { return reinterpret_cast<uintptr_t>(thread) / slotAlignment; }
     ThreadsList* next = nullptr;
     std::atomic<size_t> nestedHandleCount{0};
 public:
-    size_t length() const { return threads.size(); }
-    Mutator* thread_at(size_t index) const { return threads[index]; }
+    size_t length() const;
+    Mutator* thread_at(size_t index) const;
+    void visit_active(const std::function<void(Mutator&)>& visit) const;
     bool includes(const Mutator* thread) const;
 };
 
@@ -46,6 +51,7 @@ public:
 #endif
     static ThreadsList* get_java_thread_list();
     static void add_thread(Mutator* thread);
+    static void add_thread(Mutator* thread, std::shared_ptr<std::atomic<uint64_t>>& activity);
     static void remove_thread(Mutator* thread);
     static bool is_a_protected_JavaThread(Mutator* thread);
     static void wait_until_not_protected(Mutator* thread);

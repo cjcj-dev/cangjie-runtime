@@ -60,25 +60,125 @@ void ThreadsSMRSupport::SetReclaimScanBreakpoint(void (*callback)())
 }
 #endif
 
+// Each leaf describes 64 aligned pointer identities. An internal node
+// branches at the highest differing address bit. Updates copy at most one
+// node per pointer bit, independent of the number of registered threads.
+struct ThreadsList::Node {
+    using Ptr = std::shared_ptr<const Node>;
+    uintptr_t key;
+    uintptr_t split = 0;
+    size_t count;
+    Ptr children[2];
+    uint64_t members = 0;
+    std::shared_ptr<std::atomic<uint64_t>> active;
+
+    Node(uintptr_t key, uint64_t members, std::shared_ptr<std::atomic<uint64_t>> active)
+        : key(key), count(__builtin_popcountll(members)), members(members), active(std::move(active)) {}
+    Node(uintptr_t split, Ptr left, Ptr right)
+        : key(left->key), split(split), count(left->count + right->count),
+          children{std::move(left), std::move(right)} {}
+
+    const Node* leaf(uintptr_t wanted) const
+    {
+        auto* node = this;
+        while (node->split != 0) { node = node->children[(wanted & node->split) != 0].get(); }
+        return node->key == wanted ? node : nullptr;
+    }
+    static Ptr update(const Ptr& node, uintptr_t key, uint64_t bit, bool add,
+                      std::shared_ptr<std::atomic<uint64_t>>& activity)
+    {
+        if (!node) {
+            CHECK(add);
+            activity = std::make_shared<std::atomic<uint64_t>>(0);
+            return std::make_shared<Node>(key, bit, activity);
+        }
+        const uintptr_t different = key ^ node->key;
+        const uintptr_t split = different == 0 ? 0 :
+            uintptr_t{1} << (63 - __builtin_clzll(different));
+        if (split > node->split) {
+            CHECK(add);
+            auto fresh = update(nullptr, key, bit, true, activity);
+            return (key & split) ? std::make_shared<Node>(split, node, fresh) :
+                                   std::make_shared<Node>(split, fresh, node);
+        }
+        if (node->split == 0) {
+            CHECK(((node->members & bit) == 0) == add);
+            activity = node->active;
+            const uint64_t members = node->members ^ bit;
+            return members ? std::make_shared<Node>(key, members, activity) : nullptr;
+        }
+        const size_t side = (key & node->split) != 0;
+        auto changed = update(node->children[side], key, bit, add, activity);
+        const auto& other = node->children[1 - side];
+        if (!changed) { return other; }
+        return side ? std::make_shared<Node>(node->split, other, changed) :
+                      std::make_shared<Node>(node->split, changed, other);
+    }
+
+    Mutator* member(unsigned lane) const
+    {
+        return reinterpret_cast<Mutator*>(((key << 6) + lane) * slotAlignment);
+    }
+    void visit(const std::function<void(Mutator&)>& visitor) const
+    {
+        if (split != 0) {
+            children[0]->visit(visitor);
+            children[1]->visit(visitor);
+            return;
+        }
+        uint64_t bits = members & active->load(std::memory_order_acquire);
+        while (bits != 0) {
+            visitor(*member(__builtin_ctzll(bits)));
+            bits &= bits - 1;
+        }
+    }
+};
+
+size_t ThreadsList::length() const { return root ? root->count : 0; }
+
+Mutator* ThreadsList::thread_at(size_t i) const
+{
+    auto* node = root.get();
+    while (node->split != 0) {
+        const size_t left = node->children[0]->count;
+        if (i < left) { node = node->children[0].get(); }
+        else { i -= left; node = node->children[1].get(); }
+    }
+    auto bits = node->members;
+    while (i-- != 0) { bits &= bits - 1; }
+    return node->member(__builtin_ctzll(bits));
+}
+
 bool ThreadsList::includes(const Mutator* thread) const
 {
-    return std::find(threads.begin(), threads.end(), thread) != threads.end();
+    const auto index = slot(thread);
+    const auto* node = root ? root->leaf(index >> 6) : nullptr;
+    return node && (node->members & (uint64_t{1} << (index % 64)));
+}
+
+void ThreadsList::visit_active(const std::function<void(Mutator&)>& visit) const
+{
+    if (root) { root->visit(visit); }
 }
 
 ThreadsList* ThreadsSMRSupport::get_java_thread_list() { return State().current.load(); }
 
-// threadSMR.cpp:876,1041: publish a new immutable membership list, then
-// retire the old list. Registration never holds its lock across consumers.
 void ThreadsSMRSupport::add_thread(Mutator* thread)
+{
+    std::shared_ptr<std::atomic<uint64_t>> activity;
+    add_thread(thread, activity);
+}
+
+void ThreadsSMRSupport::add_thread(Mutator* thread, std::shared_ptr<std::atomic<uint64_t>>& activity)
 {
     std::lock_guard<std::mutex> lock(State().mutex);
     auto* old = get_java_thread_list();
-    CHECK_DETAIL(!old->includes(thread), "thread already registered");
-    auto* next = new ThreadsList;
-    next->threads.reserve(old->threads.size() + 1);
-    next->threads.insert(next->threads.end(), old->threads.begin(), old->threads.end());
-    next->threads.push_back(thread);
-    State().current.store(next);
+    auto next = std::make_unique<ThreadsList>();
+    const auto index = ThreadsList::slot(thread);
+    const uint64_t bit = uint64_t{1} << (index % 64);
+    next->root = ThreadsList::Node::update(old->root, index >> 6, bit, true, activity);
+    activity->fetch_or(bit, std::memory_order_release);
+    State().current.store(next.release());
     free_list(old);
 }
 
@@ -86,13 +186,13 @@ void ThreadsSMRSupport::remove_thread(Mutator* thread)
 {
     std::lock_guard<std::mutex> lock(State().mutex);
     auto* old = get_java_thread_list();
-    const auto removed = std::find(old->threads.begin(), old->threads.end(), thread);
-    CHECK_DETAIL(removed != old->threads.end(), "thread not registered");
-    auto* next = new ThreadsList;
-    next->threads.reserve(old->threads.size() - 1);
-    next->threads.insert(next->threads.end(), old->threads.begin(), removed);
-    next->threads.insert(next->threads.end(), removed + 1, old->threads.end());
-    State().current.store(next);
+    auto next = std::make_unique<ThreadsList>();
+    const auto index = ThreadsList::slot(thread);
+    const uint64_t bit = uint64_t{1} << (index % 64);
+    std::shared_ptr<std::atomic<uint64_t>> activity;
+    next->root = ThreadsList::Node::update(old->root, index >> 6, bit, false, activity);
+    activity->fetch_and(~bit, std::memory_order_release);
+    State().current.store(next.release());
     free_list(old);
 }
 

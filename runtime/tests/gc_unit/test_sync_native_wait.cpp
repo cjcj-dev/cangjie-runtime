@@ -202,3 +202,21 @@ GC_TEST(SyncNativeWait, RetireFromDriverPeeksInsideSuspendibleThreadSet)
     std::fprintf(stderr, "SYNC_RETIRE_PEEK_INSIDE_STS_ASSERT_EXECUTED\n");
 }
 #endif
+
+GC_TEST(SyncNativeWait, IdleFutureQueuesReleaseOwnerAndReuseWeakSlot)
+{
+    GcHeapFixture heap;
+    auto* first = reinterpret_cast<CJFuture*>(heap.heapStart + 4096);
+    auto* second = reinterpret_cast<CJFuture*>(heap.heapStart + 8192);
+    MCC_FutureInit(first);
+    MCC_FutureInit(second);
+    MRT_FutureWait(first, 0);
+    const size_t allocated = SyncWeakOopStorage().AllocationCount();
+    GC_EXPECT_TRUE(first->waitNative == nullptr);
+    GC_EXPECT_EQ(first->isWaitQueueInit.load(), 0);
+    MRT_FutureWait(second, 0);
+    GC_EXPECT_TRUE(second->waitNative == nullptr);
+    GC_EXPECT_EQ(SyncWeakOopStorage().AllocationCount(), allocated);
+    MCC_FutureNotifyAll(second);
+    GC_EXPECT_TRUE(MCC_FutureIsComplete(second));
+}

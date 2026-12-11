@@ -226,6 +226,7 @@ public:
     static std::shared_ptr<const ImageAddressMap> LinkImage(Uptr imageAddress, NativeImageRetainerV1 retainer);
     static void UnlinkImage(Uptr imageAddress);
     static bool IsLinkedAddress(Uptr address);
+    static U64 UnlinkGeneration();
 #ifdef __APPLE__
     static Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0);
 #endif

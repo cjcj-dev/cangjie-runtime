@@ -95,20 +95,20 @@ void CJThreadRootEntryBarrier()
 
 void StoreCJThreadObject(void* object)
 {
-    auto* data = static_cast<LWTData*>(CJThreadGetArg());
-    RootVisitor store = [&](RootSlot& slot) {
-        // zBarrierSetNMethod.cpp:76-79: a mutator entry keeps the old oops
-        // alive before the guard is disarmed or a root is overwritten. When
-        // the group is already disarmed this is the only keep-alive on store.
-        ZUncoloredRoot::keep_alive_object(safe(slot.LoadPlain()));
-        if (&slot == &RootSlotAt(&data->threadObject)) {
-            StorePlain(slot, from_object(from_native_ref(object)));
+    CJThreadVisitRoots(CJThreadGetHandle(), [](void* arg, void* value) {
+        auto* data = static_cast<LWTData*>(arg);
+        auto& slot = RootSlotAt(&data->threadObject);
+        if (*g_uncoloredVisitColor == ZPointerStoreGoodMask && raw(slot.LoadPlain()) == 0) {
+            StorePlain(slot, from_object(from_native_ref(value)));
+            return;
         }
-    };
-    // zBarrierSetNMethod.cpp:78-84: a mutator entry heals the group with
-    // process_weak before a root is overwritten; production and consumption
-    // share this entry.
-    CJThreadVisitRoots(CJThreadGetHandle(), MutatorEntryCaller, &store);
+        CJThreadRoot root(*data, *g_uncoloredVisitColor);
+        root.entry_barrier();
+        root.oops_do([&](RootSlot& field) {
+            ZUncoloredRoot::keep_alive_object(safe(field.LoadPlain()));
+            if (&field == &slot) { StorePlain(slot, from_object(from_native_ref(value))); }
+        });
+    }, object);
 }
 
 // External interface for adapting to concurrent tasks

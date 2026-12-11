@@ -1,3 +1,4 @@
+#include <algorithm>
 // Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
@@ -236,7 +237,7 @@ void SchmonCJThreadPoolClean(unsigned long long now)
     unsigned long length;
     struct ScheduleGfreeList *gfreelist;
     struct Dulink removeList;
-    const int multiple = 2;
+    constexpr unsigned long retainFloor = 4;
     unsigned int i;
     struct ScheduleProcessor *schdProcessor;
     struct Processor *processor;
@@ -263,9 +264,12 @@ void SchmonCJThreadPoolClean(unsigned long long now)
 
         // If the number of cjthreads in the global free list is greater than twice the
         // number of cjthreads to be run, clear the global resource pool.
-        if (gfreelist->freeCJThreadNum && gfreelist->freeCJThreadNum >= schdCJThreadNum * multiple) {
-            DulinkMove(&removeList, &(gfreelist->gfreeList), -schdCJThreadNum);
-            gfreelist->freeCJThreadNum = schdCJThreadNum;
+        const auto freeCount = gfreelist->freeCJThreadNum;
+        const auto target = std::max(schdCJThreadNum, retainFloor * schedule->schdProcessor.processorNum);
+        if (freeCount / 2 > target) {
+            const auto trim = (freeCount - target) / 2;
+            DulinkMove(&removeList, &(gfreelist->gfreeList), trim);
+            gfreelist->freeCJThreadNum -= trim;
         }
         pthread_mutex_unlock(&gfreelist->gfreeLock);
 
@@ -276,9 +280,11 @@ void SchmonCJThreadPoolClean(unsigned long long now)
             processor = &(schdProcessor->processorGroup[i]);
             PthreadSpinLock(&processor->lock);
             length = QueueLength(&processor->runq);
-            if (processor->freelist.cjthreadNum && processor->freelist.cjthreadNum >= length * multiple) {
-                DulinkMove(&removeList, &processor->freelist.freeList, -length);
-                processor->freelist.cjthreadNum = length;
+            const auto localTarget = std::max(length, retainFloor);
+            if (processor->freelist.cjthreadNum / 2 > localTarget) {
+                const auto trim = (processor->freelist.cjthreadNum - localTarget) / 2;
+                DulinkMove(&removeList, &processor->freelist.freeList, trim);
+                processor->freelist.cjthreadNum -= trim;
             }
             PthreadSpinUnlock(&processor->lock);
         }

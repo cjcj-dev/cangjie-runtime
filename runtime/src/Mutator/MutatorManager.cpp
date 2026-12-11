@@ -261,6 +261,7 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
             ThreadsSMRSupport::remove_thread(&mutator);
         }
         mutator.SetGCDetached();
+        if (park) { mutator.listActivity->fetch_and(~mutator.ListActivityBit(), std::memory_order_release); }
         mutator.parkedListed = park;
         if (park && mainThreadHandle.load(std::memory_order_relaxed) == mutator.GetCjthreadPtr()) {
             CJThreadHandle expected = mutator.GetCjthreadPtr();
@@ -288,7 +289,7 @@ Mutator* MutatorManager::CreateRuntimeMutator(ThreadType threadType)
     mutator->SetManagedContext(false);
     mutator->AttachToGC();
     MutatorManager::Instance().BindMutator(*mutator);
-    ThreadsSMRSupport::add_thread(mutator);
+    ThreadsSMRSupport::add_thread(mutator, mutator->listActivity);
     ThreadLocal::SetMutator(mutator);
     ThreadLocal::SetThreadType(threadType);
     ThreadLocal::SetCJProcessorFlag(true);
@@ -512,11 +513,10 @@ void MutatorManager::AcquireMutatorManagementWLock()
 void MutatorManager::VisitAllMutators(MutatorVisitor func)
 {
     ThreadsListHandle threads;
-    for (size_t i = 0; i < threads.length(); ++i) {
-        Mutator& thread = *threads.thread_at(i);
+    threads.list()->visit_active([&](Mutator& thread) {
         auto lock = thread.LockLifecycle();
         if (!thread.IsGCDetached()) { func(thread); }
-    }
+    });
 }
 
 void MutatorManager::VisitAllMutatorsExceptFinalizer(MutatorVisitor func)

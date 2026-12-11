@@ -93,6 +93,8 @@ struct Processor {
     std::atomic<ProcessorState> state;           /* processor state */
     void *pArray[PROCESSOR_PARRAY_NUM];          /* processor reserved position. Index 0 is
                                                   *used to store the timer heap structure */
+    unsigned long long nextThreadId;
+    unsigned long long endThreadId;
     struct TraceBuf *traceBuf;                   /* processor local trace buffer */
 };
 

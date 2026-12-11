@@ -252,6 +252,7 @@ void Mutator::ReattachToGC()
     Init();
     AttachToGC();
     incarnation.store(Incarnation() + 1, std::memory_order_release);
+    listActivity->fetch_or(ListActivityBit(), std::memory_order_release);
     gcDetached.store(false, std::memory_order_release);
 }
 

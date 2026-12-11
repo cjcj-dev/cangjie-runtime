@@ -233,6 +233,77 @@ static NativeWaitSet* AllocWaitSet(BaseObject* obj)
     return n;
 }
 
+// Waiters and a notifying thread borrow a queue until their native call
+// returns. The weak slot follows a moved Future. An idle pool entry owns a
+// cleared slot and an initialized queue, and is outside the GC retirement list.
+struct FutureWaitPool {
+    std::mutex mutex;
+    NativeWaitSet* idle = nullptr;
+};
+// A parked waiter may resume on a different physical carrier. Always return
+// its queue to the shard that supplied it, so migration cannot strand capacity.
+struct PooledFutureWaitSet : NativeWaitSet {
+    explicit PooledFutureWaitSet(FutureWaitPool& home) : home(home) {}
+    FutureWaitPool& home;
+};
+
+static FutureWaitPool& CurrentFuturePool()
+{
+    static FutureWaitPool pools[32];
+    static std::atomic<unsigned> next{0};
+    static thread_local const unsigned index = next.fetch_add(1, std::memory_order_relaxed) % 32;
+    return pools[index];
+}
+
+static NativeWaitSet* BorrowFutureQueue(BaseObject* owner)
+{
+    auto& pool = CurrentFuturePool();
+    NativeWaitSet* node;
+    {
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        node = pool.idle;
+        if (node) { pool.idle = node->next; }
+    }
+    if (node) {
+        node->next = nullptr;
+        node->object.replace(owner);
+    } else {
+        node = new PooledFutureWaitSet(pool);
+        if (MRT_NewWaitQueue(&node->wq) != 0) { delete node; return nullptr; }
+        node->object = WeakHandle(&SyncWeakOopStorage(), owner);
+    }
+    return node;
+}
+
+static void LockFutureQueue(CJFuture* future)
+{
+    int state = future->isWaitQueueInit.load(std::memory_order_relaxed);
+    for (;;) {
+        if (state != -1 && future->isWaitQueueInit.compare_exchange_weak(state, -1, std::memory_order_acquire)) {
+            return;
+        }
+        state = future->isWaitQueueInit.load(std::memory_order_relaxed);
+    }
+}
+
+static void ReleaseFutureQueue(NativeWaitSet* node)
+{
+    auto* future = reinterpret_cast<CJFuture*>(node->object.resolve());
+    if (future) { LockFutureQueue(future); }
+    const bool last = node->busy.fetch_sub(1) == 1;
+    if (future) {
+        if (last) { future->waitNative = nullptr; }
+        future->isWaitQueueInit.store(last ? 0 : 1, std::memory_order_release);
+    }
+    if (last) {
+        node->object.replace(nullptr);
+        auto& pool = static_cast<PooledFutureWaitSet*>(node)->home;
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        node->next = pool.idle;
+        pool.idle = node;
+    }
+}
+
 static NativeMutexWait* AllocMutexWait(BaseObject* obj)
 {
     NativeMutexWait* n = new NativeMutexWait();
@@ -295,45 +366,29 @@ static bool NativeFutureIsComplete(void* nativePtr)
 void MRT_FutureWait(const void* ptr, int64_t timeout)
 {
     CJFuture* future = CastToT<CJFuture*>(ptr);
-    constexpr int newWaitQueueMaxTimes = 32;
-    for (int i = 0;;) {
-        if (i > newWaitQueueMaxTimes) {
-            LOG(RTLOG_ERROR, "FutureWait timeout failed.");
-            break;
+    constexpr unsigned maxRetries = 32;
+    NativeWaitSet* node = nullptr;
+    for (unsigned attempt = 0; attempt <= maxRetries; ++attempt) {
+        if (MCC_FutureIsComplete(future)) { return; }
+        LockFutureQueue(future);
+        node = future->waitNative;
+        if (!node && !future->completeFlag.load()) {
+            node = BorrowFutureQueue(from_native_ref(future));
+            future->waitNative = node;
         }
-        int oldWaitQueue = future->isWaitQueueInit.load();
-        if (oldWaitQueue == -1) {
-            continue;
-        }
-        if (oldWaitQueue == 1) {
-            break;
-        }
-
-        if (future->isWaitQueueInit.compare_exchange_weak(oldWaitQueue, -1)) {
-            NativeWaitSet* n = AllocWaitSet(from_native_ref(future));
-            if (n == nullptr) {
-                LOG(RTLOG_ERROR, "waitqueue init failed!\n");
-                future->isWaitQueueInit.store(0);
-                ++i;
-                continue;
-            }
-            future->waitNative = n;
-            future->isWaitQueueInit.store(1);
-            break;
-        }
+        if (node) { node->busy.fetch_add(1); }
+        future->isWaitQueueInit.store(node ? 1 : 0, std::memory_order_release);
+        if (node) { break; }
     }
-
-    NativeWaitSet* n = future->waitNative;
-    if (n == nullptr) {
+    if (!node) {
+        LOG(RTLOG_ERROR, "FutureWait queue initialization failed");
         return;
     }
-    n->busy.fetch_add(1);
-    MRT_SuspendWithTimeout(&n->wq, NativeFutureIsComplete, n, timeout);
-    n->busy.fetch_sub(1);
-
+    MRT_SuspendWithTimeout(&node->wq, NativeFutureIsComplete, node, timeout);
 #if defined(CANGJIE_TSAN_SUPPORT)
-    Sanitizer::TsanAcquire(n->object.resolve());
+    Sanitizer::TsanAcquire(node->object.resolve());
 #endif
+    ReleaseFutureQueue(node);
 }
 
 void MCC_FutureNotifyAll(const void* ptr)
@@ -343,15 +398,15 @@ void MCC_FutureNotifyAll(const void* ptr)
     Sanitizer::TsanRelease(future, Sanitizer::ReleaseType::K_RELEASE_MERGE);
 #endif
     future->completeFlag.store(true);
-    int waitQueue = future->isWaitQueueInit.load();
-    if (waitQueue == 0 || waitQueue == -1) {
-        return;
+    if (future->isWaitQueueInit.load() == 0) { return; }
+    LockFutureQueue(future);
+    auto* node = future->waitNative;
+    if (node) { node->busy.fetch_add(1); }
+    future->isWaitQueueInit.store(node ? 1 : 0, std::memory_order_release);
+    if (node) {
+        MRT_ResumeAll(&node->wq, nullptr, node);
+        ReleaseFutureQueue(node);
     }
-    NativeWaitSet* n = future->waitNative;
-    if (n == nullptr) {
-        return;
-    }
-    MRT_ResumeAll(&n->wq, NULL, n);
 }
 
 int MCC_MutexInit(void* ptr)

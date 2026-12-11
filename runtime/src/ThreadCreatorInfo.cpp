@@ -146,6 +146,18 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
     if (caller.GetFA() == nullptr || caller.GetIP() == nullptr) {
         return true;
     }
+#ifndef _WIN64
+    struct Entry { CreatorFrameInfo frame; U64 generation; };
+    static thread_local Entry cache[4]{};
+    const auto ip = reinterpret_cast<uintptr_t>(caller.GetIP());
+    const auto generation = ElfUnloadQuiescence::UnlinkGeneration();
+    auto& cached = cache[(ip >> 2) % 4];
+    if (cached.frame.ip == ip && cached.generation == generation &&
+        !caller.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
+        result = cached.frame;
+        return true;
+    }
+#endif
     // Apply the same special-frame and linked-image checks as the full walk
     // before reading the managed function entry slot.
     if (caller.IsN2CStubFrame() || caller.IsReturnSafepointHandlerStubFrame() ||
@@ -169,6 +181,9 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
         if (auto* descriptor = StackMetadataHelper::ResolveFuncDesc(frame)) {
             result = {reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()),
                       reinterpret_cast<uintptr_t>(frame.GetFuncStartPC()), reinterpret_cast<uint64_t>(descriptor)};
+#ifndef _WIN64
+            cached = {result, generation};
+#endif
         }
     }
     return true;

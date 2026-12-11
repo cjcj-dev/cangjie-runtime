@@ -23,6 +23,7 @@
 #include "Heap/z/zRememberedSet.hpp"
 #include "LoaderManager.h"
 #include "Mutator/ThreadLocal.h"
+#include "Mutator/CarrierLock.h"
 #include "Mutator/Handshake.h"
 #include "schedule.h"
 #ifdef _WIN64
@@ -88,7 +89,7 @@ public:
     uint64_t Incarnation() const { return incarnation.load(std::memory_order_acquire); }
     // SMR protects the allocation. This lock also protects the execution
     // state against detach and re-attach while a concurrent visitor uses it.
-    std::unique_lock<std::recursive_mutex> LockLifecycle() { return std::unique_lock(lifecycleLock); }
+    std::unique_lock<CarrierLock> LockLifecycle() { return std::unique_lock(lifecycleLock); }
 
 
     static Mutator* GetMutator() noexcept;
@@ -612,12 +613,18 @@ public:
 #endif
 private:
     HandshakeState handshakeState{this};
-    std::recursive_mutex lifecycleLock;
+    CarrierLock lifecycleLock;
     std::atomic<uint64_t> incarnation{0};
     void RetireAllocationState();
     friend class MutatorManager;
     bool reusableCarrier = false;
     bool parkedListed = false;
+    std::shared_ptr<std::atomic<uint64_t>> listActivity;
+    uint64_t ListActivityBit() const
+    {
+        return uint64_t{1} << ((reinterpret_cast<uintptr_t>(this) / alignof(void*)) % 64);
+    }
+
 
 };
 

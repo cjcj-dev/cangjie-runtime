@@ -107,3 +107,27 @@ GC_RUNTIME_OTHER_VM_TEST(ThreadSMRReclaim, NestedHandoffRetainsRetiredList)
     GC_EXPECT_TRUE(retained);
 }
 #endif
+
+#if defined(__linux__) && defined(MRT_TESTABLE_INTERNALS)
+GC_OTHER_VM_TEST(ThreadSMRReclaim, ChunkMembershipRemainsImmutable)
+{
+    // SMR registers opaque identities. Span several leaves and split positions.
+    constexpr size_t count = 160;
+    auto member = [](size_t i) { return reinterpret_cast<Mutator*>(0x100000u + i * 24); };
+    ThreadsListHandle before;
+    const size_t initial = before.length();
+    for (size_t i = 0; i < count; ++i) { ThreadsSMRSupport::add_thread(member(i)); }
+    ThreadsListHandle full;
+    for (size_t i = 0; i < count; i += 2) { ThreadsSMRSupport::remove_thread(member(i)); }
+    ThreadsListHandle half;
+    GC_EXPECT_EQ(full.length(), initial + count);
+    GC_EXPECT_EQ(half.length(), initial + count / 2);
+    for (size_t i = 0; i < count; ++i) {
+        GC_EXPECT_FALSE(before.includes(member(i)));
+        GC_EXPECT_TRUE(full.includes(member(i)));
+        GC_EXPECT_EQ(half.includes(member(i)), (i % 2) != 0);
+    }
+    for (size_t i = 0; i < half.length(); ++i) { GC_EXPECT_TRUE(half.includes(half.thread_at(i))); }
+    for (size_t i = 1; i < count; i += 2) { ThreadsSMRSupport::remove_thread(member(i)); }
+}
+#endif

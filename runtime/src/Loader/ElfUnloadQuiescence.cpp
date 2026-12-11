@@ -1013,6 +1013,9 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     return image;
 }
 
+static std::atomic<U64> unlinkGeneration{1};
+U64 ElfUnloadQuiescence::UnlinkGeneration() { return unlinkGeneration.load(std::memory_order_acquire); }
+
 void ElfUnloadQuiescence::UnlinkImage(Uptr imageAddress)
 {
     auto& maps = ImageMaps();
@@ -1023,6 +1026,7 @@ void ElfUnloadQuiescence::UnlinkImage(Uptr imageAddress)
     CHECK_DETAIL(found != maps.images.end(), "ELF unload image was not linked");
     const Uptr identity = (*found)->identity;
     maps.images.erase(found);
+    unlinkGeneration.fetch_add(1, std::memory_order_release);
     for (const auto& image : maps.images) {
         if (image->identity == identity) { return; }
     }

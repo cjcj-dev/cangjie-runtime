@@ -170,9 +170,10 @@ struct CJThread {
     char name[CJTHREAD_NAME_SIZE];           /* cjthread name */
     bool isCJThread0;
     uintptr_t uncoloredRootColor;
-    std::recursive_mutex uncoloredRootLock;
+    MapleRuntime::CarrierLock uncoloredRootLock;
 #if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
     // Tail-only: no generated-code or context-switch field offset changes.
+    struct StackReservationSlab* stackSlab;
     char* stackReservation;
     size_t stackReservationSize;
     size_t stackInitialSize;
