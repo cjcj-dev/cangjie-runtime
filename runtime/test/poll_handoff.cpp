@@ -12,6 +12,21 @@
 
 static unsigned tlsReads = 0;
 
+static void CheckCarrierDrain(Processor& owner)
+{
+    // A suspend or shutdown drain must find both the most recent exit
+    // and the overflow list, and take each carrier exactly once.
+    assert(PthreadSpinInit(&owner.lock) == 0);
+    DulinkInit(&owner.freelist.freeList);
+    CJThread first{}, second{};
+    ProcessorFreelistPut(&owner, &first);
+    owner.freelist.recent.store(&second);
+    assert(ProcessorFreelistGet(&owner) == &second);
+    assert(ProcessorFreelistGet(&owner) == &first);
+    assert(ProcessorFreelistGet(&owner) == nullptr);
+    assert(PthreadSpinDestroy(&owner.lock) == 0);
+}
+
 int main()
 {
     assert(ScheduleGetTlsHookRegister([] {
@@ -28,6 +43,7 @@ int main()
     owner.schedule = &schedule;
     schedule.schdProcessor.processorGroup = &owner;
     schedule.schdProcessor.processorNum = 1;
+    CheckCarrierDrain(owner);
     pthread_mutex_init(&schedule.schdCJThread.mutex, nullptr);
     DulinkInit(&schedule.schdCJThread.runq);
 

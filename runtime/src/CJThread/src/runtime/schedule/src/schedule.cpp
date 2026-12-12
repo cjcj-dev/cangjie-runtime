@@ -1726,7 +1726,9 @@ void CJThreadVisitRoots(CJThreadHandle thread, AllCJThreadListProcFunc visitor, 
 {
     auto* cjthread = static_cast<struct CJThread*>(thread);
     std::lock_guard<MapleRuntime::CarrierLock> lock(cjthread->uncoloredRootLock);
-    if (cjthread->argStart != nullptr && cjthread->uncoloredRootColor != 0) {
+    // CJThreadInit publishes a previously empty group with a release store.
+    // Check its color before touching even the argument pointer.
+    if (__atomic_load_n(&cjthread->uncoloredRootColor, __ATOMIC_ACQUIRE) != 0 && cjthread->argStart != nullptr) {
         auto* previous = MRT_BindUncoloredVisitColor(&cjthread->uncoloredRootColor);
         visitor(cjthread->argStart, handle);
         MRT_BindUncoloredVisitColor(previous);

@@ -801,13 +801,43 @@ void ProcessorStartBoundCJThread(struct CJThread *cjthread)
     }
 }
 
+// Exchange with the suspension/shutdown drain, which can concurrently
+// take this carrier via ProcessorFreelistGet. Never access it after publication.
+static MRT_INLINE void CacheRetiredThread(Processor* owner, CJThread* retired)
+{
+    auto* schedule = retired->schedule;
+    if (UNLIKELY(owner->schedule != schedule || schedule->state != SCHEDULE_RUNNING)) {
+        CJThreadFree(retired, true);
+        return;
+    }
+    auto* displaced = owner->freelist.recent.exchange(retired);
+    // A suspend can have completed its drain after our initial state check.
+    if (UNLIKELY(schedule->state != SCHEDULE_RUNNING)) {
+        if (auto* cached = owner->freelist.recent.exchange(nullptr)) {
+            CJThreadFree(cached, false);
+        }
+    }
+    if (UNLIKELY(displaced != nullptr)) {
+        ProcessorFreelistPut(owner, displaced);
+    }
+}
+
 void ProcessorSchedule(void)
+{
+    ProcessorScheduleAfterExit(nullptr);
+}
+
+void ProcessorScheduleAfterExit(CJThread* retired)
 {
     struct CJThread *nextCJThread;
     struct Schedule *schedule;
     struct Processor *processor;
     struct Thread *thread;
     auto* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
+    if (retired != nullptr) {
+        auto* thread0 = reinterpret_cast<CJThread*>(tlData->cjthread);
+        CacheRetiredThread(static_cast<Processor*>(thread0->thread->processor), retired);
+    }
     if (UNLIKELY(!tlData->markFlushRegistered || !tlData->cleanerRegistered)) {
         MapleRuntime::RegisterCurrentMarkFlushThread();
     }
@@ -917,6 +947,7 @@ int ProcessorInit(void *schedule, struct Processor *processor, unsigned int proc
 
     // Init local cjthread free list
     processor->freelist.cjthreadNum = 0;
+    processor->freelist.recent.store(nullptr, std::memory_order_relaxed);
     DulinkInit(&processor->freelist.freeList);
     error = PthreadSpinInit(&processor->lock);
     if (error != 0) {
@@ -1121,11 +1152,14 @@ void ProcessorFreelistPut(struct Processor *processor, struct CJThread *freeCJTh
     struct ScheduleGfreeList *gfreelist;
     struct ProcessorFreelist *pfreelist = &processor->freelist;
 
-    if (schedule->state == SCHEDULE_WAITING || schedule->state == SCHEDULE_SUSPENDING) {
+    PthreadSpinLock(&processor->lock);
+    // ScheduleSuspend takes this lock when closing the list to new entries.
+    const auto state = schedule->state.load();
+    if (state == SCHEDULE_WAITING || state == SCHEDULE_SUSPENDING) {
+        PthreadSpinUnlock(&processor->lock);
         CJThreadFree(freeCJThread, false);
         return;
     }
-    PthreadSpinLock(&processor->lock);
 
     ProcessorFreelistPush(pfreelist, freeCJThread);
 
@@ -1154,6 +1188,9 @@ struct CJThread *ProcessorFreelistGet(struct Processor *processor)
     unsigned int count;
     unsigned int rest = 0;
 
+    if (auto* recent = pfreelist->recent.exchange(nullptr)) {
+        return recent;
+    }
     if (pfreelist->cjthreadNum == 0 && gfreelist->freeCJThreadNum == 0) {
         return nullptr;
     }

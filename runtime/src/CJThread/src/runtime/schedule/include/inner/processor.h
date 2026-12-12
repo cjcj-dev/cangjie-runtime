@@ -66,6 +66,7 @@ enum ProcessorState {
 struct ProcessorFreelist {
     struct Dulink freeList;
     unsigned int cjthreadNum;
+    std::atomic<struct CJThread*> recent;
 };
 
 /**
@@ -160,6 +161,7 @@ int ProcessorInit(void *schedule, struct Processor *processor, unsigned int proc
  * for execution.
  */
 void ProcessorSchedule(void);
+void ProcessorScheduleAfterExit(CJThread* retired);
 
 /**
  * @brief Stop the current processor. When a new cjthread is available, the processor is
@@ -195,15 +197,10 @@ struct CJThread *ProcessorGlobalRead(void *schedule, bool batch);
  */
 MRT_INLINE static struct CJThread *ProcessorCJhreadNextRead(struct Processor *processor)
 {
-    while (true) {
-        struct CJThread *cjthread = atomic_load_explicit(&processor->cjthreadNext, std::memory_order_relaxed);
-        if (cjthread == nullptr) {
-            return nullptr;
-        }
-        if (std::atomic_compare_exchange_weak(&processor->cjthreadNext, &cjthread, (struct CJThread *)nullptr)) {
-            return cjthread;
-        }
+    if (processor->cjthreadNext.load(std::memory_order_relaxed) == nullptr) {
+        return nullptr;
     }
+    return processor->cjthreadNext.exchange(nullptr);
 }
 
 /**

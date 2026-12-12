@@ -48,17 +48,11 @@ const char *ErrorLeverString(ThreadLogLevel error)
     return "U";
 }
 
-void LogWrite(ThreadLogLevel level,
-              unsigned int errorCode,
-              const char *fileName,
-              unsigned short line,
-              const char *fmt,
-              ...)
+// Keep the formatting buffer and its stack setup off the disabled path
+// used by frequent socket wait and resume messages.
+static ATTR_NO_INLINE void WriteEnabledLog(ThreadLogLevel level, unsigned int errorCode, const char *fileName,
+                                           unsigned short line, const char *fmt, va_list alist)
 {
-    if (!g_logEnable || level < g_logLevel) {
-        return;
-    }
-    va_list alist;
     char output[LOG_BUF_SIZE];
     int ret;
     int len;
@@ -79,9 +73,7 @@ void LogWrite(ThreadLogLevel level,
     free((void *)fileName);
 #endif
 
-    va_start(alist, fmt);
     ret = vsnprintf_s(output + len, LOG_BUF_SIZE - len, LOG_BUF_SIZE - len - 1, fmt, alist);
-    va_end(alist);
     if (ret < 0) {
         printf("LogWrite failed: %d\n", errno);
         printf("%s\r\n", output);
@@ -98,6 +90,22 @@ void LogWrite(ThreadLogLevel level,
     if (level == ThreadLogLevel::LOG_LEVEL_FATAL) {
         abort();
     }
+}
+
+void LogWrite(ThreadLogLevel level,
+              unsigned int errorCode,
+              const char *fileName,
+              unsigned short line,
+              const char *fmt,
+              ...)
+{
+    if (!g_logEnable || level < g_logLevel) {
+        return;
+    }
+    va_list alist;
+    va_start(alist, fmt);
+    WriteEnabledLog(level, errorCode, fileName, line, fmt, alist);
+    va_end(alist);
 }
 
 void HiLogWrite(RTLogLevel level, const char *fmt, ...)

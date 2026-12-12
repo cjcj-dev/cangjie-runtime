@@ -32,6 +32,12 @@
 #include <sys/mman.h>
 #endif
 
+// Keep the address-taken temporary on the global queue's slow path.
+static ATTR_NO_INLINE int EnqueueGlobal(CJThread* task)
+{
+    return ScheduleGlobalWrite(&task, 1);
+}
+
 namespace MapleRuntime {
 void MutatorManager::CacheCarrierMutator(Mutator* mutator, bool republished)
 {
@@ -40,7 +46,7 @@ void MutatorManager::CacheCarrierMutator(Mutator* mutator, bool republished)
     task->parkedMutator = mutator;
     // A thief can retire while PassAllocationTail owns the slot. Recheck
     // after releasing both phase admission and the donor's lifecycle lock.
-    if (republished) {
+    if (republished && task->schedule->schdThread.searchingNum.load() == 0) {
         ProcessorWake(task->schedule, nullptr);
     }
 }
@@ -67,7 +73,7 @@ bool MutatorManager::PassAllocationTail(Mutator& donor)
     CJThread* empty = nullptr;
     if (!processor->cjthreadNext.compare_exchange_strong(empty, next)) {
         // A poll completion filled the slot during the transfer.
-        ScheduleGlobalWrite(&next, 1);
+        EnqueueGlobal(next);
     }
     return true;
 }
@@ -292,6 +298,17 @@ void CJThreadMemFree(struct CJThread *cjthread)
     free(cjthread);
 }
 
+static bool HasDefaultStack(const CJThread* cjthread, const ScheduleCJThread* scheduleCJThread)
+{
+#if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
+    return cjthread->stackReservation != nullptr ?
+        cjthread->stackInitialSize == scheduleCJThread->stackSize :
+        cjthread->stack.stackSize == scheduleCJThread->stackSize;
+#else
+    return cjthread->stack.stackSize == scheduleCJThread->stackSize;
+#endif
+}
+
 /* Put cjthread to free list or free cjthread */
 void CJThreadFree(struct CJThread *cjthread, bool reuse)
 {
@@ -316,14 +333,7 @@ void CJThreadFree(struct CJThread *cjthread, bool reuse)
     MapleRuntime::Sanitizer::TsanDeleteRaceState(cjthread);
 #endif
     scheduleCJThread = &(targetSchedule->schdCJThread);
-#if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
-    const bool reusableSize = cjthread->stackReservation != nullptr ?
-        cjthread->stackInitialSize == scheduleCJThread->stackSize :
-        cjthread->stack.stackSize == scheduleCJThread->stackSize;
-#else
-    const bool reusableSize = cjthread->stack.stackSize == scheduleCJThread->stackSize;
-#endif
-    if (reuse && reusableSize) {
+    if (reuse && HasDefaultStack(cjthread, scheduleCJThread)) {
         if (targetSchedule != schedule) {
             gfreelist = &targetSchedule->schdCJThread.gfreelist;
             pthread_mutex_lock(&gfreelist->gfreeLock);
@@ -343,14 +353,12 @@ void CJThreadFree(struct CJThread *cjthread, bool reuse)
  * whether it is the same cjthread based on cjthreadId. In multi-scheduler scenarios, the
  * unified global variable is used to obtain cjthreadId.
  **/
-unsigned long long CJThreadNewId(void)
+static unsigned long long NextThreadId(MapleRuntime::ThreadLocalData* tls)
 {
 #ifdef TLS_COMMON_DYNAMIC
-    auto* tls = MapleRuntime::ThreadLocal::GetThreadLocalData();
     auto* current = reinterpret_cast<CJThread*>(tls->cjthread);
 #else
     auto* current = CJThreadGet();
-    auto* tls = MapleRuntime::ThreadLocal::GetThreadLocalData();
 #endif
     auto* processor = current && current->thread ? static_cast<Processor*>(current->thread->processor) : nullptr;
     if (processor == nullptr || !tls->isCJProcessor) {
@@ -364,9 +372,13 @@ unsigned long long CJThreadNewId(void)
     return processor->nextThreadId++;
 }
 
+unsigned long long CJThreadNewId(void)
+{
+    return NextThreadId(MapleRuntime::ThreadLocal::GetThreadLocalData());
+}
+
 MRT_STATIC_INLINE int CJThreadInit(struct CJThread *newCJThread, struct ArgAttr *argAttr)
 {
-    std::lock_guard<MapleRuntime::CarrierLock> lock(newCJThread->uncoloredRootLock);
     int error;
     char *argBuffer;
     newCJThread->argSize = argAttr->argSize;
@@ -391,11 +403,12 @@ MRT_STATIC_INLINE int CJThreadInit(struct CJThread *newCJThread, struct ArgAttr 
     newCJThread->boundThread = nullptr;
     newCJThread->awaitingFirstDispatch = true;
     newCJThread->pollOwner = nullptr;
-    newCJThread->uncoloredRootColor = argAttr->rootColor;
     DulinkInit(&(newCJThread->schdDulink));
     atomic_store_explicit(&newCJThread->state, CJTHREAD_IDLE, std::memory_order_relaxed);
     newCJThread->name[0] = '\0';
     newCJThread->creatorFrame = {};
+    // Pair with CJThreadVisitRoots before it inspects the argument block.
+    __atomic_store_n(&newCJThread->uncoloredRootColor, argAttr->rootColor, __ATOMIC_RELEASE);
 
     return 0;
 }
@@ -770,19 +783,8 @@ struct CJThread *CJThreadMemAlloc(struct Schedule *schedule, struct StackAttr *s
     return cjthread;
 }
 
-static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr* stackAttr,
-                                CJThreadBuf coBuf, CJThreadCreateSource createSource, Processor* local)
+static MRT_INLINE bool ResetCachedStack(CJThread* newCJThread)
 {
-    int error;
-    struct CJThread *newCJThread = nullptr;
-    struct ScheduleCJThread *scheduleCJThread = &(schedule->schdCJThread);
-    bool addToList = false;
-
-    if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == LOCAL_BUF) {
-        newCJThread = ProcessorFreelistGet(local);
-    } else if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == GLOBAL_BUF) {
-        newCJThread = ScheduleGfreelistGet(&scheduleCJThread->gfreelist);
-    }
     // Freelist reuse keeps the dead cjthread's stack fields and CJThreadInit below does
     // not reinitialize them, so this is the one point every reused stack passes through,
     // no matter which entry path will run the task. A guard away from its birth value
@@ -793,7 +795,7 @@ static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr*
     // on broken guard accounting turns this diagnosable state into a wild crash later,
     // and repairing the pointer here would erase the only evidence while leaving the
     // page protection out of sync.
-    if (newCJThread != nullptr && newCJThread->stack.stackTopAddr != nullptr) {
+    if (newCJThread->stack.stackTopAddr != nullptr) {
         char *birthGuard = newCJThread->stack.stackTopAddr + CJThreadStackReservedFreeze();
         if (newCJThread->stack.stackGuard != birthGuard) {
             LOG(RTLOG_FATAL,
@@ -811,9 +813,28 @@ static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr*
             // Not published or running: destroy the failed cached carrier once.
             ScheduleAllCJThreadListRemove(newCJThread);
             CJThreadMemFree(newCJThread);
-            newCJThread = nullptr;
+            return false;
         }
 #endif
+    }
+    return true;
+}
+
+static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr* stackAttr,
+                                CJThreadBuf coBuf, CJThreadCreateSource createSource, Processor* local)
+{
+    int error;
+    struct CJThread *newCJThread = nullptr;
+    struct ScheduleCJThread *scheduleCJThread = &(schedule->schdCJThread);
+    bool addToList = false;
+
+    if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == LOCAL_BUF) {
+        newCJThread = ProcessorFreelistGet(local);
+    } else if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == GLOBAL_BUF) {
+        newCJThread = ScheduleGfreelistGet(&scheduleCJThread->gfreelist);
+    }
+    if (newCJThread != nullptr && !ResetCachedStack(newCJThread)) {
+        newCJThread = nullptr;
     }
     if (newCJThread == nullptr) {
         newCJThread = CJThreadMemAlloc(schedule, stackAttr);
@@ -826,7 +847,11 @@ static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr*
 
     newCJThread->schedule = schedule;
 
-    error = CJThreadInit(newCJThread, argAttr);
+    {
+        // This path also receives cancelled tasks with still-visible roots.
+        std::lock_guard<MapleRuntime::CarrierLock> lock(newCJThread->uncoloredRootLock);
+        error = CJThreadInit(newCJThread, argAttr);
+    }
     if (error) {
         HILOG_ERROR(error, "cjthread init failed");
         CJThreadFree(newCJThread, coBuf);
@@ -882,10 +907,19 @@ void *CJThreadMexit(struct CJThread *delCJThread)
     {
         std::lock_guard<MapleRuntime::CarrierLock> lock(delCJThread->uncoloredRootLock);
         delCJThread->argStart = nullptr;
-        delCJThread->uncoloredRootColor = 0;
+        __atomic_store_n(&delCJThread->uncoloredRootColor, 0, __ATOMIC_RELEASE);
     }
     atomic_store_explicit(&delCJThread->state, CJTHREAD_IDLE, std::memory_order_relaxed);
     CJThreadKeysClean(delCJThread);
+#if defined(TLS_COMMON_DYNAMIC) && !defined(CANGJIE_TSAN_SUPPORT) && !defined(__OHOS__) && !defined(__ANDROID__)
+    // Only normal exit puts a carrier in the recent slot. Finish all root
+    // visits and key destructors before handing ownership to the dispatcher.
+    if (schedule->scheduleType == SCHEDULE_DEFAULT && !g_scheduleManager.trace.openType &&
+        delCJThread->mutator == nullptr && HasDefaultStack(delCJThread, scheduleCJThread)) {
+        ProcessorScheduleAfterExit(delCJThread);
+        return nullptr;
+    }
+#endif
     // Non-default scheduler waits for CJThreadNum == 0 on exit to ensure normal execution
     // of CJThreadFree
     CJThreadFree(delCJThread, true);
@@ -1425,6 +1459,29 @@ CJThreadHandle ExclusiveCJThreadNew(CJThreadFunc func,
     return newCJThread;
 }
 
+#if defined(TLS_COMMON_DYNAMIC) && !defined(CANGJIE_TSAN_SUPPORT) && !defined(__OHOS__) && !defined(__ANDROID__)
+// A local default spawn has no custom stack or local data to install.
+static MRT_INLINE CJThread* TryReuseThread(CJThread* current, const void* argStart, uintptr_t rootColor,
+                                           CJThreadFunc func)
+{
+    if (!current || !current->thread) { return nullptr; }
+    auto* processor = static_cast<Processor*>(current->thread->processor);
+    if (!processor) { return nullptr; }
+    auto* task = processor->freelist.recent.exchange(nullptr, std::memory_order_acquire);
+    if (!task || !ResetCachedStack(task)) { return nullptr; }
+
+    // CJThreadMexit cleared the guard under the visitor lock. No visitor can
+    // access the argument block until CJThreadInit release-publishes its color.
+    ArgAttr args{argStart, COARGS_SIZE_MAX, rootColor};
+    // The fixed-size memmove has no fallible memcpy_s path.
+    CJThreadInit(task, &args);
+    task->id = CJTHREAD_INIT_ID;
+    CJThreadMake(nullptr, func, task);
+    task->state.store(CJTHREAD_READY, std::memory_order_relaxed);
+    return task;
+}
+#endif
+
 /* Copy diagnostic metadata into the child before publishing it. */
 CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJThreadAttr *attrUser, CJThreadFunc func,
                                      const void *argStart, unsigned int argSize, CJThreadCreateSource createSource,
@@ -1434,7 +1491,8 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
         LOG_ERROR(ERRNO_SCHD_INVALID, "schedule null invalid");
         return nullptr;
     }
-    unsigned long long cjthreadId = CJThreadNewId();
+    auto* tls = MapleRuntime::ThreadLocal::GetThreadLocalData();
+    unsigned long long cjthreadId = NextThreadId(tls);
 #ifdef __OHOS__
     TRACE_START_ASYNC(TRACE_CJTHREAD_NEW, cjthreadId);
 #elif defined(__ANDROID__)
@@ -1444,12 +1502,24 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     int error = 0;
     struct Schedule *targetSchedule = (struct Schedule *)schedule;
     struct ScheduleCJThread *scheduleCJThread = &targetSchedule->schdCJThread;
-    struct CJThread* newCJThread = CJThreadBuild(schedule, attrUser, func, argStart, argSize, createSource, rootColor);
+    CJThread* current = nullptr;
+    CJThread* newCJThread = nullptr;
+#if defined(TLS_COMMON_DYNAMIC) && !defined(CANGJIE_TSAN_SUPPORT) && !defined(__OHOS__) && !defined(__ANDROID__)
+    if (targetSchedule->scheduleType == SCHEDULE_DEFAULT && attrUser == nullptr && func != nullptr &&
+        argStart != nullptr && argSize == COARGS_SIZE_MAX && createSource == CJTHREAD_CREATE_SOURCE_DEFAULT &&
+        tls->isCJProcessor && reinterpret_cast<Schedule*>(tls->schedule) == targetSchedule) {
+        current = reinterpret_cast<CJThread*>(tls->cjthread);
+        newCJThread = TryReuseThread(current, argStart, rootColor, func);
+    }
+#endif
+    if (UNLIKELY(newCJThread == nullptr)) {
+        current = nullptr;
+        newCJThread = CJThreadBuild(schedule, attrUser, func, argStart, argSize, createSource, rootColor);
+    }
     if (newCJThread == nullptr) {
         HILOG_ERROR(ERRNO_SCHD_CJTHREAD_NULL, "build cjthread failed");
         return nullptr;
     }
-    // Set cjthread id in CJThreadNew
     CJThreadSetId(newCJThread, cjthreadId);
     newCJThread->creatorFrame = creator;
 #ifdef __OHOS__
@@ -1457,8 +1527,16 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
 #elif defined(__ANDROID__)
     TRACE_FINISH();
 #endif
-    // Put new cjthread into the running queue of processor
-    if (targetSchedule->scheduleType == SCHEDULE_UI_THREAD &&
+    // The spawning task survives a safepoint but can migrate. Reload its
+    // binding after ConstructMutator before accessing the local queue.
+    auto* owner = current && current->thread ? static_cast<Processor*>(current->thread->processor) : nullptr;
+    if (LIKELY(owner != nullptr && owner->schedule == targetSchedule)) {
+        // Keep the empty-slot case inline. ProcessorEnqueue's reschedule
+        // path appends a displaced task without replacing the new one.
+        if (auto* displaced = owner->cjthreadNext.exchange(newCJThread)) {
+            error = ProcessorEnqueue(owner, displaced, true);
+        }
+    } else if (targetSchedule->scheduleType == SCHEDULE_UI_THREAD &&
         g_scheduleManager.postTaskFunc != nullptr) {
         error = AddToCJSingleModeThreadList(newCJThread);
     } else if (targetSchedule->scheduleType == SCHEDULE_EXCLUSIVE) {
@@ -1468,7 +1546,7 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
         // Re-read after construction, which may have crossed a safepoint.
         error = ProcessorEnqueue(local, newCJThread);
     } else {
-        error = ScheduleGlobalWrite(&newCJThread, 1);
+        error = EnqueueGlobal(newCJThread);
     }
     if (error) {
         atomic_store_explicit(&newCJThread->state, CJTHREAD_IDLE, std::memory_order_relaxed);
@@ -1489,8 +1567,11 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
         return newCJThread;
     }
     
-    // Attempt to start a thread to perform scheduling.
-    ProcessorWake(targetSchedule, nullptr);
+    // Pair the slot publication with the searcher's final recheck. Preserve
+    // the sequentially consistent load used by TryReserveSearcher.
+    if (targetSchedule->scheduleType != SCHEDULE_DEFAULT || targetSchedule->schdThread.searchingNum.load() == 0) {
+        ProcessorWake(targetSchedule, nullptr);
+    }
     return newCJThread;
 }
 
