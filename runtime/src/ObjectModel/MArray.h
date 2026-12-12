@@ -32,6 +32,13 @@ public:
                                              AllocType allocType = AllocType::MOVEABLE_OBJECT);
 
     // inlined functions
+    // Keep the component lookup in the arraycopy entry point. StateWord
+    // decodes the type without an out-of-line BaseObject::GetTypeInfo call.
+    inline TypeInfo* GetComponentTypeInfo() const
+    {
+        return GetStateWord().GetTypeInfo()->GetComponentTypeInfo();
+    }
+
     inline MIndex GetLength() const; // the number of elements
     inline void SetLength(MIndex number);
 

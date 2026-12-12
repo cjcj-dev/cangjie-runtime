@@ -133,6 +133,30 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
     // GCC drops the typedef's aligned(8) when deducing auto*.
     const volatile Vector* from = reinterpret_cast<const volatile Vector*>(src);
     volatile Vector* to = reinterpret_cast<volatile Vector*>(dst);
+    if constexpr (bytes == 64) {
+        // Skip complete batches already holding the exact store-good result.
+        // Equality after recoloring proves the old destination needs no
+        // barrier, but the original source still needs a load-bad check.
+        // On any difference the normal loop captures and checks both sides
+        // afresh. Probe one vector first to limit extra reads on new data.
+        while (words >= batch) {
+            const Vector first = from[0];
+            const Vector expected = (first & ~clear) | storeGood;
+            if (!isClean((expected ^ to[0]) | (first & loadBad))) { break; }
+            Vector observed{};
+            Vector changed{};
+#pragma GCC unroll 8
+            for (size_t i = 1; i < vectors; ++i) {
+                const Vector value = from[i];
+                observed |= value;
+                changed |= to[i] ^ ((value & ~clear) | storeGood);
+            }
+            if (!isClean(changed | (observed & loadBad))) { break; }
+            words -= batch;
+            to += vectors;
+            from += vectors;
+        }
+    }
     while (words >= batch) {
         Vector captured[vectors];
         Vector observed{};
@@ -181,8 +205,8 @@ __attribute__((target("avx2"))) inline size_t Avx2(std::byte* dst, std::byte* sr
 using VectorKernel = size_t (*)(std::byte*, std::byte*, size_t);
 
 template<size_t stride, size_t ref>
-inline void CopyRemainder(std::byte* dst, std::byte* src, size_t words, CopyRef copy,
-                          VectorKernel kernel, size_t lanes, size_t batch)
+__attribute__((noinline)) inline void CopyRemainder(std::byte* dst, std::byte* src, size_t words, CopyRef copy,
+                                                   VectorKernel kernel, size_t lanes, size_t batch)
 {
     while (words != 0) {
         // Recheck just the rejected batch in vector-sized groups. A bad
@@ -213,9 +237,9 @@ ALWAYS_INLINE inline void Disjoint(std::byte* dst, std::byte* src, size_t words,
 {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     const X86Simd simd = HostX86Simd();
-    if (simd != X86Simd::NONE) {
+    if (LIKELY(simd != X86Simd::NONE)) {
         const bool wide = simd == X86Simd::AVX512F;
-        const size_t remaining = wide ? Avx512<stride, ref>(dst, src, words) : Avx2<stride, ref>(dst, src, words);
+        const size_t remaining = LIKELY(wide) ? Avx512<stride, ref>(dst, src, words) : Avx2<stride, ref>(dst, src, words);
         if (LIKELY(remaining == 0)) { return; }
         const size_t copied = (words - remaining) * sizeof(uintptr_t);
         CopyRemainder<stride, ref>(dst + copied, src + copied, remaining, copy,

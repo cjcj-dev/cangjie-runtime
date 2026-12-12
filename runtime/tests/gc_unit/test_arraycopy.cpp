@@ -401,6 +401,87 @@ GC_TEST(ArrayCopyVector, StoreBuffering)
     CheckDisjointVectorCopy(1, 0, true);
 }
 
+namespace {
+constexpr size_t phaseCopyCount = 65; // Two full AVX-512 batches and one element.
+
+void CheckPhaseCopy(GcHeapFixture& heap, size_t refColumn, size_t src, size_t dst, zpointer stale)
+{
+    constexpr size_t count = phaseCopyCount;
+    constexpr size_t stride = 2 * sizeof(uintptr_t);
+    StructArrayLayout layout(heap, stride, 1u << refColumn, 2 * count);
+    auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+    auto slot = [&](size_t i) { return reinterpret_cast<zpointer*>(words + 2 * i + refColumn); };
+    auto payload = [&](size_t i) -> uintptr_t& { return words[2 * i + 1 - refColumn]; };
+    for (size_t i = 0; i < 2 * count; ++i) {
+        *slot(i) = StoreGoodPointer(heap.obj0);
+        payload(i) = UINTPTR_MAX - (i % count);
+    }
+    // Disjoint ranges begin with a matching batch. Equal stale pointers in
+    // the next batch still require barriers. Keep the old destination out
+    // of the source for each overlap direction.
+    const bool disjoint = dst == count;
+    const size_t lane = disjoint ? count - 2 : (dst > src ? count - 1 : 0);
+    *slot(src + lane) = stale;
+    *slot(dst + lane) = stale;
+    if (disjoint) {
+        payload(dst + count - 1) = 0;
+        // A load-bad source can match the destination after recoloring.
+        // Even then the copy must heal the original slot.
+        *slot(31) = stale;
+        *slot(dst + 31) = StoreGoodPointer(heap.obj1);
+    }
+    ArrayCopyMutatorScope scope;
+    CJ_MCC_ArrayCopyStruct(layout.array, layout.content + dst * stride, count * stride,
+                           layout.array, layout.content + src * stride, count * stride);
+    GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer, slot(dst + lane), stale));
+    if (disjoint) {
+        GC_EXPECT_TRUE(ZPointer::is_load_good(*slot(31)));
+        GC_EXPECT_TRUE(ZPointer::is_load_good(*slot(lane)));
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const bool second = i == lane || (disjoint && i == 31);
+        GC_EXPECT_EQ(*slot(dst + i), StoreGoodPointer(second ? heap.obj1 : heap.obj0));
+        GC_EXPECT_EQ(payload(dst + i), UINTPTR_MAX - ((src + i) % count));
+    }
+}
+
+void CheckPhaseCopies(ZGenerationPhase phase)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    const zpointer stale = StoreGoodPointer(heap.obj1);
+    ZGeneration::young()->set_phase(phase);
+    if (phase == ZGenerationPhase::Mark) {
+        ZGlobalsPointers::flip_young_mark_start();
+    } else {
+        ZGlobalsPointers::flip_young_relocate_start();
+    }
+    GC_EXPECT_TRUE(ZPointer::is_store_bad(stale));
+    GC_EXPECT_EQ(ZPointer::is_load_bad(stale), phase == ZGenerationPhase::Relocate);
+    constexpr size_t count = phaseCopyCount;
+    for (size_t column : {0u, 1u}) {
+        CheckPhaseCopy(heap, column, 0, count, stale);
+        CheckPhaseCopy(heap, column, 0, 1, stale);
+        CheckPhaseCopy(heap, column, 1, 0, stale);
+    }
+
+    // Primitive payloads may contain arbitrary color bits.
+    StructArrayLayout layout(heap, sizeof(uintptr_t), 0, 2 * count);
+    layout.array->GetComponentTypeInfo()->SetType(TypeKind::TYPE_KIND_INT64);
+    auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+    for (size_t dst : {size_t{1}, count}) {
+        for (size_t i = 0; i < 2 * count; ++i) { words[i] = UINTPTR_MAX - i; }
+        const size_t bytes = count * sizeof(uintptr_t);
+        CJ_MCC_ArrayCopyGeneric(layout.array, reinterpret_cast<MAddress>(words + dst), bytes,
+                                layout.array, layout.content, bytes);
+        for (size_t i = 0; i < count; ++i) { GC_EXPECT_EQ(words[dst + i], UINTPTR_MAX - i); }
+    }
+}
+} // namespace
+
+GC_OTHER_VM_TEST(ArrayCopyPhase, Mark) { CheckPhaseCopies(ZGenerationPhase::Mark); }
+GC_OTHER_VM_TEST(ArrayCopyPhase, Relocate) { CheckPhaseCopies(ZGenerationPhase::Relocate); }
+
 GC_TEST(ArrayCopyStructBulk, ZeroGCTibCopiesRefFreePayload)
 {
     GcHeapFixture heap;
