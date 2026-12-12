@@ -94,7 +94,6 @@ void AllocBuffer::AccumulateTLABStatistics(TLABStatistics& total, size_t used, s
         }
         tlabStatistics.allocatingThreads = 1;
     }
-    tlabStatistics.refills = tlabRefills.exchange(0, std::memory_order_relaxed);
     total.Update(tlabStatistics);
     tlabStatistics = TLABStatistics{};
 }
@@ -119,7 +118,6 @@ void AllocBuffer::Init()
     initialized = true;
     tlabStatistics = {};
     tlabAllocationFraction = {};
-    tlabRefills.store(0, std::memory_order_relaxed);
     refillRate = {};
     static_assert(offsetof(AllocBuffer, tlab) == 0, "compiler TLAB inline ABI");
     static_assert(offsetof(TLAB, top) == 0, "compiler TLAB top ABI");
@@ -140,7 +138,7 @@ void AllocBuffer::Fini()
     if (!initialized) { return; }
     initialized = false;
     const size_t used = tlab.top - tlab.start;
-    initialSliceBytes = used != 0 && used <= MinTLABSize && tlabRefills.load(std::memory_order_relaxed) == 1
+    initialSliceBytes = used != 0 && used <= MinTLABSize && tlabStatistics.refills == 1
         ? static_cast<uint16_t>(AlignUp(used, size_t{64})) : 0;
     // Mark stacks and store buffers are flushed by on_thread_detach.
     FlushRegion();
@@ -162,8 +160,9 @@ void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
     tlab.start = start;
     tlab.top = start;
     tlab.end = start + size;
+    // The same owner records both values until the watermark takes its snapshot.
     tlabStatistics.allocatedSize += size;
-    tlabRefills.fetch_add(1, std::memory_order_relaxed);
+    ++tlabStatistics.refills;
     refillWasteLimit = InitialRefillWasteLimit();
 }
 
@@ -180,33 +179,43 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
     return result;
 }
 
-// threadLocalAllocBuffer.cpp:130-158: make the unused tail parsable before retirement.
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
-    // Preserve refillRate across GC retirements: active high-rate threads keep
-    // their 64/256 KiB TLAB tier across short GC intervals, while idle threads
-    // naturally decay once elapsed > 4 * windowNs.
-    if (tlab.start == 0) {
-        if (refillRate.HasHistory()) { refillRate.Observe(0, TimeUtil::NanoSeconds()); }
-        return;
+    // A live owner keeps its rate across GC. Empty probes only need the
+    // clock to decay an existing window after a long idle interval.
+    const size_t used = tlab.top - tlab.start;
+    if (used != 0 || refillRate.HasHistory()) {
+        refillRate.Observe(used, TimeUtil::NanoSeconds());
     }
-    refillRate.Observe(tlab.top - tlab.start, TimeUtil::NanoSeconds());
-    const size_t waste = tlab.end - tlab.top;
-    // The tail [top, end) was cleared on refill and never handed out, so only
-    // the filler header is needed. HotSpot zaps fillers only in debug builds
-    // (collectedHeap.cpp fill_with_dummy_object, ZapFillerObjects).
+    RetireSlice(gcWaste);
+}
+
+// threadLocalAllocBuffer.cpp:130-158: make the unused tail parsable before retirement.
+void AllocBuffer::RetireSlice(bool gcWaste)
+{
+    if (tlab.start == 0) { return; }
+    // A donor that passed its tail to the next task has no filler to write.
+    if (tlab.top < tlab.end) {
+        const size_t waste = tlab.end - tlab.top;
+        // The tail was cleared on refill. Only debug builds zap it again.
 #ifndef NDEBUG
-    CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, true);
+        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.end, true);
 #else
-    CollectedHeap::fill_with_dummy_object(tlab.top, tlab.top + waste, false);
+        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.end, false);
 #endif
-    if (gcWaste) { tlabStatistics.gcWaste += waste; }
-    else { tlabStatistics.refillWaste += waste; }
+        if (gcWaste) { tlabStatistics.gcWaste += waste; }
+        else { tlabStatistics.refillWaste += waste; }
+    }
     tlab = TLAB{};
 }
 
 void AllocBuffer::ClearRegion() { RetireTLAB(true); }
-void AllocBuffer::FlushRegion() { RetireTLAB(true); }
+
+void AllocBuffer::FlushRegion()
+{
+    // Fini and destruction have no next refill. Init resets the rate on reuse.
+    RetireSlice(true);
+}
 
 // threadLocalAllocBuffer.inline.hpp:57-91, byte units in this runtime.
 size_t AllocBuffer::ComputeTLABSize(size_t objectSize, size_t maxSize) const

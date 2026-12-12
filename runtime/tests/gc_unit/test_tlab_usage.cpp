@@ -36,6 +36,52 @@ using namespace MapleRuntime::GcUnit;
 
 namespace MapleRuntime {
 extern "C" ObjRef MCC_NewObject(const TypeInfo* klass, MSize size);
+
+class AllocBufferTest {
+public:
+    static bool HasRefillHistory(const AllocBuffer& buffer) { return buffer.refillRate.HasHistory(); }
+};
+}
+
+GC_TEST(TLABUsage, ExitRetiresSliceWithoutStartingRefillWindow)
+{
+    uintptr_t storage[16]{};
+    const auto start = reinterpret_cast<uintptr_t>(storage);
+    AllocBuffer buffer;
+    buffer.Init();
+    buffer.Fini();
+    GC_EXPECT_FALSE(AllocBufferTest::HasRefillHistory(buffer));
+
+    // A donor can hand its entire tail to the next task before exiting.
+    for (size_t used : {sizeof(storage), size_t{24}, size_t{0}}) {
+        buffer.Init();
+        buffer.FillTLAB(start, sizeof(storage));
+        if (used != 0) {
+            GC_EXPECT_EQ(buffer.Allocate(used, AllocType::MOVEABLE_OBJECT), start);
+        }
+        buffer.Fini();
+        GC_EXPECT_FALSE(AllocBufferTest::HasRefillHistory(buffer));
+        GC_EXPECT_EQ(buffer.TLABSize(), size_t{0});
+        if (used < sizeof(storage)) {
+            GC_EXPECT_TRUE(CollectedHeap::is_filler_object(reinterpret_cast<BaseObject*>(start + used)));
+        }
+        TLABStatistics stats;
+        buffer.AccumulateTLABStatistics(stats, 0, sizeof(storage));
+        GC_EXPECT_EQ(stats.refills, size_t{1});
+        GC_EXPECT_EQ(stats.Used(), used);
+        GC_EXPECT_EQ(stats.gcWaste, sizeof(storage) - used);
+        GC_EXPECT_EQ(stats.allocatingThreads, size_t{used != 0});
+    }
+
+    buffer.Init();
+    buffer.FillTLAB(start, sizeof(storage));
+    GC_EXPECT_EQ(buffer.Allocate(sizeof(storage), AllocType::MOVEABLE_OBJECT), start);
+    buffer.RetireTLAB(true);
+    GC_EXPECT_TRUE(AllocBufferTest::HasRefillHistory(buffer));
+    buffer.Fini();
+    buffer.Init();
+    GC_EXPECT_FALSE(AllocBufferTest::HasRefillHistory(buffer));
+    buffer.Fini();
 }
 
 GC_TEST(TLABUsage, BoundsAndDemand)

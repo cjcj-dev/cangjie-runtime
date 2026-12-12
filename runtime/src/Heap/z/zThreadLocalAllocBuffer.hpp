@@ -158,11 +158,13 @@ public:
     void RetireTLAB(bool gcWaste);
 
 private:
+    friend class AllocBufferTest;
 
     // Ordinary callers can install an uninitialized slice. Only the allocator
     // that cleared the owned extent can publish precleared=true.
     friend class ThreadLocalMemAllocator;
     void FillTLAB(uintptr_t start, size_t size, bool precleared);
+    void RetireSlice(bool gcWaste);
     bool IsTLABPrecleared() const { return tlabPrecleared; }
 
     // Inline TLAB bounds, as in HotSpot ThreadLocalAllocBuffer.
@@ -188,7 +190,6 @@ private:
     TLABAllocationAverage tlabAllocationFraction;
     TLABRefillRate refillRate;
     std::atomic<size_t> desiredTLABSize{ MinTLABSize };
-    std::atomic<size_t> tlabRefills{ 0 };
 };
 } // namespace MapleRuntime
 #endif // MRT_ALLOC_BUFFER_H
