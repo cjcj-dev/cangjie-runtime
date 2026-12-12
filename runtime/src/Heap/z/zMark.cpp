@@ -962,6 +962,31 @@ void ZMark::follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, Typ
             ZIterator::oop_iterate(object, klass, &closure);
         }
     } else {
+        if (klass->IsRawArray() && !ZVerifyOops) {
+            auto* component = klass->GetComponentTypeInfo();
+            const auto map = component->GetGCTib().tag;
+            constexpr size_t stride = 2 * sizeof(zpointer);
+            if (component->IsStructType() && component->GetComponentSize() == stride &&
+                (map == (SIGN_BIT | 1) || map == (SIGN_BIT | 2))) {
+                auto* array = static_cast<MArray*>(object);
+                DCHECK(!object->IsInvisibleObject());
+                uintptr_t slot = reinterpret_cast<uintptr_t>(array->ConvertToCArray()) +
+                    ((map & 1) == 0 ? sizeof(zpointer) : 0);
+                const uintptr_t end = slot + array->GetLength() * stride;
+                const uintptr_t bad = ZPointerStoreBadMask;
+                // Decode the component bitmap once and keep the young-store
+                // predicate in the scan. Stale words still take the same mark
+                // and self-heal barrier using the already loaded value.
+                for (; slot < end; slot += stride) {
+                    auto& field = HeapSlotAt<>(slot);
+                    const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
+                    if ((raw(observed) & bad) != 0) {
+                        ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(field, observed, &stacks);
+                    }
+                }
+                return;
+            }
+        }
         ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure(stacks);
         ZIterator::oop_iterate(object, klass, &closure);
     }

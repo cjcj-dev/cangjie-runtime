@@ -122,15 +122,23 @@ __attribute__((target("avx2"))) inline size_t Avx2(std::byte* dst, std::byte* sr
 using VectorKernel = size_t (*)(std::byte*, std::byte*, size_t);
 
 template<size_t stride, size_t ref>
-inline void CopyRemainder(std::byte* dst, std::byte* src, size_t words, CopyRef copy, VectorKernel kernel)
+inline void CopyRemainder(std::byte* dst, std::byte* src, size_t words, CopyRef copy,
+                          VectorKernel kernel, size_t lanes, size_t batch)
 {
     while (words != 0) {
-        constexpr size_t avx2BatchWords = 4 * sizeof(VectorType<32>::Type) / sizeof(uintptr_t);
-        const size_t slow = std::min(words, avx2BatchWords);
-        Scalar(dst, src, slow, stride, ref, copy);
-        src += slow * sizeof(uintptr_t);
-        dst += slow * sizeof(uintptr_t);
-        words -= slow;
+        // Recheck just the rejected batch in vector-sized groups. A bad
+        // lane takes the scalar barriers without sending the rest of the
+        // batch through them.
+        const size_t rejected = std::min(words, words >= batch ? batch : lanes);
+        for (size_t i = 0; i < rejected; i += lanes) {
+            const size_t count = std::min(lanes, rejected - i);
+            if (count < lanes || kernel(dst, src, count) != 0) {
+                Scalar(dst, src, count, stride, ref, copy);
+            }
+            src += count * sizeof(uintptr_t);
+            dst += count * sizeof(uintptr_t);
+        }
+        words -= rejected;
         if (words == 0) { return; }
         const size_t remaining = kernel(dst, src, words);
         const size_t copied = (words - remaining) * sizeof(uintptr_t);
@@ -153,7 +161,8 @@ ALWAYS_INLINE inline void Disjoint(std::byte* dst, std::byte* src, size_t words,
         if (LIKELY(remaining == 0)) { return; }
         const size_t copied = (words - remaining) * sizeof(uintptr_t);
         CopyRemainder<stride, ref>(dst + copied, src + copied, remaining, copy,
-                                   wide ? Avx512<stride, ref> : Avx2<stride, ref>);
+                                   wide ? Avx512<stride, ref> : Avx2<stride, ref>,
+                                   wide ? 8 : 4, wide ? 64 : 16);
         return;
     }
 #endif

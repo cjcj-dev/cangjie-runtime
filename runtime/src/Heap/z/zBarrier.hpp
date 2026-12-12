@@ -38,6 +38,7 @@ public:
     static void MarkYoungGoodBarrierOnOopField(NativeSlot& field);
     static void MarkBarrierOnOldOopField(RefField<>& field, bool finalizable, MarkThreadLocalStacks* stacks = nullptr);
     static void MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks = nullptr);
+    static void MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks);
     static zaddress RemsetBarrierOnOopField(RefField<>& field);
 
 

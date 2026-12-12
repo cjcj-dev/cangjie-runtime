@@ -147,9 +147,13 @@ inline void ZBarrier::MarkBarrierOnOldOopField(RefField<>& field, bool finalizab
 inline void ZBarrier::MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks)
 {
     const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
-    const zaddress result = MarkBarrier(IsStoreGoodOrNullAnyFastPath, [stacks](zaddress addr) { return MarkFromYoungSlowPath(addr, stacks); },
-                                       ColorStoreGood, field, observed);
-    (void)result;
+    MarkBarrierOnYoungOopFieldPreloaded(field, observed, stacks);
+}
+
+inline void ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks)
+{
+    (void)MarkBarrier(IsStoreGoodOrNullAnyFastPath, [stacks](zaddress addr) { return MarkFromYoungSlowPath(addr, stacks); },
+                      ColorStoreGood, field, observed);
 }
 
 // ZZBarrier::remset_barrier_on_oop_field, zBarrier.inline.hpp:681-684.

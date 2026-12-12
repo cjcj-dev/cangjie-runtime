@@ -219,7 +219,15 @@ void ZObjectAllocator::PerAge::retire_pages()
     sharedMediumPage.set(nullptr);
     sharedSmallPage.set_all(nullptr);
     if (ZHeuristics::use_dynamic_soft_max()) {
-        update_small_page_sharding(Heap::GetHeap().soft_max_capacity());
+        size_t capacity = Heap::GetHeap().soft_max_capacity();
+        // Eden refills contend with all running mutators. After startup,
+        // give those refills up to one active page per 8 MiB instead of
+        // 16 MiB, with the same 16-slot cap. Keep the single-slot small-heap
+        // tier and the startup and survivor allocation budgets.
+        if (age == PageAge::eden && capacity >= 64 * MB && capacity < 256 * MB) {
+            capacity *= 2;
+        }
+        update_small_page_sharding(capacity);
     }
 }
 
