@@ -175,7 +175,6 @@ private:
         Mutator* ownerMutator = nullptr;
         RegionChunk* regionData = nullptr;
         RegionChunk* currentChunk = nullptr;
-        uint8_t* regionTop = nullptr;
         RegionFrame* currentFrame = nullptr;
         size_t activeVisitors = 0;
         RegionChunk* retiredChunks = nullptr;
@@ -189,7 +188,7 @@ private:
         return static_cast<MutatorData*>(mutator.GetLocalObjectAllocatorData());
     }
     MutatorData* CreateData(Mutator& mutator);
-    RegionChunk* AllocateChunk(size_t minSize);
+    RegionChunk* AllocateChunk(size_t alignedSize);
     void ReleaseChunk(RegionChunk* chunk);
     void ReleaseChunkList(RegionChunk* head);
     static void RetireChunkListLocked(MutatorData& data, RegionChunk* detachedHead);
@@ -203,7 +202,7 @@ private:
                              const LocalObjectVisitor& visitor) const;
     RegionFrame* FindFrameOfObject(MutatorData& data, BaseObject* obj) const;
     void VisitRootsInFrame(MutatorData& data, RegionFrame& frame, const LocalObjectVisitor& visitor) const;
-    ALWAYS_INLINE MAddress TryAllocate(MutatorData& data, size_t size);
+    ALWAYS_INLINE MAddress TryAllocate(RegionChunk* chunk, size_t alignedSize);
     void RunFinalizers(Mutator& mutator, RegionFrame& frame);
     void EndTopFrame(Mutator& mutator, MutatorData& data);
 
@@ -444,9 +443,8 @@ NativeLocalObjectAllocator::MutatorData* NativeLocalObjectAllocator::CreateData(
     return data;
 }
 
-NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::AllocateChunk(size_t minSize)
+NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::AllocateChunk(size_t alignedSize)
 {
-    size_t alignedSize = RoundUp<size_t>(minSize, LOCAL_OBJECT_ALIGNMENT);
     size_t capacity = 0;
     // Atomically charge the whole chunk before allocating it. All mutators
     // share this budget; reserved capacity may shrink to the remaining quota.
@@ -460,10 +458,11 @@ NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::AllocateChu
         memoryBudget.Release(capacity);
         return nullptr;
     }
-    // NativeAllocator may return a chunk recycled from its thread cache.  A
-    // local object allocation only initializes its object header here, so a
-    // new chunk must not expose fields left by an earlier local region.
-    MemorySet(reinterpret_cast<uintptr_t>(memory), capacity, 0, capacity);
+    // NativeAlloc recycles blocks through MAX_BYTES. Larger blocks are fresh
+    // anonymous mappings, so leave their zero pages untouched until first use.
+    if (capacity <= MAX_BYTES) {
+        MemorySet(reinterpret_cast<uintptr_t>(memory), capacity, 0, capacity);
+    }
     RegionChunk* chunk = new (std::nothrow) RegionChunk();
     if (chunk == nullptr) {
         NativeAllocator::NativeFree(memory, capacity);
@@ -489,7 +488,6 @@ void NativeLocalObjectAllocator::AppendActiveChunk(Mutator& mutator, MutatorData
         data.regionData = chunk;
     }
     data.currentChunk = chunk;
-    data.regionTop = reinterpret_cast<uint8_t*>(chunk->top.load(std::memory_order_relaxed));
 }
 
 void NativeLocalObjectAllocator::ReleaseChunk(RegionChunk* chunk)
@@ -552,38 +550,36 @@ void NativeLocalObjectAllocator::StartRegion(Mutator& mutator, FrameAddress* own
     {
         std::lock_guard<std::mutex> lock(mutator.GetLocalObjectAllocatorMutex());
         frame->prev = data->currentFrame;
-        frame->top = data->regionTop;
         frame->chunk = data->currentChunk;
+        if (frame->chunk != nullptr) {
+            frame->top = reinterpret_cast<uint8_t*>(frame->chunk->top.load(std::memory_order_relaxed));
+        }
         frame->ownerFA = ownerFA;
 
         // A frame only records the current allocation position. Allocate() creates
         // a chunk lazily when the first allocation cannot use the active chunk.
         data->currentFrame = frame;
         chunkSnapshot = data->currentChunk;
-        topSnapshot = data->regionTop;
+        topSnapshot = frame->top;
     }
     VLOG(LOCAL_REGION, "StartNativeLocalRegion: mutator %p, frame %p, ownerFA %p, chunk %p, top %p", &mutator,
          frame, ownerFA, chunkSnapshot, reinterpret_cast<void*>(topSnapshot));
 }
 
-ALWAYS_INLINE MAddress NativeLocalObjectAllocator::TryAllocate(MutatorData& data, size_t size)
+ALWAYS_INLINE MAddress NativeLocalObjectAllocator::TryAllocate(RegionChunk* chunk, size_t alignedSize)
 {
-    if (size > std::numeric_limits<size_t>::max() - (LOCAL_OBJECT_ALIGNMENT - 1U)) {
-        return 0;
-    }
-    size = RoundUp<size_t>(size, LOCAL_OBJECT_ALIGNMENT);
-    RegionChunk* chunk = data.currentChunk;
     if (chunk == nullptr) {
         return 0;
     }
-    MAddress addr = RoundUp<MAddress>(chunk->top.load(std::memory_order_relaxed), LOCAL_OBJECT_ALIGNMENT);
-    MAddress end = chunk->allocLimit;
-    if (addr > end || size > end - addr) {
+    // Both native size classes and page mappings start aligned. Bumps and
+    // frame snapshots preserve that alignment, including on rollback.
+    static_assert(MIN_ALIGN_NUM % LOCAL_OBJECT_ALIGNMENT == 0, "native chunk alignment");
+    const MAddress addr = chunk->top.load(std::memory_order_relaxed);
+    const MAddress end = chunk->allocLimit;
+    if (addr > end || alignedSize > end - addr) {
         return 0;
     }
-    MAddress nextTop = addr + size;
-    chunk->top.store(nextTop, std::memory_order_release);
-    data.regionTop = reinterpret_cast<uint8_t*>(nextTop);
+    chunk->top.store(addr + alignedSize, std::memory_order_release);
     return addr;
 }
 
@@ -594,16 +590,17 @@ MAddress NativeLocalObjectAllocator::Allocate(Mutator& mutator, size_t size)
     if (size > std::numeric_limits<size_t>::max() - (LOCAL_OBJECT_ALIGNMENT - 1)) {
         return 0;
     }
-    MAddress addr = TryAllocate(*data, size);
+    const size_t alignedSize = RoundUp<size_t>(size, LOCAL_OBJECT_ALIGNMENT);
+    MAddress addr = TryAllocate(data->currentChunk, alignedSize);
     if (addr != 0) {
         return addr;
     }
-    RegionChunk* chunk = AllocateChunk(size);
+    RegionChunk* chunk = AllocateChunk(alignedSize);
     if (chunk == nullptr) {
         return 0;
     }
     AppendActiveChunk(mutator, *data, chunk);
-    addr = TryAllocate(*data, size);
+    addr = TryAllocate(chunk, alignedSize);
     CHECK_DETAIL(addr != 0, "native local allocation failed after adding chunk");
     VLOG(LOCAL_REGION, "AllocNativeLocalObject: mutator %p, chunk %p, obj %p, objSize %zu", &mutator, chunk,
          reinterpret_cast<void*>(addr), size);
@@ -636,11 +633,9 @@ NativeLocalObjectAllocator::RegionChunk* NativeLocalObjectAllocator::DetachActiv
     if (snapshotChunk == nullptr) {
         data.regionData = nullptr;
         data.currentChunk = nullptr;
-        data.regionTop = nullptr;
         return detachedHead;
     }
     data.currentChunk = snapshotChunk;
-    data.regionTop = reinterpret_cast<uint8_t*>(snapshotChunk->top.load(std::memory_order_relaxed));
     snapshotChunk->next = nullptr;
     return detachedHead;
 }
@@ -711,7 +706,6 @@ void NativeLocalObjectAllocator::EndTopFrame(Mutator& mutator, MutatorData& data
                 }
             }
         }
-        data.regionTop = frame->top;
         data.currentChunk = frame->chunk;
         data.currentFrame = frame->prev;
         if (data.activeVisitors > 0) {
