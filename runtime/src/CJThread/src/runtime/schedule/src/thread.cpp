@@ -254,34 +254,51 @@ struct Thread *ThreadAlloc(struct Schedule *schedule)
     return thread;
 }
 
-/* Allocate a thread, bind it to the specified processor, and start the thread. */
-void ThreadAllocBindProcessor(void *processor, bool searching)
+static void ThreadReturnToPool(Schedule* schedule, Thread* thread)
 {
-    struct Thread *thread;
-    struct Schedule *schedule = static_cast<struct Schedule *>(static_cast<struct Processor *>(processor)->schedule);
-    int error;
+    thread->state = THREAD_INIT;
+    auto& pool = schedule->schdThread;
+    int error = pthread_mutex_lock(&pool.mutex);
+    if (error != 0) {
+        LOG_ERROR(error, "pthread_mutex_lock failed");
+    }
+    DulinkAdd(&thread->link2schd, &pool.threadHead);
+    pool.freeNum++;
+    pthread_mutex_unlock(&pool.mutex);
+}
 
-    thread = ThreadAlloc(schedule);
+/* Allocate a thread, bind it to the specified processor, and start the thread. */
+bool ThreadAllocBindProcessor(void *processor, bool searching)
+{
+    auto* target = static_cast<Processor*>(processor);
+    auto* schedule = static_cast<Schedule*>(target->schedule);
+    auto* thread = ThreadAlloc(schedule);
     if (thread == nullptr) {
-        ProcessorFree(schedule, (struct Processor *)processor);
-        return;
+        ProcessorFree(schedule, target);
+        return false;
     }
     thread->processor = processor;
     thread->isSearching = searching;
-    ((struct Processor *)processor)->thread = thread;
+    target->thread = thread;
 
     // Wakes up the thread to execute related tasks.
-    error = SemaphorePost(&(thread->sem));
+    int error = SemaphorePost(&thread->sem);
     if (error) {
         LOG_ERROR(error, "sem post failed");
+        target->thread = nullptr;
+        thread->processor = nullptr;
+        thread->isSearching = false;
+        ThreadReturnToPool(schedule, thread);
+        ProcessorFree(schedule, target);
+        return false;
     }
+    return true;
 }
 
 /* Stop the current thread and put the thread into the free list. */
 int ThreadStop(ScheduleHandle handle)
 {
     struct Thread *thread;
-    struct ScheduleThread *schdThread;
     struct Schedule *schedule = (struct Schedule *)handle;
     int error;
 
@@ -293,15 +310,7 @@ int ThreadStop(ScheduleHandle handle)
     }
 
     // Put free thread into the free list of the scheduler.
-    thread->state = THREAD_INIT;
-    schdThread = &(schedule->schdThread);
-    error = pthread_mutex_lock(&(schdThread->mutex));
-    if (error != 0) {
-        LOG_ERROR(error, "pthread_mutex_lock failed");
-    }
-    DulinkAdd(&(thread->link2schd), &(schdThread->threadHead));
-    schdThread->freeNum++;
-    pthread_mutex_unlock(&(schdThread->mutex));
+    ThreadReturnToPool(schedule, thread);
 
     // sleep thread
     error = ThreadSleep(thread);

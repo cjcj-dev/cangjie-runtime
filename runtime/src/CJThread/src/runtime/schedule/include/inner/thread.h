@@ -167,9 +167,9 @@ int ThreadStop(ScheduleHandle handle);
  * and start the thread.
  * @param processor    [IN] Processor to be bound to the new thread
  * @param searching    [IN] Whether to search
- * @retval 0 indicates success, and - 1 indicates failure.
+ * @retval True if the carrier was started and took over any search reservation.
  */
-void ThreadAllocBindProcessor(void *processor, bool searching);
+bool ThreadAllocBindProcessor(void *processor, bool searching);
 
 /**
  * @brief Initialize the preemption flag of the thread.
