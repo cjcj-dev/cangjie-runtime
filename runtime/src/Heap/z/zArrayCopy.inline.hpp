@@ -4,6 +4,7 @@
 #define MRT_Z_ARRAY_COPY_INLINE_HPP
 
 #include <algorithm>
+#include <cstdint>
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #endif
@@ -28,6 +29,64 @@ inline void Scalar(std::byte* dst, std::byte* src, size_t words, size_t stride, 
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+enum class X86Simd : uint8_t { NONE = 0, AVX2 = 1, AVX512F = 2 };
+
+inline void Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t& eax, uint32_t& ebx, uint32_t& ecx, uint32_t& edx)
+{
+    __asm__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(leaf), "c"(subleaf));
+}
+
+// Query CPUID and XCR0 directly without <cpuid.h> or compiler-rt's ___cpu_model,
+// which is unavailable when linking darwin-x64 with -nodefaultlibs.
+__attribute__((noinline)) inline X86Simd DetectX86Simd()
+{
+    uint32_t eax = 0;
+    uint32_t ebx = 0;
+    uint32_t ecx = 0;
+    uint32_t edx = 0;
+    Cpuid(0u, 0u, eax, ebx, ecx, edx);
+    if (eax < 7u) { return X86Simd::NONE; }
+    Cpuid(1u, 0u, eax, ebx, ecx, edx);
+    constexpr uint32_t kOsxsaveAvx = (1u << 27) | (1u << 28);
+    if ((ecx & kOsxsaveAvx) != kOsxsaveAvx) { return X86Simd::NONE; }
+    uint32_t xcr0Lo = 0;
+    uint32_t xcr0Hi = 0;
+    __asm__ volatile("xgetbv" : "=a"(xcr0Lo), "=d"(xcr0Hi) : "c"(0u));
+    (void)xcr0Hi;
+    constexpr uint32_t kXmmYmmState = 0x6u;
+    if ((xcr0Lo & kXmmYmmState) != kXmmYmmState) { return X86Simd::NONE; }
+    Cpuid(7u, 0u, eax, ebx, ecx, edx);
+#if !defined(__APPLE__)
+    // macOS lazily enables XCR0[7:5] on #UD and kernels before 21.3 (macOS 12.2,
+    // while our deployment target is 12.0) do not preserve opmask registers across
+    // signal return, so Darwin x86_64 caps SIMD array copy at AVX2.
+    constexpr uint32_t kZmmState = 0xE6u;
+    constexpr uint32_t kAvx512fBit = 1u << 16;
+    if ((xcr0Lo & kZmmState) == kZmmState && (ebx & kAvx512fBit) != 0) {
+        return X86Simd::AVX512F;
+    }
+#endif
+    constexpr uint32_t kAvx2Bit = 1u << 5;
+    if ((ebx & kAvx2Bit) != 0) {
+        return X86Simd::AVX2;
+    }
+    return X86Simd::NONE;
+}
+
+// Constant-initialized cache (0 = unset, 1 = NONE, 2 = AVX2, 3 = AVX512F):
+// avoids .init_array ordering issues and ___cxa_guard_* runtime symbols.
+inline uint8_t gHostX86SimdCache = 0;
+
+ALWAYS_INLINE inline X86Simd HostX86Simd()
+{
+    uint8_t cached = __atomic_load_n(&gHostX86SimdCache, __ATOMIC_RELAXED);
+    if (UNLIKELY(cached == 0)) {
+        cached = static_cast<uint8_t>(DetectX86Simd()) + 1u;
+        __atomic_store_n(&gHostX86SimdCache, cached, __ATOMIC_RELAXED);
+    }
+    return static_cast<X86Simd>(cached - 1u);
+}
+
 template<size_t bytes> struct VectorType;
 template<> struct VectorType<32> {
     typedef uintptr_t Type __attribute__((vector_size(32), aligned(8), may_alias));
@@ -153,10 +212,9 @@ template<size_t stride, size_t ref>
 ALWAYS_INLINE inline void Disjoint(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
 {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    // CPU feature bits are initialized at process startup. A direct call
-    // avoids both the local static guard and an indirect branch.
-    const bool wide = __builtin_cpu_supports("avx512f");
-    if (wide || __builtin_cpu_supports("avx2")) {
+    const X86Simd simd = HostX86Simd();
+    if (simd != X86Simd::NONE) {
+        const bool wide = simd == X86Simd::AVX512F;
         const size_t remaining = wide ? Avx512<stride, ref>(dst, src, words) : Avx2<stride, ref>(dst, src, words);
         if (LIKELY(remaining == 0)) { return; }
         const size_t copied = (words - remaining) * sizeof(uintptr_t);
