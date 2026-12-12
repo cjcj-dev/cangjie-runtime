@@ -84,14 +84,22 @@ public:
         bytes += used;
         const uint64_t elapsed = now - start;
         constexpr uint64_t windowNs = 4000000;
-        if (elapsed < windowNs) { return; }
+        constexpr uint64_t busyBytesPerUs = 256;
+        if (elapsed < windowNs) {
+            // A whole window's budget already consumed guarantees a busy
+            // sample at the boundary. Keep counting for the sustained tier.
+            if (bytes > busyBytesPerUs * windowNs / 1000) {
+                busyRate = true;
+            }
+            return;
+        }
         // Empty-TLAB probes (used == 0) only decay after genuine idle (> 4 windows);
         // they do not close/promote an in-progress window before real allocation occurs.
         if (used == 0 && elapsed <= 4 * windowNs) { return; }
         // Two full windows above 3 GB/s admit a 256 KiB slice; sustained > 256 MB/s
         // admits a 64 KiB slice. An idle interval (> 4 windows) or slow window drops back.
         if (elapsed <= 4 * windowNs) {
-            busyRate = bytes * 1000ULL > 256ULL * elapsed;
+            busyRate = bytes * 1000ULL > busyBytesPerUs * elapsed;
             highWindows = bytes > 3 * elapsed ? std::min(highWindows + 1, 2u) : 0;
         } else {
             busyRate = false;

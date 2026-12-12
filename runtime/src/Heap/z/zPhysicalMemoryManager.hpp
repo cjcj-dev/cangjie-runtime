@@ -36,6 +36,9 @@ public:
   ZPhysicalMemoryManager(size_t max_capacity);
 
   bool is_initialized() const;
+#if defined(__linux__) || defined(hongmeng)
+  void promote_startup_page(uintptr_t base) const { _backing.promote_startup_page(base); }
+#endif
   bool commits_zeroed_memory() const {
 #if defined(__linux__) || defined(hongmeng)
     return _backing.uses_anonymous_backing();

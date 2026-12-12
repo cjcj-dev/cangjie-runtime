@@ -58,9 +58,7 @@ public:
     return &_tree_node;
   }
 
-  void update_start(ZVirtualMemory vmem) {
-    assert(vmem.end() == end());
-
+  void update_range(ZVirtualMemory vmem) {
     _vmem = vmem;
   }
 
@@ -271,7 +269,12 @@ int ZMappedCache::guaranteed_size_class_index(size_t size) {
 }
 
 void ZMappedCache::cache_insert(const TreeCursor& cursor, const ZVirtualMemory& vmem) {
-  ZMappedCacheEntry* const entry = create_entry(vmem);
+  // zMappedCache.cpp:92-119 places metadata in the final granule. Avoid
+  // faulting a huge page solely to record an otherwise untouched reserve.
+  static_assert(sizeof(ZMappedCacheEntry) <= sizeof(_first_entry));
+  static_assert(alignof(ZMappedCacheEntry) <= alignof(uintptr_t));
+  ZMappedCacheEntry* const entry = _tree.size() == 0
+      ? new (_first_entry) ZMappedCacheEntry(vmem) : create_entry(vmem);
 
   // Insert in tree
   TreeNode* node = entry->node_addr();
@@ -304,11 +307,17 @@ void ZMappedCache::cache_remove(const TreeCursor& cursor, const ZVirtualMemory& 
 }
 
 void ZMappedCache::cache_replace(const TreeCursor& cursor, const ZVirtualMemory& vmem) {
+  ZMappedCacheEntry* const old_entry = ZMappedCacheEntry::cast_to_entry(cursor.node());
+  if (static_cast<void*>(old_entry) == _first_entry) {
+    // Only the high endpoint moved. The tree order is unchanged and this
+    // node's address is independent of the extent's end.
+    cache_update(old_entry, vmem);
+    return;
+  }
   ZMappedCacheEntry* const entry = create_entry(vmem);
   IntrusiveRBNode* const new_node = entry->node_addr();
 
   ZMappedCache::TreeNode* const old_node = cursor.node();
-  ZMappedCacheEntry* const old_entry = ZMappedCacheEntry::cast_to_entry(old_node);
   assert(old_entry->end() != vmem.end());
 
   // Replace in tree
@@ -335,7 +344,7 @@ void ZMappedCache::cache_replace(const TreeCursor& cursor, const ZVirtualMemory&
 }
 
 void ZMappedCache::cache_update(ZMappedCacheEntry* entry, const ZVirtualMemory& vmem) {
-  assert(entry->end() == vmem.end());
+  assert(entry->end() == vmem.end() || static_cast<void*>(entry) == _first_entry);
 
   // Remove or add to size-class lists if required
 
@@ -359,7 +368,7 @@ void ZMappedCache::cache_update(ZMappedCacheEntry* entry, const ZVirtualMemory& 
   }
 
   // And update entry
-  entry->update_start(vmem);
+  entry->update_range(vmem);
 }
 
 template <ZMappedCache::RemovalStrategy strategy, typename SelectFunction>

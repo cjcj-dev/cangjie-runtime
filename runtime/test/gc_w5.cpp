@@ -1,0 +1,92 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Licensed under Apache-2.0 with Runtime Library Exception.
+
+#include <algorithm>
+#include <cstring>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#include "gc_unittest.hpp"
+#include "Heap/z/zDirector.hpp"
+#include "Heap/z/zHeap.hpp"
+#include "Heap/z/zHeuristics.hpp"
+#include "Heap/z/zThreadLocalAllocBuffer.hpp"
+#include "zunittest.hpp"
+
+namespace MapleRuntime::GcUnit {
+GC_TEST(Startup, BusyRefillBudgetReachedBeforeFirstSample)
+{
+    TLABRefillRate rate;
+    constexpr uint64_t window = 4000000;
+    constexpr size_t budget = 256 * window / 1000;
+    rate.Observe(0, 1);
+    rate.Observe(budget, window / 4);
+    GC_EXPECT_FALSE(rate.IsBusy());
+    rate.Observe(8, window / 2);
+    GC_EXPECT_TRUE(rate.IsBusy());
+    GC_EXPECT_EQ(rate.SmallObjectCap(), 64 * KB);
+    // Even a fast partial window does not count towards the 256 KiB tier.
+    rate.Observe(4 * window, window + 1);
+    GC_EXPECT_EQ(rate.SmallObjectCap(), 64 * KB);
+    rate.Observe(0, 6 * window);
+    GC_EXPECT_FALSE(rate.IsBusy());
+}
+
+GC_TEST(Startup, FirstWarmupLeavesRoomForEden)
+{
+    SoftMaxHeapSize.store(64 * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(64 * MB, 256 * MB, 0), 32 * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(56 * MB, 56 * MB, 0), 8 * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(16 * MB, 16 * MB, 0), 4 * MB);
+    ZSoftMaxExplicitlySet = true;
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(64 * MB, 256 * MB, 0), 64 * MB / 10);
+}
+
+GC_TEST(Startup, LargeHeapWarmupScalesWithoutPrimingMorePages)
+{
+    const size_t maximum = size_t{16} * GB;
+    const size_t initial = ZHeuristics::initial_soft_max(maximum);
+    SoftMaxHeapSize.store(initial);
+    GC_EXPECT_EQ(initial, 512 * MB);
+    GC_EXPECT_EQ(ZHeuristics::initial_soft_max(2 * GB), 64 * MB);
+    GC_EXPECT_EQ(ZHeuristics::initial_soft_max(64ULL * GB), initial);
+    GC_EXPECT_EQ(ZHeuristics::initial_cache_size(maximum), 4 * ZGranuleSize);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_threshold(initial, maximum, 0), 480 * MB);
+}
+
+GC_COMPONENT_TEST(Startup, GrowingContiguousCacheLeavesBackingUntouched)
+{
+    EnsureZAddressDomain();
+    ZTestHeapMapping mapping(4 * ZGranuleSize);
+    ZMappedCache cache;
+    const auto start = mapping.offset();
+    auto* bytes = static_cast<unsigned char*>(mapping.base());
+    std::memset(bytes, 0xa5, mapping.size());
+    cache.insert(ZVirtualMemory(start, 2 * ZGranuleSize));
+    cache.insert(ZVirtualMemory(start + 2 * ZGranuleSize, 2 * ZGranuleSize));
+    GC_EXPECT_EQ(cache.remove_contiguous(mapping.size()).size(), mapping.size());
+    GC_EXPECT_TRUE(std::all_of(bytes, bytes + mapping.size(), [](unsigned char b) { return b == 0xa5; }));
+}
+
+#if defined(__linux__)
+GC_COMPONENT_TEST(Startup, FirstEdenGranuleStaysSparse)
+{
+    EnsureZAddressDomain();
+    GC_EXPECT_EQ(setenv("cjHeapBacking", "anon", 1), 0);
+    unsetenv("cjUseTransparentHugePages");
+    SoftMaxHeapSize.store(64 * MB);
+    ZTestHeapMapping mapping(64 * MB);
+    auto* base = static_cast<volatile unsigned char*>(mapping.base());
+    base[0] = 1;
+    // A 2 MiB first-touch fault also makes the last base page resident.
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    auto* last = reinterpret_cast<void*>(mapping.address() + ZGranuleSize - page);
+    unsigned char status = 0;
+    GC_EXPECT_EQ(mincore(last, page, &status), 0);
+    GC_EXPECT_EQ(status & 1, 0);
+    GC_EXPECT_EQ(base[0], 1);
+}
+#endif
+} // namespace MapleRuntime::GcUnit

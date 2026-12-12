@@ -157,7 +157,21 @@ uintptr_t ZObjectAllocator::PerAge::alloc_medium_object(size_t size, ZAllocation
 
 uintptr_t ZObjectAllocator::PerAge::alloc_small_object(size_t size, ZAllocationFlags flags)
 {
-    return alloc_object_in_shared_page(shared_small_page_addr(), ZPageType::small, ZPageSizeSmall, size, flags);
+    const uintptr_t addr = alloc_object_in_shared_page(shared_small_page_addr(), ZPageType::small,
+                                                       ZPageSizeSmall, size, flags);
+#if defined(__linux__) || defined(hongmeng)
+    // zObjectAllocator.cpp:63-84. The successful allocation owns a unique
+    // interval even with concurrent refills. Only one can cross this point.
+    constexpr size_t threshold = 16 * KB;
+    if (UNLIKELY(addr != 0 && age == PageAge::eden && (addr % ZPageSizeSmall) < threshold)) {
+        auto& allocator = Heap::GetHeap().page_allocator();
+        const size_t offset = addr - allocator.GetSpaceStartAddress();
+        if (offset < threshold && offset + size >= threshold) {
+            allocator.promote_startup_page();
+        }
+    }
+#endif
+    return addr;
 }
 
 uintptr_t ZObjectAllocator::PerAge::alloc_object(size_t size, ZAllocationFlags flags)

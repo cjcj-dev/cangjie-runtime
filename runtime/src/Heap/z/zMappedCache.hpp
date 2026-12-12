@@ -4,7 +4,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-// ZGC zMappedCache.hpp:35-142. Entries live inside the cached memory itself
+// ZGC zMappedCache.hpp:35-142. Overflow entries live inside the cached memory
 // (zMappedCache.cpp:92-119); the tree is the intrusive red-black tree
 // (utilities/rbTree.hpp) and the size class lists are ZList<>. Size classes
 // are fixed by ZGranuleSizeShift, as in zMappedCache.hpp:86-90.
@@ -80,6 +80,9 @@ private:
   static constexpr int NumSizeClasses = MaxSizeClassShift - MinSizeClassShift + 1;
 
   Tree          _tree;
+  // Keep the first contiguous extent off the heap. The cache often grows at
+  // its high end while Eden consumes the low end.
+  alignas(uintptr_t) std::byte _first_entry[2 * ZCacheLineSize];
   SizeClassList _size_class_lists[NumSizeClasses];
   size_t        _size;
   size_t        _min_size_watermark;

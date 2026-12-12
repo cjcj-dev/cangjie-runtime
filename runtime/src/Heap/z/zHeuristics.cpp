@@ -137,7 +137,10 @@ size_t ZHeuristics::initial_cache_size(size_t max_capacity)
 
 size_t ZHeuristics::initial_soft_max(size_t max_capacity)
 {
-    return std::max(ZGranuleSize, AlignDown(std::min<size_t>(max_capacity, 64 * MB), ZGranuleSize));
+    // Scale the first sampling window on large heaps without increasing the
+    // mapped cache. Bound it even for very large address space reservations.
+    const size_t window = std::clamp<size_t>(max_capacity / 32, 64 * MB, 512 * MB);
+    return std::max(ZGranuleSize, AlignDown(std::min(max_capacity, window), ZGranuleSize));
 }
 
 bool ZHeuristics::use_per_cpu_shared_small_pages()

@@ -371,6 +371,9 @@ public:
     // this allocator, not to its object-allocation consumers.
     // Platform reservation bounds are absolute addresses.
     MAddress GetSpaceStartAddress() const { return reservedStart; }
+#if defined(__linux__) || defined(hongmeng)
+    void promote_startup_page() const { physicalMemory->promote_startup_page(reservedStart); }
+#endif
     MAddress GetSpaceEndAddress() const { return reservedEnd; }
 
     bool is_initialized() const { return _initialized; }

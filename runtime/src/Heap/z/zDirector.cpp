@@ -37,6 +37,12 @@ size_t ZSoftMaxPolicy::warmup_threshold(size_t soft, size_t max_capacity, uint32
     // reachable share of max_capacity so small legal heaps (e.g. 16 MiB) always
     // complete all three warmup cycles.
     const size_t base_soft = std::min(soft, ZHeuristics::initial_soft_max(max_capacity));
+    // zDirector.cpp:401-425 samples occupancy before using cycle timings.
+    // Keep a 32 MiB margin in the initial window. The independent allocation
+    // rate and high-usage rules still account for actual relocation headroom.
+    if (completed == 0 && base_soft >= 64 * MB) {
+        return std::min(base_soft - 32 * MB, max_capacity / 8);
+    }
     const size_t floor_cap = static_cast<size_t>(max_capacity * std::min(0.75, step * 0.25));
     const size_t floor_bytes = std::min(step * 8 * MB, floor_cap);
     return std::max(static_cast<size_t>(base_soft * pct), floor_bytes);
@@ -441,11 +447,10 @@ static bool rule_major_warmup(const ZDirectorStats& stats)
         return false;
     }
     const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
-    const double used_threshold_percent = (stats.old_stats.cycle.warmupCycles + 1) * 0.1;
     const size_t used_threshold = ZSoftMaxPolicy::warmup_threshold(
         soft_max_capacity, Heap::GetHeap().GetMaxCapacity(), stats.old_stats.cycle.warmupCycles);
-    VLOG(REPORT, "Rule Major: Warmup %.0f%%, Used: %zuMB, UsedThreshold: %zuMB\n",
-        used_threshold_percent * 100, stats.heap.used / MB, used_threshold / MB);
+    VLOG(REPORT, "Rule Major: Warmup %u, Used: %zuMB, UsedThreshold: %zuMB\n",
+        stats.old_stats.cycle.warmupCycles + 1, stats.heap.used / MB, used_threshold / MB);
     return stats.heap.used >= used_threshold;
 }
 
