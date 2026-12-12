@@ -170,15 +170,10 @@ public class Matcher {
         sb.append(replacement)
         sb.append(replaced[position.end + replaceOffset..])
         let result = sb.toString()
-        begin = position.end
-        if (position.start == position.end) {
-            // Keep the public region in bounds after the final empty match.
-            if (begin == input.size) {
-                replacedAtEnd = true
-            } else {
-                begin = nextCodePoint(input, begin)
-            }
-        }
+        let next = regex.nextMatchOffset(input, position)
+        // Keep the public region in bounds after the final empty match.
+        replacedAtEnd = next > input.size
+        begin = if (replacedAtEnd) { input.size } else { next }
         replaceOffset += delta
         replacedOption = result
         return result

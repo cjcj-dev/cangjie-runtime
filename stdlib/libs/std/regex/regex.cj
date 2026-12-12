@@ -64,7 +64,7 @@ class FindIterator <: Iterator<MatchData> {
         try {
             let result = regex.findNext(input, pcre2md, offset, group, this)
             if (let Some(md) <- result) {
-                offset = regex.nextMatchOffset(input, offset, md.matchPosition().end)
+                offset = regex.nextMatchOffset(input, md.matchPosition())
             }
             return result
         } finally {
@@ -331,7 +331,7 @@ public class Regex {
                     let positions = Array<Position>(rc,
                         {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
                     list.add(MatchData(input, positions, rc, nameToIndex: resolveName))
-                    offset = nextMatchOffset(input, offset, positions[0].end)
+                    offset = nextMatchOffset(input, positions[0])
                 }
             } else {
                 let length = UIntNative(input.size)
@@ -534,11 +534,10 @@ public class Regex {
                 if (matchSubject(input, offset, pcre2md) < 0) {
                     break
                 }
-                let start = unsafe { Int64(ovector.read(0)) }
-                let end = unsafe { Int64(ovector.read(1)) }
-                list.add(input[previousEnd..start])
-                previousEnd = end
-                offset = nextMatchOffset(input, offset, end)
+                let position = unsafe { Position(ovector.read(0), ovector.read(1)) }
+                list.add(input[previousEnd..position.start])
+                previousEnd = position.end
+                offset = nextMatchOffset(input, position)
             }
             list.add(input[previousEnd..])
             return if (list.size == list.capacity) {
@@ -551,9 +550,10 @@ public class Regex {
         }
     }
 
-    func nextMatchOffset(input: String, offset: Int64, end: Int64): Int64 {
-        // Like the native batch scan, advance past a character only when the search made no progress.
-        if (offset != end) {
+    func nextMatchOffset(input: String, position: Position): Int64 {
+        // An empty match can occur after the search cursor.
+        let end = position.end
+        if (position.start != end) {
             return end
         }
         // Inline (*UTF) also enables UTF mode. Only query PCRE2 if the next byte is a continuation.

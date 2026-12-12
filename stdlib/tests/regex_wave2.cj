@@ -96,6 +96,7 @@ class RegexWave2 {
         @Assert(matcher.replace("-"), "-éab")
         @Assert(matcher.region().start, 2)
         @Assert(matcher.replace("-"), "-é-b")
+        @Assert(matcher.region().start, 3)
         @Assert(matcher.replace("-"), "-é--b")
         @Assert(matcher.replace("-"), "-é--b-")
         @Assert(matcher.replace("!"), "-é--b-")
@@ -109,9 +110,37 @@ class RegexWave2 {
     }
 
     @TestCase
-    func replaceAdvancesFromTheEmptyMatchAfterSearchOffset(): Unit {
+    func byteModeReplacementStopsAtInvalidStringBoundary(): Unit {
+        let regex = Regex("a*", [])
+        let matcher = Matcher(regex, "éab")
+        @Assert(matcher.replace("#"), "#éab")
+        @Assert(matcher.region().start, 1)
+        @AssertThrows[IllegalArgumentException](matcher.replace("#"))
+        @Assert(matcher.region().start, 1)
+        @AssertThrows[IllegalArgumentException](Matcher(regex, "éab").replace("#", 1))
+        @Assert(matcher.resetRegion().replace("#"), "#éab")
+    }
+
+    @TestCase
+    func lookaheadAfterSearchOffsetMatchesOnce(): Unit {
         let regex = Regex("(*UTF)(?=é)", [])
         let input = "xé"
+        let matches = regex.findAll(input)
+        let grouped = Regex("(*UTF)(?=(é))", []).findAll(input, group: true)
+        let lazyMatches = regex.lazyFindAll(input)
+        let finder = Matcher(regex, input)
+        for (md in [matches[0], grouped[0], lazyMatches.next().getOrThrow(), finder.find().getOrThrow()]) {
+            @Assert(md.matchPosition().start, 1)
+            @Assert(md.matchPosition().end, 1)
+        }
+        @Expect(matches.size, 1)
+        @Expect(grouped.size, 1)
+        @Expect(lazyMatches.next().isNone())
+        @Expect(finder.find().isNone())
+        @Expect(finder.allCount(), 1)
+        @Expect(regex.replaceAll(input, "#"), "x#é")
+        @Expect(regex.split(input), ["x", "é"])
+
         let matcher = Matcher(regex, input)
         @Assert(matcher.replace("#"), "x#é")
         @Assert(matcher.region().start, input.size)

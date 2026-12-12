@@ -457,8 +457,12 @@ extern bool CJ_REGEX_UsesUtf(const RegexHandle* handle)
     return (options & PCRE2_UTF) != 0;
 }
 
-static PCRE2_SIZE AdvanceEmptyMatch(const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, bool utf)
+static PCRE2_SIZE NextMatchOffset(const unsigned char* subject, PCRE2_SIZE length, const PCRE2_SIZE* ovector, bool utf)
 {
+    PCRE2_SIZE offset = ovector[1];
+    if (ovector[0] != ovector[1]) {
+        return offset;
+    }
     // Avoid computing length + 1 when the last match is at the end.
     if (offset == length) {
         return PCRE2_UNSET;
@@ -495,7 +499,7 @@ extern int64_t CJ_REGEX_MatchBatch(RegexHandle* handle, const unsigned char* sub
         }
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
         batch->spans[count++] = (MatchSpan){ ovector[0], ovector[1], (PCRE2_SIZE)rc };
-        *offset = *offset == ovector[1] ? AdvanceEmptyMatch(subject, length, *offset, utf) : ovector[1];
+        *offset = NextMatchOffset(subject, length, ovector, utf);
     }
     return count;
 }
@@ -573,7 +577,7 @@ extern int64_t CJ_REGEX_Count(RegexHandle* handle, const unsigned char* subject,
     while (startOffset != PCRE2_UNSET && startOffset <= end &&
         (matchResult = Match(state, &re, handle, subject, length, startOffset, matchData)) > 0) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
-        startOffset = startOffset == ovector[1] ? AdvanceEmptyMatch(subject, length, startOffset, utf) : ovector[1];
+        startOffset = NextMatchOffset(subject, length, ovector, utf);
         count++;
     }
     if (matchResult == PCRE2_ERROR_MATCHLIMIT || matchResult == PCRE2_ERROR_RECURSIONLIMIT ||
