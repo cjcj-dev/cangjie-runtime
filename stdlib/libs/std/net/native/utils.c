@@ -20,6 +20,37 @@
 #include "securec.h"
 #include "utils.h"
 
+#ifdef __linux__
+#include <errno.h>
+
+// Use the AIO handle parser so the descriptor layout stays private to the runtime.
+enum { SOCK_HANDLE_CONNECTION = 2 };
+extern int CJ_SockHandleParse(long long sock, int expect, unsigned int* netType, int* fd);
+extern void CJ_SockErrnoSet(int err);
+
+// SocketHolder keeps the descriptor live. Let the caller release the array
+// before waiting for readiness instead of spinning with a pinned buffer.
+int32_t CJ_SOCKET_TcpRecvNonBlock(int64_t sock, uint8_t* buf, uint32_t len)
+{
+    unsigned int netType;
+    int fd;
+    if (CJ_SockHandleParse(sock, SOCK_HANDLE_CONNECTION, &netType, &fd) != 0) {
+        return -1;
+    }
+    ssize_t count;
+    do {
+        count = recv(fd, buf, len, MSG_DONTWAIT);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return -2; // TCP_WOULD_BLOCK
+        }
+        CJ_SockErrnoSet(errno);
+    }
+    return (int32_t)count;
+}
+#endif
+
 #define BUF_SIZE 200
 
 #if defined(_WIN32) && defined(__MINGW64__)

@@ -359,6 +359,22 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
     }
 }
 
+// Only the nonblocking probe can use FastNative. The readiness waits can park.
+@FastNative
+@When[os == "Linux"]
+foreign func CJ_SOCKET_TcpRecvNonBlock(handle: Int64, buf: CPointer<UInt8>, len: UInt32): Int32
+
+private const TCP_WOULD_BLOCK: Int32 = -2
+
+@When[os != "Linux"]
+private unsafe func CJ_SOCKET_TcpRecvNonBlock(handle: Int64, buf: CPointer<UInt8>, len: UInt32): Int32 {
+    let count = CJ_MRT_SockRecvNonBlock(handle, buf, len, 0)
+    if (count < 0 && CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN) {
+        return TCP_WOULD_BLOCK
+    }
+    return count
+}
+
 // Specialized version of socket impl for TCP. Should be never used for other types.
 // Doesn't support send/receive, only read/write
 class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
@@ -366,62 +382,34 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         super(_handle)
     }
 
+    private static func transferSize(remaining: Int64): UInt32 {
+        if (remaining > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(remaining) }
+    }
+
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
-        let written = match (writeImpl(buffer, 0)) {
-            case BytesTransferred(count) => Int64(count)
-            case EOF | RetryAgain => 0
-        }
-
-        if (written == buffer.size) {
-            return
-        }
-
-        writeSlowpath(buffer, timeout, written)
-    }
-
-    @OverflowWrapping
-    private func writeImpl(buffer: Array<Byte>, offset: Int64): DopraAsyncResult {
-        let bytesRemaining = buffer.size - offset
-        let batchSize = match {
-            case bytesRemaining <= 0 => return DopraAsyncResult.BytesTransferred(0)
-            case bytesRemaining > Int64(Int32.Max) => Int32.Max
-            case _ => Int32(bytesRemaining)
-        }
-
-        unsafe {
-            let handleTmp = handle
-            let bufCp = acquireArrayRawData(buffer)
-            let written = CJ_MRT_SockSendNonBlock(handleTmp, bufCp.pointer + offset, UInt32(batchSize), 0)
-            releaseArrayRawData(bufCp)
-
-            match {
-                case written >= 0 => BytesTransferred(UInt32(written))
-                case CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN => RetryAgain
-                case _ => socketProcessErrno(ErrnoLabel.Write)
-            }
-        }
-    }
-
-    private func writeSlowpath(buffer: Array<Byte>, timeout: ?Duration, writtenBefore: Int64): Unit {
-        var bytesWritten = writtenBefore
-        while (bytesWritten < buffer.size) {
+        var offset = 0
+        while (offset < buffer.size) {
+            let size = transferSize(buffer.size - offset)
+            let sock = handle
             unsafe {
-                match (writeImpl(buffer, bytesWritten)) {
-                    case EOF => socketProcessErrno(ErrnoLabel.Write)
-                    case BytesTransferred(count) =>
-                        bytesWritten += Int64(count)
-                        continue
-                    case RetryAgain => ()
-                }
-
-                let waitCode = match (timeout) {
-                    case None => CJ_MRT_SockWaitSend(handle)
-                    case Some(timeout) => CJ_MRT_SockWaitSendTimeout(handle, toDopraTimeout(timeout))
-                }
-
-                if (waitCode == 0) {
+                let data = acquireArrayRawData(buffer)
+                let written = CJ_MRT_SockSendNonBlock(sock, data.pointer + offset, size, 0)
+                releaseArrayRawData(data)
+                if (written > 0) {
+                    offset += Int64(written)
                     continue
-                } else {
+                }
+                if (written == 0) {
+                    SocketException.throwClosedException()
+                }
+                if (CJ_SockErrnoGet() != ERRNO_SOCK_EAGAIN) {
+                    socketProcessErrno(ErrnoLabel.Write)
+                }
+                let waitCode = match (timeout) {
+                    case None => CJ_MRT_SockWaitSend(sock)
+                    case Some(t) => CJ_MRT_SockWaitSendTimeout(sock, toDopraTimeout(t))
+                }
+                if (waitCode != 0) {
                     socketProcessErrno(ErrnoLabel.Write)
                 }
             }
@@ -429,60 +417,30 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 
     public override func read(buffer: Array<UInt8>, timeout: ?Duration): ?Int64 {
-        match (readImpl(buffer)) {
-            case EOF => None
-            case BytesTransferred(bytesRead) => Int64(bytesRead)
-            case RetryAgain => readSlowpath(buffer, timeout)
-        }
-    }
-
-    @OverflowWrapping
-    private func readImpl(buffer: Array<UInt8>): DopraAsyncResult {
-        unsafe {
-            let handleTmp = handle
-            let size: Int32 = if (buffer.size > Int64(Int32.Max)) {
-                Int32.Max
-            } else {
-                Int32(buffer.size)
-            }
-
-            let bufCp = acquireArrayRawData(buffer)
-            let result = CJ_MRT_SockRecvNonBlock(handleTmp, bufCp.pointer, UInt32(size), 0)
-            releaseArrayRawData(bufCp)
-
-            match {
-                case result > 0 => DopraAsyncResult.BytesTransferred(UInt32(result))
-                case result == 0 => DopraAsyncResult.EOF
-                case CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN => DopraAsyncResult.RetryAgain
-                case _ => socketProcessErrno(ErrnoLabel.Read)
-            }
-        }
-    }
-
-    private func readSlowpath(buffer: Array<UInt8>, timeout: ?Duration): ?Int64 {
-        var readLen: UInt32 = 0
-
-        while (true) {
+        let size = transferSize(buffer.size)
+        var count: Int32
+        do {
+            let sock = handle
             unsafe {
-                match (readImpl(buffer)) {
-                    case EOF => return None
-                    case BytesTransferred(count) =>
-                        readLen = count
-                        break
-                    case RetryAgain => ()
+                let data = acquireArrayRawData(buffer)
+                count = CJ_SOCKET_TcpRecvNonBlock(sock, data.pointer, size)
+                releaseArrayRawData(data)
+                if (count >= 0) {
+                    break
+                }
+                if (count != TCP_WOULD_BLOCK) {
+                    socketProcessErrno(ErrnoLabel.Read)
                 }
                 let waitCode = match (timeout) {
-                    case None => CJ_MRT_SockWaitRecv(handle)
-                    case Some(timeout) => CJ_MRT_SockWaitRecvTimeout(handle, toDopraTimeout(timeout))
+                    case None => CJ_MRT_SockWaitRecv(sock)
+                    case Some(t) => CJ_MRT_SockWaitRecvTimeout(sock, toDopraTimeout(t))
                 }
-
                 if (waitCode != 0) {
                     socketProcessErrno(ErrnoLabel.Read)
                 }
             }
-        }
-
-        return Int64(readLen)
+        } while (true)
+        if (count == 0) { None } else { Some(Int64(count)) }
     }
 
     public override func accept(timeout: ?Duration): ?DopraTcpSocketImpl {
@@ -726,10 +684,4 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         // process crashed with heap corruption (SIGSEGV/SIGABRT).
         unsafe { CJ_SOCKET_BufferSetHandle(socketBufferPtr, newHandle) }
     }
-}
-
-enum DopraAsyncResult {
-    | BytesTransferred(UInt32)
-    | RetryAgain
-    | EOF
 }
