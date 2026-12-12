@@ -98,7 +98,7 @@ struct ScheduleCJThread {
 struct ScheduleThread {
     pthread_mutex_t mutex;                      /* lock of threadHead */
     size_t stackSize;                           /* default stack size */
-    unsigned int freeNum;                       /* free thread number */
+    std::atomic<unsigned int> freeNum;          /* published under mutex, sampled by wakeups */
     struct Dulink threadHead;                   /* free thread list */
     bool threadExit;                            /* thread exit flag */
     std::atomic<unsigned int> searchingNum;     /* searching thread number */
@@ -338,6 +338,12 @@ void ProcessorSetspecific(struct Processor *processor, int key, void *value);
  * randomly woken up.
  */
 void ProcessorWake(struct Schedule *schedule, void *specPro);
+
+MRT_INLINE static bool ScheduleNeedsSearcher(Schedule* schedule)
+{
+    return schedule->schdProcessor.freeNum != 0 && schedule->schdThread.searchingNum == 0 &&
+           ScheduleAnyCJThread(schedule);
+}
 
 /**
  * @brief Allocate an processor.

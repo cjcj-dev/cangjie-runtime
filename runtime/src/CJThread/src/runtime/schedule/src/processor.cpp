@@ -293,8 +293,7 @@ int ProcessorStopWithLastCheck(void)
     // saw no idle processor or relied on the departing last searcher has
     // already enqueued its work. Later producers can reserve the same slot.
     auto& searching = schedule->schdThread.searchingNum;
-    while (ScheduleCanWake(schedule) && schedule->schdProcessor.freeNum != 0 && searching == 0 &&
-           ScheduleAnyCJThread(schedule) && TryReserveSearcher(schedule)) {
+    while (ScheduleCanWake(schedule) && ScheduleNeedsSearcher(schedule) && TryReserveSearcher(schedule)) {
         newProcessor = static_cast<Processor*>(ThreadBindProcessor(oldProcessor));
         if (newProcessor != nullptr) {
             newProcessor->thread->isSearching = true;
@@ -468,9 +467,7 @@ static void ProcessorWakeAfterSearch(Schedule* schedule)
 {
     // A producer could have relied on this searcher before it dropped the
     // count. Check for that work before waking a replacement.
-    if (schedule->scheduleType != SCHEDULE_DEFAULT ||
-        (schedule->schdProcessor.freeNum != 0 && schedule->schdThread.searchingNum == 0 &&
-         ScheduleAnyCJThread(schedule))) {
+    if (schedule->scheduleType != SCHEDULE_DEFAULT || ScheduleNeedsSearcher(schedule)) {
         ProcessorWake(schedule, nullptr);
     }
 }
@@ -961,12 +958,18 @@ void ProcessorWake(struct Schedule *schedule, void *specPro)
         }
         if (processor->thread != nullptr) {
             LOG_ERROR(ERRNO_SCHD_PROCESSOR_INVALID, "Processor's thread is not null");
-        } else if (ThreadAllocBindProcessor(processor, true)) {
+            schedule->schdThread.searchingNum.fetch_sub(1u);
+            continue;
+        }
+        if (ThreadAllocBindProcessor(processor, true)) {
             return;
         }
-        // Only a successfully started carrier takes ownership of the reservation.
+        // ThreadAlloc failed after checking the pool. Drop the reservation
+        // before sampling the pool again, paired with ThreadStop's recheck.
         schedule->schdThread.searchingNum.fetch_sub(1u);
-        return;
+        if (schedule->schdThread.freeNum == 0) {
+            return;
+        }
     }
 }
 

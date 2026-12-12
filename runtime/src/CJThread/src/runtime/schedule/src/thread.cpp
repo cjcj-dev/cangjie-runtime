@@ -79,7 +79,11 @@ void *ThreadEntry(void *arg)
     // This function must be invoked by CJThread, so set "IsCJProcessor" flag be true in ThreadLocalData
     MapleRuntime::ThreadLocal::SetCJProcessorFlag(true);
     // Waiting for semaphore.
-    SemaphoreWait(&thread->sem);
+    int error = SemaphoreWaitNoIntr(&thread->sem);
+    if (error != 0) {
+        LOG_ERROR(error, "sem_wait failed %d", error);
+        return nullptr;
+    }
 
     cjthread0 = static_cast<struct CJThread *>(thread->cjthread0);
     if (cjthread0 == nullptr) {
@@ -119,6 +123,10 @@ void *ThreadEntry(void *arg)
 
     // A thread may enter the exit process without any scheduling.
     // In this case, need to unbind the thread and exit.
+    if (thread->isSearching) {
+        thread->isSearching = false;
+        ScheduleGet()->schdThread.searchingNum.fetch_sub(1u);
+    }
     ProcessorRelease();
 
     return nullptr;
@@ -281,16 +289,11 @@ bool ThreadAllocBindProcessor(void *processor, bool searching)
     thread->isSearching = searching;
     target->thread = thread;
 
-    // Wakes up the thread to execute related tasks.
+    // Even a failed post can leave a runnable carrier (e.g. EOVERFLOW).
+    // The published binding and any reservation now belong to that carrier.
     int error = SemaphorePost(&thread->sem);
     if (error) {
         LOG_ERROR(error, "sem post failed");
-        target->thread = nullptr;
-        thread->processor = nullptr;
-        thread->isSearching = false;
-        ThreadReturnToPool(schedule, thread);
-        ProcessorFree(schedule, target);
-        return false;
     }
     return true;
 }
@@ -311,6 +314,12 @@ int ThreadStop(ScheduleHandle handle)
 
     // Put free thread into the free list of the scheduler.
     ThreadReturnToPool(schedule, thread);
+
+    // Publish the carrier before checking for work. With seq_cst counters,
+    // either a failed wake sees the pooled carrier or we see its rollback.
+    if (schedule->scheduleType == SCHEDULE_DEFAULT && ScheduleNeedsSearcher(schedule)) {
+        ProcessorWake(schedule, nullptr);
+    }
 
     // sleep thread
     error = ThreadSleep(thread);
