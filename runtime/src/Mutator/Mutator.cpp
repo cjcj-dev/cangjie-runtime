@@ -70,6 +70,11 @@ extern "C" bool MRT_LeaveNative()
     if (mutator == nullptr) {
         return false;
     }
+    // A return-poll stub has already exposed the caller. Preserve the
+    // after_unwind precondition before a native transition can start an epoch.
+    if (UNLIKELY(mutator->GetUnwindContext().frameInfo.mFrame.IsReturnSafepointHandlerStubFrame())) {
+        CHECK_DETAIL(mutator->GetStackWatermark().processing_started(), "Processing should already have started");
+    }
     return mutator->LeaveNative();
 }
 
@@ -293,7 +298,8 @@ void Mutator::PreparedToRun(ThreadLocalData* tls)
     parkPreparation = ParkPreparation::NONE;
     if (preparation == ParkPreparation::OUTER_SAFE) {
         // The outer saferegion owns its exit. Retire any poll bound inherited from the previous owner.
-        if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord ||
+        if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
+            HasAnySuspensionRequest() || handshakeState.has_operation() ||
             !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
             ArmThreadPoll(tls);
         }

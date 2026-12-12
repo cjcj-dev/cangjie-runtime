@@ -96,7 +96,8 @@ static void ProcessSafepoint(ThreadLocalData* tlData)
         HandshakeState& handshake = Handshake::Current();
         recheck = handshake.has_operation() && handshake.process_by_self();
     } while (recheck);
-    UpdatePollValues(tlData);
+    // Suspension can resume this mutator on a different carrier.
+    UpdatePollValues(ThreadLocal::GetThreadLocalData());
 }
 
 void ProcessSafepointIfRequested(ThreadLocalData* tlData)
@@ -600,6 +601,9 @@ void MutatorManager::RegisterMarkFlushThread(ThreadLocalData* tls)
     std::lock_guard<std::mutex> lock(markFlushThreadMutex);
     markFlushThreads.insert(tls);
     tls->markFlushRegistered = true;
+    // StopTheWorld publishes syncTriggered before taking this mutex in
+    // ArmAllThreadPolls. A carrier that missed the sweep sees the request here.
+    if (GlobalPoll()) { ArmThreadPoll(tls); }
 }
 
 void MutatorManager::UnregisterMarkFlushThread(ThreadLocalData* tls)

@@ -613,3 +613,83 @@ GC_RUNTIME_OTHER_VM_TEST(BindingPoll, RestoringCompletedStackPreservesCarrierPol
     GC_EXPECT_TRUE(preserved);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
+
+GC_RUNTIME_OTHER_VM_TEST(BindingPoll, NewCarrierOuterSafeArmsAcrossGlobalPoll)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 512 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool fresh = false;
+    bool registeredArmed = false;
+    bool resumedArmed = false;
+    bool outerSafe = false;
+    std::thread source([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        owner->PreparedToPark(nullptr, nullptr);
+        manager.UnbindMutator(*owner);
+        std::promise<void> swept;
+        std::thread destination([&] {
+            swept.get_future().wait();
+            auto* tls = ThreadLocal::GetThreadLocalData();
+            fresh = !tls->markFlushRegistered && tls->GetPollWord() == ThreadLocalData::DisarmedPollWord;
+            RegisterCurrentMarkFlushThread();
+            registeredArmed = tls->markFlushRegistered && tls->IsPollArmed();
+            // Exercise the scheduler's outer-safe check independently of registration.
+            tls->SetMutatorForDispatch(owner);
+            tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+            owner->PreparedToRun(tls);
+            resumedArmed = tls->IsPollArmed();
+            outerSafe = GlobalPoll() && owner->InSaferegion() &&
+                        owner->GetStackWatermark().IsDone(StackWatermark::epoch_id());
+            manager.UnbindMutator(*owner);
+        });
+        manager.StopTheWorld();
+        swept.set_value();
+        destination.join();
+        manager.StartTheWorld();
+        manager.BindMutator(*owner);
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    source.join();
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+    GC_EXPECT_TRUE(fresh && outerSafe);
+    GC_EXPECT_TRUE(registeredArmed);
+    GC_EXPECT_TRUE(resumedArmed);
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+GC_OTHER_VM_TEST(BindingPoll, LeaveNativeAndLeaveSaferegionEnforceUnfinishedWatermarkOnDisarmedCarrier)
+{
+    WithManagedFrameChain([](Mutator& owner) {
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        auto& watermark = owner.GetStackWatermark();
+        StackWatermarkSet::on_safepoint(owner);
+        GC_EXPECT_TRUE(watermark.processing_started());
+        GC_EXPECT_FALSE(watermark.IsDone());
+        GC_EXPECT_NE(watermark.watermark(), uintptr_t{0});
+        tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+        GC_EXPECT_TRUE(MRT_LeaveNative());
+        GC_EXPECT_TRUE(watermark.processing_started());
+        GC_EXPECT_NE(tls->GetPollWord(), ThreadLocalData::DisarmedPollWord);
+        GC_EXPECT_TRUE(watermark.IsDone() || tls->GetPollWord() <= watermark.watermark());
+    });
+    WithManagedFrameChain([](Mutator& owner) {
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        auto& watermark = owner.GetStackWatermark();
+        GC_EXPECT_FALSE(watermark.processing_started());
+        tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+        GC_EXPECT_TRUE(MRT_LeaveSaferegion());
+        GC_EXPECT_TRUE(watermark.processing_started());
+        GC_EXPECT_FALSE(watermark.IsDone());
+        GC_EXPECT_EQ(tls->GetPollWord(), watermark.watermark());
+
+        // A plain saferegion exit must also repair an already started watermark.
+        GC_EXPECT_TRUE(MRT_EnterSaferegion(false));
+        tls->SetPollWord(ThreadLocalData::DisarmedPollWord);
+        GC_EXPECT_TRUE(MRT_LeaveSaferegion());
+        GC_EXPECT_EQ(tls->GetPollWord(), watermark.watermark());
+    });
+}
+#endif

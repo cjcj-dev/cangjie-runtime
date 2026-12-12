@@ -191,6 +191,18 @@ public:
 
     // Force current mutator enter saferegion, internal use only.
     __attribute__((always_inline)) inline void DoEnterSaferegion(HandshakeState* boundHandshake = nullptr);
+
+    // The carrier's return poll can belong to a different logical stack.
+    bool WatermarkNeedsSafepoint(const ThreadLocalData* tls) const
+    {
+        const auto& watermark = GetStackWatermark();
+        if (!watermark.processing_started()) { return true; }
+        const uintptr_t boundary = watermark.watermark();
+        if (boundary == 0 || tls == nullptr) { return false; }
+        const uintptr_t poll = tls->GetPollWord();
+        return (poll & ThreadLocalData::PollBit) == 0 && poll > boundary;
+    }
+
     // Force current mutator leave saferegion, internal use only.
     // interfaceSupport.inline.hpp:213-220: publish the active state with a
     // fence, then release any in-flight lock before processing requests.
@@ -200,20 +212,13 @@ public:
     // by StopTheWorld before it owns the mutator management lock, so a thread that
     // still holds that lock would otherwise spin in HandleSuspensionRequest while
     // the requester waits for the lock.
-    // Native-only participants may span an epoch with no Java-style poll.
-    // Managed returns validate the request/stack watermark handoff themselves.
-    bool NativeWatermarkNeedsProcessing() const
-    {
-        return !IsManagedContext() && !GetStackWatermark().processing_started();
-    }
-
     template<class Preprocess>
     __attribute__((always_inline)) inline void DoLeaveSaferegion(Preprocess& preprocess)
     {
         PublishLeaveSaferegion();
         ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
         if (UNLIKELY(HasAnySuspensionRequest() || MarkFlushPendingForCurrentThread() ||
-                     HasPendingSafepoint(tls) || NativeWatermarkNeedsProcessing() ||
+                     HasPendingSafepoint(tls) || WatermarkNeedsSafepoint(tls) ||
                      (tls != nullptr && tls->IsPollArmed()))) {
             preprocess();
             ArmThreadPoll(tls);
@@ -224,11 +229,13 @@ public:
     __attribute__((always_inline)) inline void DoLeaveSaferegion(HandshakeState* boundHandshake = nullptr)
     {
         PublishLeaveSaferegion(boundHandshake);
-        if (UNLIKELY(GlobalPoll() || HasAnySuspensionRequest() || NativeWatermarkNeedsProcessing() ||
-                     (boundHandshake != nullptr ? boundHandshake->has_operation() : MarkFlushPendingForCurrentThread()))) {
-            ArmThreadPoll(ThreadLocal::GetThreadLocalData());
+        ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
+        if (UNLIKELY(GlobalPoll() || HasAnySuspensionRequest() || WatermarkNeedsSafepoint(tls) ||
+                     (boundHandshake != nullptr ? boundHandshake->has_operation() : MarkFlushPendingForCurrentThread()) ||
+                     (tls != nullptr && tls->IsPollArmed()))) {
+            ArmThreadPoll(tls);
+            ProcessSafepointIfRequested(tls);
         }
-        ProcessSafepointIfRequested(ThreadLocal::GetThreadLocalData());
     }
 
     // Same Dekker pair as HandshakeState::leave_safe: publish the unsafe state,

@@ -58,15 +58,17 @@ inline bool Mutator::LeaveNative(HandshakeState* boundHandshake)
         // HotSpot's native-return poll compares the published stub anchor with
         // the thread-owned poll word, after processing transition requests.
         // A watermark names the iterator's callee SP: an anchor below it cannot
-        // expose an unprocessed sender. An older poll boundary is conservative;
-        // only this thread disarms it, while requests and rebinding arm it.
+        // expose an unprocessed sender. A carrier poll is conservative only
+        // when it covers this logical stack's current boundary.
         const UnwindContext& context = GetUnwindContext();
         const uintptr_t anchor = reinterpret_cast<uintptr_t>(context.frameInfo.mFrame.GetFA());
         const uintptr_t poll = ThreadLocal::GetThreadLocalData()->GetPollWord();
+        const uintptr_t boundary = GetStackWatermark().watermark();
         if (IsManagedContext() && context.GetUnwindContextStatus() == UnwindContextStatus::RISKY &&
             anchor != 0 && context.frameInfo.mFrame.GetIP() != nullptr &&
-            (poll & ThreadLocalData::PollBit) == 0 && anchor <= poll &&
-            GetStackWatermark().processing_started()) {
+            (poll & ThreadLocalData::PollBit) == 0 &&
+            (boundary == 0 ? GetStackWatermark().IsDone(StackWatermark::epoch_id())
+                           : (poll <= boundary && anchor <= poll))) {
             return transitioned;
         }
 #endif

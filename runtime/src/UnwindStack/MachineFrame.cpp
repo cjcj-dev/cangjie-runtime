@@ -178,7 +178,7 @@ bool MachineFrame::IsReturnSafepointHandlerStubFrame() const
 
 bool MachineFrame::IsAnchorFrame(const uint32_t* anchorFA) const
 {
-    return reinterpret_cast<uintptr_t>(anchorFA) == reinterpret_cast<uintptr_t>(fa) || ip == nullptr;
+    return fa == nullptr || ip == nullptr || reinterpret_cast<uintptr_t>(anchorFA) == reinterpret_cast<uintptr_t>(fa);
 }
 
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
