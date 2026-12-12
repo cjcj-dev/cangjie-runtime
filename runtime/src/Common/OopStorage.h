@@ -8,6 +8,7 @@
 #include <climits>
 #include <cstdint>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -97,6 +98,8 @@ private:
     void DeleteEmptyBlocks(); // called with mutex held; deferred during iteration
     mutable std::mutex mutex;
     std::shared_ptr<ActiveArray> activeArray;
+    // Ordered by the first slot's address for release from any active block.
+    std::map<uintptr_t, Block*> blocksBySlotAddress;
     size_t concurrentIterationCount = 0;
     Block* allocationHead = nullptr;
     size_t allocationCount = 0;

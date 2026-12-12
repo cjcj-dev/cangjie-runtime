@@ -10,11 +10,13 @@
 #include "Common/WeakHandle.inline.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zBarrier.hpp"
+#include "Heap/z/zRootsIterator.hpp"
 #include "Common/SuspendibleThreadSet.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/ThreadLocal.h"
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -35,6 +37,10 @@ namespace MapleRuntime {
 static_assert(offsetof(CJMutex, ownerThreadId) == 8, "compiler layout MutexOwnerOffset");
 static_assert(offsetof(CJMutex, ownCount) == 16, "compiler layout MutexCountOffset");
 static_assert(offsetof(CJMutex, state) == 24, "compiler layout MutexStateOffset");
+static_assert(sizeof(std::atomic<NativeMutexWait*>) == sizeof(NativeMutexWait*));
+static_assert(alignof(std::atomic<NativeMutexWait*>) == alignof(NativeMutexWait*));
+static_assert(sizeof(std::atomic<NativeWaitSet*>) == sizeof(NativeWaitSet*));
+static_assert(alignof(std::atomic<NativeWaitSet*>) == alignof(NativeWaitSet*));
 
 template<typename T>
 static T CastToT(const void* ptr)
@@ -310,14 +316,19 @@ static void ReleaseFutureQueue(NativeWaitSet* node)
     }
 }
 
-static NativeMutexWait* AllocMutexWait(BaseObject* obj)
+static NativeMutexWait* GetMutexWait(CJMutex* mutex)
 {
-    NativeMutexWait* n = new NativeMutexWait();
-    if (MRT_NewSem(&n->sema) != 0) {
-        delete n;
-        return nullptr;
+    NativeMutexWait* current = mutex->waitNative.load(std::memory_order_acquire);
+    if (current != nullptr) {
+        return current;
     }
-    n->object = WeakHandle(&*g_syncWeakStorage, obj);
+    NativeMutexWait* n = new NativeMutexWait();
+    CHECK_DETAIL(MRT_NewSem(&n->sema) == 0, "Failed to initialize mutex wait semaphore");
+    n->object = WeakHandle(&SyncWeakOopStorage(), from_native_ref(mutex));
+    if (!mutex->waitNative.compare_exchange_strong(current, n, std::memory_order_acq_rel)) {
+        DestroyMutexWait(n);
+        return current;
+    }
     LinkMutexWait(n);
     return n;
 }
@@ -418,15 +429,9 @@ void MCC_FutureNotifyAll(const void* ptr)
 int MCC_MutexInit(void* ptr)
 {
     CJMutex* mutex = reinterpret_cast<CJMutex*>(ptr);
-    NativeMutexWait* n = AllocMutexWait(from_native_ref(mutex));
-    if (n == nullptr) {
-        mutex->isSemaInit = false;
-        mutex->waitNative = nullptr;
-        return -1;
-    }
-    mutex->waitNative = n;
+    mutex->waitNative.store(nullptr, std::memory_order_relaxed);
     mutex->isSemaInit = true;
-    mutex->ownerThreadId = INVALID_THREAD_ID;
+    mutex->ownerThreadId.store(INVALID_THREAD_ID, std::memory_order_relaxed);
     mutex->ownCount = 0;
     return 0;
 }
@@ -536,6 +541,12 @@ static bool MCC_MutexLockSlowPathImpl(CJMutex* mutex, uint64_t count)
             UnsetSpinning(newState);
         }
 
+        // An unlock can hand off as soon as the waiter count is visible.
+        NativeMutexWait* waitNative = nullptr;
+        if (IsLocked(currState) || IsStarving(currState)) {
+            waitNative = GetMutexWait(mutex);
+        }
+
         // ========== Set new state ==============
         if (!mutex->state.compare_exchange_strong(currState, newState)) {
             continue; // Fail to set the new state; restart
@@ -560,7 +571,6 @@ static bool MCC_MutexLockSlowPathImpl(CJMutex* mutex, uint64_t count)
         if (firstWaitTime == 0) {
             firstWaitTime = TimeUtil::MicroSeconds();
         }
-        NativeMutexWait* waitNative = mutex->waitNative;
         waitNative->busy.fetch_add(1);
         MRT_SemAcquire(&waitNative->sema, isPushToHead);
         mutex = reinterpret_cast<CJMutex*>(waitNative->object.resolve());
@@ -736,7 +746,7 @@ static void MRT_MutexUnlockImpl(const void* ptr, uint64_t count)
         // However, mutex is still considered locked because STARVING is set,
         // so, new coming threads will not acquire it.
         // Note 2: #waiters is not decreased.
-        MRT_SemRelease(&mutex->waitNative->sema);
+        MRT_SemRelease(&mutex->waitNative.load(std::memory_order_acquire)->sema);
         return;
     }
     for (;;) {
@@ -754,7 +764,7 @@ static void MRT_MutexUnlockImpl(const void* ptr, uint64_t count)
             //  - however, ONLY one waited thread will be waked up by the current thread,
             // because no threads except the waked one can reset the spinning state.
             // Thus, mutex will not be starved until the following `release` is done.
-            MRT_SemRelease(&mutex->waitNative->sema);
+            MRT_SemRelease(&mutex->waitNative.load(std::memory_order_acquire)->sema);
             return;
         }
         currState = mutex->state.load();
@@ -787,13 +797,7 @@ static bool MRT_MutexFullyUnlock(void* ptr)
 int MCC_WaitQueueForMonitorInit(void* ptr)
 {
     CJMonitor* monitor = reinterpret_cast<CJMonitor*>(ptr);
-    NativeWaitSet* n = AllocWaitSet(from_native_ref(monitor));
-    if (n == nullptr) {
-        monitor->isWaitQueueInit = false;
-        monitor->waitNative = nullptr;
-        return -1;
-    }
-    monitor->waitNative = n;
+    monitor->waitNative.store(nullptr, std::memory_order_relaxed);
     monitor->isWaitQueueInit = true;
     return 0;
 }
@@ -812,21 +816,32 @@ int MCC_WaitQueueInit(void* ptr)
     return 0;
 }
 
-bool MonitorWait(CJMutex* mutex, NativeWaitSet* wqNative, int64_t timeout)
+bool MonitorWait(CJMutex* mutex, NativeWaitSet* waitNative, int64_t timeout)
 {
     if (timeout <= 0) {
         return false;
     }
-    NativeMutexWait* mutexNative = mutex->waitNative;
-    uint64_t ownCount = mutex->ownCount;
-    mutexNative->busy.fetch_add(1);
-    wqNative->busy.fetch_add(1);
-    bool wakeStatus = MRT_SuspendWithTimeout(&wqNative->wq, MRT_MutexFullyUnlock, mutex, timeout);
-    mutex = reinterpret_cast<CJMutex*>(mutexNative->object.resolve());
-    MRT_MutexFullyLock(mutex, ownCount);
-    wqNative->busy.fetch_sub(1);
-    mutexNative->busy.fetch_sub(1);
-    return wakeStatus;
+    auto* mutexNative = mutex->waitNative.load(std::memory_order_acquire);
+    std::optional<HandleMark> roots;
+    Handle owner;
+    if (mutexNative != nullptr) {
+        mutexNative->busy.fetch_add(1);
+    } else {
+        // Keep the mutex rooted across the park even if it has never needed a semaphore.
+        Mutator* mutator = Mutator::GetMutator();
+        roots.emplace(*mutator);
+        owner = Handle(mutator, from_native_ref(mutex));
+    }
+    const uint64_t ownCount = mutex->ownCount;
+    waitNative->busy.fetch_add(1);
+    const bool notified = MRT_SuspendWithTimeout(&waitNative->wq, MRT_MutexFullyUnlock, mutex, timeout);
+    BaseObject* updated = mutexNative != nullptr ? mutexNative->object.resolve() : owner();
+    MRT_MutexFullyLock(reinterpret_cast<CJMutex*>(updated), ownCount);
+    waitNative->busy.fetch_sub(1);
+    if (mutexNative != nullptr) {
+        mutexNative->busy.fetch_sub(1);
+    }
+    return notified;
 }
 
 /**
@@ -841,11 +856,21 @@ bool MonitorWait(CJMutex* mutex, NativeWaitSet* wqNative, int64_t timeout)
 bool MCC_MonitorWait(const void* ptr, int64_t timeout)
 {
     CJMonitor* monitor = CastToT<CJMonitor*>(ptr);
+    if (timeout <= 0) {
+        return false;
+    }
+    // The caller holds this monitor's mutex during both wait and notify.
+    NativeWaitSet* waitNative = monitor->waitNative.load(std::memory_order_acquire);
+    if (waitNative == nullptr) {
+        waitNative = AllocWaitSet(from_native_ref(monitor));
+        CHECK_DETAIL(waitNative != nullptr, "Failed to initialize monitor wait queue");
+        monitor->waitNative.store(waitNative, std::memory_order_release);
+    }
     // True read barrier (not uncolor_bits): pin must land on load-good / to-copy.
     BaseObject* mutexObj =
         HeapAccess<>::oop_load(&(monitor->mutexPtr));
     CJMutex* mutex = reinterpret_cast<CJMutex*>(mutexObj);
-    bool ret = MonitorWait(mutex, monitor->waitNative, timeout);
+    bool ret = MonitorWait(mutex, waitNative, timeout);
     return ret;
 }
 
@@ -855,8 +880,10 @@ bool MCC_MonitorWait(const void* ptr, int64_t timeout)
  */
 void MCC_MonitorNotify(const void* ptr)
 {
-    MRT_ResumeOne(
-        &CastToT<CJMonitor*>(ptr)->waitNative->wq, [](void*) { return false; }, NULL);
+    auto* waitNative = CastToT<CJMonitor*>(ptr)->waitNative.load(std::memory_order_acquire);
+    if (waitNative != nullptr) {
+        MRT_ResumeOne(&waitNative->wq, nullptr, nullptr);
+    }
 }
 
 /**
@@ -865,8 +892,10 @@ void MCC_MonitorNotify(const void* ptr)
  */
 void MCC_MonitorNotifyAll(const void* ptr)
 {
-    MRT_ResumeAll(
-        &CastToT<CJMonitor*>(ptr)->waitNative->wq, [](void*) { return false; }, NULL);
+    auto* waitNative = CastToT<CJMonitor*>(ptr)->waitNative.load(std::memory_order_acquire);
+    if (waitNative != nullptr) {
+        MRT_ResumeAll(&waitNative->wq, nullptr, nullptr);
+    }
 }
 
 bool MCC_MultiConditionMonitorWait(const void* ptr, void* waitQueuePtr, int64_t timeout)
@@ -886,8 +915,7 @@ bool MCC_MultiConditionMonitorWait(const void* ptr, void* waitQueuePtr, int64_t 
  */
 void MCC_MultiConditionMonitorNotify(const void* ptr __attribute__((unused)), const void* waitQueuePtr)
 {
-    MRT_ResumeOne(
-        &CastToT<CJWaitQueue*>(waitQueuePtr)->waitNative->wq, [](void*) { return false; }, NULL);
+    MRT_ResumeOne(&CastToT<CJWaitQueue*>(waitQueuePtr)->waitNative->wq, nullptr, nullptr);
 }
 
 /**
@@ -896,8 +924,7 @@ void MCC_MultiConditionMonitorNotify(const void* ptr __attribute__((unused)), co
  */
 void MCC_MultiConditionMonitorNotifyAll(const void* ptr __attribute__((unused)), const void* waitQueuePtr)
 {
-    MRT_ResumeAll(
-        &CastToT<CJWaitQueue*>(waitQueuePtr)->waitNative->wq, [](void*) { return false; }, NULL);
+    MRT_ResumeAll(&CastToT<CJWaitQueue*>(waitQueuePtr)->waitNative->wq, nullptr, nullptr);
 }
 
 bool MCC_IsThreadObjectInited()

@@ -3,6 +3,7 @@
 // with Runtime Library Exception.
 #include "OopStorage.h"
 #include <algorithm>
+#include <iterator>
 
 namespace MapleRuntime {
 OopStorage::OopStorage() : activeArray(std::make_shared<ActiveArray>()) {}
@@ -75,6 +76,7 @@ NativeSlot* OopStorage::Allocate()
         EnsureWritableArray();
         block->activeIndex = activeArray->blocks.size();
         activeArray->blocks.push_back(block.get());
+        blocksBySlotAddress.emplace(reinterpret_cast<uintptr_t>(block->data.data()), block.get());
         AddAllocationBlock(*block.release());
     }
     Block& block = *allocationHead;
@@ -101,10 +103,10 @@ void OopStorage::Release(NativeSlot* slot)
     };
     Block* block = allocationHead;
     if (block == nullptr || !contains(block)) {
-        const auto& blocks = activeArray->blocks;
-        const auto found = std::find_if(blocks.begin(), blocks.end(), contains);
-        CHECK_DETAIL(found != blocks.end(), "native slot belongs to another storage");
-        block = *found;
+        auto found = blocksBySlotAddress.upper_bound(address);
+        CHECK_DETAIL(found != blocksBySlotAddress.begin(), "native slot belongs to another storage");
+        block = std::prev(found)->second;
+        CHECK_DETAIL(contains(block), "native slot belongs to another storage");
     }
     const uintptr_t start = reinterpret_cast<uintptr_t>(block->data.data());
     const uintptr_t bit = uintptr_t(1) << ((address - start) / sizeof(Slot));
@@ -121,6 +123,7 @@ void OopStorage::Release(NativeSlot* slot)
 void OopStorage::DeleteEmptyBlock(Block* block)
 {
     RemoveAllocationBlock(*block);
+    blocksBySlotAddress.erase(reinterpret_cast<uintptr_t>(block->data.data()));
     Block* last = activeArray->blocks.back();
     activeArray->blocks[block->activeIndex] = last;
     last->activeIndex = block->activeIndex;

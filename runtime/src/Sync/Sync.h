@@ -66,7 +66,7 @@ struct CJMutex {
     uint64_t ownCount;
     std::atomic<int64_t> state;
     bool isSemaInit;
-    NativeMutexWait* waitNative;
+    std::atomic<NativeMutexWait*> waitNative;
 };
 
 struct CJMonitor {
@@ -76,7 +76,7 @@ struct CJMonitor {
 #endif
     HeapSlot<> mutexPtr;
     bool isWaitQueueInit;
-    NativeWaitSet* waitNative;
+    std::atomic<NativeWaitSet*> waitNative;
 };
 
 struct CJWaitQueue {
