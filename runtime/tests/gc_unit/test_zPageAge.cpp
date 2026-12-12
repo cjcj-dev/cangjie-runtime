@@ -129,15 +129,32 @@ GC_TEST(TenuringThreshold, NonShrinkingCohortsStillPromote)
     }
     in.youngGarbage = 80 * MiB;
     in.youngAllocated = 48 * MiB;
-    const uint32_t threshold = ComputeTenuringThreshold(in);
-    GC_EXPECT_EQ(threshold, std::min(kNumRelocationAges, MaxTenuringThreshold));
-    GC_EXPECT_TRUE(ShouldPromoteAge(untype(PageAge::survivor14), threshold));
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
+
+    TenuringInputs growing{{4 * MiB, 8 * MiB, 16 * MiB, 32 * MiB}};
+    growing.softMaxCapacity = in.softMaxCapacity;
+    growing.youngGarbage = in.youngGarbage;
+    growing.youngAllocated = in.youngAllocated;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(growing), 1u);
 
     in.youngAllocated = 160 * MiB;
     GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
     in.liveByAge[untype(PageAge::survivor14)] = 16 * MiB;
     GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
 }
+
+#if SIZE_MAX > UINT32_MAX
+GC_TEST(TenuringThreshold, ExtremeDecayClampsBeforeNarrowing)
+{
+    // A residency factor of 16 and log base 16 leave the raw threshold at 2^32.
+    TenuringInputs in;
+    in.liveByAge[0] = 1ULL << 32;
+    in.liveByAge[1] = 1;
+    in.youngAllocated = 1;
+    in.softMaxCapacity = 16 * (in.liveByAge[0] + 1);
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 2u);
+}
+#endif
 
 GC_TEST(TenuringThreshold, DistributionFlipBothDirections)
 {

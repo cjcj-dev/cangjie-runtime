@@ -91,6 +91,13 @@ GC_TEST(RelocationSetSelector, LiveAboveMarkStartUsageSaturatesGarbage)
     GC_EXPECT_EQ(heap.GarbageAtMarkEnd(), 0u);
 }
 
+GC_TEST(RelocationSetSelector, ReclaimingBeyondMarkEndGarbageSaturates)
+{
+    ZStatHeap heap;
+    heap.AtRelocateEnd(ZPageAllocatorStats(0, 128, 128, 128, 0, 64, 0, 0, 64, 0, 16, 0), false);
+    GC_EXPECT_EQ(heap.GarbageAtRelocateEnd(), 0u);
+}
+
 GC_TEST(RelocationSetSelector, SemiSortUsesPartitionFingers)
 {
     SelectorPageFixture fx;

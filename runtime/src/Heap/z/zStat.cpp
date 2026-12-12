@@ -759,7 +759,8 @@ size_t ZStatHeap::MutatorAllocated(size_t usedGeneration, size_t freed, size_t r
 
 size_t ZStatHeap::Garbage(size_t freed, size_t relocated, size_t promoted) const
 {
-    return _atMarkEnd.garbage - (freed - promoted - relocated);
+    const size_t reclaimed = Reclaimed(freed, relocated, promoted);
+    return _atMarkEnd.garbage > reclaimed ? _atMarkEnd.garbage - reclaimed : 0;
 }
 
 size_t ZStatHeap::Reclaimed(size_t freed, size_t relocated, size_t promoted) const

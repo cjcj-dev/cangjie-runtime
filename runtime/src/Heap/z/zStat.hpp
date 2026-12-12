@@ -470,6 +470,7 @@ public:
     size_t LiveAtMarkEnd() const;
     size_t AllocatedAtMarkEnd() const;
     size_t GarbageAtMarkEnd() const;
+    size_t GarbageAtRelocateEnd() const { return _atRelocateEnd.garbage; }
     size_t UsedAtRelocateEnd() const;
     size_t UsedAtCollectionEnd() const;
     // Host statistics readback (zDriver epilogue, rec=cycle): the reclaimed

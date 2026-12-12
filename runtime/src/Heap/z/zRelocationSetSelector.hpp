@@ -73,19 +73,23 @@ inline uint32_t ComputeTenuringThreshold(const TenuringInputs& in)
     const double thresholdRaw = lifeDecayFactor * logResidency;
 
     const uint32_t upperBound = std::min(lastPopulatedAge + 1u, MaxTenuringThreshold);
-    // A cohort's size depends on the duration of its allocation interval.
-    // During bursts adjacent ages can grow even as a large fraction dies.
-    // Allow one more age only while reclamation keeps up with allocation,
-    // meets the compaction target and leaves room for another turnover.
+    // Only shrinking cohorts can earn another age through reclamation.
+    // Flat or growing cohorts use HotSpot ZGC's decay and residency formula
+    // (zGeneration.cpp:782-816).
     constexpr double target = ZYoungCompactionLimit / 100.0;
     const double collected = static_cast<double>(in.youngGarbage) + youngLiveTotal;
-    if (in.youngAllocated <= in.youngGarbage && in.youngGarbage >= target * collected &&
-        youngLiveTotal <= (1.0 - target) * in.softMaxCapacity) {
+    if (lifeExpectancy < 1.0 && in.youngAllocated <= in.youngGarbage &&
+        in.youngGarbage >= target * collected && youngLiveTotal <= (1.0 - target) * in.softMaxCapacity) {
         return upperBound;
     }
     const uint32_t lowerBound = std::min(1u, upperBound);
-    const uint32_t rounded = static_cast<uint32_t>(std::llround(thresholdRaw));
-    return std::min(std::max(rounded, lowerBound), upperBound);
+    if (thresholdRaw >= static_cast<double>(upperBound)) {
+        return upperBound;
+    }
+    if (thresholdRaw <= static_cast<double>(lowerBound)) {
+        return lowerBound;
+    }
+    return static_cast<uint32_t>(std::llround(thresholdRaw));
 }
 
 inline PageAge ComputeToAge(PageAge fromAge, uint32_t tenuringThreshold)
