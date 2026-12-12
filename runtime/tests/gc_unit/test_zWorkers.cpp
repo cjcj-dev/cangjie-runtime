@@ -98,10 +98,26 @@ struct Fixture {
 };
 } // namespace
 
+GC_TEST(ZWorkers, DynamicPoolStartsSmallAndGrowsOnDispatch)
+{
+    Fixture fx(ZGenerationId::young, 4);
+    auto created = [&] {
+        unsigned count = 0;
+        fx.workers.threads_do([&](WorkerThread*) { ++count; });
+        return count;
+    };
+    GC_EXPECT_EQ(created(), 1u);
+    Record result;
+    Task task([&] { result.Add(); });
+    fx.workers.run(&task);
+    result.Check(4);
+    GC_EXPECT_EQ(created(), 4u);
+}
+
 GC_TEST(ZWorkers, RunGivesEachActiveWorkerOneDistinctIdBelowActive)
 {
     Fixture fx(ZGenerationId::young, 4);
-    // zWorkers.cpp:60-64: all workers are created and active at construction.
+    // The initial dispatch budget is independent of thread creation.
     GC_EXPECT_EQ(fx.workers.active_workers(), 4u);
     fx.workers.set_active_workers(3);
     GC_EXPECT_EQ(fx.workers.active_workers(), 3u);

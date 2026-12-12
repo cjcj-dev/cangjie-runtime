@@ -183,6 +183,7 @@ private:
 protected:
     const size_t offset;
 private:
+    // Each CPU starts on its own cache line. Counters within it share the line.
     static size_t stride;
     static char* base;
 };
@@ -200,7 +201,7 @@ public:
     static uint32_t Count() { return count; }
     static void Sort();
 private:
-    struct alignas(64) CpuData {
+    struct CpuData {
         std::atomic<uint64_t> nsamples {0};
         std::atomic<uint64_t> sum {0};
         std::atomic<uint64_t> max {0};
@@ -224,7 +225,7 @@ public:
     const ZStatCounter* Next() const { return next; }
     const ZStatSampler& Sampler() const { return sampler; }
 private:
-    struct alignas(64) CpuData { std::atomic<uint64_t> value {0}; };
+    struct CpuData { std::atomic<uint64_t> value {0}; };
     static ZStatCounter* first;
     static uint32_t count;
     ZStatCounter* const next;
@@ -242,7 +243,7 @@ public:
     static ZStatUnsampledCounter* First() { return first; }
     const ZStatUnsampledCounter* Next() const { return next; }
 private:
-    struct alignas(64) CpuData { std::atomic<uint64_t> value {0}; };
+    struct CpuData { std::atomic<uint64_t> value {0}; };
     static ZStatUnsampledCounter* first;
     static uint32_t count;
     ZStatUnsampledCounter* const next;

@@ -118,6 +118,11 @@ size_t ZHeuristics::relocation_headroom(size_t effective_capacity, bool has_medi
         has_medium_pages ? effective_medium_page_size(effective_capacity) : size_t{0});
 }
 
+size_t ZHeuristics::initial_cache_size(size_t max_capacity)
+{
+    return std::min(4 * ZGranuleSize, max_capacity);
+}
+
 size_t ZHeuristics::initial_soft_max(size_t max_capacity)
 {
     return std::max(ZGranuleSize, AlignDown(std::min<size_t>(max_capacity, 64 * MB), ZGranuleSize));

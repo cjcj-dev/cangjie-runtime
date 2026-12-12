@@ -35,6 +35,9 @@ public:
 
 class ZPerCPUStorage : public ZValueStorage<ZPerCPUStorage> {
 public:
+    // One cache-line-aligned group of page pointers per CPU, with a new
+    // group allocated when more entries are needed.
+    static constexpr size_t Offset = 128;
     static size_t alignment();
     static uint32_t count();
     static uint32_t id();

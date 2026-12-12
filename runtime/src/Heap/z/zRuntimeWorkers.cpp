@@ -2,16 +2,17 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 #include "Heap/z/zRuntimeWorkers.hpp"
 #include "Heap/z/zGlobals.hpp"
-#include "Base/Log.h"
 
 namespace MapleRuntime {
-// zRuntimeWorkers.cpp:29-41: construct and activate the complete runtime pool.
+// zRuntimeWorkers.cpp:29-41: keep a separate safepoint pool. Hosts that
+// never request a safepoint task need no pthreads in this pool.
 ZRuntimeWorkers::ZRuntimeWorkers()
     : _workers("RuntimeWorker", ParallelGCThreads)
+{}
+
+WorkerThreads* ZRuntimeWorkers::workers()
 {
-    _workers.initialize_workers();
-    _workers.set_active_workers(_workers.max_workers());
-    CHECK_DETAIL(_workers.active_workers() == _workers.max_workers(),
-                 "Failed to create runtime workers");
+    std::call_once(_initialize, [this] { _workers.initialize_workers(); });
+    return &_workers;
 }
 }

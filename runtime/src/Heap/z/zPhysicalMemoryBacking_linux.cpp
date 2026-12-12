@@ -826,11 +826,14 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
     // A static heap (max capacity < 48 MiB, e.g. cjDynamicSoftMaxHeapSize=0) is
     // small for its whole lifetime and takes the same 4 KiB policy.
     const size_t committed_after = _anon_committed.fetch_add(length, std::memory_order_relaxed) + length;
-    const size_t soft_max = SoftMaxHeapSize.load(std::memory_order_relaxed);
     const size_t thp_threshold = 48 * MB;
     const bool static_small_heap = _size < thp_threshold;
-    const bool dynamic_small_heap = ZHeuristics::use_dynamic_soft_max() && soft_max > 0 &&
-                                    soft_max < thp_threshold && committed_after < thp_threshold;
+    // A large soft limit alone does not justify faulting a huge page on
+    // first touch of each Eden shard. Use base pages for the primed cache,
+    // then allow THP on expansion once the soft limit supports it.
+    const bool dynamic_small_heap = ZHeuristics::use_dynamic_soft_max() &&
+        (committed_after <= ZHeuristics::initial_cache_size(_size) ||
+         (committed_after < thp_threshold && SoftMaxHeapSize.load(std::memory_order_relaxed) < thp_threshold));
     const bool small_heap = static_small_heap || dynamic_small_heap;
     const bool use_thp = _anon_thp && (z_env_flag_true("cjUseTransparentHugePages") || !small_heap);
     if (use_thp) {

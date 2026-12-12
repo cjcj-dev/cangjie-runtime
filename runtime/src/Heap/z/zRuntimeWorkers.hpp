@@ -9,9 +9,10 @@ namespace MapleRuntime {
 // zRuntimeWorkers.hpp:34-45: runtime workers are distinct from GC generations.
 class ZRuntimeWorkers {
     WorkerThreads _workers;
+    std::once_flag _initialize;
 public:
     ZRuntimeWorkers();
-    WorkerThreads* workers() { return &_workers; }
+    WorkerThreads* workers();
     void stop() { _workers.stop(); }
     void threads_do(const std::function<void(WorkerThread*)>& visitor) const
     {

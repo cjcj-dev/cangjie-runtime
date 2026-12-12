@@ -358,6 +358,8 @@ ZStatValue::ZStatValue(const char* group, const char* name, uint32_t id, size_t 
 // ZCPU::count() * stride bytes.
 void ZStatValue::InitializeStorage()
 {
+    // ZInitialize may already have allocated the counters before heap construction.
+    if (base != nullptr) { return; }
     stride = AlignUp(stride, ZCacheLineSize);
     base = reinterpret_cast<char*>(ZUtils::alloc_aligned_unfreeable(ZCacheLineSize, stride * ZCPU::count()));
 }

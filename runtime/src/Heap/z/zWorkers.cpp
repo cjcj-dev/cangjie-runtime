@@ -11,6 +11,7 @@
 #include "Heap/z/zGeneration.hpp"
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/zTask.hpp"
+#include "Heap/z/z_globals.hpp"
 
 namespace MapleRuntime {
 // zWorkers.cpp:33-43
@@ -39,14 +40,8 @@ ZWorkers::ZWorkers(ZGenerationId id, ZStatWorkers* stats)
       _is_active(false),
       _stats(stats)
 {
-    LOG(RTLOG_INFO, "GC Workers for %s Generation: %u (static)", _generation_name, _workers.max_workers());
-
-    // Initialize worker threads
-    _workers.initialize_workers();
-    _workers.set_active_workers(_workers.max_workers());
-    if (_workers.active_workers() != _workers.max_workers()) {
-        CHECK_DETAIL(false, "Failed to create ZWorkers");
-    }
+    LOG(RTLOG_INFO, "GC Workers for %s Generation: %u (maximum)", _generation_name, _workers.max_workers());
+    _workers.initialize_workers(UseDynamicNumberOfGCThreads);
 }
 
 bool ZWorkers::is_active() const

@@ -100,7 +100,7 @@ public:
     WorkerThreads(const WorkerThreads&) = delete;
     WorkerThreads& operator=(const WorkerThreads&) = delete;
 
-    void initialize_workers();
+    void initialize_workers(bool defer_creation = false);
     // Like task dispatch, initialization/restart and stop require the owner
     // to have quiesced task coordinators. Concurrent stop calls are serialized.
     // After return initialize_workers() may recreate workers in this pool.

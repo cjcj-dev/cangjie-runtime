@@ -6,6 +6,9 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <pthread.h>
 #include <unistd.h>
 #include "schedule_impl.h"
@@ -24,6 +27,23 @@ extern "C" {
 
 /* Cyclic inspection interval 10ms */
 const int CYCLE_TIME = 10000;
+
+// Pair the exit notification with the state check immediately before sleep.
+static std::mutex sleepMutex;
+static std::condition_variable sleepCondition;
+
+static void SchmonSleep(Schedule* schedule)
+{
+    std::unique_lock<std::mutex> lock(sleepMutex);
+    sleepCondition.wait_for(lock, std::chrono::microseconds(CYCLE_TIME),
+                            [schedule] { return schedule->state == SCHEDULE_EXITING; });
+}
+
+void SchmonWakeForExit(void)
+{
+    std::lock_guard<std::mutex> lock(sleepMutex);
+    sleepCondition.notify_one();
+}
 
 const int PREEMPT_TIME = 10000000;
 
@@ -301,7 +321,6 @@ void SchmonCycle(void)
 {
     int num;
     unsigned long long now;
-    unsigned int delay = CYCLE_TIME;
     struct Dulink *scheduleNode;
     struct Schedule *schedule;
     CJThreadHandle buf[SCHDPOLL_ACQUIRE_MAX_NUM];
@@ -320,7 +339,7 @@ void SchmonCycle(void)
         }
 #ifdef MRT_WINDOWS
         if (schedule->scheduleType == SCHEDULE_DEFAULT) {
-            usleep(delay);
+            SchmonSleep(schedule);
         }
         if (schedule->netpoll.npfd != nullptr) {
             num = SchdpollAcquire(schedule, buf, SCHDPOLL_ACQUIRE_MAX_NUM, 0);
@@ -337,7 +356,7 @@ void SchmonCycle(void)
                 CJThreadAddBatch(buf, num);
             }
         } else if (schedule->netpoll.npfd == nullptr && schedule->scheduleType == SCHEDULE_DEFAULT) {
-            usleep(delay);
+            SchmonSleep(schedule);
         } else if (schedule->netpoll.npfd != nullptr && schedule->scheduleType != SCHEDULE_DEFAULT) {
             num = SchdpollAcquire(schedule, buf, SCHDPOLL_ACQUIRE_MAX_NUM, 0);
             if (num > 0) {

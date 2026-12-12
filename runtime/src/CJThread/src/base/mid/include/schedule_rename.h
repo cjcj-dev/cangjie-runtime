@@ -431,6 +431,7 @@
 #define SchmonRemovelistClear                   CJ_SchmonRemovelistClear
 #define SchmonCJThreadPoolClean                CJ_SchmonCJThreadPoolClean
 #define SchmonEntry                             CJ_SchmonEntry
+#define SchmonWakeForExit                       CJ_SchmonWakeForExit
 #define SchmonStart                             CJ_SchmonStart
 
 /* thread */

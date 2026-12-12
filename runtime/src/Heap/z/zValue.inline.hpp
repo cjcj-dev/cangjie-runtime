@@ -27,20 +27,20 @@ template <typename T> uintptr_t ZValueStorage<T>::_top = 0;
 template <typename S>
 uintptr_t ZValueStorage<S>::alloc(size_t size)
 {
-    assert(size <= Offset && "Allocation too large");
+    CHECK_DETAIL(size <= S::Offset, "ZValue allocation too large");
 
     // Allocate entry in existing memory block
     const uintptr_t addr = (_top + S::alignment() - 1) & ~(S::alignment() - 1);
     _top = addr + size;
 
-    if (_top < _end) {
+    if (_top <= _end) {
         return addr;
     }
 
-    const size_t block_alignment = Offset;
-    const size_t block_size = Offset * S::count();
+    const size_t block_alignment = S::Offset;
+    const size_t block_size = S::Offset * S::count();
     _top = ZUtils::alloc_aligned_unfreeable(block_alignment, block_size);
-    _end = _top + Offset;
+    _end = _top + S::Offset;
 
     return alloc(size);
 }

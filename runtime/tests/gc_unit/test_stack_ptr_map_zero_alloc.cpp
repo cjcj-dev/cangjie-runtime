@@ -371,7 +371,9 @@ GC_TEST(FixedLoadShift16ABI, OffsetBits44BoundaryAllFourPhases)
 }
 
 #if defined(__x86_64__)
-GC_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerRegsCoversBothAndZeroAlloc)
+// Both tests use only synthetic stack maps. mallinfo2 counts the whole
+// process, including TLS allocations by concurrently starting GC threads.
+GC_COMPONENT_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerRegsCoversBothAndZeroAlloc)
 {
     MapBits regs;
     regs.Var(2); regs.Var(16);
@@ -441,7 +443,7 @@ GC_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerRegsCoversBothAndZeroAlloc)
     GC_EXPECT_FALSE(fastMap.VisitAllStackPointerRegs(visitor, missingSp));
 }
 
-GC_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerSlotsCoversBothAndZeroAlloc)
+GC_COMPONENT_TEST(StackPtrMapZeroAlloc, VisitAllStackPointerSlotsCoversBothAndZeroAlloc)
 {
     MapBits regs;
     regs.Var(0); regs.Var(0);

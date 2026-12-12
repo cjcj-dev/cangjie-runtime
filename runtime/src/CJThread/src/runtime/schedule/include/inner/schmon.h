@@ -33,6 +33,7 @@ extern "C" {
  * @retval 0 or error
  */
 int SchmonStart(ScheduleHandle handle);
+void SchmonWakeForExit(void);
 
 /**
  * @brief Preempts the specified processor.

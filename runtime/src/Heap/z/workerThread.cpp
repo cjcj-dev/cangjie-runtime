@@ -113,14 +113,15 @@ void WorkerThreads::stop()
     _created_workers.store(0, std::memory_order_release);
 }
 
-// gc/shared/workerThread.cpp:93-98. No UseDynamicNumberOfGCThreads flag
-// (I15): every worker set is static.
-void WorkerThreads::initialize_workers()
+// gc/shared/workerThread.cpp:93-98. Start dynamic pools with one worker.
+void WorkerThreads::initialize_workers(bool defer_creation)
 {
-    const uint32_t initial_active_workers = _max_workers;
+    const uint32_t initial_active_workers = defer_creation ? 1u : _max_workers;
     if (set_active_workers(initial_active_workers) != initial_active_workers) {
         CHECK_DETAIL(false, "Failed to create %s worker threads", _name);
     }
+    // Preserve the configured dispatch width until the director selects one.
+    _active_workers = _max_workers;
 }
 
 // gc/shared/workerThread.cpp:114-131. os::create_thread(worker, os::gc_thread)
@@ -211,6 +212,11 @@ void WorkerThreads::clear_indirect_states()
 
 void WorkerThreads::run_task(WorkerTask* task)
 {
+    if (created_workers() < _active_workers) {
+        // Tasks may already have sized barriers to the advertised width.
+        const uint32_t required = _active_workers;
+        CHECK_DETAIL(set_active_workers(required) == required, "Failed to create %s worker threads", _name);
+    }
     set_indirect_states();
     _dispatcher.coordinator_distribute_task(task, _active_workers);
     clear_indirect_states();

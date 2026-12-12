@@ -946,6 +946,7 @@ void ScheduleProcessorFree(struct Schedule *schedule)
 void ScheduleSchmonExit(void)
 {
     if (g_scheduleManager.schmon.schmonId != 0) {
+        SchmonWakeForExit();
         pthread_join(g_scheduleManager.schmon.schmonId, nullptr);
         g_scheduleManager.schmon.schmonId = 0;
     }
