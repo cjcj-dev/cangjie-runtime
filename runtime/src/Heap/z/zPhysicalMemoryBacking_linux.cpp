@@ -829,12 +829,13 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
     const size_t thp_threshold = 48 * MB;
     const bool static_small_heap = _size < thp_threshold;
     // A large soft limit alone does not justify faulting a huge page on
-    // first touch of each Eden shard. Use base pages for the primed cache,
-    // then allow THP on expansion once the soft limit supports it.
-    const bool dynamic_small_heap = ZHeuristics::use_dynamic_soft_max() &&
-        (committed_after <= ZHeuristics::initial_cache_size(_size) ||
-         (committed_after < thp_threshold && SoftMaxHeapSize.load(std::memory_order_relaxed) < thp_threshold));
-    const bool small_heap = static_small_heap || dynamic_small_heap;
+    // first touch. Allow for the primed cache and one page per Eden shard.
+    bool small_heap = static_small_heap;
+    if (!small_heap && committed_after < thp_threshold && ZHeuristics::use_dynamic_soft_max()) {
+      const size_t soft_max = SoftMaxHeapSize.load(std::memory_order_relaxed);
+      const size_t eden = ZHeuristics::small_page_shard_count(soft_max) * ZPageSizeSmall;
+      small_heap = soft_max < thp_threshold || committed_after <= ZHeuristics::initial_cache_size(_size) + eden;
+    }
     const bool use_thp = _anon_thp && (z_env_flag_true("cjUseTransparentHugePages") || !small_heap);
     if (use_thp) {
       // Best effort: a refused MADV_HUGEPAGE only leaves 4 KiB pages.
