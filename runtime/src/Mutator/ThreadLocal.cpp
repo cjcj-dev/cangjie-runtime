@@ -117,10 +117,28 @@ void ThreadLocalData::SetMutator(Mutator* newMutator)
     }
 }
 
+#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(MRT_STARTUP_LOADED_TLS)
+// Clang 14 emits the general-dynamic sequence on x86-64. A TLS descriptor
+// lets glibc use a static offset when available and still resolve late-loaded
+// copies through the DTV when its optional static TLS surplus is exhausted.
+__attribute__((naked)) ThreadLocalData* ThreadLocal::GetThreadLocalData()
+{
+    __asm__ volatile(
+        "subq $8, %rsp\n\t"
+        ".cfi_adjust_cfa_offset 8\n\t"
+        "leaq _ZN12MapleRuntime15threadLocalDataE@TLSDESC(%rip), %rax\n\t"
+        "call *_ZN12MapleRuntime15threadLocalDataE@TLSCALL(%rax)\n\t"
+        "addq %fs:0, %rax\n\t"
+        "addq $8, %rsp\n\t"
+        ".cfi_adjust_cfa_offset -8\n\t"
+        "retq");
+}
+#else
 ThreadLocalData* ThreadLocal::GetThreadLocalData()
 {
     return reinterpret_cast<ThreadLocalData*>(threadLocalData);
 }
+#endif
 
 ThreadGCData& ThreadLocal::GetGCData()
 {
