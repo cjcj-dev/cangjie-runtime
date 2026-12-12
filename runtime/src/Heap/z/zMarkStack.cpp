@@ -144,10 +144,11 @@ bool MarkStripeSet::TrySetNStripes(size_t oldNStripes, size_t newNStripes)
 
 size_t MarkStripeSet::CalculateNStripes(size_t nworkers) const
 {
-    constexpr size_t multiplier = 4;
-    size_t target = std::max(nworkers * multiplier, multiplier);
+    // HotSpot zMark.cpp:94-99. Each active stripe has at least one home
+    // worker. Excess stripes hide work on partially filled local stacks.
     size_t count = 1;
-    while (count < target && count < stripes.size()) {
+    const size_t limit = std::min(nworkers, stripes.size());
+    while (count <= limit / 2) {
         count <<= 1;
     }
     return count;

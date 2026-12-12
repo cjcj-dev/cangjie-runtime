@@ -79,6 +79,8 @@ public:
     template <typename OopClosureT>
     static void oop_iterate(BaseObject* object, OopClosureT* closure);
     template <typename OopClosureT>
+    static void oop_iterate(BaseObject* object, TypeInfo* klass, OopClosureT* closure);
+    template <typename OopClosureT>
     static void oop_iterate_elements_range(MArray* object, OopClosureT* closure, MIndex start, MIndex end);
 
     template <typename Function>

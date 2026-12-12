@@ -75,7 +75,9 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
     const double live_cushion = std::max(double(16 * MB),
         std::min(live_envelope * 1.4, live_envelope * 0.6 + 2.0 * alloc_window));
     const double target_live = live_envelope + live_cushion;
-    const double rate_cap = std::max(live_envelope * 2.5, double(480 * MB));
+    // On a small heap with short-lived objects, a transient rate spike can
+    // otherwise commit almost the entire heap before the next collection.
+    const double rate_cap = std::max(live_envelope * 2.5, std::min(double(480 * MB), maximum / 3.0));
     const double target_rate = std::min(raw_rate, rate_cap);
     const auto aligned = [maximum](double target) {
         if (target >= maximum) {
@@ -303,24 +305,24 @@ static ZDriverRequest rule_minor_allocation_rate_dynamic(const ZDirectorStats& s
 static ZDriverRequest rule_soft_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
     double serial_gc_time_passed, double parallel_gc_time_passed)
 {
-    return rule_minor_allocation_rate_dynamic(stats, 0.0 /* serial_gc_time_passed */,
-        0.0 /* parallel_gc_time_passed */, false,
+    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
+        parallel_gc_time_passed, false,
         stats.heap.soft_max_heap_size);
 }
 
 static ZDriverRequest rule_semi_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
     double serial_gc_time_passed, double parallel_gc_time_passed)
 {
-    return rule_minor_allocation_rate_dynamic(stats, 0.0 /* serial_gc_time_passed */,
-        0.0 /* parallel_gc_time_passed */, false,
+    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
+        parallel_gc_time_passed, false,
         Heap::GetHeap().GetMaxCapacity());
 }
 
 static ZDriverRequest rule_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
     double serial_gc_time_passed, double parallel_gc_time_passed)
 {
-    return rule_minor_allocation_rate_dynamic(stats, 0.0 /* serial_gc_time_passed */,
-        0.0 /* parallel_gc_time_passed */, true,
+    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
+        parallel_gc_time_passed, true,
         Heap::GetHeap().GetMaxCapacity());
 }
 
@@ -635,6 +637,11 @@ static void adjust_gc(const ZDirectorStats& stats)
         return;
     }
     if (!stats.young_stats.resize.is_active) {
+        // An allocating mutator can stall while only the old follower is running.
+        if (stats.old_stats.resize.is_active && stats.old_stats.resize.nworkers_current < ZOldGCThreads &&
+            Heap::GetHeap().page_allocator().IsAllocationStallingForOld()) {
+            Heap::GetHeap().old().Workers()->request_resize_workers(ZOldGCThreads);
+        }
         return;
     }
     const ZDriverRequest request = rule_semi_hard_minor_allocation_rate_dynamic(stats,

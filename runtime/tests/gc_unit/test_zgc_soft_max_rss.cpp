@@ -69,7 +69,7 @@ GC_COMPONENT_OTHER_VM_TEST(ZgcSoftMaxRss, ConcurrentWorkersFloorOn256MiBHeap)
     const uint32_t ncpu = OS::InitialActiveProcessorCount();
     const uint32_t cpu_workers = static_cast<uint32_t>(std::ceil(ncpu * 25.0 / 100.0));
     ZHeuristics::set_max_heap_size(256 * MB);
-    GC_EXPECT_EQ(ZHeuristics::nconcurrent_workers(), std::max(1u, std::min(cpu_workers, 4u)));
+    GC_EXPECT_EQ(ZHeuristics::nconcurrent_workers(), std::max(1u, std::min(cpu_workers, 8u)));
     ZHeuristics::set_max_heap_size(1 * GB);
     GC_EXPECT_EQ(ZHeuristics::nconcurrent_workers(), std::max(1u, std::min(cpu_workers, 10u)));
     ZHeuristics::set_max_heap_size(32 * MB);
@@ -93,8 +93,8 @@ GC_COMPONENT_OTHER_VM_TEST(ZgcSoftMaxRss, ConcurrentWorkersNeverExceedParallel)
         GC_EXPECT_TRUE(conc >= 1u);
         GC_EXPECT_TRUE(conc <= par);
     }
-    // 256 MiB: the floored heap term (4) bounds both counts.
+    // 256 MiB: the floored heap term (8) bounds both counts.
     ZHeuristics::set_max_heap_size(256 * MB);
-    GC_EXPECT_EQ(ZHeuristics::nparallel_workers(), std::max(1u, std::min(cpu_parallel, 4u)));
+    GC_EXPECT_EQ(ZHeuristics::nparallel_workers(), std::max(1u, std::min(cpu_parallel, 8u)));
     ZHeuristics::set_max_heap_size(saved);
 }

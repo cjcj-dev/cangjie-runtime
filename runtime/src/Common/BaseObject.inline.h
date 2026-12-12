@@ -5,9 +5,22 @@
 #define MRT_BASE_OBJECT_INLINE_H
 
 #include "Common/BaseObject.h"
+#include "Common/PageAllocator.h"
 #include "ObjectModel/MArray.inline.h"
 
 namespace MapleRuntime {
+inline size_t BaseObject::GetSize(TypeInfo* kls) const
+{
+    if (kls->IsArrayType()) {
+        const MArray* mArray = reinterpret_cast<const MArray*>(this);
+        size_t size = mArray->GetMArraySize();
+        return MapleRuntime::AlignUp<size_t>(size, AllocatorUtils::ALLOC_ALIGNMENT);
+    } else {
+        return MapleRuntime::AlignUp<size_t>(kls->GetInstanceSize() + TYPEINFO_PTR_SIZE,
+                                             AllocatorUtils::ALLOC_ALIGNMENT);
+    }
+}
+
 // ZGC zIterator.inline.hpp:59-84 and oops/oop.inline.hpp:374-377:
 // preserve the concrete closure through VM layout dispatch. Cangjie records
 // and inline record arrays use GCTib instead of HotSpot Klass oop maps.

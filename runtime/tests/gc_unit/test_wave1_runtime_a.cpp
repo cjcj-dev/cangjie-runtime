@@ -75,7 +75,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, AutomaticSoftLimitGrowsOnBurst)
     Start();
     auto& heap = Heap::GetHeap();
     GC_EXPECT_EQ(heap.GetMaxCapacity(), size_t{2} * GB);
-    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{32} * MB);
+    GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{64} * MB);
     auto& mutators = MutatorManager::Instance();
     mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
     std::vector<U64> roots;
@@ -695,7 +695,7 @@ GC_RUNTIME_OTHER_VM_TEST(Wave1RuntimeA, HeapAccountingSmallEdenUnderDriverLocker
     // Controlled no-GC arm at the exact 32 MiB soft limit matching
     // AllocationTransaction.HeapAccountingSmallEden: holding DriverLocker
     // prevents concurrent Warmup #1 from reclaiming manual unrooted pages.
-    Start(nullptr, nullptr, false, "256MB");
+    Start("32MB", nullptr, false, "256MB");
     auto& heap = Heap::GetHeap();
     auto& manager = heap.page_allocator();
     GC_EXPECT_EQ(heap.soft_max_capacity(), size_t{32} * MB);

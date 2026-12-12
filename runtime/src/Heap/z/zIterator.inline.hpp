@@ -121,7 +121,14 @@ void OopIteratorClosureDispatch::oop_oop_iterate(OopClosureT* closure, BaseObjec
     // Cangjie's VM field-layout dispatch uses TypeInfo/GCTib. In particular,
     // honor the caller-supplied klass rather than reloading the object header.
     if (!klass->IsReferenceType()) {
-        object->ForEachRefField([&](RefField<>& field) { closure->do_oop(&field); }, klass);
+        if (!klass->HasRefField()) { return; }
+        auto visit = [&](RefField<>& field) { closure->do_oop(&field); };
+        const GCTib layout = klass->GetGCTib();
+        if (!klass->IsRawArray() && layout.IsGCTibWord()) {
+            layout.bitmap.ForEachBitmapWord(reinterpret_cast<MAddress>(object) + TYPEINFO_PTR_SIZE, visit);
+            return;
+        }
+        object->ForEachRefField(visit, klass);
         return;
     }
     const auto* referent = MReference::referent_addr(object, klass);
@@ -156,9 +163,15 @@ void ZIterator::oop_iterate_safe(BaseObject* object, TypeInfo* klass, OopClosure
 template <typename OopClosureT>
 void ZIterator::oop_iterate(BaseObject* object, OopClosureT* closure)
 {
+    oop_iterate(object, object->GetTypeInfo(), closure);
+}
+
+template <typename OopClosureT>
+void ZIterator::oop_iterate(BaseObject* object, TypeInfo* klass, OopClosureT* closure)
+{
     // zIterator.inline.hpp:74-77: this entry requires a visible object.
-    DCHECK(!is_invisible_object_array(object));
-    OopIteratorClosureDispatch::oop_oop_iterate(closure, object, object->GetTypeInfo());
+    DCHECK(!is_invisible_object_array(object, klass));
+    OopIteratorClosureDispatch::oop_oop_iterate(closure, object, klass);
 }
 
 template <typename OopClosureT>

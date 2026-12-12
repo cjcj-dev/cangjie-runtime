@@ -11,36 +11,14 @@ MarkContext::MarkContext(size_t workerCount, size_t workerId, MarkStripeSet& str
       cache(stripes.NStripes())
 {}
 
-
-} // namespace MapleRuntime
-
-namespace MapleRuntime {
-MarkStripe* MarkContext::Stripe() const { return stripe; }
-}
-
-namespace MapleRuntime {
-size_t MarkContext::NStripes() const { return nstripes; }
-}
-
-namespace MapleRuntime {
 void MarkContext::SetNStripes(size_t value)
 {
     cache.SetNStripes(value);
     nstripes = value;
 }
-}
 
-namespace MapleRuntime {
 void MarkContext::SetStripe(MarkStripe* value)
-    {
-        stripe = value;
-    }
+{
+    stripe = value;
 }
-
-namespace MapleRuntime {
-MarkThreadLocalStacks& MarkContext::Stacks() { return *stacks; }
-}
-
-namespace MapleRuntime {
-MarkLiveCache& MarkContext::Cache() { return cache; }
-}
+} // namespace MapleRuntime

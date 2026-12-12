@@ -133,7 +133,7 @@ GC_OTHER_VM_TEST(MarkPort203Engine, DrainYieldsWithSameStripeWorkRemaining)
     ZMark domain(4, MarkingStacks::MarkingGeneration::MAJOR);
     domain.ResizeWorkers(1);
     auto& stripes = domain.Stripes();
-    GC_EXPECT_EQ(stripes.NStripes(), 4u);
+    GC_EXPECT_EQ(stripes.NStripes(), 1u);
     constexpr size_t count = 65;
     std::vector<BaseObject*> objects;
     MarkThreadLocalStacks seed(4);
@@ -558,7 +558,7 @@ GC_TEST(MarkPort203Engine, DomainPrepareResizeKeepsCapacity)
     ZMark domain(8, MarkingStacks::MarkingGeneration::YOUNG);
     domain.ResizeWorkers(2);
     GC_EXPECT_EQ(domain.Stripes().Count(), 8u);
-    GC_EXPECT_TRUE(domain.Stripes().NStripes() <= 8u);
+    GC_EXPECT_EQ(domain.Stripes().NStripes(), 2u);
     domain.ResizeWorkers(4);
     GC_EXPECT_EQ(domain.NWorkers(), 4u);
     GC_EXPECT_EQ(domain.Stripes().Count(), 8u);

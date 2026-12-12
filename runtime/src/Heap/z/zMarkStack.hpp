@@ -39,11 +39,15 @@ public:
     MarkStripeStack(const MarkStripeStack&) = delete;
     MarkStripeStack& operator=(const MarkStripeStack&) = delete;
 
-    bool IsEmpty() const;
-    bool IsFull() const;
+    bool IsEmpty() const { return top == 0; }
+    bool IsFull() const { return top == entries.length(); }
     size_t Size() const;
     size_t Capacity() const;
-    void Push(const MarkStackEntry& entry);
+    void Push(const MarkStackEntry& entry)
+    {
+        CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");
+        entries(this)[top++] = entry;
+    }
     MarkStackEntry Pop();
 
 
@@ -123,6 +127,7 @@ public:
     bool IsEmpty() const;
     size_t Population() const;
     size_t FirstNonEmptyStripe() const;
+    size_t StripeIndexForAddress(uintptr_t address) const { return (address >> MARK_STRIPE_SHIFT) & NStripesMask(); }
     MarkStripe* StripeForAddress(uintptr_t address);
     MarkStripe* StripeForWorker(size_t workerCount, size_t workerId);
     size_t StripeId(const MarkStripe* stripe) const;
@@ -153,6 +158,16 @@ public:
     bool IsEmpty() const;
     size_t Population() const;
     void Push(MarkStripeSet& stripes, MarkStripe* stripe, const MarkStackEntry& entry, bool publish);
+    void Push(MarkStripeSet& stripes, size_t index, const MarkStackEntry& entry, bool publish)
+    {
+        CHECK_DETAIL(index < stackCount, "invalid local mark stripe=%zu count=%zu", index, stackCount);
+        MarkStripeStack* stack = stacks[index];
+        if (LIKELY(stack != nullptr && !stack->IsFull())) {
+            stack->Push(entry);
+        } else {
+            PushSlow(stripes, index, entry, publish);
+        }
+    }
     bool Pop(MarkingSMR& smr, size_t workerId, MarkStripeSet& stripes, MarkStripe* stripe,
              MarkStackEntry& entry);
     MarkStripeStack* StealLocal(MarkStripeSet& stripes, MarkStripe* stripe);
@@ -164,6 +179,7 @@ public:
 #endif
 
 private:
+    void PushSlow(MarkStripeSet& stripes, size_t index, const MarkStackEntry& entry, bool publish);
     // ZGC zMarkStack.hpp:126-128 stores the stripe slots in the thread data.
     // Explicit oversized stripe sets still use their requested capacity.
     MarkStripeStack* local[ZMarkStripesMax]{};

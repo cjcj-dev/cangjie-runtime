@@ -120,13 +120,14 @@ zaddress ZBarrier::MarkSlowPath(zaddress address)
 }
 
 // ZZBarrier::mark_from_young_slow_path, zBarrier.cpp:158-183.
-zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address)
+zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks)
 {
     auto& young = (*ZGeneration::young());
     ASSERT(young.IsPhaseMark());
     if (is_null(address)) return address;
-    if (Heap::page(address)->IsYoungRegion()) {
-        young.MarkObject<false, true, true, false>(address);
+    auto* page = Heap::page(address);
+    if (page->IsYoungRegion()) {
+        young.Mark().MarkObject<false, true, true, false>(address, page, stacks);
         return address;
     }
     if (young.IsMajorRoots()) {
@@ -137,12 +138,14 @@ zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address)
 }
 
 // ZZBarrier::mark_from_old_slow_path, zBarrier.cpp:185-203.
-zaddress ZBarrier::MarkFromOldSlowPath(zaddress address)
+zaddress ZBarrier::MarkFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks)
 {
     auto& old = (*ZGeneration::old());
     if (is_null(address)) return address;
-    if (!Heap::page(address)->IsYoungRegion()) {
-        old.MarkObject<false, true, true, false>(address);
+    auto* page = Heap::page(address);
+    if (!page->IsYoungRegion()) {
+        ASSERT(old.IsPhaseMark());
+        old.Mark().MarkObject<false, true, true, false>(address, page, stacks);
         return address;
     }
     return zaddress::null;
@@ -164,13 +167,15 @@ zaddress ZBarrier::MarkFinalizableSlowPath(zaddress address)
 }
 
 // ZZBarrier::mark_finalizable_from_old_slow_path, zBarrier.cpp:234-250.
-zaddress ZBarrier::MarkFinalizableFromOldSlowPath(zaddress address)
+zaddress ZBarrier::MarkFinalizableFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks)
 {
     auto& old = (*ZGeneration::old());
     CHECK(old.IsPhaseMark() || ZGeneration::young()->IsPhaseMark());
     if (is_null(address)) return address;
-    if (!Heap::page(address)->IsYoungRegion()) {
-        old.MarkObject<false, true, true, true>(address);
+    auto* page = Heap::page(address);
+    if (!page->IsYoungRegion()) {
+        ASSERT(old.IsPhaseMark());
+        old.Mark().MarkObject<false, true, true, true>(address, page, stacks);
         return address;
     }
     return zaddress::null;

@@ -129,25 +129,25 @@ inline void ZBarrier::MarkBarrierOnOopField(RefField<>& field, bool finalizable)
     }
 }
 
-inline void ZBarrier::MarkBarrierOnOldOopField(RefField<>& field, bool finalizable)
+inline void ZBarrier::MarkBarrierOnOldOopField(RefField<>& field, bool finalizable, MarkThreadLocalStacks* stacks)
 {
     const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
     zaddress result;
     if (finalizable) {
-        result = MarkBarrier(IsFinalizableGoodFastPath, &ZBarrier::MarkFinalizableFromOldSlowPath,
+        result = MarkBarrier(IsFinalizableGoodFastPath, [stacks](zaddress addr) { return MarkFinalizableFromOldSlowPath(addr, stacks); },
                              ColorFinalizableGood, field, observed);
     } else {
-        result = MarkBarrier(IsMarkGoodFastPath, &ZBarrier::MarkFromOldSlowPath,
+        result = MarkBarrier(IsMarkGoodFastPath, [stacks](zaddress addr) { return MarkFromOldSlowPath(addr, stacks); },
                              ColorMarkGood, field, observed);
     }
     (void)result;
 }
 
 // ZZBarrier::mark_barrier_on_young_oop_field, zBarrier.inline.hpp:662-666.
-inline void ZBarrier::MarkBarrierOnYoungOopField(RefField<>& field)
+inline void ZBarrier::MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks)
 {
     const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
-    const zaddress result = MarkBarrier(IsStoreGoodOrNullAnyFastPath, &ZBarrier::MarkFromYoungSlowPath,
+    const zaddress result = MarkBarrier(IsStoreGoodOrNullAnyFastPath, [stacks](zaddress addr) { return MarkFromYoungSlowPath(addr, stacks); },
                                        ColorStoreGood, field, observed);
     (void)result;
 }

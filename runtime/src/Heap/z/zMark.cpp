@@ -540,9 +540,8 @@ void ZMark::MarkFollow()
 }
 
 // ZGC zMark.cpp:173-175: classify reference arrays before choosing the follower.
-bool ZMark::is_array(zaddress address) const
+bool ZMark::is_array(TypeInfo* type)
 {
-    TypeInfo* const type = to_object(address)->GetTypeInfo();
     TypeInfo* const component = type->IsRawArray() ? type->GetComponentTypeInfo() : nullptr;
     return component != nullptr &&
            (component->IsObjectType() || component->IsArrayType() || component->IsInterface());
@@ -566,15 +565,17 @@ void ZMark::MarkAndFollow(MarkContext& ctx, const MarkStackEntry& entry)
         return;
     }
     BaseObject* const object = to_object(address);
+    if (!follow && !incLive) { return; }
+    TypeInfo* const klass = object->GetTypeInfo();
     if (incLive) {
-        const size_t bytes = AlignUp(object->GetSize(), page->object_alignment());
+        const size_t bytes = AlignUp(object->GetSize(klass), page->object_alignment());
         ctx.Cache().IncLive(page, bytes);
     }
-    if (follow) {
-        if (is_array(address)) {
+    if (follow && (klass->HasRefField() || klass->IsReferenceType())) {
+        if (is_array(klass)) {
             follow_array_object(ctx, reinterpret_cast<MArray*>(object), finalizable);
         } else {
-            follow_object(object, finalizable);
+            follow_object(ctx.Stacks(), object, klass, finalizable);
         }
     }
 }
@@ -865,22 +866,22 @@ void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length,
     ctx.Stacks().Push(stripes, stripe, entry, false);
 }
 
-static void mark_barrier_on_oop_array(zpointer* start, size_t length, bool finalizable, bool young)
+static void mark_barrier_on_oop_array(MarkThreadLocalStacks& stacks, zpointer* start, size_t length, bool finalizable, bool young)
 {
     for (size_t i = 0; i < length; ++i) {
         auto& field = HeapSlotAt(start + i);
         if (young) {
-            ZBarrier::MarkBarrierOnYoungOopField(field);
+            ZBarrier::MarkBarrierOnYoungOopField(field, &stacks);
         } else {
-            ZBarrier::MarkBarrierOnOldOopField(field, finalizable);
+            ZBarrier::MarkBarrierOnOldOopField(field, finalizable, &stacks);
         }
     }
 }
 
-void ZMark::follow_array_elements_small(zpointer* start, size_t length, bool finalizable)
+void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
 {
     DCHECK_D(length <= MarkPartialArray::MIN_LENGTH, "Too large, should be split");
-    mark_barrier_on_oop_array(start, length, finalizable,
+    mark_barrier_on_oop_array(ctx.Stacks(), start, length, finalizable,
                               generation == MarkingStacks::MarkingGeneration::YOUNG);
 }
 
@@ -900,13 +901,13 @@ void ZMark::follow_array_elements_large(MarkContext& ctx, zpointer* start, size_
         part -= count;
         push_partial_array(ctx, part, count, finalizable);
     }
-    follow_array_elements_small(start, middleStart - start, finalizable);
+    follow_array_elements_small(ctx, start, middleStart - start, finalizable);
 }
 
 void ZMark::follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
 {
     if (length <= MarkPartialArray::MIN_LENGTH) {
-        follow_array_elements_small(start, length, finalizable);
+        follow_array_elements_small(ctx, start, length, finalizable);
     } else {
         follow_array_elements_large(ctx, start, length, finalizable);
     }
@@ -920,7 +921,8 @@ void ZMark::follow_partial_array(MarkContext& ctx, const MarkStackEntry& entry, 
 // ZGC zMark.cpp:273-313: discovery is closure state, not an object-kind
 // branch in mark_and_follow. Finalizable traversal follows the referent.
 template <bool finalizable, ZGenerationIdOptional generation>
-class ZMarkBarrierFollowOopClosure : public OopIterateClosure {
+class ZMarkBarrierFollowOopClosure final : public OopIterateClosure {
+    MarkThreadLocalStacks& stacks;
     static ReferenceDiscoverer* discoverer()
     {
         if (!finalizable) {
@@ -930,15 +932,16 @@ class ZMarkBarrierFollowOopClosure : public OopIterateClosure {
         }
     }
 public:
-    ZMarkBarrierFollowOopClosure() : OopIterateClosure(discoverer()) {}
+    explicit ZMarkBarrierFollowOopClosure(MarkThreadLocalStacks& stacks)
+        : OopIterateClosure(discoverer()), stacks(stacks) {}
     void do_oop(RefField<>* field) override
     {
         switch (generation) {
             case ZGenerationIdOptional::young:
-                ZBarrier::MarkBarrierOnYoungOopField(*field);
+                ZBarrier::MarkBarrierOnYoungOopField(*field, &stacks);
                 break;
             case ZGenerationIdOptional::old:
-                ZBarrier::MarkBarrierOnOldOopField(*field, finalizable);
+                ZBarrier::MarkBarrierOnOldOopField(*field, finalizable, &stacks);
                 break;
             case ZGenerationIdOptional::none:
                 ZBarrier::MarkBarrierOnOopField(*field, finalizable);
@@ -948,19 +951,19 @@ public:
 };
 
 // ZGC zMark.cpp:371-392: select the static closure before VM enumeration.
-void ZMark::follow_object(BaseObject* object, bool finalizable)
+void ZMark::follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, TypeInfo* klass, bool finalizable)
 {
     if (generation == MarkingStacks::MarkingGeneration::MAJOR) {
         if (finalizable) {
-            ZMarkBarrierFollowOopClosure<true, ZGenerationIdOptional::old> closure;
-            ZIterator::oop_iterate(object, &closure);
+            ZMarkBarrierFollowOopClosure<true, ZGenerationIdOptional::old> closure(stacks);
+            ZIterator::oop_iterate(object, klass, &closure);
         } else {
-            ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::old> closure;
-            ZIterator::oop_iterate(object, &closure);
+            ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::old> closure(stacks);
+            ZIterator::oop_iterate(object, klass, &closure);
         }
     } else {
-        ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure;
-        ZIterator::oop_iterate(object, &closure);
+        ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure(stacks);
+        ZIterator::oop_iterate(object, klass, &closure);
     }
 }
 
@@ -975,3 +978,6 @@ void ZMark::follow_array_object(MarkContext& ctx, MArray* array, bool finalizabl
 } // namespace MapleRuntime
 
 #include "Heap/z/zMark.inline.hpp"
+
+// Standalone users of the generation API declare this specialization extern.
+template void MapleRuntime::ZMark::MarkObject<false, false, false, false>(MapleRuntime::zaddress);

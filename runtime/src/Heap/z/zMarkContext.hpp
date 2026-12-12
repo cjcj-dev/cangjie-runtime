@@ -17,12 +17,12 @@ class MarkContext {
 public:
     MarkContext(size_t workerCount, size_t workerId, MarkStripeSet& stripes, MarkThreadLocalStacks& stacks);
 
-    MarkStripe* Stripe() const;
-    size_t NStripes() const;
+    MarkStripe* Stripe() const { return stripe; }
+    size_t NStripes() const { return nstripes; }
     void SetNStripes(size_t value);
     void SetStripe(MarkStripe* value);
-    MarkThreadLocalStacks& Stacks();
-    MarkLiveCache& Cache();
+    MarkThreadLocalStacks& Stacks() { return *stacks; }
+    MarkLiveCache& Cache() { return cache; }
 
 private:
     MarkStripe* stripe;

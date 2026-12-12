@@ -18,6 +18,8 @@
 
 namespace MapleRuntime {
 
+class MarkThreadLocalStacks;
+
 class AllStatic {
     AllStatic() = delete;
     AllStatic(const AllStatic&) = delete;
@@ -34,8 +36,8 @@ public:
 
 
     static void MarkYoungGoodBarrierOnOopField(NativeSlot& field);
-    static void MarkBarrierOnOldOopField(RefField<>& field, bool finalizable);
-    static void MarkBarrierOnYoungOopField(RefField<>& field);
+    static void MarkBarrierOnOldOopField(RefField<>& field, bool finalizable, MarkThreadLocalStacks* stacks = nullptr);
+    static void MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks = nullptr);
     static zaddress RemsetBarrierOnOopField(RefField<>& field);
 
 
@@ -103,15 +105,15 @@ public:
     static bool IsFinalizableGoodFastPath(zpointer value);
     static zpointer ColorFinalizableGood(zaddress address, zpointer previous);
     static zaddress MarkFinalizableSlowPath(zaddress address);
-    static zaddress MarkFinalizableFromOldSlowPath(zaddress address);
+    static zaddress MarkFinalizableFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr);
     static bool IsMarkGoodFastPath(zpointer value);
     static bool IsStoreGoodOrNullAnyFastPath(zpointer value);
     static zpointer ColorMarkGood(zaddress address, zpointer previous);
     static zpointer ColorStoreGood(zaddress address, zpointer previous);
     static zpointer ColorRemsetGood(zaddress address, zpointer previous);
     static zaddress MarkSlowPath(zaddress address);
-    static zaddress MarkFromOldSlowPath(zaddress address);
-    static zaddress MarkFromYoungSlowPath(zaddress address);
+    static zaddress MarkFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr);
+    static zaddress MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr);
     template<bool resurrect, bool gcThread, bool follow, bool finalizable>
     static void Mark(zaddress addr);
     static void MarkBarrierOnOopField(RefField<>& field, bool finalizable);

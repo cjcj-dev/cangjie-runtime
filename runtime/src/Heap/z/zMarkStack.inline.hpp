@@ -7,9 +7,8 @@
 #pragma once
 #include "Heap/z/zMarkStack.hpp"
 #include "Heap/z/zMark.hpp"
+#include "Heap/z/zAddress.inline.hpp"
 namespace MapleRuntime {
-bool MarkStripeStack::IsEmpty() const { return top == 0; }
-bool MarkStripeStack::IsFull() const { return top == entries.length(); }
 size_t MarkStripeStack::Size() const { return top; }
 size_t MarkStripeStack::Capacity() const { return entries.length(); }
 bool MarkStripe::IsEmpty() const { return published.IsEmpty() && overflowed.IsEmpty(); }
@@ -36,15 +35,18 @@ const MarkStripe* MarkStripeSet::At(size_t stripeId) const
 
 
 
-void MarkStripeStack::Push(const MarkStackEntry& entry)
-{
-    CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");
-    entries(this)[top++] = entry;
-}
 
 MarkStackEntry MarkStripeStack::Pop()
 {
     CHECK_DETAIL(!IsEmpty(), "cannot pop from an empty mark stripe stack");
+    constexpr size_t lookahead = 2;
+    if (top > lookahead) {
+        const auto& next = entries(this)[top - 1 - lookahead];
+        if (!next.partial_array()) {
+            const auto address = ZOffset::address_unsafe(to_zoffset(next.object_address()));
+            __builtin_prefetch(reinterpret_cast<const void*>(untype(address)));
+        }
+    }
     return entries(this)[--top];
 }
 
@@ -85,7 +87,7 @@ void MarkStripe::PublishStack(MarkStripeStack* stack, bool publish, MarkTerminat
 
 MarkStripe* MarkStripeSet::StripeForAddress(uintptr_t address)
 {
-    return At((address >> MARK_STRIPE_SHIFT) & NStripesMask());
+    return At(StripeIndexForAddress(address));
 }
 
 
@@ -101,16 +103,15 @@ MarkStripe* MarkStripeSet::StripeForAddress(uintptr_t address)
 void MarkThreadLocalStacks::Push(MarkStripeSet& stripes, MarkStripe* stripe, const MarkStackEntry& entry,
                                  bool publish)
 {
-    const size_t stripeId = stripes.StripeId(stripe);
-    CHECK_DETAIL(stripeId < stackCount, "invalid local mark stripe=%zu count=%zu", stripeId, stackCount);
+    Push(stripes, stripes.StripeId(stripe), entry, publish);
+}
+
+void MarkThreadLocalStacks::PushSlow(MarkStripeSet& stripes, size_t stripeId, const MarkStackEntry& entry, bool publish)
+{
     MarkStripeStack*& slot = stacks[stripeId];
     MarkStripeStack* const previous = slot;
     if (previous != nullptr) {
-        if (!previous->IsFull()) {
-            previous->Push(entry);
-            return;
-        }
-        stripe->PublishStack(previous, publish, stripes.Terminate());
+        stripes.At(stripeId)->PublishStack(previous, publish, stripes.Terminate());
         slot = nullptr;
     }
 

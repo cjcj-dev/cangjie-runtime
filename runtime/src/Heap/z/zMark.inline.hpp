@@ -15,8 +15,13 @@ namespace MapleRuntime {
 template<bool resurrect, bool gcThread, bool follow, bool finalizable>
 inline void ZMark::MarkObject(zaddress address)
 {
-    (void)to_object(address); // ZMark entry validates the current oop before the page query.
-    ZPage* page = Heap::page(address);
+    MarkObject<resurrect, gcThread, follow, finalizable>(address, Heap::page(address), nullptr);
+}
+
+template<bool resurrect, bool gcThread, bool follow, bool finalizable>
+inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStacks* localStacks)
+{
+    (void)to_object(address);
     if (page->IsAllocating()) {
         return;
     }
@@ -36,8 +41,8 @@ inline void ZMark::MarkObject(zaddress address)
     if (resurrect) {
         terminate.SetResurrected(true);
     }
-    MarkThreadLocalStacks& stacks = Stacks();
-    MarkStripe* const stripe = stripes.StripeForAddress(raw(address));
+    MarkThreadLocalStacks& stacks = localStacks != nullptr ? *localStacks : Stacks();
+    const size_t stripe = stripes.StripeIndexForAddress(raw(address));
     const MarkStackEntry entry(untype(ZAddress::offset(address)), !markBeforePush, incLive, follow, finalizable);
     CHECK(page->IsYoungRegion() == (generation == MarkingStacks::MarkingGeneration::YOUNG));
     const bool publish = !gcThread;

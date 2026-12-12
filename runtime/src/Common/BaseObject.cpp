@@ -80,15 +80,7 @@ void BaseObject::DumpObject(int logtype, bool isSimple) const
 
 size_t BaseObject::GetSize() const
 {
-    TypeInfo* kls = GetTypeInfo();
-    if (kls->IsArrayType()) {
-        const MArray* mArray = reinterpret_cast<const MArray*>(this);
-        size_t size = mArray->GetMArraySize();
-        return MapleRuntime::AlignUp<size_t>(size, AllocatorUtils::ALLOC_ALIGNMENT);
-    } else {
-        return MapleRuntime::AlignUp<size_t>(kls->GetInstanceSize() + TYPEINFO_PTR_SIZE,
-                                             AllocatorUtils::ALLOC_ALIGNMENT);
-    }
+    return GetSize(GetTypeInfo());
 }
 
 BaseObject* BaseObject::OnFinalizerCreated()
