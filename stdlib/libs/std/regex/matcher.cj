@@ -29,9 +29,7 @@ public class Matcher {
     private var iteratorOffset: Int64 = 0
 
     private var replacedOption: Option<String> = None
-    private var replaceRegexOption: Option<Regex> = None
-    private var replaceIteraorOption: Option<FindIterator> = None
-    private var replaceOffsetOption: Option<Int64> = None
+    private var replaceOffset: Int64 = 0
 
     public init(regex: Regex, input: String) {
         this.regex = regex
@@ -158,34 +156,20 @@ public class Matcher {
      * @return The character that has been replaced.
      */
     public func replace(replacement: String): String {
-        var replaced = this.replacedOption ?? input
-        let replaceRegex = this.replaceRegexOption ?? Regex(regex.string(), regex.flags)
-        let replaceIteraor = this.replaceIteraorOption ?? FindIterator(replaceRegex, input, group: false)
-        replaceIteraor.offset = this.begin
-        var replaceOffset = replaceOffsetOption ?? 0
-        let sb = if (replaced.size == 0) {
-            StringBuilder()
-        } else {
-            StringBuilder(replaced.size)
-        }
-        var replaceEnd = 0
-        if (let Some(md) <- replaceIteraor.next()) {
-            let position = md.matchPosition()
-            this.begin = position.end
-            let replaceStart = position.start + replaceOffset
-            sb.append(replaced[0..replaceStart])
-            sb.append(replacement)
-            replaceEnd = position.end + replaceOffset
-
-            let matchLength = position.end - position.start
-            replaceOffsetOption = replaceOffset + replacement.size - matchLength
-        } else {
-            return replaced
-        }
-        sb.append(replaced[replaceEnd..])
-        replaced = sb.toString()
-        replacedOption = replaced
-        return replaced
+        let replaced = replacedOption ?? input
+        let md = regex.findFrom(input, begin, group: false) ?? return replaced
+        let position = md.matchPosition()
+        let delta = replacement.size - (position.end - position.start)
+        let size = replaced.size + delta
+        let sb = if (size > 0) { StringBuilder(size) } else { StringBuilder() }
+        sb.append(replaced[..position.start + replaceOffset])
+        sb.append(replacement)
+        sb.append(replaced[position.end + replaceOffset..])
+        let result = sb.toString()
+        begin = position.end
+        replaceOffset += delta
+        replacedOption = result
+        return result
     }
 
     /**
@@ -307,9 +291,7 @@ public class Matcher {
         if (let Some(current) <- iterator) {
             current.offset = begin
         }
-        replaceOffsetOption = None
-        replaceIteraorOption = None
-        replaceRegexOption = None
+        replaceOffset = 0
         replacedOption = None
         return this
     }

@@ -45,10 +45,14 @@ if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "aarch64" AND (NOT NDEBUG))
     target_compile_options(${libstring}-objs PRIVATE -O1)
 endif()
 
+set(string_simd_support SIMD_support.c)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    set(string_simd_support string_simd_x86.c)
+endif()
 set(CANGJIE_CORE_OTHER_FFI_SRC
     core.h
     string_SIMD.h
-    SIMD_support.c
+    ${string_simd_support}
     atexit.c
     endian.c
     wyhash.c

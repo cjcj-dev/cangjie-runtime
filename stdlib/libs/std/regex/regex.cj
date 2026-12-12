@@ -30,6 +30,8 @@ class FindIterator <: Iterator<MatchData> {
     private let input: String
     private let group: Bool
     private let pcre2md: Pcre2MatchDataPtr
+    private var positions = Array<Position>(1, repeat: Position.empty)
+    private var used = 0
 
     init(regex: Regex, input: String, group!: Bool = false) {
         this.regex = regex
@@ -42,9 +44,22 @@ class FindIterator <: Iterator<MatchData> {
         release(pcre2md)
     }
 
+    // Each returned MatchData retains its own slice. Allocate a new block
+    // when full so earlier results remain valid across resets and iteration.
+    func store(position: Position): Array<Position> {
+        if (used == positions.size) {
+            let capacity = if (used == 1) { 8 } else { 64 }
+            positions = Array<Position>(capacity, repeat: Position.empty)
+            used = 0
+        }
+        positions[used] = position
+        used++
+        return positions.slice(used - 1, 1)
+    }
+
     public func next(): Option<MatchData> {
         try {
-            let result = regex.find(input, pcre2md, offset, group: group)
+            let result = regex.findNext(input, pcre2md, offset, group, this)
             if (let Some(md) <- result) {
                 offset = nextMatchOffset(offset, md.matchPosition().end)
             }
@@ -243,16 +258,25 @@ public class Regex {
     }
 
     func find(input: String, pcre2md: Pcre2MatchDataPtr, offset: Int64, group!: Bool): Option<MatchData> {
+        return findNext(input, pcre2md, offset, group, None)
+    }
+
+    func findNext(input: String, pcre2md: Pcre2MatchDataPtr, offset: Int64, group: Bool,
+                  iterator: ?FindIterator): Option<MatchData> {
         let rc = matchSubject(input, offset, pcre2md)
         if (rc < 0) {
             return None
         }
         let ovector = unsafe { CJ_REGEX_GetOvector(pcre2md) }
-        if (group) {
+        if (group && rc > 1) {
             let positions = Array<Position>(rc, {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
             return MatchData(input, positions, rc, nameToIndex: nameToIndex)
         }
-        let positions = [unsafe { Position(ovector.read(0), ovector.read(1)) }]
+        let position = unsafe { Position(ovector.read(0), ovector.read(1)) }
+        let positions = iterator?.store(position) ?? [position]
+        if (group) {
+            return MatchData(input, positions, rc, nameToIndex: nameToIndex)
+        }
         return MatchData(input, positions, rc)
     }
 

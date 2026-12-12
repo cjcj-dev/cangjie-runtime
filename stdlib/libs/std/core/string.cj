@@ -2104,36 +2104,93 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return 0
     }
 
+    // Use byte loads so unaligned slices are valid on every target. Packing in
+    // big-endian order lets an unsigned word comparison preserve byte order.
+    @Frozen
+    @OverflowWrapping
+    private static const func readWord(data: RawArray<Byte>, offset: Int64): UInt64 {
+        return UInt64(arrayGetUnchecked(data, offset)) << 56 |
+            UInt64(arrayGetUnchecked(data, offset + 1)) << 48 |
+            UInt64(arrayGetUnchecked(data, offset + 2)) << 40 |
+            UInt64(arrayGetUnchecked(data, offset + 3)) << 32 |
+            UInt64(arrayGetUnchecked(data, offset + 4)) << 24 |
+            UInt64(arrayGetUnchecked(data, offset + 5)) << 16 |
+            UInt64(arrayGetUnchecked(data, offset + 6)) << 8 |
+            UInt64(arrayGetUnchecked(data, offset + 7))
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private static const func compareShort(ptr1: RawArray<Byte>, start1: Int64,
+                                          ptr2: RawArray<Byte>, start2: Int64, num: Int64): Int64 {
+        if (num < 8) {
+            return compareBytesCommon(ptr1, start1, ptr2, start2, num)
+        }
+        let last = num - 8
+        var i = 0
+        while (true) {
+            let a = readWord(ptr1, start1 + i)
+            let b = readWord(ptr2, start2 + i)
+            if (a != b) {
+                return if (a < b) { -1 } else { 1 }
+            }
+            if (i == last) {
+                break
+            }
+            i = if (i + 8 < last) { i + 8 } else { last }
+        }
+        return 0
+    }
+
+    // The first vector matched. Test the rest for equality before extracting
+    // a byte index, so equal blocks need only a vector mask test.
+    @Frozen
+    @OverflowWrapping
+    private static const func firstUnequalBlock(a: RawArray<Byte>, x: Int64, b: RawArray<Byte>, y: Int64,
+                                               count: Int64): Int64 {
+        if (intrinsicRefEqRawArray(a, b) && x == y) {
+            return count
+        }
+        var i = VECTOR_OFFSET_32
+        while (i + 96 <= count) {
+            if (vectorCompare32(a, x + i, b, y + i) != 32) {
+                return i
+            }
+            if (vectorCompare32(a, x + i + 32, b, y + i + 32) != 32) {
+                return i + 32
+            }
+            if (vectorCompare32(a, x + i + 64, b, y + i + 64) != 32) {
+                return i + 64
+            }
+            i += 96
+        }
+        while (i < count) {
+            // The final vector can overlap the equal prefix, but never reads past the slice.
+            let pos = if (i > count - 32) { count - 32 } else { i }
+            if (vectorCompare32(a, x + pos, b, y + pos) != 32) {
+                return pos
+            }
+            i += 32
+        }
+        return count
+    }
+
     @Frozen
     @OverflowWrapping
     static const func compareBytesFast(ptr1: RawArray<Byte>, start1: Int64,
-                                    ptr2: RawArray<Byte>, start2: Int64, num: Int64): Int64 {
-        var i = 0
-        var offset1 = start1
-        var offset2 = start2
-        while (i + VECTOR_OFFSET_32 <= num) {
-            let vecCmpRes: Int64 = vectorCompare32(ptr1, offset1, ptr2, offset2)
-            // If any byte is not matched, return a value different from 32
-            if (vecCmpRes != 32) {
-                let b1 = arrayGetUnchecked(ptr1, offset1 + vecCmpRes)
-                let b2 = arrayGetUnchecked(ptr2, offset2 + vecCmpRes)
-                return if (b1 > b2) { 1 } else { -1 }
-            }
-            i += VECTOR_OFFSET_32
-            offset1 += VECTOR_OFFSET_32
-            offset2 += VECTOR_OFFSET_32
+                                      ptr2: RawArray<Byte>, start2: Int64, num: Int64): Int64 {
+        if (num < VECTOR_OFFSET_32) {
+            return compareShort(ptr1, start1, ptr2, start2, num)
         }
-
-        for (_ in i..num) {
-            let b1 = arrayGetUnchecked(ptr1, offset1)
-            let b2 = arrayGetUnchecked(ptr2, offset2)
-            if (b2 != b1) {
-                return if (b1 > b2) { 1 } else { -1 }
+        var diff = vectorCompare32(ptr1, start1, ptr2, start2)
+        if (diff == VECTOR_OFFSET_32) {
+            let i = firstUnequalBlock(ptr1, start1, ptr2, start2, num)
+            if (i == num) {
+                return 0
             }
-            offset1++
-            offset2++
+            diff = i + vectorCompare32(ptr1, start1 + i, ptr2, start2 + i)
         }
-        return 0
+        return Int64(arrayGetUnchecked(ptr1, start1 + diff)) - Int64(arrayGetUnchecked(ptr2, start2 + diff))
     }
 
     // compare `num` bytes of ptr1[start1..] to ptr2[start2..],
@@ -2214,27 +2271,41 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
      */
     @Frozen
     public func compare(str: String): Ordering {
-        var minSize: Int64 = if (this.size < str.size) {
-            this.size
-        } else {
-            str.size
+        // Keep a single full vector in the caller, without the general scan loop.
+        if (length == 32 && str.length == 32) {
+            if (firstVectorEquals(str)) {
+                return Ordering.EQ
+            }
         }
+        return compareSlices(str)
+    }
 
-        let res = compareBytes(this.myData, Int64(this.start), str.myData, Int64(str.start), minSize)
+    @Frozen
+    private const func sameVectors(other: String): Bool {
+        return firstVectorEquals(other) && (length == 32 || equalTail(other))
+    }
 
-        if (res > 0) {
-            return Ordering.GT
-        } else if (res < 0) {
-            return Ordering.LT
+    @Frozen
+    private const func firstVectorEquals(other: String): Bool {
+        return vectorCompare32(myData, Int64(start), other.myData, Int64(other.start)) == VECTOR_OFFSET_32
+    }
+
+    @Frozen
+    private const func equalTail(other: String): Bool {
+        return firstUnequalBlock(myData, Int64(start), other.myData, Int64(other.start), size) == size
+    }
+
+    @Frozen
+    private func compareSlices(str: String): Ordering {
+        let count = if (size < str.size) { size } else { str.size }
+        let diff = compareBytes(myData, Int64(start), str.myData, Int64(str.start), count)
+        if (diff != 0) {
+            return if (diff < 0) { Ordering.LT } else { Ordering.GT }
         }
-
-        if (this.size > minSize) {
-            return Ordering.GT
-        } else if (str.size > minSize) {
-            return Ordering.LT
+        if (length == str.length) {
+            return Ordering.EQ
         }
-
-        return Ordering.EQ
+        return if (length < str.length) { Ordering.LT } else { Ordering.GT }
     }
 
     @Frozen
@@ -2383,14 +2454,18 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     // Returns true if and only if the two string are identical.
     @Frozen
     public operator const func ==(other: String): Bool {
-        if (this.length != other.length) {
+        if (length != other.length) {
             return false
         }
-        if (intrinsicRefEqRawArray(this.myData, other.myData) && this.start == other.start) {
-            return true
-        }
-        return compareBytes(this.myData, Int64(this.start), other.myData, Int64(other.start), Int64(this.length)) == 0
+        return if (length >= 32) { sameVectors(other) } else { equalBytes(other) }
     }
+
+    @Frozen
+    private const func equalBytes(other: String): Bool {
+        return (intrinsicRefEqRawArray(myData, other.myData) && start == other.start) ||
+            compareBytes(myData, Int64(start), other.myData, Int64(other.start), size) == 0
+    }
+
     @Frozen
     @When[local_mode_api == "on"]
     public exclave operator const func ==(this @local!, other: String @local!): Bool {

@@ -11,6 +11,32 @@ import std.unittest.*
 @Test
 class RegexWave2 {
     @TestCase
+    func iteratorResultsSurviveBlockReuseAndReset(): Unit {
+        let matcher = Matcher(Regex("[a-z]+", []), "é" + "ab-" * 150)
+        let first = matcher.find().getOrThrow()
+        for (i in 1..150) {
+            @Assert(matcher.find().getOrThrow().matchPosition().start, 2 + 3 * i)
+        }
+        @Assert(matcher.find().isNone())
+        matcher.setRegion(5, 10)
+        @Assert(matcher.find().getOrThrow().matchPosition().start, 5)
+        @Assert(first.matchPosition().start, 2)
+        @Assert(first.matchString(0), "ab")
+        @Assert(first.groupCount(), 0)
+    }
+
+    @TestCase
+    func repeatedReplacementTracksOriginalOffsets(): Unit {
+        let matcher = Matcher(Regex("[0-9]+", []), "a1b22c333")
+        @Assert(matcher.replace("éé"), "aééb22c333")
+        @Assert(matcher.replace(""), "aéébc333")
+        @Assert(matcher.replace("z"), "aéébcz")
+        @Assert(matcher.replace("!"), "aéébcz")
+        matcher.resetString("2")
+        @Assert(matcher.replace(""), "")
+    }
+
+    @TestCase
     func replacementLimitsAndEmptyMatches(): Unit {
         let regex = Regex("[0-9]+", [])
         let input = "prefix éabc suffix"[7..12]
