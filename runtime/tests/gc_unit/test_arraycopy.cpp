@@ -445,6 +445,42 @@ void CheckPhaseCopy(GcHeapFixture& heap, size_t refColumn, size_t src, size_t ds
     }
 }
 
+void CheckSingleBatch(GcHeapFixture& heap, zpointer stale)
+{
+    constexpr size_t count = 32;
+    constexpr size_t stride = 2 * sizeof(zpointer);
+    constexpr size_t bytes = count * stride;
+    StructArrayLayout layout(heap, stride, 1, 2 * count);
+    auto* words = reinterpret_cast<uintptr_t*>(layout.content);
+    auto slot = [&](size_t i) { return reinterpret_cast<zpointer*>(words + 2 * i); };
+    auto copy = [&] {
+        CJ_MCC_ArrayCopyStruct(layout.array, layout.content + bytes, bytes, layout.array, layout.content, bytes);
+    };
+    ArrayCopyMutatorScope scope;
+    for (size_t i = 0; i < count; ++i) {
+        *slot(i) = StoreGoodPointer(heap.obj1);
+        *slot(count + i) = StoreGoodPointer(heap.obj0);
+        words[2 * i + 1] = UINTPTR_MAX - i;
+        words[2 * (count + i) + 1] = 0;
+    }
+    copy();
+    // Only the last source color differs. Recoloring would hide a stale
+    // load even though every destination word already matches.
+    *slot(count - 1) = stale;
+    copy();
+    GC_EXPECT_TRUE(ZPointer::is_load_good(*slot(count - 1)));
+
+    *slot(count) = stale;
+    copy();
+    GC_EXPECT_TRUE(BufferRecords(ThreadLocal::GetGCData().storeBarrierBuffer, slot(count), stale));
+    words[2 * count + 1] = 0;
+    copy();
+    for (size_t i = 0; i < count; ++i) {
+        GC_EXPECT_EQ(*slot(count + i), StoreGoodPointer(heap.obj1));
+        GC_EXPECT_EQ(words[2 * (count + i) + 1], UINTPTR_MAX - i);
+    }
+}
+
 void CheckPhaseCopies(ZGenerationPhase phase)
 {
     GcHeapFixture heap;
@@ -458,6 +494,7 @@ void CheckPhaseCopies(ZGenerationPhase phase)
     }
     GC_EXPECT_TRUE(ZPointer::is_store_bad(stale));
     GC_EXPECT_EQ(ZPointer::is_load_bad(stale), phase == ZGenerationPhase::Relocate);
+    CheckSingleBatch(heap, stale);
     constexpr size_t count = phaseCopyCount;
     for (size_t column : {0u, 1u}) {
         CheckPhaseCopy(heap, column, 0, count, stale);
