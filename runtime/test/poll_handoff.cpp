@@ -10,10 +10,13 @@
 #include "schedule_impl.h"
 #include "schdpoll.h"
 
+static unsigned tlsReads = 0;
+
 int main()
 {
     assert(ScheduleGetTlsHookRegister([] {
         static thread_local uintptr_t slots[PREEMPT_REQUEST_OFFSET + 1]{};
+        ++tlsReads;
         return slots;
     }) == 0);
     Schedule schedule{};
@@ -52,6 +55,30 @@ int main()
     assert(!SchdpollWait(&pd, SHCDPOLL_READ));
     assert(SchdpollReady(&pd, SHCDPOLL_READ, true) == nullptr);
     assert(pd.cjthread.readWaiter == PD_CLOSING);
+
+    CJThread current{};
+    Thread carrier{};
+    current.thread = &carrier;
+    carrier.processor = &owner;
+    owner.state = PROCESSOR_RUNNING;
+    CJThreadSet(&current);
+    first.state = CJTHREAD_PENDING;
+    tlsReads = 0;
+    CJThreadReady(&first);
+    assert(first.state == CJTHREAD_READY);
+    assert(ProcessorCJhreadNextRead(&owner) == &first);
+    assert(tlsReads == 1);
+
+    // Both the task and schedule must come from one carrier snapshot.
+    char guard;
+    current.stack.stackGuard = &guard;
+    tlsReads = 0;
+    assert(CJThreadStackGuardGet() == &guard);
+    assert(tlsReads == 1);
+    schedule.scheduleType = SCHEDULE_EXCLUSIVE;
+    assert(CJThreadStackGuardGet() == nullptr);
+    CJThreadSet(nullptr);
+    assert(CJThreadStackGuardGet() == nullptr);
     pthread_mutex_destroy(&schedule.schdCJThread.mutex);
     std::puts("poll handoff passed");
 }

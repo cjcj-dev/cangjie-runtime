@@ -129,6 +129,19 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
     }
     MachineFrame caller(entryFA->callerFrameAddress, entryFA->returnAddress);
 #else
+#if defined(__linux__) && defined(__x86_64__) && !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    // The MCC entry and the register-saving stub both have ordinary
+    // frame links here. Match MachineFrame's anchor and null-IP stops.
+    if (entryFA == nullptr) { return true; }
+    auto* link = entryFA;
+    const auto* anchor = reinterpret_cast<const FrameAddress*>(mutator->GetUnwindContext().anchorFA);
+    if (link->callerFrameAddress != nullptr && link->callerFrameAddress != anchor &&
+        MachineFrame(link->callerFrameAddress, link->returnAddress).IsC2RStubFrame()) {
+        link = link->callerFrameAddress;
+    }
+    auto* callerFA = link->callerFrameAddress;
+    auto* callerIP = link->returnAddress;
+#else
     MachineFrame caller;
     if (entryFA == nullptr || !MachineFrame(entryFA, nullptr).UnwindToCallerMachineFrame(caller)) {
         return true;
@@ -142,22 +155,25 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
         caller.UnwindToCallerMachineFrame(caller);
     }
 #endif
+    auto* callerFA = caller.GetFA();
+    auto* callerIP = caller.GetIP();
 #endif
-    if (caller.GetFA() == nullptr || caller.GetIP() == nullptr) {
-        return true;
-    }
-#ifndef _WIN64
+    if (callerFA == nullptr || callerIP == nullptr) { return true; }
     struct Entry { CreatorFrameInfo frame; U64 generation; };
     static thread_local Entry cache[4]{};
-    const auto ip = reinterpret_cast<uintptr_t>(caller.GetIP());
+    const auto ip = reinterpret_cast<uintptr_t>(callerIP);
     const auto generation = ElfUnloadQuiescence::UnlinkGeneration();
     auto& cached = cache[(ip >> 2) % 4];
     if (cached.frame.ip == ip && cached.generation == generation &&
-        !caller.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
+        callerFA != reinterpret_cast<const FrameAddress*>(mutator->GetUnwindContext().anchorFA)) {
         result = cached.frame;
         return true;
     }
+#if defined(__linux__) && defined(__x86_64__) && !defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    MachineFrame caller(callerFA, callerIP);
 #endif
+#endif
+    if (caller.GetFA() == nullptr || caller.GetIP() == nullptr) { return true; }
     // Apply the same special-frame and linked-image checks as the full walk
     // before reading the managed function entry slot.
     if (caller.IsN2CStubFrame() || caller.IsReturnSafepointHandlerStubFrame() ||

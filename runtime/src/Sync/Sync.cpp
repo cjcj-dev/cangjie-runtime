@@ -7,6 +7,7 @@
 
 #include "Heap/z/zAccess.hpp"
 #include "Sync.h"
+#include "CangjieRuntimeLayout.h"
 #include "Common/WeakHandle.inline.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zBarrier.hpp"
@@ -729,8 +730,20 @@ bool MCC_MutexTryLock(void* ptr)
 bool MCC_MutexCheckStatus(const void* ptr)
 {
     CJMutex* mutex = CastToT<CJMutex*>(ptr);
-    int64_t curThreadId = MRT_GetCurrentThreadID();
-    return mutex->ownerThreadId.load(std::memory_order_acquire) == curThreadId;
+#if defined(__linux__) && defined(__x86_64__)
+    // Match the compiler's lock fast path. A newly attached native
+    // thread may still need CJThreadId to allocate its first ID.
+    auto* thread = ThreadLocal::GetThreadLocalData()->cjthread;
+    if (LIKELY(thread != nullptr)) {
+        int64_t id;
+        __builtin_memcpy(&id, thread + CangjieRuntimeLayout::ThreadIdX86Offset, sizeof(id));
+        if (LIKELY(id != INVALID_THREAD_ID)) {
+            return mutex->ownerThreadId.load(std::memory_order_acquire) == id;
+        }
+    }
+#endif
+    const auto id = MRT_GetCurrentThreadID();
+    return mutex->ownerThreadId.load(std::memory_order_acquire) == id;
 }
 
 /**
@@ -746,7 +759,7 @@ static void MRT_MutexUnlockImpl(const void* ptr, uint64_t count)
     // Invariant: ownCount >= count
     uint64_t oldOwnCount = mutex->ownCount;
     mutex->ownCount -= count;
-    if (oldOwnCount > count) {
+    if (UNLIKELY(oldOwnCount > count)) {
         // Still hold the mutex
         return;
     }
@@ -759,7 +772,7 @@ static void MRT_MutexUnlockImpl(const void* ptr, uint64_t count)
     int64_t currState = mutex->state.fetch_sub(LOCKED);
     MRT_ASSERT(IsLocked(currState), "Sync error: unlock an unlocked mutex");
     currState -= LOCKED; // Clear the locked bit
-    if (currState == 0) {
+    if (LIKELY(currState == 0)) {
         return;
     }
     if (IsStarving(currState)) {

@@ -185,7 +185,7 @@ void MutatorManager::TransitMutatorToExit()
     // threads.cpp:1089-1104 (Threads::remove): final publication and removal
     // must both complete before the exiting thread becomes safepoint-safe.
     const bool park = mutator->reusableCarrier;
-    const bool republished = DetachMutator(*mutator, park);
+    const bool republished = DetachMutator(*mutator, park, ThreadLocal::GetThreadLocalData());
     (void)mutator->EnterSaferegion(false, &mutator->GetHandshakeState());
     mutator->ResetMutator();
 #ifdef INTERPRETER_ENABLED
@@ -221,20 +221,14 @@ void MutatorManager::DestroyMutator(Mutator* mutator)
 // Mutator has one exit owner, so distinct identities can flush in parallel.
 void MutatorManager::RemoveMutator(Mutator& mutator)
 {
-    DetachMutator(mutator, false);
+    DetachMutator(mutator, false, ThreadLocal::GetThreadLocalData());
 }
 
-bool MutatorManager::DetachMutator(Mutator& mutator, bool park)
+bool MutatorManager::DetachMutator(Mutator& mutator, bool park, ThreadLocalData* tls)
 {
     bool republished = false;
-    // Only TransitMutatorToExit parks a carrier, always its own.
     Mutator* current = park ? &mutator : Mutator::GetMutator();
-    if (current != nullptr) {
-        // mutex.cpp:87-127: safepoint-cooperative blocking acquisition.
-        AcquireMutatorManagementRLockForMutator(*current);
-    } else {
-        MutatorManagementRLock();
-    }
+    tls = AcquireReader(tls, current);
     auto lifecycle = mutator.LockLifecycle();
     if (!mutator.IsGCDetached()) {
         // OpenJDK handshake.cpp:323-328 and zBarrierSet.cpp:270-272.
@@ -275,7 +269,7 @@ bool MutatorManager::DetachMutator(Mutator& mutator, bool park)
         ThreadsSMRSupport::remove_thread(&mutator);
         mutator.parkedListed = false;
     }
-    MutatorManagementRUnlock();
+    ReleaseReader(tls);
     return republished;
 }
 
@@ -413,9 +407,25 @@ bool MutatorManager::TryAcquireMutatorManagementWLock()
     return true;
 }
 
+ThreadLocalData* MutatorManager::AcquireReader(ThreadLocalData* tls, Mutator* current)
+{
+    if (LIKELY(TryAcquireReader(tls))) { return tls; }
+    if (current != nullptr) {
+        AcquireMutatorManagementRLockForMutator(*current);
+    } else {
+        MutatorManagementRLock();
+    }
+    // The cooperative slow path can process requests and change carriers.
+    return ThreadLocal::GetThreadLocalData();
+}
+
 bool MutatorManager::TryAcquireMutatorManagementRLock()
 {
-    auto* tls = ThreadLocal::GetThreadLocalData();
+    return TryAcquireReader(ThreadLocal::GetThreadLocalData());
+}
+
+bool MutatorManager::TryAcquireReader(ThreadLocalData* tls)
+{
     if (tls->managementReadDepth != 0) {
         CHECK(tls->managementReadDepth != UINT16_MAX);
         ++tls->managementReadDepth;
@@ -450,7 +460,11 @@ void MutatorManager::MutatorManagementRLock()
 
 void MutatorManager::MutatorManagementRUnlock()
 {
-    auto* tls = ThreadLocal::GetThreadLocalData();
+    ReleaseReader(ThreadLocal::GetThreadLocalData());
+}
+
+void MutatorManager::ReleaseReader(ThreadLocalData* tls)
+{
     auto& slot = CarrierReaderSlot(tls);
     CHECK(tls->managementReadDepth != 0);
     if (--tls->managementReadDepth == 0) {

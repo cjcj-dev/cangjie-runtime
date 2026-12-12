@@ -222,6 +222,7 @@ MRT_INLINE static struct CJThread *ProcessorLocalRead(struct Processor *processo
  * @retval 0 or error code
  */
 int ProcessorLocalWrite(struct CJThread *cjthread, bool isReschd = false);
+int ProcessorEnqueue(struct Processor* processor, struct CJThread* cjthread, bool isReschd = false);
 
 /**
  * @brief Unbind processor and thread

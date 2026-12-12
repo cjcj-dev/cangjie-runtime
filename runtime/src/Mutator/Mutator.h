@@ -522,6 +522,8 @@ protected:
     void CreateCurrentGCInfo();
 
 private:
+    void ResumeWithSavedTop(ThreadLocalData* tls);
+    void ResumeFromSaferegion(ThreadLocalData* tls);
     std::atomic<void*> localObjectAllocatorData { nullptr };
     mutable std::mutex localObjectAllocatorMutex;
     // thread id

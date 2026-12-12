@@ -85,11 +85,8 @@ void MutatorManager::ConstructMutator(void* carrier)
         mutator->reusableCarrier = cjthread->schedule != nullptr && cjthread->schedule->scheduleType == SCHEDULE_DEFAULT;
     }
     auto& manager = MutatorManager::Instance();
-    if (Mutator* current = ThreadLocal::GetMutator()) {
-        manager.AcquireMutatorManagementRLockForMutator(*current);
-    } else {
-        manager.MutatorManagementRLock();
-    }
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    tls = manager.AcquireReader(tls, tls->mutator);
     if (reuse) {
         auto lock = mutator->LockLifecycle();
         mutator->ReattachToGC();
@@ -99,7 +96,7 @@ void MutatorManager::ConstructMutator(void* carrier)
         ThreadsSMRSupport::add_thread(mutator, mutator->listActivity);
     }
     cjthread->mutator = mutator;
-    manager.MutatorManagementRUnlock();
+    manager.ReleaseReader(tls);
 }
 } // namespace MapleRuntime
 
@@ -773,10 +770,8 @@ struct CJThread *CJThreadMemAlloc(struct Schedule *schedule, struct StackAttr *s
     return cjthread;
 }
 
-/* Alloc CJThread. */
-struct CJThread *CJThreadAlloc(struct Schedule *schedule, struct ArgAttr *argAttr,
-                               struct StackAttr *stackAttr, CJThreadBuf coBuf,
-                               CJThreadCreateSource createSource)
+static CJThread* AllocateThread(Schedule* schedule, ArgAttr* argAttr, StackAttr* stackAttr,
+                                CJThreadBuf coBuf, CJThreadCreateSource createSource, Processor* local)
 {
     int error;
     struct CJThread *newCJThread = nullptr;
@@ -784,7 +779,7 @@ struct CJThread *CJThreadAlloc(struct Schedule *schedule, struct ArgAttr *argAtt
     bool addToList = false;
 
     if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == LOCAL_BUF) {
-        newCJThread = ProcessorFreelistGet(ProcessorGet());
+        newCJThread = ProcessorFreelistGet(local);
     } else if (stackAttr->stackSizeAlign == schedule->schdCJThread.stackSize && coBuf == GLOBAL_BUF) {
         newCJThread = ScheduleGfreelistGet(&scheduleCJThread->gfreelist);
     }
@@ -854,6 +849,14 @@ struct CJThread *CJThreadAlloc(struct Schedule *schedule, struct ArgAttr *argAtt
         }
     }
     return newCJThread;
+}
+
+struct CJThread *CJThreadAlloc(struct Schedule *schedule, struct ArgAttr *argAttr,
+                               struct StackAttr *stackAttr, CJThreadBuf coBuf,
+                               CJThreadCreateSource createSource)
+{
+    return AllocateThread(schedule, argAttr, stackAttr, coBuf, createSource,
+                          coBuf == LOCAL_BUF ? ProcessorGet() : nullptr);
 }
 
 /* CJThreadMexit */
@@ -1216,14 +1219,18 @@ MRT_INLINE static void CJThreadNewSetAttr(const struct CJThreadAttrInner *attr,
     }
 }
 
-static bool CJThreadCanEnqueueLocally(const Schedule* schedule)
+static Processor* LocalProcessor(const Schedule* schedule)
 {
 #ifdef TLS_COMMON_DYNAMIC
     const uintptr_t* tls = g_getTlsFunc();
-    return tls[CJTHREAD_OFFSET] != 0 && tls[SCHEDULE_OFFSET] == reinterpret_cast<uintptr_t>(schedule);
+    auto* current = reinterpret_cast<CJThread*>(tls[CJTHREAD_OFFSET]);
+    auto* bound = reinterpret_cast<Schedule*>(tls[SCHEDULE_OFFSET]);
 #else
-    return CJThreadGet() != nullptr && ScheduleGet() == schedule;
+    auto* current = CJThreadGet();
+    auto* bound = ScheduleGet();
 #endif
+    if (bound != schedule || current == nullptr || current->thread == nullptr) { return nullptr; }
+    return static_cast<Processor*>(current->thread->processor);
 }
 
 struct CJThread* CJThreadBuild(ScheduleHandle schedule, const struct CJThreadAttr *attrUser, CJThreadFunc func,
@@ -1252,7 +1259,8 @@ struct CJThread* CJThreadBuild(ScheduleHandle schedule, const struct CJThreadAtt
     // Set stack info in cjthread through attr or default value
     CJThreadNewSetAttr(attr, scheduleCJThread, &stackAttr);
     // Method of obtaining the cjthread control block
-    CJThreadBuf buf = CJThreadCanEnqueueLocally(targetSchedule) ? LOCAL_BUF : GLOBAL_BUF;
+    auto* local = LocalProcessor(targetSchedule);
+    CJThreadBuf buf = local != nullptr ? LOCAL_BUF : GLOBAL_BUF;
 
     // scheduleCJThread increases by 1. The count is calculated when the cjthread upper limit
     // exists. The count is mandatory for a non-default scheduler. The count is used to
@@ -1260,7 +1268,7 @@ struct CJThread* CJThreadBuild(ScheduleHandle schedule, const struct CJThreadAtt
     if (targetSchedule->scheduleType != SCHEDULE_DEFAULT) {
         atomic_fetch_add(&scheduleCJThread->cjthreadNum, 1ULL);
     }
-    newCJThread = CJThreadAlloc(targetSchedule, &argAttr, &stackAttr, buf, createSource);
+    newCJThread = AllocateThread(targetSchedule, &argAttr, &stackAttr, buf, createSource, local);
     if (newCJThread == nullptr) {
         if (targetSchedule->scheduleType != SCHEDULE_DEFAULT) {
             atomic_fetch_sub(&scheduleCJThread->cjthreadNum, 1ULL);
@@ -1456,10 +1464,11 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     } else if (targetSchedule->scheduleType == SCHEDULE_EXCLUSIVE) {
         // Exclusive cjthread will not be written into the scheduler's scheduling queue.
         error = 0;
-    } else if (!CJThreadCanEnqueueLocally(targetSchedule)) {
-        error = ScheduleGlobalWrite(&newCJThread, 1);
+    } else if (auto* local = LocalProcessor(targetSchedule)) {
+        // Re-read after construction, which may have crossed a safepoint.
+        error = ProcessorEnqueue(local, newCJThread);
     } else {
-        error = ProcessorLocalWrite(newCJThread);
+        error = ScheduleGlobalWrite(&newCJThread, 1);
     }
     if (error) {
         atomic_store_explicit(&newCJThread->state, CJTHREAD_IDLE, std::memory_order_relaxed);
@@ -1950,10 +1959,10 @@ bool CJThreadReadyForBroadcast(CJThreadHandle readyCJThread, Schedule* deferWake
             AddToCJSingleModeThreadList(cjthread);
             return false;
         }
-        if (!CJThreadCanEnqueueLocally(schedule)) {
-            ScheduleGlobalWrite(&cjthread, 1);
+        if (auto* local = LocalProcessor(schedule)) {
+            ProcessorEnqueue(local, cjthread);
         } else {
-            ProcessorLocalWrite(cjthread);
+            ScheduleGlobalWrite(&cjthread, 1);
         }
         if (schedule == deferWake) {
             return true;
@@ -1994,6 +2003,7 @@ int CJThreadAddBatch(CJThreadHandle *list, unsigned int num)
                 auto* owner = task->pollOwner;
                 CJThread* empty = nullptr;
                 if (!owner || owner->state.load(std::memory_order_relaxed) != PROCESSOR_RUNNING ||
+                    owner->cjthreadNext.load(std::memory_order_relaxed) != nullptr ||
                     !owner->cjthreadNext.compare_exchange_strong(empty, task)) {
                     list[remaining++] = task;
                 }
@@ -2348,13 +2358,19 @@ int CJUnbindOSThread(void)
 
 void *CJThreadStackGuardGet(void)
 {
-    struct CJThread *cjthread = CJThreadGet();
+#ifdef TLS_COMMON_DYNAMIC
+    const auto* tls = g_getTlsFunc();
+    auto* cjthread = reinterpret_cast<CJThread*>(tls[CJTHREAD_OFFSET]);
+    auto* schedule = reinterpret_cast<Schedule*>(tls[SCHEDULE_OFFSET]);
+#else
+    auto* cjthread = CJThreadGet();
+    auto* schedule = ScheduleGet();
+#endif
     if (cjthread == nullptr) {
         return nullptr;
     }
 
     // EXCLUSIVE uses OS thread stack which doesn't need checking
-    struct Schedule *schedule = ScheduleGet();
     if (schedule != nullptr && schedule->scheduleType == SCHEDULE_EXCLUSIVE) {
         return nullptr;
     }

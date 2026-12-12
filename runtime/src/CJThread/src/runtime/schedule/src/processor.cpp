@@ -160,7 +160,11 @@ struct CJThread *ProcessorGlobalRead(void *schedule, bool batch)
 /* Add a single cjthread to the local queue */
 int ProcessorLocalWrite(struct CJThread *cjthread, bool isReschd)
 {
-    struct Processor *processor = ProcessorGet();
+    return ProcessorEnqueue(ProcessorGet(), cjthread, isReschd);
+}
+
+int ProcessorEnqueue(Processor* processor, CJThread* cjthread, bool isReschd)
+{
     if (!isReschd) {
         cjthread = processor->cjthreadNext.exchange(cjthread);
         if (cjthread == nullptr) {
@@ -808,7 +812,11 @@ void ProcessorSchedule(void)
         MapleRuntime::RegisterCurrentMarkFlushThread();
     }
     do {
+#ifdef TLS_COMMON_DYNAMIC
+        processor = static_cast<Processor*>(reinterpret_cast<CJThread*>(tlData->cjthread)->thread->processor);
+#else
         processor = ProcessorGet();
+#endif
         schedule = static_cast<struct Schedule *>(processor->schedule);
         thread = processor->thread;
         if (schedule->scheduleType == SCHEDULE_DEFAULT &&

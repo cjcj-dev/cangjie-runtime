@@ -235,7 +235,10 @@ public:
 
     static void CacheCarrierMutator(Mutator* mutator, bool republished = false);
     static bool PassAllocationTail(Mutator& donor);
-    bool DetachMutator(Mutator& mutator, bool park);
+    bool DetachMutator(Mutator& mutator, bool park, ThreadLocalData* tls);
+    bool TryAcquireReader(ThreadLocalData* tls);
+    ThreadLocalData* AcquireReader(ThreadLocalData* tls, Mutator* current);
+    void ReleaseReader(ThreadLocalData* tls);
     void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;

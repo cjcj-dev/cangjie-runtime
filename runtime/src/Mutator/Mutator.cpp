@@ -299,24 +299,32 @@ void Mutator::PreparedToRun(ThreadLocalData* tls)
         }
         return;
     }
-    auto resume = [&] {
-        PublishLeaveSaferegion(&handshakeState);
-        if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
-            HasAnySuspensionRequest() || handshakeState.has_operation() ||
-            !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
-            ArmThreadPoll(tls);
-            ProcessSafepointIfRequested(tls);
-        }
-    };
-    if (preparation != ParkPreparation::PUBLISHED_TOP) {
-        resume();
+    if (preparation == ParkPreparation::PUBLISHED_TOP) {
+        ResumeWithSavedTop(tls);
         return;
     }
-    // Request processing can itself park and reuse the saved frame slot.
+    ResumeFromSaferegion(tls);
+}
+
+// Keep the frame copy and its stack storage off the first dispatch path.
+// Request processing can itself park and reuse the saved frame slot.
+ATTR_NO_INLINE void Mutator::ResumeWithSavedTop(ThreadLocalData* tls)
+{
     const FrameInfo savedTop = parkedSavedTop;
     parkedSavedTop.Reset();
-    resume();
+    ResumeFromSaferegion(tls);
     GetStackWatermark().restore_saved_top(savedTop);
+}
+
+void Mutator::ResumeFromSaferegion(ThreadLocalData* tls)
+{
+    PublishLeaveSaferegion(&handshakeState);
+    if (UNLIKELY(tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
+                 HasAnySuspensionRequest() || handshakeState.has_operation() ||
+                 !GetStackWatermark().IsDone(StackWatermark::epoch_id()))) {
+        ArmThreadPoll(tls);
+        ProcessSafepointIfRequested(tls);
+    }
 }
 
 void Mutator::PreparedToPark(void* pc, void* fa)
