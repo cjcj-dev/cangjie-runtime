@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -47,7 +48,7 @@ typedef enum {
 typedef struct RegexHandle {
     pcre2_code* re;
     pcre2_code* jit;
-    atomic_uint refs;
+    atomic_size_t refs;
     atomic_uchar jitState;
 } RegexHandle;
 
@@ -76,7 +77,6 @@ typedef struct {
 typedef struct {
     pcre2_match_context* context;
     pcre2_jit_stack* stack;
-    int stackAttempted;
 } MatchContext;
 
 typedef struct {
@@ -90,13 +90,57 @@ static CacheEntry compileCache[CJ_REGEX_CACHE_SLOTS];
 
 #ifdef _WIN32
 static SRWLOCK compileCacheLock = SRWLOCK_INIT;
+static SRWLOCK jitLock = SRWLOCK_INIT;
+static CONDITION_VARIABLE jitChanged = CONDITION_VARIABLE_INIT;
 static void LockCompileCache(void) { AcquireSRWLockExclusive(&compileCacheLock); }
 static void UnlockCompileCache(void) { ReleaseSRWLockExclusive(&compileCacheLock); }
 #else
 static pthread_mutex_t compileCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t jitLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t jitChanged = PTHREAD_COND_INITIALIZER;
 static void LockCompileCache(void) { pthread_mutex_lock(&compileCacheLock); }
 static void UnlockCompileCache(void) { pthread_mutex_unlock(&compileCacheLock); }
 #endif
+
+static unsigned char WaitForJit(const RegexHandle* handle)
+{
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&jitLock);
+#else
+    pthread_mutex_lock(&jitLock);
+#endif
+    unsigned char state;
+    while ((state = atomic_load_explicit(&handle->jitState, memory_order_acquire)) == JIT_COMPILING) {
+#ifdef _WIN32
+        SleepConditionVariableSRW(&jitChanged, &jitLock, INFINITE, 0);
+#else
+        pthread_cond_wait(&jitChanged, &jitLock);
+#endif
+    }
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&jitLock);
+#else
+    pthread_mutex_unlock(&jitLock);
+#endif
+    return state;
+}
+
+static void PublishJitState(RegexHandle* handle, JitState state)
+{
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&jitLock);
+#else
+    pthread_mutex_lock(&jitLock);
+#endif
+    atomic_store_explicit(&handle->jitState, (unsigned char)state, memory_order_release);
+#ifdef _WIN32
+    WakeAllConditionVariable(&jitChanged);
+    ReleaseSRWLockExclusive(&jitLock);
+#else
+    pthread_cond_broadcast(&jitChanged);
+    pthread_mutex_unlock(&jitLock);
+#endif
+}
 
 static void FreeMatchContext(MatchContext* state)
 {
@@ -173,7 +217,6 @@ static MatchContext* GetMatchContext(void)
     pcre2_set_match_limit(state->context, CJ_REGEX_MATCH_LIMIT);
     pcre2_set_recursion_limit(state->context, CJ_REGEX_RECURSION_LIMIT);
     state->stack = NULL;
-    state->stackAttempted = 0;
 
 #ifdef _WIN32
     if (!FlsSetValue(matchContextKey, state)) {
@@ -231,11 +274,12 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
         for (size_t i = 0; i < length; ++i) {
             hash = (hash ^ pattern[i]) * 16777619u;
         }
-        entry = &compileCache[hash % CJ_REGEX_CACHE_SLOTS];
+        entry = &compileCache[(hash ^ (hash >> 16)) % CJ_REGEX_CACHE_SLOTS];
         LockCompileCache();
         result->re = GetCachedCode(entry, pattern, length, options);
         UnlockCompileCache();
         if (result->re != NULL) {
+            result->errorCode = 0;
             return;
         }
     }
@@ -262,6 +306,8 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
         pcre2_pattern_info(re, PCRE2_INFO_HEAPLIMIT, &limit) != 0 &&
         pcre2_pattern_info(re, PCRE2_INFO_MATCHLIMIT, &limit) != 0;
     atomic_init(&handle->jitState, eligible ? JIT_COLD : JIT_DISABLED);
+    // Use the same success status on all FFI return paths.
+    result->errorCode = 0;
     result->re = handle;
 
     PCRE2_SIZE codeSize;
@@ -286,22 +332,32 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
     CJ_REGEX_FreeCode(release);
 }
 
-static pcre2_code* GetJitCode(RegexHandle* handle, PCRE2_SIZE length)
+static pcre2_code* GetJitCode(RegexHandle* handle, PCRE2_SIZE length, bool retryLimit)
 {
     unsigned char state = atomic_load_explicit(&handle->jitState, memory_order_acquire);
-    if (state == JIT_COLD && length < CJ_REGEX_JIT_MIN_LENGTH) {
-        if (atomic_compare_exchange_strong_explicit(&handle->jitState, &state, JIT_WARM,
-            memory_order_acquire, memory_order_acquire)) {
+    for (;;) {
+        if (state == JIT_READY) {
+            return handle->jit;
+        }
+        if (state == JIT_DISABLED) {
             return NULL;
         }
-    }
-    if (state == JIT_READY) {
-        return handle->jit;
-    }
-    if (state == JIT_COMPILING || state == JIT_DISABLED ||
-        !atomic_compare_exchange_strong_explicit(&handle->jitState, &state, JIT_COMPILING,
-            memory_order_relaxed, memory_order_relaxed)) {
-        return NULL;
+        if (state == JIT_COMPILING) {
+            if (!retryLimit) {
+                return NULL;
+            }
+            state = WaitForJit(handle);
+            continue;
+        }
+        bool warm = state == JIT_COLD && length < CJ_REGEX_JIT_MIN_LENGTH && !retryLimit;
+        if (atomic_compare_exchange_strong_explicit(&handle->jitState, &state, warm ? JIT_WARM : JIT_COMPILING,
+            memory_order_acquire, memory_order_acquire)) {
+            if (warm) {
+                return NULL;
+            }
+            break;
+        }
+        // Failed CAS acquires the winning thread's state, including any published JIT copy.
     }
 
     // PCRE2 mutates its code during JIT compilation. Readers keep using the original
@@ -311,22 +367,21 @@ static pcre2_code* GetJitCode(RegexHandle* handle, PCRE2_SIZE length)
     if (copy != NULL && pcre2_jit_compile(copy, PCRE2_JIT_COMPLETE) == 0 &&
         pcre2_pattern_info(copy, PCRE2_INFO_JITSIZE, &size) == 0 && size != 0) {
         handle->jit = copy;
-        atomic_store_explicit(&handle->jitState, JIT_READY, memory_order_release);
+        PublishJitState(handle, JIT_READY);
         return copy;
     }
     pcre2_code_free(copy);
-    atomic_store_explicit(&handle->jitState, JIT_DISABLED, memory_order_release);
+    PublishJitState(handle, JIT_DISABLED);
     return NULL;
 }
 
-static const pcre2_code* SelectMatchCode(MatchContext* state, RegexHandle* handle, PCRE2_SIZE length)
+static const pcre2_code* SelectMatchCode(MatchContext* state, RegexHandle* handle, PCRE2_SIZE length, bool retryLimit)
 {
-    pcre2_code* jit = GetJitCode(handle, length);
+    pcre2_code* jit = GetJitCode(handle, length, retryLimit);
     if (jit == NULL) {
         return handle->re;
     }
-    if (!state->stackAttempted) {
-        state->stackAttempted = 1;
+    if (state->stack == NULL) {
         state->stack = pcre2_jit_stack_create(32 * 1024, 512 * 1024, NULL);
         if (state->stack != NULL) {
             pcre2_jit_stack_assign(state->context, NULL, state->stack);
@@ -340,16 +395,37 @@ extern pcre2_match_data* CJ_REGEX_CreateMatchData(const RegexHandle* handle)
     return pcre2_match_data_create_from_pattern(handle->re, NULL);
 }
 
-static int Match(const MatchContext* state, const pcre2_code* re, const pcre2_code* interpreter,
+static bool IsInterpreterLimit(int rc)
+{
+    return rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_RECURSIONLIMIT;
+}
+
+static bool IsJitLimit(int rc)
+{
+    return rc == PCRE2_ERROR_JIT_STACKLIMIT || rc == PCRE2_ERROR_MATCHLIMIT;
+}
+
+static int Match(MatchContext* state, const pcre2_code** re, RegexHandle* handle,
     const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, pcre2_match_data* matchData)
 {
     // Keep PCRE2's offset and UTF validation. Use a valid pointer for empty managed strings.
     if (length == 0) {
         subject = (const unsigned char*)"";
     }
-    int rc = pcre2_match(re, subject, length, offset, 0, matchData, state->context);
-    if (re != interpreter && (rc == PCRE2_ERROR_JIT_STACKLIMIT || rc == PCRE2_ERROR_MATCHLIMIT)) {
-        return pcre2_match(interpreter, subject, length, offset, 0, matchData, state->context);
+    int rc = pcre2_match(*re, subject, length, offset, 0, matchData, state->context);
+    if (*re != handle->re) {
+        return IsJitLimit(rc) ? pcre2_match(handle->re, subject, length, offset, 0, matchData, state->context) : rc;
+    }
+    // Give each engine one attempt before returning an interpreter limit.
+    if (IsInterpreterLimit(rc)) {
+        const pcre2_code* jit = SelectMatchCode(state, handle, length, true);
+        if (jit != handle->re) {
+            int jitRc = pcre2_match(jit, subject, length, offset, 0, matchData, state->context);
+            if (!IsJitLimit(jitRc)) {
+                *re = jit;
+                return jitRc;
+            }
+        }
     }
     return rc;
 }
@@ -361,8 +437,8 @@ extern int64_t CJ_REGEX_Match(RegexHandle* handle, const unsigned char* subject,
     if (state == NULL) {
         return PCRE2_ERROR_NOMEMORY;
     }
-    const pcre2_code* re = SelectMatchCode(state, handle, length);
-    return Match(state, re, handle->re, subject, length, offset, matchData);
+    const pcre2_code* re = SelectMatchCode(state, handle, length, false);
+    return Match(state, &re, handle, subject, length, offset, matchData);
 }
 extern PCRE2_SIZE* CJ_REGEX_GetOvector(pcre2_match_data* matchData)
 {
@@ -406,10 +482,10 @@ extern int64_t CJ_REGEX_MatchBatch(RegexHandle* handle, const unsigned char* sub
     }
     int64_t capacity = limit > 0 && limit < CJ_REGEX_BATCH_SIZE ? limit : CJ_REGEX_BATCH_SIZE;
     int64_t count = 0;
-    const pcre2_code* re = SelectMatchCode(state, handle, length);
+    const pcre2_code* re = SelectMatchCode(state, handle, length, false);
     int utf = UsesUtf(handle->re);
     while (count < capacity && *offset != PCRE2_UNSET && *offset <= length) {
-        int rc = Match(state, re, handle->re, subject, length, *offset, matchData);
+        int rc = Match(state, &re, handle, subject, length, *offset, matchData);
         if (rc < 0) {
             if (rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_RECURSIONLIMIT || rc == PCRE2_ERROR_NOMEMORY) {
                 return rc;
@@ -492,10 +568,10 @@ extern int64_t CJ_REGEX_Count(RegexHandle* handle, const unsigned char* subject,
     PCRE2_SIZE startOffset = offset;
     int64_t count = 0;
     int matchResult = 0;
-    const pcre2_code* re = SelectMatchCode(state, handle, length);
+    const pcre2_code* re = SelectMatchCode(state, handle, length, false);
     int utf = UsesUtf(handle->re);
     while (startOffset != PCRE2_UNSET && startOffset <= end &&
-        (matchResult = Match(state, re, handle->re, subject, length, startOffset, matchData)) > 0) {
+        (matchResult = Match(state, &re, handle, subject, length, startOffset, matchData)) > 0) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
         startOffset = startOffset == ovector[1] ? AdvanceEmptyMatch(subject, length, startOffset, utf) : ovector[1];
         count++;

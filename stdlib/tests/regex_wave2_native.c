@@ -40,6 +40,12 @@ static pthread_cond_t promotionSignal = PTHREAD_COND_INITIALIZER;
 static int pausePromotion;
 static pcre2_code* promotionTarget;
 static _Atomic(const pcre2_code*) lastMatchCode;
+static _Thread_local int failNextStackAllocation;
+static _Thread_local int failNextJitMatch;
+static _Thread_local int stackAttempts;
+static _Thread_local int observeInterpreterLimit;
+static int interpreterLimited;
+static int interpreterWaiting;
 
 pcre2_match_context* __real_pcre2_match_context_create_8(pcre2_general_context*);
 void __real_pcre2_match_context_free_8(pcre2_match_context*);
@@ -65,6 +71,11 @@ void __wrap_pcre2_match_context_free_8(pcre2_match_context* context)
 
 pcre2_jit_stack* __wrap_pcre2_jit_stack_create_8(PCRE2_SIZE start, PCRE2_SIZE max, pcre2_general_context* general)
 {
+    ++stackAttempts;
+    if (failNextStackAllocation) {
+        failNextStackAllocation = 0;
+        return NULL;
+    }
     pcre2_jit_stack* stack = __real_pcre2_jit_stack_create_8(start, max, general);
     if (stack != NULL) {
         atomic_fetch_add(&stacksCreated, 1);
@@ -84,6 +95,18 @@ int __real_pcre2_jit_compile_8(pcre2_code*, uint32_t);
 int __real_pcre2_match_8(const pcre2_code*, PCRE2_SPTR, PCRE2_SIZE, PCRE2_SIZE, uint32_t,
     pcre2_match_data*, pcre2_match_context*);
 void __real_pcre2_code_free_8(pcre2_code*);
+int __real_pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
+
+int __wrap_pthread_cond_wait(pthread_cond_t* condition, pthread_mutex_t* mutex)
+{
+    if (observeInterpreterLimit && condition != &promotionSignal) {
+        pthread_mutex_lock(&promotionLock);
+        interpreterWaiting = 1;
+        pthread_cond_broadcast(&promotionSignal);
+        pthread_mutex_unlock(&promotionLock);
+    }
+    return __real_pthread_cond_wait(condition, mutex);
+}
 
 int __wrap_pcre2_jit_compile_8(pcre2_code* code, uint32_t options)
 {
@@ -106,9 +129,20 @@ int __wrap_pcre2_match_8(const pcre2_code* code, PCRE2_SPTR subject, PCRE2_SIZE 
     PCRE2_SIZE size = 0;
     if (pcre2_pattern_info(code, PCRE2_INFO_JITSIZE, &size) == 0 && size != 0 && !(options & PCRE2_NO_JIT)) {
         atomic_fetch_add(&jitMatches, 1);
+        if (failNextJitMatch) {
+            failNextJitMatch = 0;
+            return PCRE2_ERROR_JIT_STACKLIMIT;
+        }
     }
     atomic_store(&lastMatchCode, code);
-    return __real_pcre2_match_8(code, subject, length, offset, options, data, context);
+    int rc = __real_pcre2_match_8(code, subject, length, offset, options, data, context);
+    if (observeInterpreterLimit && size == 0 && rc == PCRE2_ERROR_MATCHLIMIT) {
+        pthread_mutex_lock(&promotionLock);
+        interpreterLimited = 1;
+        pthread_cond_broadcast(&promotionSignal);
+        pthread_mutex_unlock(&promotionLock);
+    }
+    return rc;
 }
 
 void __wrap_pcre2_code_free_8(pcre2_code* code)
@@ -155,13 +189,18 @@ static RegexHandle* Compile(const char* pattern, uint32_t options)
     return result.re;
 }
 
-static int64_t MatchOnce(RegexHandle* re, const char* subject, size_t length)
+static int64_t MatchAtOffset(RegexHandle* re, const char* subject, size_t length, size_t offset)
 {
     pcre2_match_data* data = CJ_REGEX_CreateMatchData(re);
     Check(data != NULL, "match data allocation");
-    int64_t rc = CJ_REGEX_Match(re, (const unsigned char*)subject, length, 0, data);
+    int64_t rc = CJ_REGEX_Match(re, (const unsigned char*)subject, length, offset, data);
     pcre2_match_data_free(data);
     return rc;
+}
+
+static int64_t MatchOnce(RegexHandle* re, const char* subject, size_t length)
+{
+    return MatchAtOffset(re, subject, length, 0);
 }
 
 static void* JoinCompileCache(void* code)
@@ -261,16 +300,160 @@ static void CheckCacheEviction(void)
     CJ_REGEX_FreeCode(caseless);
 }
 
+static const char limitPattern[] = "^(?:(a|aa)+b|a+)$";
+static const char limitSubject[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+static void CheckLimitRecovery(void)
+{
+    RegexHandle* control = Compile("(*NO_JIT)^(?:(a|aa)+b|a+)$", 0);
+    Check(MatchOnce(control, limitSubject, strlen(limitSubject)) == PCRE2_ERROR_MATCHLIMIT,
+        "interpreter-only control reaches the default match limit");
+    CJ_REGEX_FreeCode(control);
+
+    RegexHandle* re = Compile(limitPattern, 0);
+    int64_t cold = MatchOnce(re, limitSubject, strlen(limitSubject));
+    int64_t warm = MatchOnce(re, limitSubject, strlen(limitSubject));
+    Check(cold == warm && warm == 1, "cold and warm calls agree when only the interpreter reaches its limit");
+
+    const char bothLimited[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    RegexHandle* limited = Compile("^(?:(a|aa)+b|a+)$(?#both limited)", 0);
+    Check(MatchOnce(limited, bothLimited, strlen(bothLimited)) == PCRE2_ERROR_MATCHLIMIT,
+        "preserve the match limit when neither engine completes");
+    int initialJitMatches = atomic_load(&jitMatches);
+    Check(MatchOnce(limited, bothLimited, strlen(bothLimited)) == PCRE2_ERROR_MATCHLIMIT &&
+        atomic_load(&jitMatches) == initialJitMatches + 1, "warm match limit does not retry JIT twice");
+    CJ_REGEX_FreeCode(limited);
+
+    char padded[512];
+    size_t offset = sizeof(padded) - strlen(limitSubject);
+    memset(padded, 'x', offset);
+    memcpy(padded + offset, limitSubject, strlen(limitSubject));
+    RegexHandle* longFirst = Compile("\\G(?:(a|aa)+b|a+)$", 0);
+    Check(MatchAtOffset(longFirst, padded, sizeof(padded), offset) == cold,
+        "long first call agrees at the same matching position");
+    CJ_REGEX_FreeCode(longFirst);
+
+    initialJitMatches = atomic_load(&jitMatches);
+    failNextJitMatch = 1;
+    Check(MatchOnce(re, "aa", 2) == 1 && atomic_load(&jitMatches) == initialJitMatches + 1,
+        "JIT stack limit falls back to the interpreter once");
+    CJ_REGEX_FreeCode(re);
+    puts("PASS: cold, warm, long-subject and both-engine limits, plus JIT stack fallback");
+}
+
+static void* PromoteOnLongSubject(void* code)
+{
+    char subject[512];
+    memset(subject, 'a', sizeof(subject));
+    subject[0] = 'b';
+    Check(MatchOnce(code, subject, sizeof(subject)) == PCRE2_ERROR_NOMATCH, "long promotion control does not match");
+    return NULL;
+}
+
+static void* MatchDuringPromotion(void* code)
+{
+    observeInterpreterLimit = 1;
+    Check(MatchOnce(code, limitSubject, strlen(limitSubject)) == 1, "in-flight promotion recovers the match limit");
+    return NULL;
+}
+
+static void CheckConcurrentLimitRecovery(void)
+{
+    RegexHandle* re = Compile("^(?:(a|aa)+b|a+)$(?#concurrent)", 0);
+    pausePromotion = 1;
+    promotionTarget = NULL;
+    pthread_t promoter;
+    pthread_t reader;
+    Check(pthread_create(&promoter, NULL, PromoteOnLongSubject, re) == 0, "start long first call");
+    pthread_mutex_lock(&promotionLock);
+    while (promotionTarget == NULL) {
+        pthread_cond_wait(&promotionSignal, &promotionLock);
+    }
+    Check(pthread_create(&reader, NULL, MatchDuringPromotion, re) == 0, "start reader during promotion");
+    while (!interpreterWaiting) {
+        pthread_cond_wait(&promotionSignal, &promotionLock);
+    }
+    Check(interpreterLimited, "reader starts waiting after its interpreter reaches the limit");
+    pausePromotion = 0;
+    pthread_cond_broadcast(&promotionSignal);
+    pthread_mutex_unlock(&promotionLock);
+    Check(pthread_join(promoter, NULL) == 0, "join long first call");
+    Check(pthread_join(reader, NULL) == 0, "join reader after promotion");
+    CJ_REGEX_FreeCode(re);
+    puts("PASS: interpreter reaches its limit during in-flight JIT compilation");
+}
+
+static void* MatchAfterStackAllocationFailure(void* code)
+{
+    int initialJitMatches = atomic_load(&jitMatches);
+    failNextStackAllocation = 1;
+    Check(MatchOnce(code, "a", 1) == 1 && stackAttempts == 1 && atomic_load(&jitMatches) == initialJitMatches,
+        "failed stack allocation permits an interpreter match");
+    Check(MatchOnce(code, "a", 1) == 1, "later match succeeds on the same thread");
+    Check(stackAttempts == 2 && atomic_load(&jitMatches) == initialJitMatches + 1,
+        "later match retries the JIT stack allocation on the same thread");
+    Check(MatchOnce(code, "a", 1) == 1 && stackAttempts == 2, "successful allocation is reused");
+    return NULL;
+}
+
+static void CheckStackAllocationRetry(void)
+{
+    RegexHandle* re = Compile("^a(?#stack retry)", 0);
+    Check(MatchOnce(re, "a", 1) == 1 && MatchOnce(re, "a", 1) == 1, "prepare JIT code for stack retry test");
+    pthread_t worker;
+    Check(pthread_create(&worker, NULL, MatchAfterStackAllocationFailure, re) == 0, "start stack retry worker");
+    Check(pthread_join(worker, NULL) == 0, "join stack retry worker");
+    CJ_REGEX_FreeCode(re);
+    puts("PASS: a failed stack allocation is retried and the new stack is reused");
+}
+
+static void CheckCacheCompileResult(void)
+{
+    const unsigned char pattern[] = "cache status";
+    CompileResult miss, hit, error;
+    CJ_REGEX_Compile(pattern, sizeof(pattern) - 1, 0, &miss);
+    Check(miss.re != NULL && miss.errorOffset == 0, "uncached success has no error offset");
+    CJ_REGEX_Compile(pattern, sizeof(pattern) - 1, 0, &hit);
+    Check(hit.re == miss.re, "second compile is a cache hit");
+    Check(hit.errorCode == miss.errorCode && hit.errorOffset == miss.errorOffset,
+        "cached success preserves the uncached error status");
+    Check(hit.errorCode == 0, "compilation success has zero FFI status");
+    CJ_REGEX_Compile((const unsigned char*)"(", 1, 0, &error);
+    Check(error.re == NULL && error.errorCode == PCRE2_ERROR_MISSING_CLOSING_PARENTHESIS && error.errorOffset == 1,
+        "invalid pattern retains its diagnostic");
+    CJ_REGEX_FreeCode(hit.re);
+    CJ_REGEX_FreeCode(miss.re);
+    puts("PASS: compile cache hit, cache miss and invalid-pattern status");
+}
+
 int main(int argc, char** argv)
 {
     enum { WORKERS = 16 };
     uint32_t jit = 0;
     Check(pcre2_config(PCRE2_CONFIG_JIT, &jit) == 0 && jit == 1, "PCRE2 JIT backend available");
+    if (argc > 1 && strcmp(argv[1], "cleanup-only") != 0) {
+        if (strcmp(argv[1], "limits") == 0) {
+            CheckLimitRecovery();
+        } else if (strcmp(argv[1], "concurrent-limits") == 0) {
+            CheckConcurrentLimitRecovery();
+        } else if (strcmp(argv[1], "stack-retry") == 0) {
+            CheckStackAllocationRetry();
+        } else if (strcmp(argv[1], "cache-status") == 0) {
+            CheckCacheCompileResult();
+        } else {
+            Check(0, "unknown test case");
+        }
+        return 0;
+    }
     RegexHandle* re = Compile("(?<=:)([0-9]+)", PCRE2_UTF);
     if (argc == 1) {
         CheckConcurrentPromotion(re);
         CheckOneShotAndFallback();
         CheckCacheEviction();
+        CheckLimitRecovery();
+        CheckConcurrentLimitRecovery();
+        CheckStackAllocationRetry();
+        CheckCacheCompileResult();
     } else {
         Check(MatchOnce(re, ":42", 3) == 2 && MatchOnce(re, ":42", 3) == 2, "warm up shared pattern");
     }
@@ -292,6 +475,5 @@ int main(int argc, char** argv)
     Check(atomic_load(&stacksFreed) == WORKERS + initialStackFrees, "every worker stack freed at thread exit");
     CJ_REGEX_FreeCode(re);
     printf("PASS: PCRE2_CONFIG_JIT=%u, %d worker contexts and JIT stacks freed at thread exit\n", jit, WORKERS);
-    (void)argv;
     return 0;
 }

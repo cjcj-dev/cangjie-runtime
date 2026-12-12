@@ -104,6 +104,32 @@ class RegexWave2 {
         @AssertThrows[RegexException](Regex("(*LIMIT_DEPTH=1)(a|b)+", []).matches("aaaa"))
     }
 
+    private func matchOutcome(runMatch: () -> Bool): String {
+        try {
+            return if (runMatch()) { "match" } else { "no match" }
+        } catch (_: RegexException) {
+            return "limit"
+        }
+    }
+
+    @TestCase
+    func limitOutcomeDoesNotDependOnWarmup(): Unit {
+        let pattern = "^(?:(a|aa)+b|a+)$"
+        let input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let regex = Regex(pattern, [])
+        let batch = Regex(pattern + "(?#batch)", [])
+        let count = Matcher(Regex(pattern + "(?#count)", []), input)
+        let first = matchOutcome({ => regex.matches(input) })
+        // With JIT, this match completes within its limit. Without JIT, both calls hit the interpreter limit.
+        @Assert(first == "match" || first == "limit")
+        @Assert(matchOutcome({ => regex.matches(input) }), first)
+        for (_ in 0..2) {
+            @Assert(matchOutcome({ => batch.findAll(input).size == 1 }), first)
+            @Assert(matchOutcome({ => count.allCount() == 1 }), first)
+        }
+        @AssertThrows[RegexException](regex.matches(input + "aaa"))
+    }
+
     @TestCase
     func sharesCompiledPatternAcrossConcurrentTasks(): Unit {
         let regex = Regex(#"(?<=:)\d+"#, [])

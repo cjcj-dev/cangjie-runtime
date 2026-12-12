@@ -23,10 +23,11 @@ endif()
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
 
 set(pcre2_source ${CANGJIE_PCRE2_SOURCE_DIR}/pcre2)
-set(pcre2_jit ON)
+option(CANGJIE_PCRE2_JIT "Enable the PCRE2 JIT where supported" ON)
+set(pcre2_jit ${CANGJIE_PCRE2_JIT})
 if(IOS OR CANGJIE_WASM OR OHOS OR CANGJIE_HWASAN_SUPPORT OR CANGJIE_ENABLE_HWASAN)
     set(pcre2_jit OFF)
-elseif(NOT EXISTS "${pcre2_source}/deps/sljit/sljit_src/sljitLir.c")
+elseif(pcre2_jit AND NOT EXISTS "${pcre2_source}/deps/sljit/sljit_src/sljitLir.c")
     set(pcre2_jit OFF)
     if(CANGJIE_DOWNLOAD_DEPS)
         # The OpenHarmony copy of PCRE2 10.46 omits its SLJIT submodule. Use the
