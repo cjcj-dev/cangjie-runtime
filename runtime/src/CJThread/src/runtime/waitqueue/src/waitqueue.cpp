@@ -115,7 +115,10 @@ void WaitqueueCallback(void *arg)
 int WaitqueuePark(struct Waitqueue *wq, long long ns,
                   WqCallbackFunc callbackFunc, void *arg, bool head)
 {
-    struct WaitqueueNode *node = nullptr;
+    // Untimed waiters own their node until the wakeup publishes the
+    // cjthread. Timed nodes remain owned by the timer/waker protocol.
+    WaitqueueNode localNode{};
+    WaitqueueNode *node = ns == LLONG_MAX ? &localNode : nullptr;
     struct WaitqueueInner *queue = reinterpret_cast<struct WaitqueueInner *>(wq);
     int ret;
     // Indicates whether the system is woken up due to timeout.
@@ -209,15 +212,16 @@ int WaitqueueWakeOne(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc, vo
     LinkRemove(listNode);
     LinkInit(listNode);
     queue->nwait--;
-    // Wake up the cjthread. If the timer is not set for the node, release the node.
+    // An untimed node is on the waiter's stack and expires at CJThreadReady.
+    const TimerHandle timer = wqNode->timer;
     CJThreadReady(wqNode->cjthread);
     pthread_mutex_unlock(&queue->mutex);
 
-    if (wqNode->timer != nullptr) {
-        TimerRelease(wqNode->timer);
+    if (timer != nullptr) {
+        TimerRelease(timer);
         atomic_fetch_sub(&queue->timerNwait, 1u);
+        free(wqNode);
     }
-    free(wqNode);
     return 0;
 }
 
@@ -255,13 +259,14 @@ int WaitqueueWakeAll(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc,
         }
         LinkRemove(listNode);
         LinkInit(listNode);
+        const TimerHandle timer = wqNode->timer;
         CJThreadReady(wqNode->cjthread);
-        if (wqNode->timer != nullptr) {
-            TimerRelease(wqNode->timer);
+        if (timer != nullptr) {
+            TimerRelease(timer);
             atomic_fetch_sub(&queue->timerNwait, 1u);
+            free(wqNode);
         }
         queue->nwait--;
-        free(wqNode);
         listNode = next;
     }
     pthread_mutex_unlock(&queue->mutex);
@@ -300,10 +305,15 @@ int WaitqueuePush(struct WaitqueueInner *queue, WqCallbackFunc callbackFunc,
     }
     // Adds the current cjthread to the waiting queue.
     // When the time is up, it will be woken up. Or it's possible to be awakened early.
-    *sp = WaitqueueNodeNew(cjthread, queue);
-    if (*sp == nullptr) {
-        queue->nwait--;
-        return ERRNO_MALLOC_FAILED;
+    if (*sp != nullptr) {
+        (*sp)->cjthread = cjthread;
+        (*sp)->queue = queue;
+    } else {
+        *sp = WaitqueueNodeNew(cjthread, queue);
+        if (*sp == nullptr) {
+            queue->nwait--;
+            return ERRNO_MALLOC_FAILED;
+        }
     }
     if (queue->nwait == 1) {
         // Before insertion, the linked list is empty.

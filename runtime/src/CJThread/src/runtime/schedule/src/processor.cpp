@@ -394,6 +394,7 @@ struct CJThread *ProcessorSteal(unsigned long long now)
     processorId = RandomPseudo(processorNum);
     for (unsigned int i = 0; i < PROCESSOR_STEAL_ROUNDS; ++i) {
         stealTimersOrRunNext = (i == (PROCESSOR_STEAL_ROUNDS - 1));
+        bool deferredHandoff = false;
         for (stealNum = 0; stealNum < processorNum; stealNum++) {
             // get steal processor
             stealProcessor = &schdProcessor->processorGroup[((stealNum + processorId) % processorNum)];
@@ -401,6 +402,16 @@ struct CJThread *ProcessorSteal(unsigned long long now)
                 continue;
             }
 
+            // Prefer queues that can supply a batch on the first pass.
+            // A steal of just one continuation can race its local handoff.
+            if (!stealTimersOrRunNext) {
+                const auto queued = QueueLength(&stealProcessor->runq);
+                if (queued <= PROCESSOR_STEAL_RATIO) {
+                    deferredHandoff = deferredHandoff || queued != 0 ||
+                        stealProcessor->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+                    continue;
+                }
+            }
             // Trying to steal cjthreads from other processors
             stealCJThread = ProcessorCJThreadSteal(localProcessor, stealProcessor);
             if (stealCJThread != nullptr) {
@@ -420,9 +431,10 @@ struct CJThread *ProcessorSteal(unsigned long long now)
                 return stealCJThread;
             }
         }
-        // In multi-thread scenario, the competition caused by theft of processors need be reduced.
-        // In single-thread scenario, avoid sleep to improve read and write performance.
-        if (schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD) {
+        // Give the owner one backoff interval for a direct handoff. The
+        // final pass always takes single items and checks timers as well.
+        if (deferredHandoff ||
+            schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD) {
             usleep(1);
         }
     }

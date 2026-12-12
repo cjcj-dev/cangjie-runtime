@@ -93,6 +93,7 @@ private:
     void AddAllocationBlock(Block& block);
     void RemoveAllocationBlock(Block& block);
     void EnsureWritableArray();
+    void DeleteEmptyBlock(Block* block);
     void DeleteEmptyBlocks(); // called with mutex held; deferred during iteration
     mutable std::mutex mutex;
     std::shared_ptr<ActiveArray> activeArray;

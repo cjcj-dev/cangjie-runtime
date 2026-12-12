@@ -93,21 +93,39 @@ void OopStorage::Release(NativeSlot* slot)
     CHECK_DETAIL(is_null_any(slot->GetFieldValue()), "Releasing uncleared entry");
     std::lock_guard<std::mutex> lock(mutex);
     const uintptr_t address = reinterpret_cast<uintptr_t>(slot);
-    for (Block* block : activeArray->blocks) {
+    // Retiring a batch of weak handles usually releases adjacent slots.
+    // A formerly full block moves to the allocation head on its first release.
+    auto contains = [address](Block* block) {
         const uintptr_t start = reinterpret_cast<uintptr_t>(block->data.data());
-        if (address < start || address >= start + sizeof(block->data)) { continue; }
-        const size_t index = (address - start) / sizeof(Slot);
-        const uintptr_t bit = uintptr_t(1) << index;
-        CHECK_DETAIL((block->allocatedBitmask.load(std::memory_order_relaxed) & bit) != 0,
-                     "release of inactive native slot");
-        const bool wasFull = block->IsFull();
-        block->allocatedBitmask.fetch_and(~bit, std::memory_order_relaxed);
-        --allocationCount;
-        if (wasFull) { AddAllocationBlock(*block); }
-        DeleteEmptyBlocks();
-        return;
+        return address - start < sizeof(block->data);
+    };
+    Block* block = allocationHead;
+    if (block == nullptr || !contains(block)) {
+        const auto& blocks = activeArray->blocks;
+        const auto found = std::find_if(blocks.begin(), blocks.end(), contains);
+        CHECK_DETAIL(found != blocks.end(), "native slot belongs to another storage");
+        block = *found;
     }
-    CHECK_DETAIL(false, "native slot belongs to another storage");
+    const uintptr_t start = reinterpret_cast<uintptr_t>(block->data.data());
+    const uintptr_t bit = uintptr_t(1) << ((address - start) / sizeof(Slot));
+    const uintptr_t previous = block->allocatedBitmask.fetch_and(~bit, std::memory_order_relaxed);
+    CHECK_DETAIL((previous & bit) != 0, "release of inactive native slot");
+    --allocationCount;
+    if (previous == ~uintptr_t(0)) { AddAllocationBlock(*block); }
+    if (previous == bit && concurrentIterationCount == 0) {
+        EnsureWritableArray();
+        DeleteEmptyBlock(block);
+    }
+}
+
+void OopStorage::DeleteEmptyBlock(Block* block)
+{
+    RemoveAllocationBlock(*block);
+    Block* last = activeArray->blocks.back();
+    activeArray->blocks[block->activeIndex] = last;
+    last->activeIndex = block->activeIndex;
+    activeArray->blocks.pop_back();
+    delete block;
 }
 
 void OopStorage::DeleteEmptyBlocks()
@@ -121,12 +139,7 @@ void OopStorage::DeleteEmptyBlocks()
     while (index < activeArray->blocks.size()) {
         Block* block = activeArray->blocks[index];
         if (block->allocatedBitmask.load(std::memory_order_relaxed) != 0) { ++index; continue; }
-        RemoveAllocationBlock(*block);
-        Block* last = activeArray->blocks.back();
-        activeArray->blocks[index] = last;
-        last->activeIndex = index;
-        activeArray->blocks.pop_back();
-        delete block;
+        DeleteEmptyBlock(block);
     }
 }
 
