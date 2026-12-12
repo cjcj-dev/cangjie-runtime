@@ -2,6 +2,9 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 
 #include "Cangjie.h"
+#include "Heap/z/zAccess.hpp"
+#include "Heap/z/zRootsIterator.hpp"
+#include "Mutator/Mutator.h"
 #include "ObjectModel/MObject.h"
 #include "Sync/Sync.h"
 #include "TypeInfoManager.h"
@@ -41,7 +44,26 @@ void* CheckWaitAllocation(void* result)
     const size_t uncontended = storage.AllocationCount();
     const bool control = MCC_WaitQueueInit(queue) == 0 && storage.AllocationCount() == uncontended + 1;
     std::printf("initial=%zu uncontended=%zu explicit_queue_allocated=%d\n", initial, uncontended, control);
-    *static_cast<bool*>(result) = initial == uncontended && control;
+    // A timed-out waiter must drop the monitor's queue after restoring
+    // recursive ownership, even when nobody ever notifies this monitor.
+    auto* mutator = Mutator::GetMutator();
+    HandleMark mark(*mutator);
+    Handle monitorRoot(mutator, reinterpret_cast<BaseObject*>(monitor));
+    Handle mutexRoot(mutator, reinterpret_cast<BaseObject*>(mutex));
+    HeapAccess<>::oop_store(&monitor->mutexPtr, reinterpret_cast<BaseObject*>(mutex));
+    MCC_MutexLock(mutex);
+    MCC_MutexLock(mutex);
+    const auto depth = mutator->NativeFrameRootCount();
+    const bool timedOut = !MCC_MonitorWait(monitor, 1000000);
+    const bool balanced = mutator->NativeFrameRootCount() == depth;
+    mutex = reinterpret_cast<CJMutex*>(mutexRoot());
+    monitor = reinterpret_cast<CJMonitor*>(monitorRoot());
+    const bool restored = MCC_MutexCheckStatus(mutex) && mutex->ownCount == 2;
+    const bool detached = monitor->waitNative.load() == nullptr;
+    MCC_MutexUnlock(mutex);
+    MCC_MutexUnlock(mutex);
+    std::printf("timed_out=%d restored=%d detached=%d balanced=%d\n", timedOut, restored, detached, balanced);
+    *static_cast<bool*>(result) = initial == uncontended && control && timedOut && restored && detached && balanced;
     return nullptr;
 }
 } // namespace

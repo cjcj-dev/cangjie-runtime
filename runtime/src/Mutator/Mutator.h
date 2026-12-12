@@ -393,6 +393,15 @@ public:
     }
 
     ObjectRef* AddNativeFrameRoot(BaseObject* obj);
+    // A caller with exactly one handle can pop its slot directly without
+    // taking a separate lock to snapshot the depth before pushing it.
+    void PopNativeFrameRoot(ObjectRef* slot)
+    {
+        std::lock_guard<std::mutex> guard(nativeFrameRootsLock);
+        CHECK(!nativeFrameRoots.empty() && &nativeFrameRoots.back() == slot);
+        nativeFrameRoots.pop_back();
+    }
+
     size_t NativeFrameRootCount()
     {
         std::lock_guard<std::mutex> guard(nativeFrameRootsLock);

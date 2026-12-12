@@ -3,6 +3,7 @@
 
 import std.collection.ArrayList
 import std.sync.Monitor
+import std.sync.SyncCounter
 
 foreign func CJ_MRT_ForceFullGC(): Unit
 
@@ -26,7 +27,41 @@ class Batch {
     }
 }
 
+// Hold more first-use queues than the idle pool can retain, then let
+// their last waiters return on whichever carriers resume them.
+func drainBurst(): Bool {
+    let count = 1152
+    let monitors = Array<Monitor>(count, { _ => Monitor() })
+    let arrived = SyncCounter(count)
+    let tasks = Array<Future<Bool>>(count, { i =>
+        spawn {
+            let monitor = monitors[i]
+            monitor.lock()
+            arrived.dec()
+            let notified = monitor.wait()
+            monitor.unlock()
+            notified
+        }
+    })
+    arrived.waitUntilZero()
+    unsafe { CJ_MRT_ForceFullGC() }
+    for (monitor in monitors) {
+        monitor.lock()
+        monitor.notify()
+        monitor.unlock()
+    }
+    for (task in tasks) {
+        if (!task.get()) {
+            return false
+        }
+    }
+    return true
+}
+
 main(): Int64 {
+    if (!drainBurst() || !drainBurst()) {
+        return 4
+    }
     let workers = 12
     let rounds = 120
     for (round in 0..rounds) {

@@ -16,7 +16,6 @@
 #include "Mutator/ThreadLocal.h"
 #include <atomic>
 #include <mutex>
-#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -82,7 +81,8 @@ static void LinkMutexWait(NativeMutexWait* n)
     g_mutexWaits = n;
 }
 
-static void DestroyWaitSet(NativeWaitSet* n)
+template<typename WaitSet>
+static void DestroyWaitSet(WaitSet* n)
 {
     pthread_mutex_destroy(&n->wq.mutex);
     n->object.release(&*g_syncWeakStorage);
@@ -240,45 +240,69 @@ static NativeWaitSet* AllocWaitSet(BaseObject* obj)
 }
 
 // Waiters and a notifying thread borrow a queue until their native call
-// returns. The weak slot follows a moved Future. An idle pool entry owns a
+// returns. The weak slot follows a moved owner. An idle pool entry owns a
 // cleared slot and an initialized queue, and is outside the GC retirement list.
-struct FutureWaitPool {
+struct WaitSetPool {
     std::mutex mutex;
     NativeWaitSet* idle = nullptr;
+    unsigned count = 0;
 };
 // A parked waiter may resume on a different physical carrier. Always return
 // its queue to the shard that supplied it, so migration cannot strand capacity.
-struct PooledFutureWaitSet : NativeWaitSet {
-    explicit PooledFutureWaitSet(FutureWaitPool& home) : home(home) {}
-    FutureWaitPool& home;
+struct PooledWaitSet : NativeWaitSet {
+    explicit PooledWaitSet(WaitSetPool& home) : home(home) {}
+    WaitSetPool& home;
 };
 
-static FutureWaitPool& CurrentFuturePool()
+static WaitSetPool& CurrentWaitSetPool()
 {
-    static FutureWaitPool pools[32];
+    static WaitSetPool pools[32];
     static std::atomic<unsigned> next{0};
     static thread_local const unsigned index = next.fetch_add(1, std::memory_order_relaxed) % 32;
     return pools[index];
 }
 
-static NativeWaitSet* BorrowFutureQueue(BaseObject* owner)
+static NativeWaitSet* BorrowWaitSet(BaseObject* owner)
 {
-    auto& pool = CurrentFuturePool();
+    auto& pool = CurrentWaitSetPool();
     NativeWaitSet* node;
     {
         std::lock_guard<std::mutex> lock(pool.mutex);
         node = pool.idle;
-        if (node) { pool.idle = node->next; }
+        if (node) {
+            pool.idle = node->next;
+            --pool.count;
+        }
     }
     if (node) {
         node->next = nullptr;
         node->object.replace(owner);
     } else {
-        node = new PooledFutureWaitSet(pool);
+        node = new PooledWaitSet(pool);
         if (MRT_NewWaitQueue(&node->wq) != 0) { delete node; return nullptr; }
         node->object = WeakHandle(&SyncWeakOopStorage(), owner);
     }
     return node;
+}
+
+static void ReturnWaitSet(NativeWaitSet* node)
+{
+    node->object.replace(nullptr);
+    auto* pooled = static_cast<PooledWaitSet*>(node);
+    auto& pool = pooled->home;
+    // A burst of concurrent waits must not pin its peak number of weak
+    // slots for the lifetime of the runtime.
+    constexpr unsigned maxIdle = 32;
+    {
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        if (pool.count < maxIdle) {
+            node->next = pool.idle;
+            pool.idle = node;
+            ++pool.count;
+            return;
+        }
+    }
+    DestroyWaitSet(pooled);
 }
 
 static void LockFutureQueue(CJFuture* future)
@@ -307,13 +331,7 @@ static void ReleaseFutureQueue(NativeWaitSet* node)
         if (last) { future->waitNative = nullptr; }
         future->isWaitQueueInit.store(last ? 0 : 1, std::memory_order_release);
     }
-    if (last) {
-        node->object.replace(nullptr);
-        auto& pool = static_cast<PooledFutureWaitSet*>(node)->home;
-        std::lock_guard<std::mutex> lock(pool.mutex);
-        node->next = pool.idle;
-        pool.idle = node;
-    }
+    if (last) { ReturnWaitSet(node); }
 }
 
 static NativeMutexWait* GetMutexWait(CJMutex* mutex)
@@ -390,7 +408,7 @@ void MRT_FutureWait(const void* ptr, int64_t timeout)
         LockFutureQueue(future);
         node = future->waitNative;
         if (!node && !future->completeFlag.load()) {
-            node = BorrowFutureQueue(from_native_ref(future));
+            node = BorrowWaitSet(from_native_ref(future));
             future->waitNative = node;
         }
         if (node) { node->busy.fetch_add(1); }
@@ -798,7 +816,7 @@ int MCC_WaitQueueForMonitorInit(void* ptr)
 {
     CJMonitor* monitor = reinterpret_cast<CJMonitor*>(ptr);
     monitor->waitNative.store(nullptr, std::memory_order_relaxed);
-    monitor->isWaitQueueInit = true;
+    monitor->useDedicatedQueue = false;
     return 0;
 }
 
@@ -822,24 +840,25 @@ bool MonitorWait(CJMutex* mutex, NativeWaitSet* waitNative, int64_t timeout)
         return false;
     }
     auto* mutexNative = mutex->waitNative.load(std::memory_order_acquire);
-    std::optional<HandleMark> roots;
-    Handle owner;
+    Mutator* mutator = nullptr;
+    ObjectRef* owner = nullptr;
     if (mutexNative != nullptr) {
         mutexNative->busy.fetch_add(1);
     } else {
         // Keep the mutex rooted across the park even if it has never needed a semaphore.
-        Mutator* mutator = Mutator::GetMutator();
-        roots.emplace(*mutator);
-        owner = Handle(mutator, from_native_ref(mutex));
+        mutator = Mutator::GetMutator();
+        owner = mutator->AddNativeFrameRoot(from_native_ref(mutex));
     }
     const uint64_t ownCount = mutex->ownCount;
     waitNative->busy.fetch_add(1);
     const bool notified = MRT_SuspendWithTimeout(&waitNative->wq, MRT_MutexFullyUnlock, mutex, timeout);
-    BaseObject* updated = mutexNative != nullptr ? mutexNative->object.resolve() : owner();
+    BaseObject* updated = mutexNative != nullptr ? mutexNative->object.resolve() : to_object(safe(owner->LoadPlain()));
     MRT_MutexFullyLock(reinterpret_cast<CJMutex*>(updated), ownCount);
     waitNative->busy.fetch_sub(1);
     if (mutexNative != nullptr) {
         mutexNative->busy.fetch_sub(1);
+    } else {
+        mutator->PopNativeFrameRoot(owner);
     }
     return notified;
 }
@@ -860,9 +879,13 @@ bool MCC_MonitorWait(const void* ptr, int64_t timeout)
         return false;
     }
     // The caller holds this monitor's mutex during both wait and notify.
+    // Borrow for the first group of waiters. Keep a dedicated queue on
+    // repeated use so ping-pong waits do not contend on the pool.
+    const bool borrowed = !monitor->useDedicatedQueue;
     NativeWaitSet* waitNative = monitor->waitNative.load(std::memory_order_acquire);
     if (waitNative == nullptr) {
-        waitNative = AllocWaitSet(from_native_ref(monitor));
+        auto* owner = from_native_ref(monitor);
+        waitNative = borrowed ? BorrowWaitSet(owner) : AllocWaitSet(owner);
         CHECK_DETAIL(waitNative != nullptr, "Failed to initialize monitor wait queue");
         monitor->waitNative.store(waitNative, std::memory_order_release);
     }
@@ -870,8 +893,19 @@ bool MCC_MonitorWait(const void* ptr, int64_t timeout)
     BaseObject* mutexObj =
         HeapAccess<>::oop_load(&(monitor->mutexPtr));
     CJMutex* mutex = reinterpret_cast<CJMutex*>(mutexObj);
-    bool ret = MonitorWait(mutex, waitNative, timeout);
-    return ret;
+    const bool notified = MonitorWait(mutex, waitNative, timeout);
+    // MonitorWait drops its busy reference only after reacquiring the
+    // recursive mutex. That mutex also excludes new waiters and notifiers.
+    // Count waiters still reacquiring it, even if notifyAll emptied the queue.
+    if (borrowed && waitNative->busy.load(std::memory_order_relaxed) == 0) {
+        auto* owner = reinterpret_cast<CJMonitor*>(waitNative->object.resolve());
+        if (owner != nullptr) {
+            owner->useDedicatedQueue = true;
+            owner->waitNative.store(nullptr, std::memory_order_release);
+        }
+        ReturnWaitSet(waitNative);
+    }
+    return notified;
 }
 
 /**

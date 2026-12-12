@@ -75,7 +75,7 @@ struct CJMonitor {
     uint32_t padding;
 #endif
     HeapSlot<> mutexPtr;
-    bool isWaitQueueInit;
+    bool useDedicatedQueue;
     std::atomic<NativeWaitSet*> waitNative;
 };
 
