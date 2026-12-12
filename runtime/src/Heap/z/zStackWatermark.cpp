@@ -319,16 +319,20 @@ void StackWatermark::finish_processing(void* context)
 void StackWatermark::restore_saved_top(const FrameInfo& savedTop)
 {
     lock.lock();
-    if (processing_started() && !IsDone() && iterator != nullptr) {
+    const bool drained = processing_started() && !IsDone() && iterator != nullptr;
+    if (drained) {
         iterator->process_all(nullptr);
         update_watermark();
     }
     owner.GetUnwindContext().frameInfo = savedTop;
     lock.unlock();
-    // Draining above can clear the return-poll boundary published on saferegion exit.
-    ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
-    if (tls != nullptr && tls->mutator == &owner) {
-        UpdatePollValues(tls);
+    // Only draining the iterator changes the return boundary. Preserve any
+    // carrier poll armed since PreparedToRun checked the resumed owner.
+    if (drained) {
+        ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
+        if (tls != nullptr && tls->mutator == &owner) {
+            UpdatePollValues(tls);
+        }
     }
 }
 

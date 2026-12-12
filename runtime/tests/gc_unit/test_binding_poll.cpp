@@ -569,3 +569,24 @@ GC_RUNTIME_OTHER_VM_TEST(BindingPoll, ResumeFindsQueuedHandshakeWithDisarmedPoll
     GC_EXPECT_TRUE(completed);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
+
+GC_RUNTIME_OTHER_VM_TEST(BindingPoll, RestoringCompletedStackPreservesCarrierPoll)
+{
+    RuntimeParam param{};
+    param.heapParam.heapSize = 64 * 1024;
+    param.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    bool preserved = false;
+    std::thread carrier([&] {
+        auto& manager = MutatorManager::Instance();
+        Mutator* owner = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        ArmThreadPoll(tls);
+        owner->GetStackWatermark().restore_saved_top(owner->GetUnwindContext().frameInfo);
+        preserved = tls->IsPollArmed();
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    });
+    carrier.join();
+    GC_EXPECT_TRUE(preserved);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
