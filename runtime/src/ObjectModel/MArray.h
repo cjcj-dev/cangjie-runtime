@@ -36,6 +36,7 @@ public:
     inline void SetLength(MIndex number);
 
     inline MIndex GetMArraySize() const; // overall size in bytes of this array
+    static inline MSize GetElementSize(TypeInfo* componentTypeInfo);
     inline MSize GetElementSize() const; // in Bytes
     inline MIndex GetContentSize() const;
     inline bool IsPrimitiveArray() const;

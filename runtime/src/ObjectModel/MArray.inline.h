@@ -44,7 +44,11 @@ inline MIndex MArray::GetMArraySize() const { return (MArray::GetContentOffset()
 
 inline MSize MArray::GetElementSize() const
 {
-    TypeInfo* componentTypeInfo = GetComponentTypeInfo();
+    return GetElementSize(GetComponentTypeInfo());
+}
+
+inline MSize MArray::GetElementSize(TypeInfo* componentTypeInfo)
+{
     if (componentTypeInfo->IsRef()) {
         return sizeof(BaseObject*);
     }

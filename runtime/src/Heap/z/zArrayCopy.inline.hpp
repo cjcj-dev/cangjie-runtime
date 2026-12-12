@@ -70,28 +70,42 @@ __attribute__((always_inline)) inline void VectorCopy(std::byte* dst, std::byte*
     Scalar(dst, src, words, stride, ref, copy);
 }
 
-__attribute__((target("avx512f"))) inline void Avx512(std::byte* dst, std::byte* src, size_t words,
-                                                       size_t stride, size_t ref, CopyRef copy)
+template<size_t stride, size_t ref>
+__attribute__((target("avx512f"))) inline void Avx512(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
 {
     VectorCopy<64>(dst, src, words, stride, ref, copy);
 }
 
-__attribute__((target("avx2"))) inline void Avx2(std::byte* dst, std::byte* src, size_t words,
-                                                  size_t stride, size_t ref, CopyRef copy)
+template<size_t stride, size_t ref>
+__attribute__((target("avx2"))) inline void Avx2(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
 {
     VectorCopy<32>(dst, src, words, stride, ref, copy);
 }
 #endif
 
-inline void Disjoint(std::byte* dst, std::byte* src, size_t words, size_t stride, size_t ref, CopyRef copy)
+// Resolve the ISA once per layout. The alternating reference mask is constant
+// even for copies too short to amortize building a vector of lane selectors.
+template<size_t stride, size_t ref>
+inline void Disjoint(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
 {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    static const auto dispatch = __builtin_cpu_supports("avx512f") ? Avx512 :
-                                 __builtin_cpu_supports("avx2") ? Avx2 : Scalar;
-    dispatch(dst, src, words, stride, ref, copy);
-#else
-    Scalar(dst, src, words, stride, ref, copy);
+    static const auto dispatch = __builtin_cpu_supports("avx512f") ? Avx512<stride, ref> :
+                                 __builtin_cpu_supports("avx2") ? Avx2<stride, ref> : nullptr;
+    if (dispatch != nullptr) {
+        dispatch(dst, src, words, copy);
+        return;
+    }
 #endif
+    Scalar(dst, src, words, stride, ref, copy);
+}
+
+inline void DisjointPairs(std::byte* dst, std::byte* src, size_t words, size_t ref, CopyRef copy)
+{
+    if (ref == 0) {
+        Disjoint<2, 0>(dst, src, words, copy);
+    } else {
+        Disjoint<2, 1>(dst, src, words, copy);
+    }
 }
 } // namespace MapleRuntime::ZArrayCopy
 #endif

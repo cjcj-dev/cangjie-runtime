@@ -412,7 +412,13 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
     const bool dstLocal = !dstHeap && IsLocalAddress(dstObj);
     auto* layout = static_cast<MArray*>(dstHeap || dstLocal ? dstObj : srcObj);
     // Headerless native payloads have no array metadata; retain their byte-sized elements.
-    const size_t stride = layout == nullptr ? 1 : layout->GetElementSize();
+    const auto component = layout == nullptr ? nullptr : layout->GetComponentTypeInfo();
+    const size_t stride = layout == nullptr ? 1 : MArray::GetElementSize(component);
+    using CopyBarrier = ZBarrierSet::AccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+    if (srcHeap && dstHeap && stride == 2 * sizeof(zpointer) &&
+        CopyBarrier::try_copy_pairs(component, dstField, srcField, srcSize)) {
+        return;
+    }
     CHECK(stride != 0 && srcSize % stride == 0);
     const size_t length = srcSize / stride;
     if (length == 0) {

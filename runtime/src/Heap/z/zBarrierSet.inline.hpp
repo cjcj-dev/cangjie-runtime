@@ -310,8 +310,8 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_arraycopy_i
     const size_t distance = from < to ? to - from : from - to;
     if (!ZVerifyOops && !(decorators & IS_DEST_UNINITIALIZED) &&
         (from | to) % alignof(zpointer) == 0 && distance / sizeof(zpointer) >= length) {
-        ZArrayCopy::Disjoint(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
-                             length, 1, 0, oop_copy_one);
+        ZArrayCopy::Disjoint<1, 0>(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
+                                   length, oop_copy_one);
     } else if (from > to) {
         for (size_t i = 0; i < length; ++i) { oop_copy_one(dst + i, src + i); }
     } else {
@@ -411,6 +411,27 @@ inline void CopyRefFreeElements(std::byte* dst, std::byte* src, size_t stride, s
     }
 }
 
+// The compiler entry already has the component and the byte count. Check a
+// two-word inline map before division, offset decoding and generic dispatch.
+template<DecoratorSet decorators, typename BarrierSetT>
+inline bool ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::try_copy_pairs(
+    TypeInfo* component, uintptr_t dst, uintptr_t src, size_t bytes)
+{
+    if (ZVerifyOops || (decorators & IS_DEST_UNINITIALIZED) != 0 ||
+        (src | dst) % alignof(zpointer) != 0 || bytes % (2 * sizeof(zpointer)) != 0 ||
+        (src < dst ? dst - src : src - dst) < bytes) {
+        return false;
+    }
+    const GCTib tib = component->GetGCTib();
+    if (!tib.IsGCTibWord() || (tib.tag != (SIGN_BIT | 1) && tib.tag != (SIGN_BIT | 2)) ||
+        !component->HasRefField()) {
+        return false;
+    }
+    ZArrayCopy::DisjointPairs(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
+                              bytes / sizeof(zpointer), (tib.tag & 1) ? 0 : 1, oop_copy_one);
+    return true;
+}
+
 template<DecoratorSet decorators, typename BarrierSetT>
 inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycopy_in_heap_no_check_cast(
     MArray* layout, std::byte* dst, std::byte* src, size_t length, size_t stride)
@@ -451,7 +472,7 @@ inline void ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::struct_arraycop
         if (twoWords && !overlap) {
             const size_t ref = shared.slots[0];
             DCHECK(ref == 0 || ref == sizeof(zpointer));
-            ZArrayCopy::Disjoint(dst, src, length * 2, 2, ref / sizeof(zpointer), oop_copy_one);
+            ZArrayCopy::DisjointPairs(dst, src, length * 2, ref / sizeof(zpointer), oop_copy_one);
             return;
         }
         constexpr size_t batch = 4;
