@@ -323,9 +323,55 @@ inline TableLookupEntry& TableLookupSlot(const MTableDesc* desc, U32 interfaceId
 std::atomic<U64> TypeInfoLookupCache::epoch { 1 };
 
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
-// One pointer of initial-exec TLS per thread; the block is heap memory owned
+// One pointer of TLS per thread; the block is heap memory owned
 // by the thread and released by a pthread key destructor at thread exit.
 __thread TypeInfoLookupCache::Block* typeInfoLookupBlock MRT_TLS_INITIAL_EXEC = nullptr;
+
+static_assert(ElfUnloadQuiescence::RetainsNativeImages());
+TypeInfoLookupCache::SharedPair<FuncPtr*> TypeInfoLookupCache::sharedTables[1U << SHARED_BITS];
+TypeInfoLookupCache::SharedPair<int> TypeInfoLookupCache::sharedSubTypes[1U << SHARED_BITS];
+
+template <class Result>
+bool TypeInfoLookupCache::SharedPair<Result>::Publish(TypeInfo* a, TypeInfo* b, Result result, U64 sampled)
+{
+    // One publication per slot per epoch. Never evict a peer in the same
+    // epoch or let a delayed fill restore an older stamp. Contending writers
+    // fall back to their own blocks without spinning or bouncing the line.
+    U64 previous = stamp.load(std::memory_order_relaxed);
+    if (previous >= sampled ||
+        !stamp.compare_exchange_strong(previous, UINT64_MAX, std::memory_order_acquire, std::memory_order_relaxed)) {
+        return false;
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+    first.store(a, std::memory_order_relaxed);
+    second.store(b, std::memory_order_relaxed);
+    value.store(result, std::memory_order_relaxed);
+    stamp.store(sampled, std::memory_order_release);
+    return true;
+}
+
+// Keep the compiler entry points leaf calls on hits. Native TypeInfo callers
+// probe the shared slots too, then check the thread-local collision cache.
+static FuncPtr* LookupMTableWithFallback(TypeInfo* receiver, TypeInfo* itf)
+{
+    using Cache = TypeInfoLookupCache;
+    if (auto* table = Cache::LookupMTable(receiver, itf)) {
+        return table;
+    }
+    const auto* block = typeInfoLookupBlock;
+    return block != nullptr ? Cache::FindMTable(*block, Cache::Epoch(), receiver, itf) : nullptr;
+}
+
+static int LookupSubTypeWithFallback(TypeInfo* sub, TypeInfo* super)
+{
+    using Cache = TypeInfoLookupCache;
+    const int result = Cache::LookupSubType(sub, super);
+    if (result >= 0) {
+        return result;
+    }
+    const auto* block = typeInfoLookupBlock;
+    return block != nullptr ? Cache::FindSubType(*block, Cache::Epoch(), sub, super) : -1;
+}
 #endif
 
 namespace {
@@ -448,6 +494,9 @@ void TypeInfoLookupCache::FillGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* a
 
 void TypeInfoLookupCache::FillMTable(TypeInfo* receiver, TypeInfo* itf, FuncPtr* result, U64 sampled)
 {
+    if (result == nullptr || sharedTables[SharedSlot(receiver, itf)].Publish(receiver, itf, result, sampled)) {
+        return;
+    }
     if (Block* block = AcquireLookupBlock()) {
         StoreMTable(*block, sampled, receiver, itf, result);
     }
@@ -462,6 +511,9 @@ void TypeInfoLookupCache::FillOuter(TypeInfo* receiver, TypeInfo* itf, U64 index
 
 void TypeInfoLookupCache::FillSubType(TypeInfo* sub, TypeInfo* super, bool result, U64 sampled)
 {
+    if (sharedSubTypes[SharedSlot(sub, super)].Publish(sub, super, result, sampled)) {
+        return;
+    }
     if (Block* block = AcquireLookupBlock()) {
         StoreSubType(*block, sampled, sub, super, result);
     }
@@ -1111,7 +1163,7 @@ ExtensionData* TypeInfo::FindExtensionData(TypeInfo* itf, bool searchRecursively
 FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 {
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
-    FuncPtr* cached = TypeInfoLookupCache::LookupMTable(this, itf);
+    FuncPtr* cached = LookupMTableWithFallback(this, itf);
     if (LIKELY(cached != nullptr)) {
         return cached;
     }
@@ -1314,7 +1366,7 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
 FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
-    FuncPtr* cachedTable = TypeInfoLookupCache::LookupMTable(this, itf);
+    FuncPtr* cachedTable = LookupMTableWithFallback(this, itf);
     if (LIKELY(cachedTable != nullptr)) {
         TypeInfo* cachedOuter = TypeInfoLookupCache::LookupOuter(this, itf, index);
         if (LIKELY(cachedOuter != nullptr)) {
@@ -1404,7 +1456,7 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 ind
 bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 {
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
-    const int cached = TypeInfoLookupCache::LookupSubType(this, typeInfo);
+    const int cached = LookupSubTypeWithFallback(this, typeInfo);
     if (LIKELY(cached >= 0)) {
         return cached != 0;
     }

@@ -269,7 +269,7 @@ private:
 class TypeInfo;
 class TypeTemplate;
 
-// Per-thread, direct-mapped memo of the metadata lookups that compiled code
+// Direct-mapped memo of the metadata lookups that compiled code
 // reaches on every generic allocation, interface call and checked cast:
 //   generic instantiation (template, args[0..2])  -> TypeInfo*
 //   interface table       (receiver, interface)   -> FuncPtr*
@@ -282,9 +282,9 @@ class TypeTemplate;
 // table lock), generic fast-map invalidation on image unload, and
 // TypeInfoManager init/fini. Entries hold only API results that live as long
 // as their image, never pointers into map storage.
-// The cache block is heap allocated on the first fill and released by a
-// pthread key destructor; the initial-exec TLS segment grows by one pointer
-// and one counter only.
+// Pair lookups share the first result for each slot in an epoch. Collisions,
+// generic instantiations and method outer types use a per-thread block allocated
+// on demand and released by a pthread key destructor.
 class TypeInfoLookupCache final {
 public:
     static constexpr U32 MAX_GENERIC_ARGS = 3;
@@ -331,9 +331,10 @@ public:
     // Called once the mutation is visible to readers that synchronize with it.
     static void Advance() { (void)epoch.fetch_add(1, std::memory_order_seq_cst); }
 
-    // Calling-thread cache. Lookups never allocate; a miss is nullptr (or -1
+    // Lookups never allocate; a miss is nullptr (or -1
     // for subtype). `sampled` must be the Epoch() read before the source
-    // lookup started; a fill with a stale epoch never hits.
+    // lookup started; a fill with a stale epoch never hits. The compiler
+    // probes only the shared slot for pairs; TypeInfo also checks overflow.
     static TypeInfo* LookupGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
     static FuncPtr* LookupMTable(TypeInfo* receiver, TypeInfo* itf);
     static TypeInfo* LookupOuter(TypeInfo* receiver, TypeInfo* itf, U64 index);
@@ -376,6 +377,24 @@ public:
 
 private:
     static std::atomic<U64> epoch;
+#if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+    // The default TLS model supports late dlopen but requires a resolver call
+    // even on a hit. Keep the common pair probe independent of the worker.
+    static constexpr U32 SHARED_BITS = 9;
+    template <class Result>
+    struct SharedPair {
+        std::atomic<U64> stamp {0};
+        std::atomic<TypeInfo*> first {nullptr};
+        std::atomic<TypeInfo*> second {nullptr};
+        std::atomic<Result> value {};
+
+        Result Find(TypeInfo* a, TypeInfo* b, Result miss) const;
+        bool Publish(TypeInfo* a, TypeInfo* b, Result result, U64 sampled);
+    };
+    static size_t SharedSlot(TypeInfo* first, TypeInfo* second);
+    static SharedPair<FuncPtr*> sharedTables[1U << SHARED_BITS];
+    static SharedPair<int> sharedSubTypes[1U << SHARED_BITS];
+#endif
 };
 
 #if defined(MRT_TESTABLE_INTERNALS)
@@ -386,9 +405,7 @@ private:
 #endif
 
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
-// Owned by MClass.cpp. A trivially initialized __thread pointer needs no C++
-// TLS wrapper call, so the inline hit paths below stay leaf code in every
-// CJ_MCC_* entry that uses them.
+// Owned by MClass.cpp. Trivial initialization avoids a C++ TLS wrapper.
 extern __thread TypeInfoLookupCache::Block* typeInfoLookupBlock MRT_TLS_INITIAL_EXEC;
 #endif
 
@@ -492,6 +509,29 @@ inline int TypeInfoLookupCache::FindSubType(const Block& block, U64 current, Typ
 }
 
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
+inline size_t TypeInfoLookupCache::SharedSlot(TypeInfo* first, TypeInfo* second)
+{
+    // One scaled add and a 32-bit Fibonacci hash. Both full addresses are
+    // compared on a hit, including for equal offsets in different images.
+    const U32 key = static_cast<U32>(TypeInfoLookupDetail::Bits(first) + 2 * TypeInfoLookupDetail::Bits(second));
+    return (key * 0x9E3779B9U) >> (32 - SHARED_BITS);
+}
+
+template <class Result>
+inline Result TypeInfoLookupCache::SharedPair<Result>::Find(TypeInfo* a, TypeInfo* b, Result miss) const
+{
+    const U64 published = stamp.load(std::memory_order_acquire);
+    if (!TypeInfoLookupDetail::EpochMatches(published, Epoch()) ||
+        first.load(std::memory_order_relaxed) != a || second.load(std::memory_order_relaxed) != b) {
+        return miss;
+    }
+    const Result result = value.load(std::memory_order_relaxed);
+    // Seeing any field from a replacement synchronizes with its release
+    // fence, so the final stamp check must see the claim or a newer epoch.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return stamp.load(std::memory_order_relaxed) == published ? result : miss;
+}
+
 inline TypeInfo* TypeInfoLookupCache::LookupGeneric(TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
     const Block* block = typeInfoLookupBlock;
@@ -500,8 +540,7 @@ inline TypeInfo* TypeInfoLookupCache::LookupGeneric(TypeTemplate* tt, U32 argSiz
 
 inline FuncPtr* TypeInfoLookupCache::LookupMTable(TypeInfo* receiver, TypeInfo* itf)
 {
-    const Block* block = typeInfoLookupBlock;
-    return LIKELY(block != nullptr) ? FindMTable(*block, Epoch(), receiver, itf) : nullptr;
+    return sharedTables[SharedSlot(receiver, itf)].Find(receiver, itf, nullptr);
 }
 
 inline TypeInfo* TypeInfoLookupCache::LookupOuter(TypeInfo* receiver, TypeInfo* itf, U64 index)
@@ -512,8 +551,7 @@ inline TypeInfo* TypeInfoLookupCache::LookupOuter(TypeInfo* receiver, TypeInfo* 
 
 inline int TypeInfoLookupCache::LookupSubType(TypeInfo* sub, TypeInfo* super)
 {
-    const Block* block = typeInfoLookupBlock;
-    return LIKELY(block != nullptr) ? FindSubType(*block, Epoch(), sub, super) : -1;
+    return sharedSubTypes[SharedSlot(sub, super)].Find(sub, super, -1);
 }
 #else
 inline TypeInfo* TypeInfoLookupCache::LookupGeneric(TypeTemplate*, U32, TypeInfo*[]) { return nullptr; }
@@ -624,9 +662,9 @@ struct MTableDesc {
         // reader whose acquire load of the generation observes this advance
         // also observes the detached table and cannot read `old`.
         //
-        // This must precede the per-thread epoch advance below. A reader
-        // samples the per-thread epoch before probing the fused cache and tags
-        // any per-thread fill with that sample; if it observes the new epoch it
+        // This must precede the lookup epoch advance below. A reader
+        // samples the lookup epoch before probing the fused cache and tags
+        // any subsequent fill with that sample; if it observes the new epoch it
         // also observes this generation and cannot hit a fused entry for `old`,
         // and a fill tagged with the old epoch is stale once the advance lands.
         if (old != nullptr) {
@@ -634,7 +672,7 @@ struct MTableDesc {
         }
 #endif
         // Callers mutate the table under mTableMutex right after this call.
-        // Retire every per-thread lookup result filled from `old` and every
+        // Retire every lookup result filled from `old` and every
         // subtype answer read from a fully handled table before the mutation.
         // A table that is neither published nor fully handled has no cached
         // dependants: lookups first resolve it fully under the same lock.
@@ -1237,7 +1275,7 @@ private:
     ExtensionData* FindExtensionData(TypeInfo* itf, bool searchRecursively = false);
     ExtensionData* FindExtensionDataRecursively(TypeInfo* itf);
     // Uncached bodies of the public lookups; the public entries try the
-    // per-thread TypeInfoLookupCache first.
+    // TypeInfoLookupCache first.
     FuncPtr* GetMTableSlow(TypeInfo* itf);
     TypeInfo* GetMethodOuterTISlow(TypeInfo* itf, U64 index);
     FuncPtr* GetMTableAndOuterTISlow(TypeInfo* itf, U64 index, TypeInfo** outerTI);
