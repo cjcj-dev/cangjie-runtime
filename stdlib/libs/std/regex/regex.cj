@@ -61,8 +61,8 @@ class FindIterator <: Iterator<MatchData> {
  * Description: Used to retrieve and replace text that conforms to a certain pattern.
  */
 public class Regex {
-    // refers to `pcre2_code*` in PCRE2, and indicates the compiled pattern
-    let re: Pcre2CodePtr
+    // A reference to the native compiled pattern and its lazy JIT state.
+    let re: RegexHandlePtr
 
     var pattern: String
     var flags: Array<RegexFlag>
@@ -76,14 +76,13 @@ public class Regex {
         let options: UInt32 = RegexFlag.getValue(flags)
 
         unsafe {
-            let patternCString = LibC.mallocCString(pattern)
-            if (patternCString.isNull()) {
-                throw RegexException("Failed to allocate memory for pattern.")
-            }
-
             var result = CompileResult(CPointer<Unit>(), 0, 0)
-            CJ_REGEX_Compile(patternCString, options, inout result)
-            LibC.free(patternCString)
+            let bytes = acquireArrayRawData(pattern.rawData())
+            try {
+                CJ_REGEX_Compile(bytes.pointer, UIntNative(pattern.size), options, inout result)
+            } finally {
+                releaseArrayRawData(bytes)
+            }
             if (result.re.isNull()) {
                 let errorMsgCString = CJ_REGEX_GetErrorMsg(result.errorCode)
                 if (errorMsgCString.isNull()) {

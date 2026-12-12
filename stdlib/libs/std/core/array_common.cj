@@ -564,6 +564,7 @@ public struct CPointerHandle<T> where T <: CType {
         this(arr, ptr)
     }
 
+    @Frozen
     internal init(arr: Array<T>, ptr: CPointer<T>) {
         this.pointer = ptr
         this.array = arr

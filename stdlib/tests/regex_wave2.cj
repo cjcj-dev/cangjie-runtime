@@ -5,6 +5,7 @@
  */
 
 import std.regex.*
+import std.runtime.gc
 import std.unittest.*
 
 @Test
@@ -123,5 +124,30 @@ class RegexWave2 {
         for (worker in workers) {
             @Assert(worker.get())
         }
+    }
+
+    @TestCase
+    func constructsAndFinalizesRegexesWhileMatching(): Unit {
+        let pattern = #"^([a-z]+):\d+$"#
+        let retained = Regex(pattern, [])
+        let workers = Array(16, { _ =>
+            spawn {
+                for (i in 0..256) {
+                    let regex = Regex(pattern, [])
+                    if (!regex.matches("abc:42") || regex.matches("ABC:42")) {
+                        return false
+                    }
+                    if (i % 64 == 0) {
+                        gc()
+                    }
+                }
+                return true
+            }
+        })
+        for (worker in workers) {
+            @Assert(worker.get())
+        }
+        @Assert(retained.matches("xyz:17"))
+        @Assert(Regex("abc\0(", []).matches("abc"))
     }
 }
