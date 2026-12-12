@@ -15,6 +15,7 @@ public:
     static size_t relocation_headroom();
     static size_t relocation_headroom(size_t effective_capacity, bool has_medium_pages);
     static size_t relocation_headroom(size_t effective_capacity, size_t max_live_medium_page_size);
+    static size_t collection_headroom(size_t capacity, size_t largest_medium_page);
     static size_t effective_medium_page_size(size_t effective_capacity);
     static size_t initial_cache_size(size_t max_capacity);
     static size_t initial_soft_max(size_t max_capacity);

@@ -1490,3 +1490,15 @@ GC_RUNTIME_OTHER_VM_TEST(GcLifecycleLog, GenerationStart)
     std::fprintf(stderr, "GCLOG_TARGET generation_start_records=%zu expected=1\n", count);
     GC_EXPECT_EQ(count, size_t{1});
 }
+
+GC_COMPONENT_OTHER_VM_TEST(GcDirector, DeadlineReservesWorkerRelocationPages)
+{
+    SoftMaxHeapSize.store(64 * MB);
+    ConcGCThreads = 8;
+    CreateStandaloneHeap(1024);
+    const size_t partitions = ZPerNUMAStorage::count();
+    const size_t workers = ConcGCThreads * ZPageSizeSmall;
+    GC_EXPECT_TRUE(ZHeuristics::use_dynamic_soft_max());
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 0), workers * partitions);
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 16 * MB), (workers + 16 * MB) * partitions);
+}

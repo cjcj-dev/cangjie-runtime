@@ -274,7 +274,7 @@ static ZDriverRequest rule_minor_allocation_rate_dynamic(const ZDirectorStats& s
     }
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = capacity - std::min(capacity, used);
-    const size_t headroom = ZHeuristics::relocation_headroom(capacity, stats.heap.largest_medium_page_size);
+    const size_t headroom = ZHeuristics::collection_headroom(capacity, stats.heap.largest_medium_page_size);
     const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const auto alloc_rate_stats = stats.mutator_alloc_rate;
     const double alloc_rate_sd_percent = alloc_rate_stats.sd / (alloc_rate_stats.avg + 1.0);
@@ -329,7 +329,7 @@ static bool rule_minor_allocation_rate_static(const ZDirectorStats& stats)
     const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = soft_max_capacity - std::min(soft_max_capacity, used);
-    const size_t headroom = ZHeuristics::relocation_headroom(soft_max_capacity, stats.heap.largest_medium_page_size);
+    const size_t headroom = ZHeuristics::collection_headroom(soft_max_capacity, stats.heap.largest_medium_page_size);
     const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const auto alloc_rate_stats = stats.mutator_alloc_rate;
     const double max_alloc_rate =
@@ -366,7 +366,7 @@ static bool is_high_usage(const ZDirectorStats& stats, bool log = false)
     }
     const size_t used = stats.heap.used;
     const size_t free_including_headroom = soft_max_capacity - std::min(soft_max_capacity, used);
-    const size_t headroom = ZHeuristics::relocation_headroom(soft_max_capacity, stats.heap.largest_medium_page_size);
+    const size_t headroom = ZHeuristics::collection_headroom(soft_max_capacity, stats.heap.largest_medium_page_size);
     const size_t free = free_including_headroom - std::min(free_including_headroom, headroom);
     const double free_percent = 100.0 * static_cast<double>(free) / static_cast<double>(soft_max_capacity);
     if (log) {

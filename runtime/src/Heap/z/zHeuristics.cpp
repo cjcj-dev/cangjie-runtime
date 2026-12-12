@@ -96,26 +96,35 @@ size_t ZHeuristics::effective_medium_page_size(size_t effective_capacity)
     return std::max(ZPageSizeMediumMin, std::min(ZPageSizeMediumMax, round_down_pow2(effective_capacity / 32)));
 }
 
+static size_t dynamic_headroom(size_t capacity, size_t largest_medium_page, size_t small_workers)
+{
+    const size_t medium = largest_medium_page == 0 ? 0 :
+        std::max(largest_medium_page, ZHeuristics::effective_medium_page_size(capacity));
+    return (small_workers * ZPageSizeSmall + medium) * ZPerNUMAStorage::count();
+}
+
 size_t ZHeuristics::relocation_headroom(size_t effective_capacity, size_t max_live_medium_page_size)
 {
     if (!use_dynamic_soft_max()) {
         return relocation_headroom();
     }
-    // ZGC zHeuristics.cpp:61-73: reserve relocation targets per NUMA partition,
-    // covering the largest live Medium page so shrinking soft_max never forces
-    // larger pre-existing Medium pages into in-place fallback.
     const size_t small_workers = std::min<size_t>(ConcGCThreads,
         std::max<size_t>(1, effective_capacity / 50 / ZPageSizeSmall));
-    const size_t medium = max_live_medium_page_size > 0
-        ? std::max(max_live_medium_page_size, effective_medium_page_size(effective_capacity))
-        : 0;
-    return (small_workers * ZPageSizeSmall + medium) * ZPerNUMAStorage::count();
+    return dynamic_headroom(effective_capacity, max_live_medium_page_size, small_workers);
 }
 
 size_t ZHeuristics::relocation_headroom(size_t effective_capacity, bool has_medium_pages)
 {
     return relocation_headroom(effective_capacity,
         has_medium_pages ? effective_medium_page_size(effective_capacity) : size_t{0});
+}
+
+size_t ZHeuristics::collection_headroom(size_t capacity, size_t largest_medium_page)
+{
+    // zDirector.cpp:158-161 and zHeuristics.cpp:61-66. Every concurrent worker
+    // can claim a private small relocation target before a source page is freed.
+    return use_dynamic_soft_max() ? dynamic_headroom(capacity, largest_medium_page, ConcGCThreads)
+                                  : relocation_headroom();
 }
 
 size_t ZHeuristics::initial_cache_size(size_t max_capacity)
