@@ -188,6 +188,51 @@ GC_TEST(GcDirector, WarmupCountsOnlyWarmupRequests)
     GC_EXPECT_EQ(cycle.Stats(20).warmupCycles, 3u);
 }
 
+GC_COMPONENT_OTHER_VM_TEST(GcDirector, LargePageWarmupAllowanceIsBounded)
+{
+    SoftMaxHeapSize.store(64 * MB, std::memory_order_release);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(64 * MB, 256 * MB, 0), size_t{0});
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(64 * MB, 256 * MB, 38 * MB), size_t{38} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(64 * MB, 192 * MB, 48 * MB), size_t{32} * MB);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(64 * MB, 128 * MB, 48 * MB), size_t{0});
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(480 * MB, 2 * GB, 192 * MB), size_t{64} * MB);
+    SoftMaxHeapSize.store(0, std::memory_order_release);
+    GC_EXPECT_EQ(ZSoftMaxPolicy::warmup_allowance(64 * MB, 256 * MB, 38 * MB), size_t{0});
+}
+
+#if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
+GC_RUNTIME_OTHER_VM_TEST(GcDirector, LargePageBurstDefersFirstWarmup)
+{
+    RuntimeParam params{};
+    params.heapParam.heapSize = 256 * 1024;
+    params.coParam.processorNum = 1;
+    GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
+    auto& heap = Heap::GetHeap();
+    auto& mutators = MutatorManager::Instance();
+    mutators.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    std::vector<U64> roots;
+    {
+        ScopedObjectAccess access;
+        roots = AllocateRootedCapacity(48 * MB, true);
+    }
+    const auto tick = ZWave1DirectorTestAccess::TestTickCount();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (ZWave1DirectorTestAccess::TestTickCount() < tick + 4 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    GC_EXPECT_TRUE(ZWave1DirectorTestAccess::TestTickCount() >= tick + 4);
+    GC_EXPECT_EQ(heap.old().CycleStats().Stats(TimeUtil::NanoSeconds()).warmupCycles, 0u);
+    GC_EXPECT_EQ(heap.page_allocator().large_page_bytes(), size_t{48} * MB);
+    for (const U64 root : roots) {
+        heap.cross_vm().export_roots().RemoveExportRoot(root);
+    }
+    heap.RequestGC(GC_REASON_USER);
+    GC_EXPECT_EQ(heap.page_allocator().large_page_bytes(), size_t{0});
+    mutators.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+#endif
+
 // Real allocation -> director thread -> driver -> cycle statistics. No direct
 // rule calls or synthesized statistics are supplied to the director.
 GC_RUNTIME_OTHER_VM_TEST(GcDirector, ProductWarmupStopsAfterThreeCycles)

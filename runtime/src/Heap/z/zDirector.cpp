@@ -48,6 +48,22 @@ size_t ZSoftMaxPolicy::warmup_threshold(size_t soft, size_t max_capacity, uint32
     return std::max(static_cast<size_t>(base_soft * pct), floor_bytes);
 }
 
+// A large page holds one object. During array growth the old and new
+// payloads must coexist, and collecting while the new one is being filled
+// forces a restart with store-bad nulls. Allow at most one extra initial
+// window for these pages, leaving at least half the hard heap in reserve.
+size_t ZSoftMaxPolicy::warmup_allowance(size_t soft, size_t maximum, size_t large_bytes)
+{
+    if (large_bytes == 0 || !ZHeuristics::use_dynamic_soft_max()) {
+        return 0;
+    }
+    const size_t initial = std::min(soft, ZHeuristics::initial_soft_max(maximum));
+    if (initial >= maximum / 2) {
+        return 0;
+    }
+    return std::min({large_bytes, initial, maximum / 2 - initial});
+}
+
 double ZSoftMaxPolicy::proactive_time(double average, double deviation)
 {
     return average + std::min(deviation * one_in_1000, average);
@@ -150,6 +166,7 @@ struct ZWorkerResizeStats {
 
 struct ZDirectorHeapStats {
     size_t soft_max_heap_size = 0;
+    size_t warmup_allowance = 0;
     size_t used = 0;
     size_t largest_medium_page_size = 0;
     uint32_t total_collections = 0;
@@ -368,7 +385,14 @@ static bool is_young_small(const ZDirectorStats& stats)
 
 static bool is_high_usage(const ZDirectorStats& stats, bool log = false)
 {
-    const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
+    // Until we have timings, sample high usage against the same window
+    // as the first warmup. Keep the full relocation reserve in that window.
+    size_t soft_max_capacity = stats.heap.soft_max_heap_size;
+    if (!stats.old_stats.cycle.isTimeTrustable && stats.heap.warmup_allowance != 0) {
+        const size_t initial = std::min(soft_max_capacity,
+            ZHeuristics::initial_soft_max(Heap::GetHeap().GetMaxCapacity()));
+        soft_max_capacity = std::max(soft_max_capacity, initial + stats.heap.warmup_allowance);
+    }
     if (soft_max_capacity == 0) {
         return true;
     }
@@ -438,6 +462,19 @@ static bool rule_major_timer(const ZDirectorStats& stats)
     return time_until_gc <= 0;
 }
 
+static bool recent_major_sample(const ZDirectorStats& stats)
+{
+    const size_t used_after_last_gc = stats.old_stats.stat_heap.usedAtRelocateEnd;
+    const size_t used_increase_threshold = static_cast<size_t>(stats.heap.soft_max_heap_size * 0.10);
+    const size_t used_threshold = used_after_last_gc + used_increase_threshold;
+    if (stats.heap.used < used_threshold && stats.old_stats.cycle.timeSinceLast < 5 * 60) {
+        VLOG(REPORT, "Rule Major: UsedUntilEnabled: %zuMB, TimeUntilEnabled: %.3fs\n",
+            (used_threshold - stats.heap.used) / MB, 5 * 60 - stats.old_stats.cycle.timeSinceLast);
+        return true;
+    }
+    return false;
+}
+
 static bool rule_major_warmup(const ZDirectorStats& stats)
 {
     if (ZCollectionIntervalOnly) {
@@ -448,7 +485,14 @@ static bool rule_major_warmup(const ZDirectorStats& stats)
     }
     const size_t soft_max_capacity = stats.heap.soft_max_heap_size;
     const size_t used_threshold = ZSoftMaxPolicy::warmup_threshold(
-        soft_max_capacity, Heap::GetHeap().GetMaxCapacity(), stats.old_stats.cycle.warmupCycles);
+        soft_max_capacity, Heap::GetHeap().GetMaxCapacity(), stats.old_stats.cycle.warmupCycles) +
+        stats.heap.warmup_allowance;
+    // A recent major already sampled these pages. Wait for more allocation
+    // before sampling them again unless space is tight.
+    if (stats.heap.warmup_allowance != 0 && stats.old_stats.cycle.completedCollections != 0 &&
+        recent_major_sample(stats) && !is_high_usage(stats)) {
+        return false;
+    }
     VLOG(REPORT, "Rule Major: Warmup %u, Used: %zuMB, UsedThreshold: %zuMB\n",
         stats.old_stats.cycle.warmupCycles + 1, stats.heap.used / MB, used_threshold / MB);
     return stats.heap.used >= used_threshold;
@@ -534,12 +578,7 @@ static bool rule_major_proactive(const ZDirectorStats& stats)
     if (!stats.old_stats.cycle.isWarm) {
         return false;
     }
-    const size_t used_after_last_gc = stats.old_stats.stat_heap.usedAtRelocateEnd;
-    const size_t used_increase_threshold = static_cast<size_t>(stats.heap.soft_max_heap_size * 0.10);
-    const size_t used_threshold = used_after_last_gc + used_increase_threshold;
-    if (stats.heap.used < used_threshold && stats.old_stats.cycle.timeSinceLast < 5 * 60) {
-        VLOG(REPORT, "Rule Major: Proactive, UsedUntilEnabled: %zuMB, TimeUntilEnabled: %.3fs\n",
-            (used_threshold - stats.heap.used) / MB, 5 * 60 - stats.old_stats.cycle.timeSinceLast);
+    if (recent_major_sample(stats)) {
         return false;
     }
     const auto proactive_cpu_time = [](const ZStatCycleStats& cycle) {
@@ -758,6 +797,10 @@ static ZDirectorStats sample_stats()
     stats.heap.total_collections = ZCollectedHeap::heap()->total_collections();
     stats.young_stats.cycle = (*ZGeneration::young()).CycleStats().Stats(now);
     stats.old_stats.cycle = (*ZGeneration::old()).CycleStats().Stats(now);
+    if (!stats.old_stats.cycle.isWarm) {
+        stats.heap.warmup_allowance = ZSoftMaxPolicy::warmup_allowance(stats.heap.soft_max_heap_size,
+            Heap::GetHeap().GetMaxCapacity(), regions.large_page_bytes());
+    }
     stats.young_stats.workers = (*ZGeneration::young()).StatWorkers()->stats();
     stats.old_stats.workers = (*ZGeneration::old()).StatWorkers()->stats();
     stats.young_stats.resize = sample_worker_resize_stats(stats.young_stats.cycle, stats.young_stats.workers,

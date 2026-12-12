@@ -346,6 +346,7 @@ public:
     size_t soft_max_capacity() const;
     size_t set_soft_max_capacity(size_t size);
     bool has_medium_pages() const { return mediumPages.load(std::memory_order_relaxed) != 0; }
+    size_t large_page_bytes() const { return largePageBytes.load(std::memory_order_relaxed); }
     size_t largest_medium_page_size() const
     {
         for (size_t i = kMediumSizeClasses; i-- > 0;) {
@@ -597,6 +598,7 @@ private:
     }
     std::atomic<size_t> pageAllocatorUsed{ 0 };
     std::atomic<size_t> mediumPages{ 0 };
+    std::atomic<size_t> largePageBytes{ 0 };
     std::atomic<size_t> mediumPagesByShift[kMediumSizeClasses]{};
     std::atomic<uint64_t> mutatorAllocEpoch{ 0 };
     std::atomic<uint64_t> reserveEpochBaseline{ 0 };

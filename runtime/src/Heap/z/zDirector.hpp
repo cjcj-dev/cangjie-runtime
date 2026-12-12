@@ -17,6 +17,7 @@ namespace MapleRuntime {
 class ZSoftMaxPolicy {
 public:
     static size_t warmup_threshold(size_t soft, size_t max_capacity, uint32_t completed);
+    static size_t warmup_allowance(size_t soft, size_t maximum, size_t large_bytes);
     static double proactive_time(double average, double deviation);
     size_t update(size_t soft, size_t maximum, size_t used, size_t live, size_t headroom,
                   double allocation_rate, double gc_cpu_time, double gc_cpu_load, uint32_t active_cpus,

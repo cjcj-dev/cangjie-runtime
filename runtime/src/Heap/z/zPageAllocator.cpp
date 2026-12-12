@@ -882,6 +882,8 @@ void RegionManager::prepare_memory_for_free(ZPage* page, ZArray<ZVirtualMemory>*
     if (page->is_medium()) {
         CHECK(mediumPagesByShift[medium_size_class(vmem.size())].fetch_sub(1, std::memory_order_relaxed) > 0);
         CHECK(mediumPages.fetch_sub(1, std::memory_order_relaxed) > 0);
+    } else if (page->is_large()) {
+        CHECK(largePageBytes.fetch_sub(vmem.size(), std::memory_order_relaxed) >= vmem.size());
     }
     safe_destroy_page(page);
     vmems->push(vmem);
@@ -1132,6 +1134,8 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
     if (page->is_medium()) {
         mediumPagesByShift[medium_size_class(vmem.size())].fetch_add(1, std::memory_order_relaxed);
         mediumPages.fetch_add(1, std::memory_order_relaxed);
+    } else if (page->is_large()) {
+        largePageBytes.fetch_add(vmem.size(), std::memory_order_relaxed);
     }
     NoteUsedGenerationDelta(page->GetOwnerGeneration(), static_cast<ssize_t>(vmem.size()));
     return page;
