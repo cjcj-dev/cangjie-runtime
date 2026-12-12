@@ -77,14 +77,15 @@ void ZWorkers::set_inactive()
 // zWorkers.cpp:92-106
 void ZWorkers::run(ZTask* task)
 {
-    VLOG(GCPHASE, "Executing %s using %s with %u workers", task->name(), _workers.name(), active_workers());
-
+    uint32_t nworkers;
     {
         std::lock_guard<std::mutex> locker(_resize_lock);
-        _stats->at_start(active_workers());
+        nworkers = _workers.prepare_dispatch();
+        _stats->at_start(nworkers);
     }
 
-    _workers.run_task(task->worker_task());
+    VLOG(GCPHASE, "Executing %s using %s with %u workers", task->name(), _workers.name(), nworkers);
+    _workers.dispatch_task(task->worker_task(), nworkers);
 
     {
         std::lock_guard<std::mutex> locker(_resize_lock);
@@ -116,16 +117,16 @@ void ZWorkers::run(ZRestartableTask* task)
 // zWorkers.cpp:126-137
 void ZWorkers::run_all(ZTask* task)
 {
-    // Get and set number of active workers
-    const uint32_t prev_active_workers = _workers.active_workers();
-    _workers.set_active_workers(_workers.max_workers());
+    std::unique_lock<std::mutex> locker(_resize_lock);
+    WithActiveWorkers all(&_workers, _workers.max_workers());
+    const uint32_t nworkers = _workers.active_workers();
+    locker.unlock();
 
-    // Execute task using all workers
-    VLOG(GCPHASE, "Executing %s using %s with %u workers", task->name(), _workers.name(), active_workers());
-    _workers.run_task(task->worker_task());
+    VLOG(GCPHASE, "Executing %s using %s with %u workers", task->name(), _workers.name(), nworkers);
+    _workers.dispatch_task(task->worker_task(), nworkers);
 
-    // Restore number of active workers
-    _workers.set_active_workers(prev_active_workers);
+    // Restore the previous width under the same lock.
+    locker.lock();
 }
 
 void ZWorkers::threads_do(const std::function<void(WorkerThread*)>& tc) const

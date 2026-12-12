@@ -28,21 +28,31 @@ extern "C" {
 /* Cyclic inspection interval 10ms */
 const int CYCLE_TIME = 10000;
 
-// Pair the exit notification with the state check immediately before sleep.
-static std::mutex sleepMutex;
-static std::condition_variable sleepCondition;
+struct SchmonSleepState {
+    std::mutex mutex;
+    std::condition_variable condition;
+};
+
+static SchmonSleepState& GetSchmonSleepState()
+{
+    // exit() can run static destructors while the monitor is still asleep.
+    static auto* state = new SchmonSleepState;
+    return *state;
+}
 
 static void SchmonSleep(Schedule* schedule)
 {
-    std::unique_lock<std::mutex> lock(sleepMutex);
-    sleepCondition.wait_for(lock, std::chrono::microseconds(CYCLE_TIME),
-                            [schedule] { return schedule->state == SCHEDULE_EXITING; });
+    auto& sleep = GetSchmonSleepState();
+    std::unique_lock<std::mutex> lock(sleep.mutex);
+    sleep.condition.wait_for(lock, std::chrono::microseconds(CYCLE_TIME),
+                             [schedule] { return schedule->state == SCHEDULE_EXITING; });
 }
 
 void SchmonWakeForExit(void)
 {
-    std::lock_guard<std::mutex> lock(sleepMutex);
-    sleepCondition.notify_one();
+    auto& sleep = GetSchmonSleepState();
+    std::lock_guard<std::mutex> lock(sleep.mutex);
+    sleep.condition.notify_one();
 }
 
 const int PREEMPT_TIME = 10000000;

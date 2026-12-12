@@ -76,6 +76,21 @@ GC_TEST(RelocationSetSelector, PreFilterDropsLowGarbage)
     GC_EXPECT_EQ(selector.selected_small()->length(), 0);
 }
 
+GC_TEST(RelocationSetSelector, LiveAboveMarkStartUsageSaturatesGarbage)
+{
+    SelectorPageFixture fx;
+    ZPage* page = fx.takeSmall();
+    GC_EXPECT_TRUE(page != nullptr);
+    page->inc_live(1, 64);
+    ZRelocationSetSelector selector(ZFragmentationLimit);
+    selector.register_live_page(page);
+    ZStatHeap heap;
+    GC_EXPECT_EQ(heap.UsedGenerationAtMarkStart(), 0u);
+    heap.AtSelectRelocationSet(selector.stats());
+    GC_EXPECT_EQ(heap.LiveAtMarkEnd(), 64u);
+    GC_EXPECT_EQ(heap.GarbageAtMarkEnd(), 0u);
+}
+
 GC_TEST(RelocationSetSelector, SemiSortUsesPartitionFingers)
 {
     SelectorPageFixture fx;

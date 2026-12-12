@@ -117,7 +117,7 @@ void WorkerThreads::stop()
 void WorkerThreads::initialize_workers(bool defer_creation)
 {
     const uint32_t initial_active_workers = defer_creation ? 1u : _max_workers;
-    if (set_active_workers(initial_active_workers) != initial_active_workers) {
+    if (ensure_workers(initial_active_workers) != initial_active_workers) {
         CHECK_DETAIL(false, "Failed to create %s worker threads", _name);
     }
     // Preserve the configured dispatch width until the director selects one.
@@ -149,7 +149,7 @@ WorkerThread* WorkerThreads::create_worker(uint32_t name_suffix)
 }
 
 // gc/shared/workerThread.cpp:133-156
-uint32_t WorkerThreads::set_active_workers(uint32_t num_workers)
+uint32_t WorkerThreads::ensure_workers(uint32_t num_workers)
 {
     CHECK_DETAIL(num_workers > 0 && num_workers <= _max_workers,
                  "Invalid number of active workers %u (should be 1-%u)", num_workers, _max_workers);
@@ -167,7 +167,12 @@ uint32_t WorkerThreads::set_active_workers(uint32_t num_workers)
         _created_workers.store(local_created_workers, std::memory_order_release);
     }
 
-    _active_workers = std::min(local_created_workers, num_workers);
+    return std::min(local_created_workers, num_workers);
+}
+
+uint32_t WorkerThreads::set_active_workers(uint32_t num_workers)
+{
+    _active_workers = ensure_workers(num_workers);
 
     VLOG(REPORT, "%s: using %u out of %u workers", _name, _active_workers, _max_workers);
 
@@ -210,16 +215,24 @@ void WorkerThreads::clear_indirect_states()
 #endif
 }
 
+uint32_t WorkerThreads::prepare_dispatch()
+{
+    // Tasks may already have sized barriers to the advertised width.
+    const uint32_t required = active_workers();
+    CHECK_DETAIL(ensure_workers(required) == required, "Failed to create %s worker threads", _name);
+    return required;
+}
+
+void WorkerThreads::dispatch_task(WorkerTask* task, uint32_t num_workers)
+{
+    set_indirect_states();
+    _dispatcher.coordinator_distribute_task(task, num_workers);
+    clear_indirect_states();
+}
+
 void WorkerThreads::run_task(WorkerTask* task)
 {
-    if (created_workers() < _active_workers) {
-        // Tasks may already have sized barriers to the advertised width.
-        const uint32_t required = _active_workers;
-        CHECK_DETAIL(set_active_workers(required) == required, "Failed to create %s worker threads", _name);
-    }
-    set_indirect_states();
-    _dispatcher.coordinator_distribute_task(task, _active_workers);
-    clear_indirect_states();
+    dispatch_task(task, prepare_dispatch());
 }
 
 void WorkerThreads::run_task(WorkerTask* task, uint32_t num_workers)

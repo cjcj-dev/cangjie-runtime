@@ -103,6 +103,42 @@ GC_TEST(TenuringThreshold, ReclaimingYoungKeepsSparseSurvivors)
     GC_EXPECT_EQ(ComputeTenuringThreshold(in), std::min(1u, MaxTenuringThreshold));
 }
 
+GC_TEST(TenuringThreshold, AllocationsOutpaceReclamation)
+{
+    constexpr size_t MiB = 1024 * 1024;
+    TenuringInputs in;
+    in.softMaxCapacity = 256 * MiB;
+    in.liveByAge[0] = 40 * MiB;
+    in.liveByAge[1] = 32 * MiB;
+    in.liveByAge[2] = 16 * MiB;
+    in.youngGarbage = 80 * MiB;
+    in.youngAllocated = in.youngGarbage;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 3u);
+
+    in.youngAllocated = 160 * MiB;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
+}
+
+GC_TEST(TenuringThreshold, NonShrinkingCohortsStillPromote)
+{
+    constexpr size_t MiB = 1024 * 1024;
+    TenuringInputs in;
+    in.softMaxCapacity = 256 * MiB;
+    for (PageAge age : kPageAgeRangeYoung) {
+        in.liveByAge[untype(age)] = 8 * MiB;
+    }
+    in.youngGarbage = 80 * MiB;
+    in.youngAllocated = 48 * MiB;
+    const uint32_t threshold = ComputeTenuringThreshold(in);
+    GC_EXPECT_EQ(threshold, std::min(kNumRelocationAges, MaxTenuringThreshold));
+    GC_EXPECT_TRUE(ShouldPromoteAge(untype(PageAge::survivor14), threshold));
+
+    in.youngAllocated = 160 * MiB;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
+    in.liveByAge[untype(PageAge::survivor14)] = 16 * MiB;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), 1u);
+}
+
 GC_TEST(TenuringThreshold, DistributionFlipBothDirections)
 {
     TenuringInputs gen;

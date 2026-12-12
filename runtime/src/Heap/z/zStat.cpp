@@ -814,7 +814,8 @@ void ZStatHeap::AtSelectRelocationSet(const ZRelocationSetSelectorStats& stats)
         live += stats.small(age).live() + stats.medium(age).live() + stats.large(age).live();
     }
     _atMarkEnd.live = live;
-    _atMarkEnd.garbage = _atMarkStart.usedGeneration - live;
+    const size_t usedGeneration = _atMarkStart.usedGeneration;
+    _atMarkEnd.garbage = usedGeneration > live ? usedGeneration - live : 0;
 }
 
 void ZStatHeap::AtRelocateStart(const ZPageAllocatorStats& stats)

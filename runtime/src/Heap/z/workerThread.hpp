@@ -71,6 +71,9 @@ public:
 
 // gc/shared/workerThread.hpp:85-129. A set of worker threads to execute tasks.
 class WorkerThreads {
+    friend class WithActiveWorkers;
+    friend class ZWorkers;
+
 private:
     const char* const _name;
     WorkerThread** _workers;
@@ -85,6 +88,10 @@ private:
     std::mutex _stop_lock;
 
     WorkerThread* create_worker(uint32_t name_suffix);
+    uint32_t ensure_workers(uint32_t num_workers);
+    // ZWorkers prepares the width under its resize lock, then dispatches unlocked.
+    uint32_t prepare_dispatch();
+    void dispatch_task(WorkerTask* task, uint32_t num_workers);
     void set_indirect_states();
     void clear_indirect_states();
 
@@ -173,7 +180,8 @@ public:
         _workers->set_active_workers(num_workers);
     }
 
-    ~WithActiveWorkers() { _workers->set_active_workers(_prev_active_workers); }
+    // The saved width may include workers deferred until the next dispatch.
+    ~WithActiveWorkers() { _workers->_active_workers = _prev_active_workers; }
 };
 } // namespace MapleRuntime
 #endif // MRT_GC_SHARED_WORKERTHREAD_HPP

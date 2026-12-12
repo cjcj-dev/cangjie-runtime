@@ -114,6 +114,24 @@ GC_TEST(ZWorkers, DynamicPoolStartsSmallAndGrowsOnDispatch)
     GC_EXPECT_EQ(created(), 4u);
 }
 
+GC_TEST(ZWorkers, SingleWorkerTaskPreservesDeferredCreation)
+{
+    WorkerThreads workers("Deferred", 4);
+    workers.initialize_workers(true);
+    Record single;
+    Task narrow([&] { single.Add(); });
+    workers.run_task(narrow.worker_task(), 1);
+    single.Check(1);
+    GC_EXPECT_EQ(workers.active_workers(), 4u);
+    GC_EXPECT_EQ(workers.created_workers(), 1u);
+
+    Record all;
+    Task full([&] { all.Add(); });
+    workers.run_task(full.worker_task());
+    all.Check(4);
+    GC_EXPECT_EQ(workers.created_workers(), 4u);
+}
+
 GC_TEST(ZWorkers, RunGivesEachActiveWorkerOneDistinctIdBelowActive)
 {
     Fixture fx(ZGenerationId::young, 4);
