@@ -28,6 +28,7 @@ extern "C" void* __dso_handle;
 
 namespace MapleRuntime {
 RwLock ThreadLocal::tlEnableLock;
+__attribute__((used))
 MRT_EXPORT thread_local uint64_t threadLocalData[sizeof(ThreadLocalData) / sizeof(uint64_t)] MRT_TLS_INITIAL_EXEC = {
 #if UINTPTR_MAX == UINT64_MAX
     0, 0, 0, 0, 0, 0, ThreadLocalData::DisarmedPollWord
@@ -117,7 +118,8 @@ void ThreadLocalData::SetMutator(Mutator* newMutator)
     }
 }
 
-#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(MRT_STARTUP_LOADED_TLS)
+#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && defined(__LP64__) && \
+    !defined(MRT_STARTUP_LOADED_TLS)
 // Clang 14 emits the general-dynamic sequence on x86-64. A TLS descriptor
 // lets glibc use a static offset when available and still resolve late-loaded
 // copies through the DTV when its optional static TLS surplus is exhausted.

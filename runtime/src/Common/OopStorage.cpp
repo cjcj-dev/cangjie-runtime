@@ -74,9 +74,14 @@ NativeSlot* OopStorage::Allocate()
     if (allocationHead == nullptr) {
         std::unique_ptr<Block> block(new Block());
         EnsureWritableArray();
-        block->activeIndex = activeArray->blocks.size();
-        activeArray->blocks.push_back(block.get());
+        auto& blocks = activeArray->blocks;
+        // Grow before indexing the block so neither insertion can leave a dangling pointer.
+        if (blocks.size() == blocks.capacity()) {
+            blocks.reserve(std::max(size_t{1}, blocks.size() * 2));
+        }
+        block->activeIndex = blocks.size();
         blocksBySlotAddress.emplace(reinterpret_cast<uintptr_t>(block->data.data()), block.get());
+        blocks.push_back(block.get());
         AddAllocationBlock(*block.release());
     }
     Block& block = *allocationHead;

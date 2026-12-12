@@ -881,7 +881,9 @@ bool MCC_MonitorWait(const void* ptr, int64_t timeout)
 void MCC_MonitorNotify(const void* ptr)
 {
     auto* waitNative = CastToT<CJMonitor*>(ptr)->waitNative.load(std::memory_order_acquire);
-    if (waitNative != nullptr) {
+    // The caller holds the monitor mutex. WaitqueuePush increments the
+    // count before MRT_MutexFullyUnlock releases that mutex.
+    if (waitNative != nullptr && WaitqueueGetWaitNum(&waitNative->wq) != 0) {
         MRT_ResumeOne(&waitNative->wq, nullptr, nullptr);
     }
 }
@@ -893,7 +895,7 @@ void MCC_MonitorNotify(const void* ptr)
 void MCC_MonitorNotifyAll(const void* ptr)
 {
     auto* waitNative = CastToT<CJMonitor*>(ptr)->waitNative.load(std::memory_order_acquire);
-    if (waitNative != nullptr) {
+    if (waitNative != nullptr && WaitqueueGetWaitNum(&waitNative->wq) != 0) {
         MRT_ResumeAll(&waitNative->wq, nullptr, nullptr);
     }
 }

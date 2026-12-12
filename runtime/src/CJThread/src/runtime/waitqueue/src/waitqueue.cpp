@@ -183,9 +183,6 @@ int WaitqueueWakeOne(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc, vo
     if (queue == nullptr) {
         return ERRNO_QUEUE_DOESNT_EXIST;
     }
-    if (callbackFunc == nullptr && queue->nwait.load(std::memory_order_acquire) == 0) {
-        return ERRNO_QUEUE_IS_EMPTY;
-    }
     pthread_mutex_lock(&queue->mutex);
     ret = WaitqueueWakePreparation(queue, callbackFunc, arg);
     if (ret != 0) {
@@ -239,9 +236,6 @@ int WaitqueueWakeAll(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc,
 
     if (queue == nullptr) {
         return ERRNO_QUEUE_DOESNT_EXIST;
-    }
-    if (callbackFunc == nullptr && queue->nwait.load(std::memory_order_acquire) == 0) {
-        return ERRNO_QUEUE_IS_EMPTY;
     }
     pthread_mutex_lock(&queue->mutex);
     ret = WaitqueueWakePreparation(queue, callbackFunc, arg);
@@ -322,7 +316,7 @@ int WaitqueuePush(struct WaitqueueInner *queue, WqCallbackFunc callbackFunc,
         return ERRNO_WQ_MAX_NUM;
     }
     // Publish the waiter before the callback can release the caller's mutex.
-    // A concurrent notify uses this count before locking the queue.
+    // Monitor notify can test the count after acquiring that same mutex.
     queue->nwait++;
     ret = WaitqueueCallbackCheck(callbackFunc, arg);
     if (ret != 0) {

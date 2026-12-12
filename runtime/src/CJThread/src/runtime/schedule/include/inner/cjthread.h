@@ -309,7 +309,10 @@ void CJThread0Make(struct CJThread *cjthread0);
 int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg);
 
 // The caller wakes the supplied scheduler once if any waiter was queued there.
-__attribute__((visibility("hidden"))) bool CJThreadReadyForBroadcast(CJThreadHandle ready, Schedule* deferWake);
+#if !defined(_WIN32) && !defined(_WIN64)
+__attribute__((visibility("hidden")))
+#endif
+bool CJThreadReadyForBroadcast(CJThreadHandle ready, struct Schedule *deferWake);
 
 /**
  * @brief Apply for the cjthread stack memory.
