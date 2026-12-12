@@ -87,6 +87,22 @@ GC_TEST(TenuringThreshold, PressureLowersThreshold)
     GC_EXPECT_EQ(thr, 1u);
 }
 
+GC_TEST(TenuringThreshold, ReclaimingYoungKeepsSparseSurvivors)
+{
+    // A burst in the previous cohort can skew adjacent age ratios. There
+    // is room to age both cohorts, and garbage covers new allocations.
+    TenuringInputs in;
+    in.softMaxCapacity = 256 * 1024 * 1024;
+    in.liveByAge[0] = 40 * 1024 * 1024;
+    in.liveByAge[1] = 32 * 1024 * 1024;
+    in.liveByAge[2] = 16 * 1024 * 1024;
+    in.youngAllocated = 48 * 1024 * 1024;
+    in.youngGarbage = 80 * 1024 * 1024;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), std::min(3u, MaxTenuringThreshold));
+    in.youngGarbage = 0;
+    GC_EXPECT_EQ(ComputeTenuringThreshold(in), std::min(1u, MaxTenuringThreshold));
+}
+
 GC_TEST(TenuringThreshold, DistributionFlipBothDirections)
 {
     TenuringInputs gen;

@@ -115,9 +115,12 @@ void ZArguments::initialize()
         }
     }
     if (max_threshold_is_default) {
+        // zArguments.cpp:162-170: charge each cohort the same relocation
+        // reserve as the director at full capacity, including medium pages.
+        const size_t per_age_overhead =
+            ZHeuristics::relocation_headroom(ZHeuristics::max_heap_size(), true);
         uint32_t tenuring_threshold;
         for (tenuring_threshold = 0; tenuring_threshold < MaxTenuringThreshold; ++tenuring_threshold) {
-            const size_t per_age_overhead = ZHeuristics::relocation_headroom();
             if (per_age_overhead * tenuring_threshold >= ZHeuristics::significant_young_overhead()) {
                 break;
             }

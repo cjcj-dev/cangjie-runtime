@@ -73,6 +73,15 @@ inline uint32_t ComputeTenuringThreshold(const TenuringInputs& in)
     const double thresholdRaw = lifeDecayFactor * logResidency;
 
     const uint32_t upperBound = std::min(lastPopulatedAge + 1u, MaxTenuringThreshold);
+    // A cohort's size depends on the duration of its allocation interval.
+    // During bursts adjacent ages can grow even as a large fraction dies.
+    // Allow one more age while collection meets the young compaction target
+    // and there is space for that fraction of the heap to turn over again.
+    constexpr double target = ZYoungCompactionLimit / 100.0;
+    const double collected = static_cast<double>(in.youngGarbage) + youngLiveTotal;
+    if (in.youngGarbage >= target * collected && youngLiveTotal <= (1.0 - target) * in.softMaxCapacity) {
+        return upperBound;
+    }
     const uint32_t lowerBound = std::min(1u, upperBound);
     const uint32_t rounded = static_cast<uint32_t>(std::llround(thresholdRaw));
     return std::min(std::max(rounded, lowerBound), upperBound);

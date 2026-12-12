@@ -423,7 +423,7 @@ void CheckTenuringFlags(size_t heapKB, uint32_t workers, bool maxSet, uint32_t m
     } else {
         GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
     }
-    const size_t overhead = ZHeuristics::relocation_headroom();
+    const size_t overhead = ZHeuristics::relocation_headroom(ZHeuristics::max_heap_size(), true);
     const size_t budget = ZHeuristics::significant_young_overhead();
     const uint32_t actual = MaxTenuringThreshold;
     const bool fixed = maxSet || (overrideSet && overrideValue != -1);
@@ -856,7 +856,7 @@ GC_RUNTIME_OTHER_VM_TEST(YoungCompactionLimit, InitializationUsesFlagBudget)
     GC_EXPECT_EQ(InitCJRuntime(&params), E_OK);
     const size_t configured = params.heapParam.heapSize * 1024;
     const size_t budget = static_cast<size_t>(configured * (ZYoungCompactionLimit / 100));
-    const size_t perAge = ZHeuristics::relocation_headroom();
+    const size_t perAge = ZHeuristics::relocation_headroom(ZHeuristics::max_heap_size(), true);
     const uint32_t actual = MaxTenuringThreshold;
     const bool matches = actual <= 15 && (actual == 15 || perAge * actual >= budget) &&
                          (actual == 0 || perAge * (actual - 1) < budget);

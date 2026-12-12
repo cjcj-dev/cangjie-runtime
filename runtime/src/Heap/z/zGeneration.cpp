@@ -1313,13 +1313,15 @@ void ZGeneration::select_relocation_set(bool promote_all)
     // stays selected, so a holder that blocks in a foreign call costs only its
     // own pages, and nothing waits for it.
     (void)ZJNICritical::open_selection(id, &selector);
+    // Compute garbage from this mark's live bytes before selecting an age.
+    const ZRelocationSetSelectorStats st = selector.stats();
+    statHeap.AtSelectRelocationSet(st);
     if (_id == ZGenerationId::young) {
         TenuringInputs inputs;
         inputs.promoteAll = promote_all;
         inputs.youngGarbage = statHeap.GarbageAtMarkEnd();
         inputs.youngAllocated = statHeap.AllocatedAtMarkEnd();
         inputs.softMaxCapacity = Heap::GetHeap().soft_max_capacity();
-        const ZRelocationSetSelectorStats st = selector.stats();
         for (PageAge age : kPageAgeRangeAll) {
             inputs.liveByAge[untype(age)] =
                 st.small(age).live() + st.medium(age).live() + st.large(age).live();
@@ -1335,8 +1337,7 @@ void ZGeneration::select_relocation_set(bool promote_all)
         _forwarding_table.insert(forwarding);
     }
     // ZGC zGeneration.cpp:268-269: publish after installing the set/table.
-    statRelocation.AtSelectRelocationSet(selector.stats());
-    statHeap.AtSelectRelocationSet(selector.stats());
+    statRelocation.AtSelectRelocationSet(st);
 }
 }
 
