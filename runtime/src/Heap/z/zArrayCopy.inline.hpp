@@ -59,7 +59,10 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
 {
     using Vector = typename VectorType<bytes>::Type;
     constexpr size_t lanes = bytes / sizeof(uintptr_t);
-    constexpr size_t batch = 4 * lanes;
+    // AVX-512 has enough registers to capture eight cache lines across
+    // one barrier predicate. AVX2 keeps the four-vector register budget.
+    constexpr size_t vectors = bytes == 64 ? 8 : 4;
+    constexpr size_t batch = vectors * lanes;
     const uintptr_t even = ref == 0 ? UINTPTR_MAX : 0;
     const uintptr_t odd = stride == 1 || ref == 1 ? UINTPTR_MAX : 0;
     Vector refs;
@@ -72,20 +75,23 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
     const volatile Vector* from = reinterpret_cast<const volatile Vector*>(src);
     volatile Vector* to = reinterpret_cast<volatile Vector*>(dst);
     while (words >= batch) {
-        const Vector s0 = from[0], s1 = from[1], s2 = from[2], s3 = from[3];
-        const Vector previous = to[0] | to[1] | to[2] | to[3];
-        const Vector bad = ((s0 | s1 | s2 | s3) & loadBad) | (previous & storeBad);
-        if (LIKELY(isClean(bad))) {
-            to[0] = (s0 & ~clear) | storeGood;
-            to[1] = (s1 & ~clear) | storeGood;
-            to[2] = (s2 & ~clear) | storeGood;
-            to[3] = (s3 & ~clear) | storeGood;
-        } else {
-            return words;
+        Vector captured[vectors];
+        Vector observed{};
+        Vector previous{};
+#pragma GCC unroll 8
+        for (size_t i = 0; i < vectors; ++i) {
+            captured[i] = from[i];
+            observed |= captured[i];
+            previous |= to[i];
+        }
+        if (UNLIKELY(!isClean((observed & loadBad) | (previous & storeBad)))) { return words; }
+#pragma GCC unroll 8
+        for (size_t i = 0; i < vectors; ++i) {
+            to[i] = (captured[i] & ~clear) | storeGood;
         }
         words -= batch;
-        to += 4;
-        from += 4;
+        to += vectors;
+        from += vectors;
     }
     while (words >= lanes) {
         const Vector captured = *from;
@@ -110,39 +116,51 @@ __attribute__((target("avx2"))) inline size_t Avx2(std::byte* dst, std::byte* sr
 {
     return VectorCopy<32>(dst, src, words, stride, ref, IsClean);
 }
+
+// Recover a dirty group with scalar barriers, then resume SIMD. Keep the
+// scalar calls out of the clean path for short reference-array copies.
+using VectorKernel = size_t (*)(std::byte*, std::byte*, size_t);
+
+template<size_t stride, size_t ref>
+inline void CopyRemainder(std::byte* dst, std::byte* src, size_t words, CopyRef copy, VectorKernel kernel)
+{
+    while (words != 0) {
+        constexpr size_t avx2BatchWords = 4 * sizeof(VectorType<32>::Type) / sizeof(uintptr_t);
+        const size_t slow = std::min(words, avx2BatchWords);
+        Scalar(dst, src, slow, stride, ref, copy);
+        src += slow * sizeof(uintptr_t);
+        dst += slow * sizeof(uintptr_t);
+        words -= slow;
+        if (words == 0) { return; }
+        const size_t remaining = kernel(dst, src, words);
+        const size_t copied = (words - remaining) * sizeof(uintptr_t);
+        src += copied;
+        dst += copied;
+        words = remaining;
+    }
+}
 #endif
 
-// Resolve the ISA once per layout. The alternating reference mask is constant
-// even for copies too short to amortize building a vector of lane selectors.
 template<size_t stride, size_t ref>
-inline void Disjoint(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
+ALWAYS_INLINE inline void Disjoint(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
 {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    static const auto dispatch = __builtin_cpu_supports("avx512f") ? Avx512<stride, ref> :
-                                 __builtin_cpu_supports("avx2") ? Avx2<stride, ref> : nullptr;
-    if (dispatch != nullptr) {
-        // Keep the vector kernel a leaf. On a bad group the scalar barrier
-        // handles that range, then the remaining clean groups can use SIMD.
-        while (words != 0) {
-            const size_t remaining = dispatch(dst, src, words);
-            if (remaining == 0) { return; }
-            const size_t copied = (words - remaining) * sizeof(uintptr_t);
-            src += copied;
-            dst += copied;
-            constexpr size_t avx2BatchWords = 4 * sizeof(VectorType<32>::Type) / sizeof(uintptr_t);
-            const size_t slow = std::min(remaining, avx2BatchWords);
-            Scalar(dst, src, slow, stride, ref, copy);
-            src += slow * sizeof(uintptr_t);
-            dst += slow * sizeof(uintptr_t);
-            words = remaining - slow;
-        }
+    // CPU feature bits are initialized at process startup. A direct call
+    // avoids both the local static guard and an indirect branch.
+    const bool wide = __builtin_cpu_supports("avx512f");
+    if (wide || __builtin_cpu_supports("avx2")) {
+        const size_t remaining = wide ? Avx512<stride, ref>(dst, src, words) : Avx2<stride, ref>(dst, src, words);
+        if (LIKELY(remaining == 0)) { return; }
+        const size_t copied = (words - remaining) * sizeof(uintptr_t);
+        CopyRemainder<stride, ref>(dst + copied, src + copied, remaining, copy,
+                                   wide ? Avx512<stride, ref> : Avx2<stride, ref>);
         return;
     }
 #endif
     Scalar(dst, src, words, stride, ref, copy);
 }
 
-inline void DisjointPairs(std::byte* dst, std::byte* src, size_t words, size_t ref, CopyRef copy)
+ALWAYS_INLINE inline void DisjointPairs(std::byte* dst, std::byte* src, size_t words, size_t ref, CopyRef copy)
 {
     if (ref == 0) {
         Disjoint<2, 0>(dst, src, words, copy);

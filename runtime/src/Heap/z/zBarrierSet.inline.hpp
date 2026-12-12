@@ -414,7 +414,7 @@ inline void CopyRefFreeElements(std::byte* dst, std::byte* src, size_t stride, s
 // The compiler entry already has the component and the byte count. Check a
 // two-word inline map before division, offset decoding and generic dispatch.
 template<DecoratorSet decorators, typename BarrierSetT>
-inline bool ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::try_copy_pairs(
+ALWAYS_INLINE inline bool ZBarrierSet::AccessBarrier<decorators, BarrierSetT>::try_copy_pairs(
     TypeInfo* component, uintptr_t dst, uintptr_t src, size_t bytes)
 {
     if (ZVerifyOops || (decorators & IS_DEST_UNINITIALIZED) != 0 ||

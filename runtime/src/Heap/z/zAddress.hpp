@@ -57,6 +57,9 @@ class BaseObject;
 inline bool is_heap_address(uintptr_t addr)
 {
     const unsigned n = static_cast<unsigned>(g_cjHeapRangeCount);
+    if (LIKELY(n == 1)) {
+        return addr >= g_cjHeapRangeStart[0] && addr < g_cjHeapRangeEnd[0];
+    }
     for (unsigned i = 0; i < n; ++i) {
         if (addr >= g_cjHeapRangeStart[i] && addr < g_cjHeapRangeEnd[i]) {
             return true;

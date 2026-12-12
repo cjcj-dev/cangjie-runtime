@@ -9,6 +9,7 @@
 #endif
 
 #include "gc_unittest.hpp"
+#include "Heap/z/zArrayCopy.inline.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zHeuristics.hpp"
@@ -132,4 +133,41 @@ GC_TEST(Tenuring, SparseTailDoesNotPromoteEdenSurvivors)
     young.SelectTenuringThreshold(in);
     GC_EXPECT_EQ(young.tenuring_threshold(), 1u);
 }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+GC_TEST(ArrayCopyVector, CheckWholeWideBatchBeforePublishing)
+{
+    const bool wide = __builtin_cpu_supports("avx512f");
+    if (!wide && !__builtin_cpu_supports("avx2")) { return; }
+    const size_t words = wide ? 64 : 16;
+    alignas(64) uintptr_t source[66]{};
+    alignas(64) uintptr_t destination[66]{};
+    auto* src = source + 1;
+    auto* dst = destination + 1;
+    for (size_t i = 0; i < words; i += 2) {
+        src[i] = UINTPTR_MAX - i;
+        src[i + 1] = ZPointerStoreGoodMask | ZPointerReservedMask;
+    }
+    auto copy = [&] {
+        auto* to = reinterpret_cast<std::byte*>(dst);
+        auto* from = reinterpret_cast<std::byte*>(src);
+        return wide ? ZArrayCopy::Avx512<2, 1>(to, from, words) : ZArrayCopy::Avx2<2, 1>(to, from, words);
+    };
+    src[words - 1] |= ZPointerLoadBadMask;
+    GC_EXPECT_EQ(copy(), words);
+    GC_EXPECT_EQ(dst[0], 0u);
+    src[words - 1] = ZPointerStoreGoodMask;
+    dst[words - 1] = ZPointerStoreBadMask;
+    GC_EXPECT_EQ(copy(), words);
+    GC_EXPECT_EQ(dst[0], 0u);
+    dst[words - 1] = 0;
+    GC_EXPECT_EQ(copy(), 0u);
+    for (size_t i = 0; i < words; i += 2) {
+        GC_EXPECT_EQ(dst[i], src[i]);
+        GC_EXPECT_EQ(dst[i + 1], ZPointerStoreGoodMask);
+    }
+    GC_EXPECT_EQ(destination[0], 0u);
+    GC_EXPECT_EQ(destination[words + 1], 0u);
+}
+#endif
 } // namespace MapleRuntime::GcUnit
