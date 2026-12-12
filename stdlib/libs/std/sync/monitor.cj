@@ -8,7 +8,7 @@
 
 package std.sync
 
-import std.core.{monitorInit, monitorNotify, monitorNotifyAll, monitorWait}
+import std.core.{monitorInit, monitorNotify, monitorNotifyAll, monitorWait, mutexLock, mutexUnlock}
 
 func newMonitorCarrier(mutex: ReferenceMutex): ReferenceMonitor {
     let carrier = ReferenceMonitor(mutex)
@@ -26,6 +26,17 @@ public class Monitor <: ReentrantMutex {
     let carrier: ReferenceMonitor
     public init() {
         carrier = newMonitorCarrier(mutex)
+    }
+
+    // Final overrides let the compiler inline the fast paths at Monitor call sites.
+    public override func lock(): Unit {
+        mutexLock(mutex)
+    }
+
+    public override func unlock(): Unit {
+        let lock = mutex
+        checkMutexOwned(lock)
+        mutexUnlock(lock)
     }
 
     /**

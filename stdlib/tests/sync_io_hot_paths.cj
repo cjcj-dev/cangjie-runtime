@@ -69,9 +69,12 @@ private func checkMonitors(): Unit {
     let monitor = Monitor()
     expectThrows<IllegalSynchronizationStateException>({ => monitor.notify() }, "monitor notify without ownership")
     check(monitor.tryLock(), "monitor tryLock")
+    monitor.lock()
     check(!monitor.wait(timeout: Duration.millisecond), "monitor wait timeout")
+    monitor.unlock()
     monitor.notifyAll()
     monitor.unlock()
+    expectThrows<IllegalSynchronizationStateException>({ => monitor.unlock() }, "monitor unlock after final release")
 
     let multi = MultiConditionMonitor()
     multi.lock()
