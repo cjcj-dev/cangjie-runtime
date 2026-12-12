@@ -7,16 +7,25 @@
 import std.unittest.*
 
 const s32 = "01234567890123456789012345678901"
+const s32a = "0123456789012345" + "6789012345678901"
 const s32b = "01234567890123456789012345678902"
+const s64a = s32 + s32a
+const s64b = s32 + s32b
 const eq = (s32 == s32)
+const equalContents = (s32a == s32)
+const unequalContents = (s32a == s32b)
 const cmp = (s32 < s32b)
+const longCmp = (s64a < s64b)
 
 @Test
 class StringComparison {
     @TestCase
     func constantComparisons(): Unit {
         @Assert(eq)
+        @Assert(equalContents)
+        @Assert(!unequalContents)
         @Assert(cmp)
+        @Assert(longCmp)
         @Assert(s32.compare(s32b), Ordering.LT)
         @Assert(s32b.compare(s32), Ordering.GT)
     }
@@ -31,6 +40,8 @@ class StringComparison {
             let b = right[7..7 + n]
             @Assert(a == b)
             @Assert(a.compare(b), Ordering.EQ)
+            @Assert(!(a < b))
+            @Assert(a < right[7..8 + n])
             @Assert(a.compare(right[7..8 + n]), Ordering.LT)
             @Assert(left[1..2 + n].compare(b), Ordering.GT)
             for (i in 0..n) {
@@ -50,6 +61,9 @@ class StringComparison {
             @Assert(other.compare(text), Ordering.GT)
             let short = other[..i + 1]
             @Assert(text[..i + 1] != short)
+            @Assert(text[..i + 1].compare(short), Ordering.LT)
+            @Assert(text[..i + 1] < short)
+            @Assert(!(short < text[..i + 1]))
             @Assert(text.compare(short), Ordering.LT)
         }
     }
