@@ -4,10 +4,12 @@
  * with Runtime Library Exception.
  */
 
+#include "core.h"
+
+#if defined(__x86_64__)
 #include <cpuid.h>
 #include <immintrin.h>
 #include <stdatomic.h>
-#include "core.h"
 
 // Check both CPU and OS support without depending on compiler-rt CPU dispatch.
 __attribute__((target("xsave")))
@@ -32,3 +34,9 @@ bool CJ_CORE_CanUseSIMD(void)
     }
     return result != 0;
 }
+#else
+bool CJ_CORE_CanUseSIMD(void)
+{
+    return false;
+}
+#endif

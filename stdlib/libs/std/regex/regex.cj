@@ -58,10 +58,13 @@ class FindIterator <: Iterator<MatchData> {
     }
 
     public func next(): Option<MatchData> {
+        if (offset > input.size) {
+            return None
+        }
         try {
             let result = regex.findNext(input, pcre2md, offset, group, this)
             if (let Some(md) <- result) {
-                offset = nextMatchOffset(offset, md.matchPosition().end)
+                offset = regex.nextMatchOffset(input, offset, md.matchPosition().end)
             }
             return result
         } finally {
@@ -328,7 +331,7 @@ public class Regex {
                     let positions = Array<Position>(rc,
                         {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
                     list.add(MatchData(input, positions, rc, nameToIndex: resolveName))
-                    offset = nextMatchOffset(offset, positions[0].end)
+                    offset = nextMatchOffset(input, offset, positions[0].end)
                 }
             } else {
                 let length = UIntNative(input.size)
@@ -535,7 +538,7 @@ public class Regex {
                 let end = unsafe { Int64(ovector.read(1)) }
                 list.add(input[previousEnd..start])
                 previousEnd = end
-                offset = nextMatchOffset(offset, end)
+                offset = nextMatchOffset(input, offset, end)
             }
             list.add(input[previousEnd..])
             return if (list.size == list.capacity) {
@@ -548,11 +551,32 @@ public class Regex {
         }
     }
 
+    func nextMatchOffset(input: String, offset: Int64, end: Int64): Int64 {
+        // Like the native batch scan, advance past a character only when the search made no progress.
+        if (offset != end) {
+            return end
+        }
+        // Inline (*UTF) also enables UTF mode. Only query PCRE2 if the next byte is a continuation.
+        let next = end + 1
+        if (next < input.size && (input[next] & 0xC0) == 0x80) {
+            let utf = unsafe { CJ_REGEX_UsesUtf(re) }
+            let _ = blackBox(this)
+            if (utf) {
+                return nextCodePoint(input, end)
+            }
+        }
+        return next
+    }
+
     public func string(): String {
         return this.pattern
     }
 }
 
-private func nextMatchOffset(offset: Int64, end: Int64): Int64 {
-    return if (offset == end) { end + 1 } else { end }
+func nextCodePoint(input: String, offset: Int64): Int64 {
+    var next = offset + 1
+    while (next < input.size && (input[next] & 0xC0) == 0x80) {
+        next++
+    }
+    return next
 }

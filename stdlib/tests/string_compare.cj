@@ -6,8 +6,21 @@
 
 import std.unittest.*
 
+const s32 = "01234567890123456789012345678901"
+const s32b = "01234567890123456789012345678902"
+const eq = (s32 == s32)
+const cmp = (s32 < s32b)
+
 @Test
 class StringComparison {
+    @TestCase
+    func constantComparisons(): Unit {
+        @Assert(eq)
+        @Assert(cmp)
+        @Assert(s32.compare(s32b), Ordering.LT)
+        @Assert(s32b.compare(s32), Ordering.GT)
+    }
+
     @TestCase
     func unequalOffsetsAndLengths(): Unit {
         let text = "a\0bcdefghijklmnop" * 64

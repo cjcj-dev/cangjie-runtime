@@ -450,14 +450,14 @@ extern uint32_t CJ_REGEX_GetOvectorCount(pcre2_match_data* matchData)
     return pcre2_get_ovector_count(matchData);
 }
 
-static int UsesUtf(const pcre2_code* re)
+extern bool CJ_REGEX_UsesUtf(const RegexHandle* handle)
 {
     uint32_t options = 0;
-    (void)pcre2_pattern_info(re, PCRE2_INFO_ALLOPTIONS, &options);
+    (void)pcre2_pattern_info(handle->re, PCRE2_INFO_ALLOPTIONS, &options);
     return (options & PCRE2_UTF) != 0;
 }
 
-static PCRE2_SIZE AdvanceEmptyMatch(const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, int utf)
+static PCRE2_SIZE AdvanceEmptyMatch(const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, bool utf)
 {
     // Avoid computing length + 1 when the last match is at the end.
     if (offset == length) {
@@ -483,7 +483,7 @@ extern int64_t CJ_REGEX_MatchBatch(RegexHandle* handle, const unsigned char* sub
     int64_t capacity = limit > 0 && limit < CJ_REGEX_BATCH_SIZE ? limit : CJ_REGEX_BATCH_SIZE;
     int64_t count = 0;
     const pcre2_code* re = SelectMatchCode(state, handle, length, false);
-    int utf = UsesUtf(handle->re);
+    bool utf = CJ_REGEX_UsesUtf(handle);
     while (count < capacity && *offset != PCRE2_UNSET && *offset <= length) {
         int rc = Match(state, &re, handle, subject, length, *offset, matchData);
         if (rc < 0) {
@@ -569,7 +569,7 @@ extern int64_t CJ_REGEX_Count(RegexHandle* handle, const unsigned char* subject,
     int64_t count = 0;
     int matchResult = 0;
     const pcre2_code* re = SelectMatchCode(state, handle, length, false);
-    int utf = UsesUtf(handle->re);
+    bool utf = CJ_REGEX_UsesUtf(handle);
     while (startOffset != PCRE2_UNSET && startOffset <= end &&
         (matchResult = Match(state, &re, handle, subject, length, startOffset, matchData)) > 0) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);

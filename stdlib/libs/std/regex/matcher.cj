@@ -30,6 +30,7 @@ public class Matcher {
 
     private var replacedOption: Option<String> = None
     private var replaceOffset: Int64 = 0
+    private var replacedAtEnd = false
 
     public init(regex: Regex, input: String) {
         this.regex = regex
@@ -157,6 +158,9 @@ public class Matcher {
      */
     public func replace(replacement: String): String {
         let replaced = replacedOption ?? input
+        if (replacedAtEnd) {
+            return replaced
+        }
         let md = regex.findFrom(input, begin, group: false) ?? return replaced
         let position = md.matchPosition()
         let delta = replacement.size - (position.end - position.start)
@@ -167,6 +171,14 @@ public class Matcher {
         sb.append(replaced[position.end + replaceOffset..])
         let result = sb.toString()
         begin = position.end
+        if (position.start == position.end) {
+            // Keep the public region in bounds after the final empty match.
+            if (begin == input.size) {
+                replacedAtEnd = true
+            } else {
+                begin = nextCodePoint(input, begin)
+            }
+        }
         replaceOffset += delta
         replacedOption = result
         return result
@@ -261,6 +273,7 @@ public class Matcher {
 
         begin = beginIndex
         end = endIndex
+        replacedAtEnd = false
         iteratorOffset = beginIndex
         if (let Some(current) <- iterator) {
             current.offset = beginIndex
@@ -292,6 +305,7 @@ public class Matcher {
             current.offset = begin
         }
         replaceOffset = 0
+        replacedAtEnd = false
         replacedOption = None
         return this
     }

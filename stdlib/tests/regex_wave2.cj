@@ -59,11 +59,63 @@ class RegexWave2 {
 
     @TestCase
     func emptyUnicodeFindAdvancesByCodePoint(): Unit {
-        let matches = Regex("(*UTF)a*", []).findAll("éab")
-        @Assert(matches.size, 4)
-        @Assert(matches[1].matchPosition().start, 2)
-        @Assert(matches[1].matchString(), "a")
-        @Assert(matches[3].matchPosition().end, 4)
+        let input = "xéab"[1..]
+        let regex = Regex("(*UTF)a*", [])
+        let matches = regex.findAll(input)
+        let grouped = Regex("(a*)", [RegexFlag.Unicode]).findAll(input, group: true)
+        let lazyMatches = regex.lazyFindAll(input)
+        let matcher = Matcher(regex, input)
+        let starts = [0, 2, 3, 4]
+        let texts = ["", "a", "", ""]
+        @Assert(matches.size, starts.size)
+        @Assert(grouped.size, starts.size)
+        for (i in 0..starts.size) {
+            for (md in [matches[i], grouped[i], lazyMatches.next().getOrThrow(), matcher.find().getOrThrow()]) {
+                @Assert(md.matchPosition().start, starts[i])
+                @Assert(md.matchString(), texts[i])
+            }
+        }
+        @Assert(lazyMatches.next().isNone())
+        @Assert(matcher.find().isNone())
+        let bytes = Regex("a*", []).lazyFindAll(input)
+        @Assert(bytes.next().getOrThrow().matchPosition().start, 0)
+        @Assert(bytes.next().getOrThrow().matchPosition().start, 1)
+    }
+
+    @TestCase
+    func emptyUnicodeSplitPreservesSkippedCharacters(): Unit {
+        let regex = Regex("(*UTF)a*", [])
+        @Assert(regex.split("éab"), ["", "é", "", "b", ""])
+        @Assert(regex.split("éab", 3), ["", "é", "b"])
+        @Assert(regex.split("中🙂"), ["", "中", "🙂", ""])
+    }
+
+    @TestCase
+    func repeatedEmptyReplacementTerminates(): Unit {
+        let matcher = Matcher(Regex("(*UTF)a*", []), "éab")
+        @Assert(matcher.replace("-"), "-éab")
+        @Assert(matcher.region().start, 2)
+        @Assert(matcher.replace("-"), "-é-b")
+        @Assert(matcher.replace("-"), "-é--b")
+        @Assert(matcher.replace("-"), "-é--b-")
+        @Assert(matcher.replace("!"), "-é--b-")
+        @Assert(matcher.resetRegion().replace("#"), "#éab")
+        let ascii = Matcher(Regex("a*", []), "b")
+        @Assert(ascii.replace("#"), "#b")
+        @Assert(ascii.replace("#"), "#b#")
+        @Assert(ascii.replace("#"), "#b#")
+        @Assert(ascii.resetString("").replace("!"), "!")
+        @Assert(ascii.replace("!"), "!")
+    }
+
+    @TestCase
+    func replaceAdvancesFromTheEmptyMatchAfterSearchOffset(): Unit {
+        let regex = Regex("(*UTF)(?=é)", [])
+        let input = "xé"
+        let matcher = Matcher(regex, input)
+        @Assert(matcher.replace("#"), "x#é")
+        @Assert(matcher.region().start, input.size)
+        @Assert(matcher.replace("#"), "x#é")
     }
 
     @TestCase
