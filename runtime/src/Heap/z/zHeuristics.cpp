@@ -120,7 +120,7 @@ size_t ZHeuristics::relocation_headroom(size_t effective_capacity, bool has_medi
 
 size_t ZHeuristics::initial_soft_max(size_t max_capacity)
 {
-    return std::min<size_t>(max_capacity, 64 * MB);
+    return std::max(ZGranuleSize, AlignDown(std::min<size_t>(max_capacity, 64 * MB), ZGranuleSize));
 }
 
 bool ZHeuristics::use_per_cpu_shared_small_pages()

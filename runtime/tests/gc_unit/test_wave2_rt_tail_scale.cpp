@@ -300,6 +300,13 @@ GC_TEST(Wave2TailScale, TLABRefillRateTierAndPersistenceAcrossGC)
     GC_EXPECT_EQ(buffer.ComputeTLABSize(16, maxSlice), size_t{32 * 1024});
 }
 
+GC_TEST(Wave2TailScale, InitialSoftMaxUsesWholeGranules)
+{
+    GC_EXPECT_EQ(ZHeuristics::initial_soft_max(ZGranuleSize - 1), ZGranuleSize);
+    GC_EXPECT_EQ(ZHeuristics::initial_soft_max(3 * ZGranuleSize - 1), 2 * ZGranuleSize);
+    GC_EXPECT_EQ(ZHeuristics::initial_soft_max(128 * MB), size_t{64 * MB});
+}
+
 GC_COMPONENT_OTHER_VM_TEST(Wave2TailScale, BoundedSmallPageShardCountUnderAHS)
 {
     OS::InitializeProcessorCount();

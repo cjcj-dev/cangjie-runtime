@@ -302,27 +302,22 @@ static ZDriverRequest rule_minor_allocation_rate_dynamic(const ZDirectorStats& s
     return ZDriverRequest(GC_REASON_ALLOCATION_RATE, actual_gc_workers, 0);
 }
 
-static ZDriverRequest rule_soft_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
-    double serial_gc_time_passed, double parallel_gc_time_passed)
+// HotSpot zDirector.cpp:221-246 estimates a complete cycle for all three limits.
+static ZDriverRequest rule_soft_minor_allocation_rate_dynamic(const ZDirectorStats& stats)
 {
-    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
-        parallel_gc_time_passed, false,
+    return rule_minor_allocation_rate_dynamic(stats, 0.0, 0.0, false,
         stats.heap.soft_max_heap_size);
 }
 
-static ZDriverRequest rule_semi_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
-    double serial_gc_time_passed, double parallel_gc_time_passed)
+static ZDriverRequest rule_semi_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats)
 {
-    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
-        parallel_gc_time_passed, false,
+    return rule_minor_allocation_rate_dynamic(stats, 0.0, 0.0, false,
         Heap::GetHeap().GetMaxCapacity());
 }
 
-static ZDriverRequest rule_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats,
-    double serial_gc_time_passed, double parallel_gc_time_passed)
+static ZDriverRequest rule_hard_minor_allocation_rate_dynamic(const ZDirectorStats& stats)
 {
-    return rule_minor_allocation_rate_dynamic(stats, serial_gc_time_passed,
-        parallel_gc_time_passed, true,
+    return rule_minor_allocation_rate_dynamic(stats, 0.0, 0.0, true,
         Heap::GetHeap().GetMaxCapacity());
 }
 
@@ -402,10 +397,10 @@ static bool rule_minor_allocation_rate(const ZDirectorStats& stats)
         return false;
     }
     if (UseDynamicNumberOfGCThreads) {
-        if (rule_soft_minor_allocation_rate_dynamic(stats, 0.0, 0.0).cause() != GC_REASON_INVALID) {
+        if (rule_soft_minor_allocation_rate_dynamic(stats).cause() != GC_REASON_INVALID) {
             return true;
         }
-        if (rule_hard_minor_allocation_rate_dynamic(stats, 0.0, 0.0).cause() != GC_REASON_INVALID) {
+        if (rule_hard_minor_allocation_rate_dynamic(stats).cause() != GC_REASON_INVALID) {
             return true;
         }
         return false;
@@ -644,8 +639,7 @@ static void adjust_gc(const ZDirectorStats& stats)
         }
         return;
     }
-    const ZDriverRequest request = rule_semi_hard_minor_allocation_rate_dynamic(stats,
-        stats.young_stats.resize.serial_gc_time_passed, stats.young_stats.resize.parallel_gc_time_passed);
+    const ZDriverRequest request = rule_semi_hard_minor_allocation_rate_dynamic(stats);
     if (request.cause() == GC_REASON_INVALID) {
         return;
     }
@@ -672,8 +666,8 @@ static ZWorkerCounts initial_workers(const ZDirectorStats& stats, ZWorkerSelecti
     if (!UseDynamicNumberOfGCThreads) {
         return {ZYoungGCThreads, ZOldGCThreads};
     }
-    const ZDriverRequest soft_request = rule_soft_minor_allocation_rate_dynamic(stats, 0.0, 0.0);
-    const ZDriverRequest hard_request = rule_hard_minor_allocation_rate_dynamic(stats, 0.0, 0.0);
+    const ZDriverRequest soft_request = rule_soft_minor_allocation_rate_dynamic(stats);
+    const ZDriverRequest hard_request = rule_hard_minor_allocation_rate_dynamic(stats);
     const uint32_t young_workers =
         std::max(1u, std::max(soft_request.young_nworkers(), hard_request.young_nworkers()));
     return select_worker_threads(stats, young_workers, type);
