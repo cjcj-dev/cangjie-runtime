@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <limits.h>
 
 #ifdef _WIN32
@@ -188,8 +189,11 @@ static int Match(const MatchContext* state, const pcre2_code* re, const unsigned
     }
     uint32_t options = state->stack == NULL ? PCRE2_NO_JIT : 0;
     int rc = pcre2_match(re, subject, length, offset, options, matchData, state->context);
-    if (rc == PCRE2_ERROR_JIT_STACKLIMIT || (rc == PCRE2_ERROR_MATCHLIMIT && options == 0)) {
-        return pcre2_match(re, subject, length, offset, PCRE2_NO_JIT, matchData, state->context);
+    if (options == 0 && (rc == PCRE2_ERROR_JIT_STACKLIMIT || rc == PCRE2_ERROR_MATCHLIMIT)) {
+        PCRE2_SIZE jitSize = 0;
+        if (pcre2_pattern_info(re, PCRE2_INFO_JITSIZE, &jitSize) == 0 && jitSize > 0) {
+            return pcre2_match(re, subject, length, offset, PCRE2_NO_JIT, matchData, state->context);
+        }
     }
     return rc;
 }
@@ -214,6 +218,28 @@ extern uint32_t CJ_REGEX_GetOvectorCount(pcre2_match_data* matchData)
     return pcre2_get_ovector_count(matchData);
 }
 
+static int UsesUtf(const pcre2_code* re)
+{
+    uint32_t options = 0;
+    (void)pcre2_pattern_info(re, PCRE2_INFO_ALLOPTIONS, &options);
+    return (options & PCRE2_UTF) != 0;
+}
+
+static PCRE2_SIZE AdvanceEmptyMatch(const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, int utf)
+{
+    // Avoid computing length + 1 when the last match is at the end.
+    if (offset == length) {
+        return PCRE2_UNSET;
+    }
+    ++offset;
+    if (utf) {
+        while (offset < length && (subject[offset] & 0xc0) == 0x80) {
+            ++offset;
+        }
+    }
+    return offset;
+}
+
 // Whole-match consumers can read a batch from caller-owned storage after unpinning the subject.
 extern int64_t CJ_REGEX_MatchBatch(const pcre2_code* re, const unsigned char* subject, PCRE2_SIZE length,
     PCRE2_SIZE* offset, pcre2_match_data* matchData, int64_t limit, MatchBatch* batch)
@@ -224,18 +250,19 @@ extern int64_t CJ_REGEX_MatchBatch(const pcre2_code* re, const unsigned char* su
     }
     int64_t capacity = limit > 0 && limit < CJ_REGEX_BATCH_SIZE ? limit : CJ_REGEX_BATCH_SIZE;
     int64_t count = 0;
-    while (count < capacity && *offset <= length) {
+    int utf = UsesUtf(re);
+    while (count < capacity && *offset != PCRE2_UNSET && *offset <= length) {
         int rc = Match(state, re, subject, length, *offset, matchData);
         if (rc < 0) {
             if (rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_RECURSIONLIMIT || rc == PCRE2_ERROR_NOMEMORY) {
                 return rc;
             }
-            *offset = length + 1;
+            *offset = PCRE2_UNSET;
             break;
         }
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
         batch->spans[count++] = (MatchSpan){ ovector[0], ovector[1], (PCRE2_SIZE)rc };
-        *offset = ovector[1] + (*offset == ovector[1]);
+        *offset = *offset == ovector[1] ? AdvanceEmptyMatch(subject, length, *offset, utf) : ovector[1];
     }
     return count;
 }
@@ -312,9 +339,11 @@ extern int64_t CJ_REGEX_Count(const pcre2_code* re, const unsigned char* subject
     PCRE2_SIZE startOffset = offset;
     int64_t count = 0;
     int matchResult = 0;
-    while (startOffset <= end && (matchResult = Match(state, re, subject, length, startOffset, matchData)) > 0) {
-        PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
-        startOffset = ovector[1] + (startOffset == ovector[1]);
+    int utf = UsesUtf(re);
+    while (startOffset != PCRE2_UNSET && startOffset <= end &&
+        (matchResult = Match(state, re, subject, length, startOffset, matchData)) > 0) {
+        const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
+        startOffset = startOffset == ovector[1] ? AdvanceEmptyMatch(subject, length, startOffset, utf) : ovector[1];
         count++;
     }
     if (matchResult == PCRE2_ERROR_MATCHLIMIT || matchResult == PCRE2_ERROR_RECURSIONLIMIT ||

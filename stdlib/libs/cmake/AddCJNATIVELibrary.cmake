@@ -398,12 +398,19 @@ make_cangjie_lib(
     install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-env.a
             DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
+make_cangjie_lib(
+    std-runtime IS_SHARED
+    DEPENDS cangjie${BACKEND_TYPE}Runtime cangjie-std-runtimeFFI
+    CANGJIE_STD_LIB_DEPENDS std-core std-io std-sync std-fs std-process std-env std-collection
+    OBJECTS ${output_cj_object_dir}/std/runtime.o
+    FLAGS -lcangjie-std-runtimeFFI)
+
 set(pcre2_lib "pcre2-8")
 if(OHOS)
     # OHOS ROM ships pcre2 as libpcre2.z.so. Link against the locally
     # re-linked libpcre2.z.so (built by Pcre2.cmake) so that DT_NEEDED
     # records libpcre2.z.so and resolves against the ROM library at runtime.
-    set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:libpcre2.z.so)
+    set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:libpcre2.z.so -lpthread)
 elseif(DARWIN)
     set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l${pcre2_lib})
 elseif(MINGW)
@@ -556,13 +563,6 @@ make_cangjie_lib(
 add_library(cangjie-std-database.sql STATIC ${output_cj_object_dir}/std/database.sql.o)
 set_target_properties(cangjie-std-database.sql PROPERTIES LINKER_LANGUAGE C)
 install(TARGETS cangjie-std-database.sql DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
-
-make_cangjie_lib(
-    std-runtime IS_SHARED
-    DEPENDS cangjie${BACKEND_TYPE}Runtime cangjie-std-runtimeFFI
-    CANGJIE_STD_LIB_DEPENDS std-core std-io std-sync std-fs std-process std-env std-collection
-    OBJECTS ${output_cj_object_dir}/std/runtime.o
-FLAGS -lcangjie-std-runtimeFFI)
 
 add_library(cangjie-std-runtime STATIC $<TARGET_OBJECTS:cangjie-std-runtimeFFI-objs>
                                         ${output_cj_object_dir}/std/runtime.o)
@@ -1179,6 +1179,17 @@ add_cangjie_library(
     DEPENDS ${ENV_DEPENDENCIES})
 
 add_cangjie_library(
+    cangjie${BACKEND_TYPE}Runtime
+    NO_SUB_PKG
+    IS_STDLIB
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "runtime"
+    MODULE_NAME "std"
+    SOURCES ${CJNATIVE_RUNTIME_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/std/runtime
+    DEPENDS ${RUNTIME_DEPENDENCIES})
+
+add_cangjie_library(
     cangjie${BACKEND_TYPE}Regex IS_STDLIB IS_CJNATIVE_BACKEND
     NO_SUB_PKG
     PACKAGE_NAME "regex"
@@ -1274,17 +1285,6 @@ add_cangjie_library(
     SOURCES ${SQL_SRCS}
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/std/database/sql
     DEPENDS ${STD_SQL_DEPENDENCIES})
-
-add_cangjie_library(
-    cangjie${BACKEND_TYPE}Runtime
-    NO_SUB_PKG
-    IS_STDLIB
-    IS_CJNATIVE_BACKEND
-    PACKAGE_NAME "runtime"
-    MODULE_NAME "std"
-    SOURCES ${CJNATIVE_RUNTIME_SRCS}
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/std/runtime
-    DEPENDS ${RUNTIME_DEPENDENCIES})
 
 if(NOT CANGJIE_WASM)
     add_cangjie_library(

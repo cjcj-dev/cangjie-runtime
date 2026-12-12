@@ -143,20 +143,6 @@ public class Regex {
         return rc
     }
 
-    private unsafe func matchBatch(input: String, offset: CPointer<UIntNative>, pcre2md: Pcre2MatchDataPtr,
-        limit: Int64, batch: CPointer<MatchBatch>): Int64 {
-        let length = UIntNative(input.size)
-        let subject = acquireArrayRawData(input.rawData())
-        let count = try {
-            CJ_REGEX_MatchBatch(this.re, subject.pointer, length, offset, pcre2md, limit, batch)
-        } finally {
-            releaseArrayRawData(subject)
-            let _ = blackBox(this)
-        }
-        throwIfMatchError(count)
-        return count
-    }
-
     private func throwIfMatchError(result: Int64): Unit {
         if (result == PCRE2_ERROR_NOMEMORY) {
             throw RegexException("Failed to create match context for pattern '${pattern}'.")
@@ -322,13 +308,21 @@ public class Regex {
                     offset = nextMatchOffset(offset, positions[0].end)
                 }
             } else {
+                let length = UIntNative(input.size)
                 var offset = UIntNative(0)
                 var batch = MatchBatch()
-                while (offset <= UIntNative(input.size)) {
+                // The native scan returns PCRE2_UNSET at exhaustion.
+                while (offset != UIntNative.Max && offset <= length) {
                     let count = unsafe {
-                        matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, -1,
-                            CPointer<MatchBatch>(inout batch))
+                        let subject = acquireArrayRawData(input.rawData())
+                        try {
+                            CJ_REGEX_MatchBatch(this.re, subject.pointer, length, inout offset, pcre2md, -1, inout batch)
+                        } finally {
+                            releaseArrayRawData(subject)
+                            let _ = blackBox(this)
+                        }
                     }
+                    throwIfMatchError(count)
                     // MatchData retains a view into this batch's managed array.
                     let positions = Array<Position>(count, repeat: Position.empty)
                     for (i in 0..count) {
@@ -426,12 +420,20 @@ public class Regex {
     private func replaceFrom(input: String, replacement: String, index: Int64, limit: Int64): String {
         let pcre2md = createMatchData()
         try {
+            let length = UIntNative(input.size)
             var offset = UIntNative(index)
             var batch = MatchBatch()
             var remaining = limit
             var matched = unsafe {
-                matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, remaining, CPointer<MatchBatch>(inout batch))
+                let subject = acquireArrayRawData(input.rawData())
+                try {
+                    CJ_REGEX_MatchBatch(this.re, subject.pointer, length, inout offset, pcre2md, remaining, inout batch)
+                } finally {
+                    releaseArrayRawData(subject)
+                    let _ = blackBox(this)
+                }
             }
+            throwIfMatchError(matched)
             if (matched == 0) {
                 return input
             }
@@ -449,13 +451,19 @@ public class Regex {
                 if (remaining > 0) {
                     remaining -= matched
                 }
-                if (remaining == 0 || offset > UIntNative(input.size)) {
+                if (remaining == 0 || offset == UIntNative.Max || offset > length) {
                     break
                 }
                 matched = unsafe {
-                    matchBatch(input, CPointer<UIntNative>(inout offset), pcre2md, remaining,
-                        CPointer<MatchBatch>(inout batch))
+                    let subject = acquireArrayRawData(input.rawData())
+                    try {
+                        CJ_REGEX_MatchBatch(this.re, subject.pointer, length, inout offset, pcre2md, remaining, inout batch)
+                    } finally {
+                        releaseArrayRawData(subject)
+                        let _ = blackBox(this)
+                    }
                 }
+                throwIfMatchError(matched)
             }
             sb.append(input[previousEnd..])
             return sb.toString()

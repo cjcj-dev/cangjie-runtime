@@ -105,6 +105,7 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND AND NOT TRIPLE STREQUAL "arm-linux-ohos" AND
         target_link_libraries(${libname}
             cangjie-std-regexFFIwithoutPCRE2
             ${CMAKE_BINARY_DIR}/third_party/pcre2/lib/libpcre2-8.a
+            -pthread
             -Wl,--exclude-libs=libpcre2-8.a)
     else()
         target_link_libraries(${libname} cangjie-std-regexFFI ${pcre2_lib})

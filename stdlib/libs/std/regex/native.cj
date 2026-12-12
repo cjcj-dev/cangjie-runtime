@@ -39,7 +39,6 @@ foreign func CJ_REGEX_Compile(pattern: CString, options: UInt32, result: CPointe
 @FastNative
 foreign func CJ_REGEX_CreateMatchData(re: Pcre2CodePtr): Pcre2MatchDataPtr
 
-@FastNative
 foreign func CJ_REGEX_Match(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative, offset: UIntNative,
     matchData: Pcre2MatchDataPtr): Int64
 
@@ -49,7 +48,6 @@ foreign func CJ_REGEX_GetOvector(matchData: Pcre2MatchDataPtr): Pcre2OvectorPtr
 @FastNative
 foreign func CJ_REGEX_GetOvectorCount(matchData: Pcre2MatchDataPtr): UInt32
 
-@FastNative
 foreign func CJ_REGEX_MatchBatch(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative,
     offset: CPointer<UIntNative>, matchData: Pcre2MatchDataPtr, limit: Int64, batch: CPointer<MatchBatch>): Int64
 
@@ -65,7 +63,6 @@ foreign func CJ_REGEX_FreeCode(re: Pcre2CodePtr): Unit
 @FastNative
 foreign func CJ_REGEX_FreeMatchData(md: Pcre2MatchDataPtr): Unit
 
-@FastNative
 foreign func CJ_REGEX_Count(re: Pcre2CodePtr, subject: CPointer<UInt8>, length: UIntNative, offset: UIntNative, end: UIntNative,
     matchData: Pcre2MatchDataPtr): Int64
 

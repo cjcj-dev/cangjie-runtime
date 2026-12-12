@@ -25,6 +25,27 @@ class RegexWave2 {
     }
 
     @TestCase
+    func emptyUnicodeReplacementAdvancesByCodePoint(): Unit {
+        let regex = Regex("a*", [RegexFlag.Unicode])
+        @Assert(regex.replaceAll("éab", "-"), "-é--b-")
+    }
+
+    @TestCase
+    func emptyUnicodeFindAdvancesByCodePoint(): Unit {
+        let matches = Regex("(*UTF)a*", []).findAll("éab")
+        @Assert(matches.size, 4)
+        @Assert(matches[1].matchPosition().start, 2)
+        @Assert(matches[1].matchString(), "a")
+        @Assert(matches[3].matchPosition().end, 4)
+    }
+
+    @TestCase
+    func emptyUnicodeCountAdvancesByCodePoint(): Unit {
+        @Assert(Matcher(Regex("a*", [RegexFlag.Unicode]), "éab").allCount(), 4)
+        @Assert(Matcher(Regex("a*", []), "éab").allCount(), 5)
+    }
+
+    @TestCase
     func matcherInitializesSearchAtItsCurrentRegion(): Unit {
         let matcher = Matcher(Regex("[0-9]+", []), "é1-22-333")
         @Assert(matcher.replaceAll("#") == "é#-#-#")
