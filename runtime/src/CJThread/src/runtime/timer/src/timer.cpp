@@ -969,16 +969,25 @@ int TimerSleepCoparkCallback(void *sleepTime, CJThreadHandle sleep_cjthread)
     return 0;
 }
 
-/*
- * Process: Invoke CJThreadPark and transfer the TimerSleepCoparkCallback callback function to
- * create a timer after switching to cjthread_0. The timer transfers the callback function
- * TimerSleepCoreadyCallback, and the parameter is cjthread_handle. After the timer is triggered,
- * call CJThreadReady to wake up the sleeping cjthread.
- */
+// Count the context switch toward the sleep interval. Once pending, a
+// default-scheduler task can be readied exactly as the timer would do.
+static int ParkUntilDeadline(void* arg, CJThreadHandle sleeper)
+{
+    const auto deadline = *static_cast<const unsigned long long*>(arg);
+    const auto now = CurrentNanotimeGet();
+    if (now >= deadline) {
+        CJThreadReady(sleeper);
+        return 0;
+    }
+    auto remaining = deadline - now;
+    return TimerSleepCoparkCallback(&remaining, sleeper);
+}
+
 int TimerSleep(long long duration)
 {
     int res;
-    if (CJThreadGet() == nullptr) {
+    auto* current = CJThreadGet();
+    if (current == nullptr) {
         LOG_ERROR(ERRNO_SCHD_UNINITED, "cjthread is nullptr");
         return ERRNO_SCHD_UNINITED;
     }
@@ -986,7 +995,14 @@ int TimerSleep(long long duration)
         CJThreadResched();
         return 0;
     }
-    res = CJThreadPark(TimerSleepCoparkCallback, TRACE_EV_CJTHREAD_SLEEP, (void *)&duration);
+    // Foreign wakeup waits for THREAD_PRE_SLEEP to finish. It needs
+    // the asynchronous timer even if the deadline has already elapsed.
+    if (current->schedule->scheduleType == SCHEDULE_DEFAULT) {
+        auto deadline = TimerDeadlineCheck(CurrentNanotimeGet(), static_cast<unsigned long long>(duration));
+        res = CJThreadPark(ParkUntilDeadline, TRACE_EV_CJTHREAD_SLEEP, &deadline);
+    } else {
+        res = CJThreadPark(TimerSleepCoparkCallback, TRACE_EV_CJTHREAD_SLEEP, &duration);
+    }
     if (res != 0) {
         LOG_ERROR(res, "callback func failed");
         return res;

@@ -361,65 +361,89 @@ MRT_STATIC_INLINE struct CJThread *ProcessorTimerSteal(struct Processor *stealPr
     return nullptr;
 }
 
-struct CJThread *ProcessorSteal(unsigned long long now)
+// A short chain can recycle the same two CJThread addresses many times
+// during a backoff. Observe the owner's dispatches, not pointer equality.
+// Only one peer gets this preference, and only while it drains its FIFO.
+struct HandoffProbe {
+    static constexpr unsigned maxBacklog = PROCESSOR_QUEUE_CAPACITY / GLOBAL_ADD_RATIO;
+    Processor* owner = nullptr;
+    unsigned handoffs = 0;
+    unsigned head = 0;
+
+    void Observe(Processor* processor, bool hasWork)
+    {
+        if ((owner == nullptr || hasWork) &&
+            processor->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
+            owner = processor;
+            handoffs = processor->localHandoffs.load(std::memory_order_relaxed);
+            head = processor->runq.head.load(std::memory_order_relaxed);
+        }
+    }
+
+    bool Draining(Processor* processor) const
+    {
+        if (owner != processor || owner->localHandoffs.load(std::memory_order_relaxed) == handoffs) {
+            return false;
+        }
+        const auto queued = QueueLength(&owner->runq);
+        return queued == 0 || (queued <= maxBacklog && owner->runq.head.load(std::memory_order_relaxed) != head);
+    }
+};
+
+static CJThread* TrySteal(unsigned long long now, bool& retry)
 {
-    unsigned long stealNum;
-    unsigned long  processorId;
-    struct Processor *localProcessor = ProcessorGet();
-    struct Schedule *schedule = static_cast<struct Schedule *>(localProcessor->schedule);
-    struct Processor *stealProcessor;
-    struct CJThread *stealCJThread;
-    struct ScheduleProcessor *schdProcessor = &schedule->schdProcessor;
-    unsigned long processorNum = schdProcessor->processorNum;
-    bool stealTimersOrRunNext;
-    processorId = RandomPseudo(processorNum);
-    for (unsigned int i = 0; i < PROCESSOR_STEAL_ROUNDS; ++i) {
-        stealTimersOrRunNext = (i == (PROCESSOR_STEAL_ROUNDS - 1));
-        bool deferredHandoff = false;
-        for (stealNum = 0; stealNum < processorNum; stealNum++) {
-            // get steal processor
-            stealProcessor = &schdProcessor->processorGroup[((stealNum + processorId) % processorNum)];
-            if (stealProcessor == localProcessor) {
+    auto* local = ProcessorGet();
+    auto* schedule = static_cast<Schedule*>(local->schedule);
+    auto& processors = schedule->schdProcessor;
+    const auto count = processors.processorNum;
+    const auto start = RandomPseudo(count);
+    HandoffProbe probe;
+    for (unsigned round = 0; round < PROCESSOR_STEAL_ROUNDS; ++round) {
+        const bool finalPass = round == PROCESSOR_STEAL_ROUNDS - 1;
+        bool deferred = false;
+        for (unsigned offset = 0; offset < count; ++offset) {
+            auto* peer = &processors.processorGroup[(start + offset) % count];
+            if (peer == local) {
                 continue;
             }
-
-            // Prefer queues that can supply a batch on the first pass.
-            // A steal of just one continuation can race its local handoff.
-            if (!stealTimersOrRunNext) {
-                const auto queued = QueueLength(&stealProcessor->runq);
-                if (queued <= PROCESSOR_STEAL_RATIO) {
-                    deferredHandoff = deferredHandoff || queued != 0 ||
-                        stealProcessor->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+            if (!finalPass) {
+                const auto queued = QueueLength(&peer->runq);
+                if (queued <= HandoffProbe::maxBacklog) {
+                    const bool hasWork = queued != 0 || peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+                    probe.Observe(peer, hasWork);
+                    deferred |= hasWork;
                     continue;
                 }
-            }
-            // Trying to steal cjthreads from other processors
-            stealCJThread = ProcessorCJThreadSteal(localProcessor, stealProcessor);
-            if (stealCJThread != nullptr) {
-                return stealCJThread;
-            }
-
-            // Determine whether to steal the timer or nextCJthread
-            if (!stealTimersOrRunNext) {
+            } else if (probe.Draining(peer)) {
+                // Dispatch polls the owner's timers before each handoff.
+                // A stalled owner is eligible again on the next scan.
+                retry = true;
                 continue;
             }
-            stealCJThread = ProcessorTimerSteal(stealProcessor, now);
-            if (stealCJThread != nullptr) {
-                return stealCJThread;
+            if (auto* task = ProcessorCJThreadSteal(local, peer)) {
+                return task;
             }
-            stealCJThread = ProcessorCJhreadNextRead(stealProcessor);
-            if (stealCJThread != nullptr) {
-                return stealCJThread;
+            if (finalPass) {
+                if (auto* task = ProcessorTimerSteal(peer, now)) {
+                    return task;
+                }
+                if (auto* task = ProcessorCJhreadNextRead(peer)) {
+                    return task;
+                }
             }
         }
-        // Give the owner one backoff interval for a direct handoff. The
-        // final pass always takes single items and checks timers as well.
-        if (deferredHandoff ||
-            schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD) {
+        if (!finalPass && (deferred || probe.owner != nullptr ||
+            schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD)) {
             usleep(1);
         }
     }
     return nullptr;
+}
+
+struct CJThread *ProcessorSteal(unsigned long long now)
+{
+    bool retry = false;
+    return TrySteal(now, retry);
 }
 
 static void ProcessorWakeAfterSearch(Schedule* schedule)
@@ -458,9 +482,14 @@ struct CJThread *ProcessorSearchingSteal(unsigned long long now)
         atomic_fetch_add(&schedule->schdThread.searchingNum, 1u);
     }
 
-    stealCJThread = ProcessorSteal(now);
+    bool retry = false;
+    stealCJThread = TrySteal(now, retry);
+    // Stay registered while rechecking local, global and network work.
+    // Dropping searchingNum here would wake another thief on each spawn.
+    if (stealCJThread == nullptr && retry && schedule->state != SCHEDULE_EXITING) {
+        return nullptr;
+    }
 
-    // No matter whether it is stolen or not, you need to exit the search.
     thread->isSearching = false;
     atomic_fetch_sub(&schedule->schdThread.searchingNum, 1u);
     if (stealCJThread != nullptr) {
@@ -591,6 +620,8 @@ struct CJThread *ProcessorCJThreadGet(void)
         // the cnt+1 because the processor does not need to be switched.
         nextCJThread = ProcessorCJhreadNextRead(curProcessor);
         if (nextCJThread != nullptr) {
+            const auto handoffs = curProcessor->localHandoffs.load(std::memory_order_relaxed);
+            curProcessor->localHandoffs.store(handoffs + 1, std::memory_order_relaxed);
             ProcessorSearchingMore(curProcessor);
             return nextCJThread;
         }
@@ -620,10 +651,11 @@ struct CJThread *ProcessorCJThreadGet(void)
         if (schedule->netpoll.npfd != nullptr) {
             num = SchdpollAcquire(schedule, buf, SCHDPOLL_ACQUIRE_MAX_NUM, 0);
             if (num > 0) {
-                // After successfully fetching the cjthread from netpoll, review the local
-                // and global queues again.
-                CJThreadAddBatch(buf, num);
-                continue;
+                // This processor is already looking for work. Dispatch
+                // one completion directly and distribute the remainder.
+                nextCJThread = static_cast<CJThread*>(buf[0]);
+                CJThreadAddBatch(buf + 1, num - 1);
+                break;
             }
         }
 
@@ -632,6 +664,9 @@ struct CJThread *ProcessorCJThreadGet(void)
             nextCJThread = ProcessorSearchingSteal(now);
             if (nextCJThread != nullptr) {
                 break;
+            }
+            if (ThreadGet()->isSearching) {
+                continue;
             }
             // If all previous attempts fail, only the current processor can be hibernated.
             // The last check is performed before hibernation.

@@ -82,6 +82,7 @@ struct ProcessorObservedRecord {
  */
 struct Processor {
     unsigned int processorId;                    /* processor id */
+    std::atomic<unsigned int> localHandoffs;      /* Single-writer progress hint for thieves */
     std::atomic<struct CJThread *> cjthreadNext; /* Next-priority scheduling cjthread */
     void *schedule;                              /* scheduler */
     unsigned long schedCnt;                      /* schedule count */

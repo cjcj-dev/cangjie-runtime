@@ -1001,7 +1001,7 @@ MRT_STATIC_INLINE void CJThreadMake(const struct CJThreadAttrInner *attr,
 {
     MapleRuntime::MutatorManager::ConstructMutator(newCJThread);
     newCJThread->func = func;
-    (void)memset_s(&newCJThread->context, sizeof(struct CJThreadContext), 0, sizeof(struct CJThreadContext));
+    newCJThread->context = {};
 
     // foreign thread schedule do not create new stack and not need to init cjthread context.
     if (newCJThread->schedule->scheduleType == SCHEDULE_FOREIGN_THREAD ||
@@ -1169,18 +1169,26 @@ MRT_INLINE static void CJThreadNewSetAttr(const struct CJThreadAttrInner *attr,
     }
 }
 
+static bool CJThreadCanEnqueueLocally(const Schedule* schedule)
+{
+#ifdef TLS_COMMON_DYNAMIC
+    const uintptr_t* tls = g_getTlsFunc();
+    return tls[CJTHREAD_OFFSET] != 0 && tls[SCHEDULE_OFFSET] == reinterpret_cast<uintptr_t>(schedule);
+#else
+    return CJThreadGet() != nullptr && ScheduleGet() == schedule;
+#endif
+}
+
 struct CJThread* CJThreadBuild(ScheduleHandle schedule, const struct CJThreadAttr *attrUser, CJThreadFunc func,
                                const void *argStart, unsigned int argSize, CJThreadCreateSource createSource, uintptr_t rootColor)
 {
     struct StackAttr stackAttr;
     struct CJThread *newCJThread;
-    struct Schedule *currentSchedule;
     struct Schedule *targetSchedule = (struct Schedule *)schedule;
     struct ArgAttr argAttr;
     struct ScheduleCJThread *scheduleCJThread;
     const struct CJThreadAttrInner *attr = reinterpret_cast<const struct CJThreadAttrInner *>(attrUser);
 
-    currentSchedule = ScheduleGet();
     argAttr.argStart = argStart;
     argAttr.argSize = argSize;
     argAttr.rootColor = rootColor;
@@ -1197,8 +1205,7 @@ struct CJThread* CJThreadBuild(ScheduleHandle schedule, const struct CJThreadAtt
     // Set stack info in cjthread through attr or default value
     CJThreadNewSetAttr(attr, scheduleCJThread, &stackAttr);
     // Method of obtaining the cjthread control block
-    CJThreadBuf buf =
-        (CJThreadGet() == nullptr || currentSchedule != targetSchedule) ? GLOBAL_BUF : LOCAL_BUF;
+    CJThreadBuf buf = CJThreadCanEnqueueLocally(targetSchedule) ? LOCAL_BUF : GLOBAL_BUF;
 
     // scheduleCJThread increases by 1. The count is calculated when the cjthread upper limit
     // exists. The count is mandatory for a non-default scheduler. The count is used to
@@ -1380,10 +1387,8 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     TRACE_START(traceInfo.Str());
 #endif
     int error = 0;
-    struct Schedule *currentSchedule;
     struct Schedule *targetSchedule = (struct Schedule *)schedule;
     struct ScheduleCJThread *scheduleCJThread = &targetSchedule->schdCJThread;
-    currentSchedule = ScheduleGet();
     struct CJThread* newCJThread = CJThreadBuild(schedule, attrUser, func, argStart, argSize, createSource, rootColor);
     if (newCJThread == nullptr) {
         HILOG_ERROR(ERRNO_SCHD_CJTHREAD_NULL, "build cjthread failed");
@@ -1392,7 +1397,6 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     // Set cjthread id in CJThreadNew
     CJThreadSetId(newCJThread, cjthreadId);
     newCJThread->creatorFrame = creator;
-    CJThreadBuf buf = (CJThreadGet() == nullptr || currentSchedule != targetSchedule) ? GLOBAL_BUF : LOCAL_BUF;
 #ifdef __OHOS__
     TRACE_FINISH_ASYNC(TRACE_CJTHREAD_NEW, cjthreadId);
 #elif defined(__ANDROID__)
@@ -1405,7 +1409,7 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     } else if (targetSchedule->scheduleType == SCHEDULE_EXCLUSIVE) {
         // Exclusive cjthread will not be written into the scheduler's scheduling queue.
         error = 0;
-    } else if (buf == GLOBAL_BUF) {
+    } else if (!CJThreadCanEnqueueLocally(targetSchedule)) {
         error = ScheduleGlobalWrite(&newCJThread, 1);
     } else {
         error = ProcessorLocalWrite(newCJThread);
@@ -1618,9 +1622,8 @@ int CJThreadParkInForeignThread(CJThread* cjthread, ParkCallbackFunc func, void 
 int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg)
 {
     struct CJThread *cjthread0;
-    struct CJThread *cjthread;
-
-    cjthread = CJThreadGet();
+    void** current = CJThreadAddr();
+    auto* cjthread = static_cast<CJThread*>(*current);
     if (UNLIKELY(cjthread == nullptr)) {
         MapleRuntime::ThreadType threadType = MapleRuntime::ThreadLocal::GetThreadType();
         HILOG_FATAL(ERRNO_SCHD_CJTHREAD_PARK_FAILED,
@@ -1655,7 +1658,7 @@ int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg)
     if (cjthread->schedule->scheduleType == SCHEDULE_FOREIGN_THREAD) {
         return CJThreadParkInForeignThread(cjthread, func, arg);
     }
-    cjthread0 = static_cast<struct CJThread *>(ThreadGet()->cjthread0);
+    cjthread0 = static_cast<struct CJThread *>(cjthread->thread->cjthread0);
     // The func field of cjthread0 is used to store callback functions.
     cjthread0->func = (CJThreadFunc)func;
     cjthread0->argStart = arg;
@@ -1669,7 +1672,7 @@ int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg)
             ScheduleTraceEventOrigin(waitReason, TRACE_STACK_1, nullptr, 0);
         }
     }
-    CJThreadMcall(reinterpret_cast<void *>(CJThreadMpark), CJThreadAddr());
+    CJThreadMcall(reinterpret_cast<void *>(CJThreadMpark), current);
     return cjthread->result;
 }
 
@@ -1859,16 +1862,6 @@ bool ShouldWakeDirectly(Schedule* schedule, CJThread* cjthread)
     (void)cjthread;
 #endif
     return false;
-}
-
-static bool CJThreadCanEnqueueLocally(const Schedule* schedule)
-{
-#ifdef TLS_COMMON_DYNAMIC
-    const uintptr_t* tls = g_getTlsFunc();
-    return tls[CJTHREAD_OFFSET] != 0 && tls[SCHEDULE_OFFSET] == reinterpret_cast<uintptr_t>(schedule);
-#else
-    return CJThreadGet() != nullptr && ScheduleGet() == schedule;
-#endif
 }
 
 bool CJThreadReadyForBroadcast(CJThreadHandle readyCJThread, Schedule* deferWake)
