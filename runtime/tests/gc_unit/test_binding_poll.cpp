@@ -173,6 +173,29 @@ GC_RUNTIME_OTHER_VM_TEST(BindingPoll, ResumedEntryAfterCollection)
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "b09_runtime_fixture.hpp"
 #include "schedule.h"
+namespace MapleRuntime::GcUnit {
+// Use the return-poll stack maps from test_return_safepoint_regmap.cpp.
+void WithManagedFrameChain(void (*check)(Mutator&));
+}
+
+GC_OTHER_VM_TEST(BindingPoll, DrainingSavedStackPreservesCarrierPoll)
+{
+    WithManagedFrameChain([](Mutator& owner) {
+        auto* tls = ThreadLocal::GetThreadLocalData();
+        auto& watermark = owner.GetStackWatermark();
+        StackWatermarkSet::on_safepoint(owner);
+        UpdatePollValues(tls);
+        GC_EXPECT_TRUE(watermark.processing_started());
+        GC_EXPECT_FALSE(watermark.IsDone());
+        GC_EXPECT_FALSE(tls->IsPollArmed());
+        const FrameInfo saved = owner.GetUnwindContext().frameInfo;
+        ArmThreadPoll(tls);
+        watermark.restore_saved_top(saved);
+        GC_EXPECT_TRUE(watermark.IsDone());
+        GC_EXPECT_TRUE(tls->IsPollArmed());
+    });
+}
+
 namespace {
 void* LoadFiniteInterpreter()
 {

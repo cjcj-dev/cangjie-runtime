@@ -151,12 +151,7 @@ void MutatorManager::UnbindMutator(Mutator& mutator) const
     ThreadLocalData* tlData = ThreadLocal::GetThreadLocalData();
     MRT_ASSERT(tlData->mutator == &mutator, "mutator in ThreadLocalData doesn't match in cjthread");
     tlData->SetMutator(nullptr);
-    // Replace an inherited return boundary. A concurrent arm always wins.
-    uint64_t previous = tlData->GetPollWord();
-    if (previous != ThreadLocalData::DisarmedPollWord && !(previous & ThreadLocalData::PollBit)) {
-        __atomic_compare_exchange_n(&tlData->pollingWord, &previous, ThreadLocalData::DisarmedPollWord,
-                                    false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-    }
+    tlData->ClearReturnPoll();
 }
 
 Mutator* MutatorManager::CreateMutator()

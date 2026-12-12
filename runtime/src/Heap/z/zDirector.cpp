@@ -281,7 +281,9 @@ static ZDriverRequest rule_minor_allocation_rate_dynamic(const ZDirectorStats& s
     const double alloc_rate_conservative =
         (std::max(alloc_rate_stats.predict, alloc_rate_stats.avg) * ZAllocationSpikeTolerance) +
         (alloc_rate_stats.sd * one_in_1000) + 1.0;
-    const double alloc_rate = conservative_alloc_rate ? alloc_rate_conservative : alloc_rate_stats.avg;
+    // Use the same one-byte/s floor as the conservative estimate. An idle
+    // sample with no free bytes then has a zero deadline, even during warmup.
+    const double alloc_rate = conservative_alloc_rate ? alloc_rate_conservative : std::max(alloc_rate_stats.avg, 1.0);
     const double time_until_oom = (static_cast<double>(free) / alloc_rate) / (1.0 + alloc_rate_sd_percent);
     const double serial_gc_time = std::fabs(stats.young_stats.cycle.serialTime +
         (stats.young_stats.cycle.serialTimeSd * one_in_1000) - serial_gc_time_passed);
@@ -795,6 +797,20 @@ static void InvokeTestBeforeMinorDispatch()
     if (hook) {
         hook();
     }
+}
+
+ZDriverRequest ZWave1DirectorTestAccess::SoftMinorAllocationRate(size_t capacity, size_t used, size_t medium,
+                                                               double rate)
+{
+    ZDirectorStats stats{};
+    stats.heap.soft_max_heap_size = capacity;
+    stats.heap.used = used;
+    stats.heap.largest_medium_page_size = medium;
+    stats.mutator_alloc_rate.avg = rate;
+    stats.old_stats.cycle.isTimeTrustable = true;
+    stats.old_stats.cycle.isWarm = true;
+    stats.young_stats.cycle.parallelTime = 0.01;
+    return rule_soft_minor_allocation_rate_dynamic(stats);
 }
 
 void ZWave1DirectorTestAccess::SetTestAfterEpochSample(std::function<void()> callback)

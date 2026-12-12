@@ -498,6 +498,14 @@ GC_OTHER_VM_TEST(ExceptionWatermark, RealThrowCatchWithLiveR13DuringMark)
     std::fprintf(stderr, "EH_REAL_THROW caught=1 r13_preserved=1 stack_root_published=1 exception_published=1 done=1\n");
 }
 
+namespace MapleRuntime::GcUnit {
+void WithManagedFrameChain(void (*check)(Mutator&))
+{
+    PointerChain chain(false);
+    check(chain.owner);
+}
+}
+
 GC_TEST(ReturnSafepointRegMap, RestoreDrainsIteratorAndRefreshesPoll)
 {
     PointerChain chain(false);

@@ -6,6 +6,7 @@
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/z/zDriver.hpp"
+#include "Heap/z/zDirector.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zRelocationSetSelector.hpp"
 #include "Heap/z/zStat.hpp"
@@ -21,6 +22,7 @@
 #include "gc_capacity_objects.hpp"
 
 #include <chrono>
+#include <cfenv>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -1499,6 +1501,39 @@ GC_COMPONENT_OTHER_VM_TEST(GcDirector, DeadlineReservesWorkerRelocationPages)
     const size_t partitions = ZPerNUMAStorage::count();
     const size_t workers = ConcGCThreads * ZPageSizeSmall;
     GC_EXPECT_TRUE(ZHeuristics::use_dynamic_soft_max());
-    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 0), workers * partitions);
-    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 16 * MB), (workers + 16 * MB) * partitions);
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 0), std::min<size_t>(workers * partitions, 32 * MB));
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 16 * MB), 32 * MB);
+    ConcGCThreads = 64;
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(64 * MB, 0), 32 * MB);
 }
+
+GC_COMPONENT_OTHER_VM_TEST(GcDirector, SmallHeapLeavesAllocationSpace)
+{
+    SoftMaxHeapSize.store(32 * MB);
+    ConcGCThreads = 8;
+    CreateStandaloneHeap(8);
+    const size_t capacity = ZHeuristics::soft_max_capacity(16 * MB);
+    GC_EXPECT_EQ(capacity, 16 * MB);
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(capacity, 0), 8 * MB);
+    GC_EXPECT_EQ(ZHeuristics::collection_headroom(32 * MB, 16 * MB), 16 * MB);
+}
+
+#if defined(MRT_PRODUCT_TESTABLE_INTERNALS)
+GC_COMPONENT_OTHER_VM_TEST(GcDirector, IdleAllocationRateHandlesExhaustedSpace)
+{
+    SoftMaxHeapSize.store(32 * MB);
+    ConcGCThreads = 8;
+    ZYoungGCThreads = 8;
+    CreateStandaloneHeap(8);
+    for (size_t capacity : {16 * MB, 32 * MB}) {
+        const size_t medium = capacity == 32 * MB ? 16 * MB : 0;
+        for (size_t used : {size_t{0}, capacity}) {
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const auto request = ZWave1DirectorTestAccess::SoftMinorAllocationRate(capacity, used, medium, 0.0);
+            GC_EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO), 0);
+            GC_EXPECT_EQ(request.cause(), used == 0 ? GC_REASON_INVALID : GC_REASON_ALLOCATION_RATE);
+            GC_EXPECT_EQ(request.young_nworkers(), used == 0 ? 1u : 8u);
+        }
+    }
+}
+#endif

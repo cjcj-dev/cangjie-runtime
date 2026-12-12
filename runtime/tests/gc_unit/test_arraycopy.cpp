@@ -778,6 +778,43 @@ GC_TEST(LocalRegionArrayCopy, KeepsOuterRootsAcrossInnerEnd)
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+GC_TEST(ArrayCopyVector, WordAlignedSecondReferenceLane)
+{
+    GcHeapFixture heap;
+    // Both kernels run the four-vector loop and the single-vector tail.
+    constexpr size_t words = 40;
+    alignas(64) uintptr_t source[words + 2]{};
+    alignas(64) uintptr_t destination[words + 2]{};
+    auto* src = source + 1;
+    auto* dst = destination + 1;
+    auto check = [&](auto copy, size_t lanes) {
+        for (size_t i = 0; i < words; i += 2) {
+            src[i] = UINTPTR_MAX - i;
+            src[i + 1] = raw(StoreGoodPointer(heap.obj1));
+            dst[i] = UINTPTR_MAX;
+            dst[i + 1] = raw(StoreGoodPointer(heap.obj0));
+        }
+        auto run = [&] {
+            return copy(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src), words);
+        };
+        GC_EXPECT_EQ(run(), 0u);
+        GC_EXPECT_EQ(std::memcmp(dst, src, words * sizeof(uintptr_t)), 0);
+        src[1] |= ZPointerLoadBadMask;
+        dst[1] = raw(StoreGoodPointer(heap.obj0));
+        GC_EXPECT_EQ(run(), words);
+        GC_EXPECT_EQ(dst[1], raw(StoreGoodPointer(heap.obj0)));
+        src[1] = raw(StoreGoodPointer(heap.obj1));
+        dst[words - 1] |= ZPointerStoreBadMask;
+        const uintptr_t previous = dst[words - 1];
+        GC_EXPECT_EQ(run(), lanes);
+        GC_EXPECT_EQ(dst[words - 1], previous);
+        GC_EXPECT_EQ(destination[0], 0u);
+        GC_EXPECT_EQ(destination[words + 1], 0u);
+    };
+    if (__builtin_cpu_supports("avx2")) { check(ZArrayCopy::Avx2<2, 1>, 4); }
+    if (__builtin_cpu_supports("avx512f")) { check(ZArrayCopy::Avx512<2, 1>, 8); }
+}
+
 GC_TEST(ArrayCopyVector, ShortCleanVectorUsesCapturedLanes)
 {
     if (!__builtin_cpu_supports("avx2") && !__builtin_cpu_supports("avx512f")) { return; }

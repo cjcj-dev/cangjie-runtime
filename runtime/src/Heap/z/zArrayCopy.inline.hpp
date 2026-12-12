@@ -38,13 +38,13 @@ template<> struct VectorType<64> {
 
 // Keep the barrier predicate in registers. A byte comparison of the vector's
 // object representation can spill an unaligned 64-byte temporary to the stack.
-__attribute__((target("avx512f"))) inline bool IsClean(const VectorType<64>::Type& bad)
+__attribute__((target("avx512f"), always_inline)) inline bool IsClean(const VectorType<64>::Type& bad)
 {
     const auto bits = reinterpret_cast<__m512i>(bad);
     return _mm512_test_epi64_mask(bits, bits) == 0;
 }
 
-__attribute__((target("avx2"))) inline bool IsClean(const VectorType<32>::Type& bad)
+__attribute__((target("avx2"), always_inline)) inline bool IsClean(const VectorType<32>::Type& bad)
 {
     const auto bits = reinterpret_cast<__m256i>(bad);
     return _mm256_testz_si256(bits, bits) != 0;
@@ -52,9 +52,10 @@ __attribute__((target("avx2"))) inline bool IsClean(const VectorType<32>::Type& 
 
 // zBarrierSetAssembler_x86.cpp:635-946. The volatile access captures each
 // vector once. Only reference lanes participate in checking and recoloring.
+// Pass the predicate from the ISA-specific caller so it is inlined there.
 template<size_t bytes>
 __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byte* src, size_t words,
-                                                        size_t stride, size_t ref)
+    size_t stride, size_t ref, bool (*isClean)(const typename VectorType<bytes>::Type&))
 {
     using Vector = typename VectorType<bytes>::Type;
     constexpr size_t lanes = bytes / sizeof(uintptr_t);
@@ -67,13 +68,14 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
     const Vector storeBad = refs & ZPointerStoreBadMask;
     const Vector clear = refs & (ZPointerAllMetadataMask | ZPointerReservedMask);
     const Vector storeGood = refs & ZPointerStoreGoodMask;
+    // GCC drops the typedef's aligned(8) when deducing auto*.
+    const volatile Vector* from = reinterpret_cast<const volatile Vector*>(src);
+    volatile Vector* to = reinterpret_cast<volatile Vector*>(dst);
     while (words >= batch) {
-        auto* from = reinterpret_cast<const volatile Vector*>(src);
-        auto* to = reinterpret_cast<volatile Vector*>(dst);
         const Vector s0 = from[0], s1 = from[1], s2 = from[2], s3 = from[3];
         const Vector previous = to[0] | to[1] | to[2] | to[3];
         const Vector bad = ((s0 | s1 | s2 | s3) & loadBad) | (previous & storeBad);
-        if (LIKELY(IsClean(bad))) {
+        if (LIKELY(isClean(bad))) {
             to[0] = (s0 & ~clear) | storeGood;
             to[1] = (s1 & ~clear) | storeGood;
             to[2] = (s2 & ~clear) | storeGood;
@@ -82,18 +84,17 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
             return words;
         }
         words -= batch;
-        dst += 4 * bytes;
-        src += 4 * bytes;
+        to += 4;
+        from += 4;
     }
     while (words >= lanes) {
-        const Vector captured = *reinterpret_cast<const volatile Vector*>(src);
-        auto* to = reinterpret_cast<volatile Vector*>(dst);
+        const Vector captured = *from;
         const Vector bad = (captured & loadBad) | (*to & storeBad);
-        if (!IsClean(bad)) { break; }
+        if (!isClean(bad)) { break; }
         *to = (captured & ~clear) | storeGood;
         words -= lanes;
-        src += bytes;
-        dst += bytes;
+        ++from;
+        ++to;
     }
     return words;
 }
@@ -101,13 +102,13 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
 template<size_t stride, size_t ref>
 __attribute__((target("avx512f"))) inline size_t Avx512(std::byte* dst, std::byte* src, size_t words)
 {
-    return VectorCopy<64>(dst, src, words, stride, ref);
+    return VectorCopy<64>(dst, src, words, stride, ref, IsClean);
 }
 
 template<size_t stride, size_t ref>
 __attribute__((target("avx2"))) inline size_t Avx2(std::byte* dst, std::byte* src, size_t words)
 {
-    return VectorCopy<32>(dst, src, words, stride, ref);
+    return VectorCopy<32>(dst, src, words, stride, ref, IsClean);
 }
 #endif
 

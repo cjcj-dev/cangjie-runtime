@@ -319,21 +319,18 @@ void StackWatermark::finish_processing(void* context)
 void StackWatermark::restore_saved_top(const FrameInfo& savedTop)
 {
     lock.lock();
-    const bool drained = processing_started() && !IsDone() && iterator != nullptr;
-    if (drained) {
+    if (processing_started() && !IsDone() && iterator != nullptr) {
         iterator->process_all(nullptr);
         update_watermark();
+        // Retire the drained boundary before another epoch can install one.
+        // A carrier poll may have been armed since PreparedToRun.
+        ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
+        if (tls != nullptr && tls->mutator == &owner && IsDone(epoch_id())) {
+            tls->ClearReturnPoll();
+        }
     }
     owner.GetUnwindContext().frameInfo = savedTop;
     lock.unlock();
-    // Only draining the iterator changes the return boundary. Preserve any
-    // carrier poll armed since PreparedToRun checked the resumed owner.
-    if (drained) {
-        ThreadLocalData* tls = ThreadLocal::GetThreadLocalData();
-        if (tls != nullptr && tls->mutator == &owner) {
-            UpdatePollValues(tls);
-        }
-    }
 }
 
 void StackWatermark::process_one()

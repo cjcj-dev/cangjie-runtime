@@ -52,7 +52,9 @@ public:
 };
 
 #if defined(MRT_TESTABLE_INTERNALS)
+class ZDriverRequest;
 struct ZWave1DirectorTestAccess {
+    static ZDriverRequest SoftMinorAllocationRate(size_t capacity, size_t used, size_t medium, double rate);
     static void SetTestAfterEpochSample(std::function<void()> callback);
     static void SetTestBeforeMinorDispatch(std::function<void()> callback);
     static uint64_t TestTickCount();

@@ -123,8 +123,11 @@ size_t ZHeuristics::collection_headroom(size_t capacity, size_t largest_medium_p
 {
     // zDirector.cpp:158-161 and zHeuristics.cpp:61-66. Every concurrent worker
     // can claim a private small relocation target before a source page is freed.
-    return use_dynamic_soft_max() ? dynamic_headroom(capacity, largest_medium_page, ConcGCThreads)
-                                  : relocation_headroom();
+    // Bound the total across NUMA partitions so an empty heap still has
+    // allocation space even when the worker budget was set for a larger heap.
+    const size_t reserve = use_dynamic_soft_max() ? dynamic_headroom(capacity, largest_medium_page, ConcGCThreads)
+                                                  : relocation_headroom();
+    return std::min(reserve, capacity / 2);
 }
 
 size_t ZHeuristics::initial_cache_size(size_t max_capacity)
@@ -192,8 +195,8 @@ bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
 uint32_t ZHeuristics::nparallel_workers() { return std::max(nworkers(60.0), 1u); }
 uint32_t ZHeuristics::nconcurrent_workers()
 {
-    // Dynamic relocation_headroom is bounded by effective_capacity / 50
-    // independently of ConcGCThreads.
+    // Size the pool for the maximum heap. Collection deadlines cap its
+    // relocation reserve against the capacity being evaluated.
     return std::max(nworkers(25.0), 1u);
 }
 

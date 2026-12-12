@@ -79,6 +79,15 @@ public:
         __atomic_store_n(&pollingWord, static_cast<uint64_t>(value), __ATOMIC_RELEASE);
     }
     bool IsPollArmed() const { return (GetPollWord() & PollBit) != 0; }
+    void ClearReturnPoll()
+    {
+        // Replace only a return boundary. A concurrent carrier arm wins.
+        uint64_t previous = GetPollWord();
+        if (previous != DisarmedPollWord && !(previous & PollBit)) {
+            __atomic_compare_exchange_n(&pollingWord, &previous, DisarmedPollWord,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+    }
     void SetMutator(Mutator* newMutator);
     void SetMutatorForDispatch(Mutator* newMutator);
 };
