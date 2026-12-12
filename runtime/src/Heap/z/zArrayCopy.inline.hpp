@@ -3,6 +3,11 @@
 #ifndef MRT_Z_ARRAY_COPY_INLINE_HPP
 #define MRT_Z_ARRAY_COPY_INLINE_HPP
 
+#include <algorithm>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
+
 #include "Heap/z/zAddress.inline.hpp"
 
 namespace MapleRuntime::ZArrayCopy {
@@ -31,11 +36,25 @@ template<> struct VectorType<64> {
     typedef uintptr_t Type __attribute__((vector_size(64), aligned(8), may_alias));
 };
 
+// Keep the barrier predicate in registers. A byte comparison of the vector's
+// object representation can spill an unaligned 64-byte temporary to the stack.
+__attribute__((target("avx512f"))) inline bool IsClean(const VectorType<64>::Type& bad)
+{
+    const auto bits = reinterpret_cast<__m512i>(bad);
+    return _mm512_test_epi64_mask(bits, bits) == 0;
+}
+
+__attribute__((target("avx2"))) inline bool IsClean(const VectorType<32>::Type& bad)
+{
+    const auto bits = reinterpret_cast<__m256i>(bad);
+    return _mm256_testz_si256(bits, bits) != 0;
+}
+
 // zBarrierSetAssembler_x86.cpp:635-946. The volatile access captures each
 // vector once. Only reference lanes participate in checking and recoloring.
 template<size_t bytes>
-__attribute__((always_inline)) inline void VectorCopy(std::byte* dst, std::byte* src, size_t words,
-                                                      size_t stride, size_t ref, CopyRef copy)
+__attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byte* src, size_t words,
+                                                        size_t stride, size_t ref)
 {
     using Vector = typename VectorType<bytes>::Type;
     constexpr size_t lanes = bytes / sizeof(uintptr_t);
@@ -48,38 +67,47 @@ __attribute__((always_inline)) inline void VectorCopy(std::byte* dst, std::byte*
     const Vector storeBad = refs & ZPointerStoreBadMask;
     const Vector clear = refs & (ZPointerAllMetadataMask | ZPointerReservedMask);
     const Vector storeGood = refs & ZPointerStoreGoodMask;
-    const Vector zero{};
     while (words >= batch) {
         auto* from = reinterpret_cast<const volatile Vector*>(src);
         auto* to = reinterpret_cast<volatile Vector*>(dst);
         const Vector s0 = from[0], s1 = from[1], s2 = from[2], s3 = from[3];
         const Vector previous = to[0] | to[1] | to[2] | to[3];
         const Vector bad = ((s0 | s1 | s2 | s3) & loadBad) | (previous & storeBad);
-        if (LIKELY(__builtin_memcmp(&bad, &zero, bytes) == 0)) {
+        if (LIKELY(IsClean(bad))) {
             to[0] = (s0 & ~clear) | storeGood;
             to[1] = (s1 & ~clear) | storeGood;
             to[2] = (s2 & ~clear) | storeGood;
             to[3] = (s3 & ~clear) | storeGood;
         } else {
-            Scalar(dst, src, batch, stride, ref, copy);
+            return words;
         }
         words -= batch;
         dst += 4 * bytes;
         src += 4 * bytes;
     }
-    Scalar(dst, src, words, stride, ref, copy);
+    while (words >= lanes) {
+        const Vector captured = *reinterpret_cast<const volatile Vector*>(src);
+        auto* to = reinterpret_cast<volatile Vector*>(dst);
+        const Vector bad = (captured & loadBad) | (*to & storeBad);
+        if (!IsClean(bad)) { break; }
+        *to = (captured & ~clear) | storeGood;
+        words -= lanes;
+        src += bytes;
+        dst += bytes;
+    }
+    return words;
 }
 
 template<size_t stride, size_t ref>
-__attribute__((target("avx512f"))) inline void Avx512(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
+__attribute__((target("avx512f"))) inline size_t Avx512(std::byte* dst, std::byte* src, size_t words)
 {
-    VectorCopy<64>(dst, src, words, stride, ref, copy);
+    return VectorCopy<64>(dst, src, words, stride, ref);
 }
 
 template<size_t stride, size_t ref>
-__attribute__((target("avx2"))) inline void Avx2(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
+__attribute__((target("avx2"))) inline size_t Avx2(std::byte* dst, std::byte* src, size_t words)
 {
-    VectorCopy<32>(dst, src, words, stride, ref, copy);
+    return VectorCopy<32>(dst, src, words, stride, ref);
 }
 #endif
 
@@ -92,7 +120,21 @@ inline void Disjoint(std::byte* dst, std::byte* src, size_t words, CopyRef copy)
     static const auto dispatch = __builtin_cpu_supports("avx512f") ? Avx512<stride, ref> :
                                  __builtin_cpu_supports("avx2") ? Avx2<stride, ref> : nullptr;
     if (dispatch != nullptr) {
-        dispatch(dst, src, words, copy);
+        // Keep the vector kernel a leaf. On a bad group the scalar barrier
+        // handles that range, then the remaining clean groups can use SIMD.
+        while (words != 0) {
+            const size_t remaining = dispatch(dst, src, words);
+            if (remaining == 0) { return; }
+            const size_t copied = (words - remaining) * sizeof(uintptr_t);
+            src += copied;
+            dst += copied;
+            constexpr size_t avx2BatchWords = 4 * sizeof(VectorType<32>::Type) / sizeof(uintptr_t);
+            const size_t slow = std::min(remaining, avx2BatchWords);
+            Scalar(dst, src, slow, stride, ref, copy);
+            src += slow * sizeof(uintptr_t);
+            dst += slow * sizeof(uintptr_t);
+            words = remaining - slow;
+        }
         return;
     }
 #endif

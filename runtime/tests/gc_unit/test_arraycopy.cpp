@@ -12,6 +12,7 @@
 #include <array>
 
 #include "Heap/z/zAccess.hpp"
+#include "Heap/z/zArrayCopy.inline.hpp"
 
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -775,3 +776,28 @@ GC_TEST(LocalRegionArrayCopy, KeepsOuterRootsAcrossInnerEnd)
     MCC_EndLocalRegion(&outerFrame);
     GC_EXPECT_FALSE(mutator.IsLocalRegionAddress(outerAddress));
 }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+GC_TEST(ArrayCopyVector, ShortCleanVectorUsesCapturedLanes)
+{
+    if (!__builtin_cpu_supports("avx2") && !__builtin_cpu_supports("avx512f")) { return; }
+    GcHeapFixture heap;
+    constexpr size_t words = 8;
+    alignas(64) uintptr_t source[words];
+    alignas(64) uintptr_t destination[words]{};
+    for (size_t i = 0; i < words; i += 2) {
+        source[i] = raw(StoreGoodPointer(heap.obj1));
+        source[i + 1] = UINTPTR_MAX - i;
+        destination[i] = raw(StoreGoodPointer(heap.obj0));
+    }
+    static unsigned scalarCalls;
+    scalarCalls = 0;
+    ZArrayCopy::Disjoint<2, 0>(reinterpret_cast<std::byte*>(destination), reinterpret_cast<std::byte*>(source),
+        words, [](volatile zpointer* to, volatile zpointer* from) {
+            ++scalarCalls;
+            *to = *from;
+        });
+    GC_EXPECT_EQ(std::memcmp(destination, source, sizeof(source)), 0);
+    GC_EXPECT_EQ(scalarCalls, 0u);
+}
+#endif
