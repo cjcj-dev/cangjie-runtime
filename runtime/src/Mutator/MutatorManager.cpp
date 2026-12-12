@@ -185,18 +185,18 @@ void MutatorManager::TransitMutatorToExit()
     // threads.cpp:1089-1104 (Threads::remove): final publication and removal
     // must both complete before the exiting thread becomes safepoint-safe.
     const bool park = mutator->reusableCarrier;
-    DetachMutator(*mutator, park);
-    (void)mutator->EnterSaferegion(false);
+    const bool republished = DetachMutator(*mutator, park);
+    (void)mutator->EnterSaferegion(false, &mutator->GetHandshakeState());
     mutator->ResetMutator();
 #ifdef INTERPRETER_ENABLED
     if (park) { mutator->DestroyInterpreterPart(); }
 #endif
     UnbindMutator(*mutator);
     if (mutator->GetCjthreadPtr() != nullptr) {
-        ConcurrencyModel::SetMutator(nullptr);
         if (park) {
-            CacheCarrierMutator(mutator);
+            CacheCarrierMutator(mutator, republished);
         } else {
+            ConcurrencyModel::SetMutator(nullptr);
             ThreadsSMRSupport::smr_delete(mutator);
         }
     }
@@ -224,9 +224,11 @@ void MutatorManager::RemoveMutator(Mutator& mutator)
     DetachMutator(mutator, false);
 }
 
-void MutatorManager::DetachMutator(Mutator& mutator, bool park)
+bool MutatorManager::DetachMutator(Mutator& mutator, bool park)
 {
-    Mutator* current = Mutator::GetMutator();
+    bool republished = false;
+    // Only TransitMutatorToExit parks a carrier, always its own.
+    Mutator* current = park ? &mutator : Mutator::GetMutator();
     if (current != nullptr) {
         // mutex.cpp:87-127: safepoint-cooperative blocking acquisition.
         AcquireMutatorManagementRLockForMutator(*current);
@@ -237,8 +239,14 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
     if (!mutator.IsGCDetached()) {
         // OpenJDK handshake.cpp:323-328 and zBarrierSet.cpp:270-272.
         // Lock acquisition can span a phase change on the final transition.
-        if (current == &mutator) { StackWatermarkSet::on_safepoint(mutator); }
-        StackWatermarkSet::start_processing(mutator);
+        if (current == &mutator) {
+            StackWatermarkSet::on_safepoint(mutator);
+            if (park && mutator.tlab()->TLABFree() != 0) {
+                republished = PassAllocationTail(mutator);
+            }
+        } else {
+            StackWatermarkSet::start_processing(mutator);
+        }
         // javaThread.cpp:831: retire the TLAB while the collector can still
         // see its owner. The same phase lock covers local-region removal.
         mutator.RetireAllocationState();
@@ -268,6 +276,7 @@ void MutatorManager::DetachMutator(Mutator& mutator, bool park)
         mutator.parkedListed = false;
     }
     MutatorManagementRUnlock();
+    return republished;
 }
 
 Mutator* MutatorManager::CreateRuntimeMutator(ThreadType threadType)

@@ -33,9 +33,43 @@
 #endif
 
 namespace MapleRuntime {
-void MutatorManager::CacheCarrierMutator(Mutator* mutator)
+void MutatorManager::CacheCarrierMutator(Mutator* mutator, bool republished)
 {
-    static_cast<CJThread*>(mutator->GetCjthreadPtr())->parkedMutator = mutator;
+    auto* task = static_cast<CJThread*>(mutator->GetCjthreadPtr());
+    task->mutator = nullptr;
+    task->parkedMutator = mutator;
+    // A thief can retire while PassAllocationTail owns the slot. Recheck
+    // after releasing both phase admission and the donor's lifecycle lock.
+    if (republished) {
+        ProcessorWake(task->schedule, nullptr);
+    }
+}
+
+bool MutatorManager::PassAllocationTail(Mutator& donor)
+{
+    auto* task = static_cast<CJThread*>(donor.GetCjthreadPtr());
+    auto* processor = task->thread ? static_cast<Processor*>(task->thread->processor) : nullptr;
+    if (processor == nullptr) { return false; }
+    // Claim before dereferencing. A thief may have recycled the task.
+    auto* next = ProcessorCJhreadNextRead(processor);
+    if (next == nullptr) { return false; }
+    // Detach holds phase admission and has processed the donor watermark.
+    // Skip a child still awaiting GC retirement, or one that has ever run.
+    if (next->awaitingFirstDispatch && next->mutator->GetStackWatermark().processing_started() &&
+        next->mutator->tlab()->TLABSize() == 0) {
+        // Reserve the unused suffix before installing it in the child's
+        // distinct TLAB. Fini now retires the donor with no filler to write.
+        auto* buffer = donor.tlab();
+        const size_t bytes = buffer->TLABFree();
+        const auto start = buffer->Allocate(bytes, AllocType::MOVEABLE_OBJECT);
+        next->mutator->tlab()->FillTLAB(start, bytes);
+    }
+    CJThread* empty = nullptr;
+    if (!processor->cjthreadNext.compare_exchange_strong(empty, next)) {
+        // A poll completion filled the slot during the transfer.
+        ScheduleGlobalWrite(&next, 1);
+    }
+    return true;
 }
 
 void MutatorManager::ConstructMutator(void* carrier)
@@ -314,9 +348,15 @@ void CJThreadFree(struct CJThread *cjthread, bool reuse)
  **/
 unsigned long long CJThreadNewId(void)
 {
+#ifdef TLS_COMMON_DYNAMIC
+    auto* tls = MapleRuntime::ThreadLocal::GetThreadLocalData();
+    auto* current = reinterpret_cast<CJThread*>(tls->cjthread);
+#else
     auto* current = CJThreadGet();
+    auto* tls = MapleRuntime::ThreadLocal::GetThreadLocalData();
+#endif
     auto* processor = current && current->thread ? static_cast<Processor*>(current->thread->processor) : nullptr;
-    if (processor == nullptr || !MapleRuntime::ThreadLocal::GetThreadLocalData()->isCJProcessor) {
+    if (processor == nullptr || !tls->isCJProcessor) {
         return g_scheduleManager.cjthreadIdGen.fetch_add(1, std::memory_order_relaxed);
     }
     if (processor->nextThreadId == processor->endThreadId) {
@@ -336,10 +376,15 @@ MRT_STATIC_INLINE int CJThreadInit(struct CJThread *newCJThread, struct ArgAttr 
     if (argAttr->argStart != nullptr) {
         argBuffer = (char *)newCJThread + sizeof(struct CJThread);
         // CJThreadAttrCheck bounds argSize by the allocated argument capacity.
-        error = memcpy_s(argBuffer, COARGS_SIZE_MAX, argAttr->argStart, argAttr->argSize);
-        if (error) {
-            HILOG_ERROR(error, "memcpy cjthread args failed when init cjthread");
-            return error;
+        if (argAttr->argSize == COARGS_SIZE_MAX) {
+            // The common managed argument block has a fixed, inlineable size.
+            memmove(argBuffer, argAttr->argStart, COARGS_SIZE_MAX);
+        } else {
+            error = memcpy_s(argBuffer, COARGS_SIZE_MAX, argAttr->argStart, argAttr->argSize);
+            if (error) {
+                HILOG_ERROR(error, "memcpy cjthread args failed when init cjthread");
+                return error;
+            }
         }
         newCJThread->argStart = argBuffer;
     } else {
@@ -347,6 +392,8 @@ MRT_STATIC_INLINE int CJThreadInit(struct CJThread *newCJThread, struct ArgAttr 
     }
 
     newCJThread->boundThread = nullptr;
+    newCJThread->awaitingFirstDispatch = true;
+    newCJThread->pollOwner = nullptr;
     newCJThread->uncoloredRootColor = argAttr->rootColor;
     DulinkInit(&(newCJThread->schdDulink));
     atomic_store_explicit(&newCJThread->state, CJTHREAD_IDLE, std::memory_order_relaxed);
@@ -1659,6 +1706,9 @@ int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg)
         return CJThreadParkInForeignThread(cjthread, func, arg);
     }
     cjthread0 = static_cast<struct CJThread *>(cjthread->thread->cjthread0);
+    if (waitReason == TRACE_EV_CJTHREAD_BLOCK_NET) {
+        cjthread->pollOwner = static_cast<Processor*>(cjthread->thread->processor);
+    }
     // The func field of cjthread0 is used to store callback functions.
     cjthread0->func = (CJThreadFunc)func;
     cjthread0->argStart = arg;
@@ -1673,6 +1723,7 @@ int CJThreadPark(ParkCallbackFunc func, TraceEvent waitReason, void *arg)
         }
     }
     CJThreadMcall(reinterpret_cast<void *>(CJThreadMpark), current);
+    cjthread->pollOwner = nullptr;
     return cjthread->result;
 }
 
@@ -1934,7 +1985,25 @@ int CJThreadAddBatch(CJThreadHandle *list, unsigned int num)
     schedule = ((struct CJThread **)list)[0]->schedule;
     cjthread = CJThreadGet();
     if (cjthread == nullptr) {
-        // The current context is not a cjthread. All are put into the global queue.
+        // The monitor can return one completion to each active owner
+        // without touching its single-producer FIFO. Keep collisions global.
+        if (schedule->scheduleType == SCHEDULE_DEFAULT) {
+            unsigned int remaining = 0;
+            for (i = 0; i < num; ++i) {
+                auto* task = static_cast<CJThread*>(list[i]);
+                auto* owner = task->pollOwner;
+                CJThread* empty = nullptr;
+                if (!owner || owner->state.load(std::memory_order_relaxed) != PROCESSOR_RUNNING ||
+                    !owner->cjthreadNext.compare_exchange_strong(empty, task)) {
+                    list[remaining++] = task;
+                }
+            }
+            num = remaining;
+            if (num == 0) {
+                ProcessorWake(schedule, nullptr);
+                return 0;
+            }
+        }
         error = ScheduleGlobalWrite((struct CJThread **) list, num);
         if (error) {
             LOG_ERROR(error, "ScheduleGlobalWrite failed");

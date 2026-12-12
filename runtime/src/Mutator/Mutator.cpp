@@ -226,8 +226,8 @@ void Mutator::InitProtectStackAddr()
 void Mutator::Init()
 {
     allocBuffer.Init();
-    observerCnt = 0;
-    inManagedContext.store(true);
+    observerCnt.store(0, std::memory_order_relaxed);
+    inManagedContext.store(true, std::memory_order_release);
 #ifdef INTERPRETER_ENABLED
     InitInterpreterPart();
 #endif
@@ -299,19 +299,24 @@ void Mutator::PreparedToRun(ThreadLocalData* tls)
         }
         return;
     }
+    auto resume = [&] {
+        PublishLeaveSaferegion(&handshakeState);
+        if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
+            HasAnySuspensionRequest() || handshakeState.has_operation() ||
+            !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
+            ArmThreadPoll(tls);
+            ProcessSafepointIfRequested(tls);
+        }
+    };
+    if (preparation != ParkPreparation::PUBLISHED_TOP) {
+        resume();
+        return;
+    }
+    // Request processing can itself park and reuse the saved frame slot.
     const FrameInfo savedTop = parkedSavedTop;
     parkedSavedTop.Reset();
-    // An unstarted mutator also arrives here on its first dispatch.
-    PublishLeaveSaferegion(&handshakeState);
-    if (tls->GetPollWord() != ThreadLocalData::DisarmedPollWord || GlobalPoll() ||
-        HasAnySuspensionRequest() || handshakeState.has_operation() ||
-        !GetStackWatermark().IsDone(StackWatermark::epoch_id())) {
-        ArmThreadPoll(tls);
-        ProcessSafepointIfRequested(tls);
-    }
-    if (preparation == ParkPreparation::PUBLISHED_TOP) {
-        GetStackWatermark().restore_saved_top(savedTop);
-    }
+    resume();
+    GetStackWatermark().restore_saved_top(savedTop);
 }
 
 void Mutator::PreparedToPark(void* pc, void* fa)

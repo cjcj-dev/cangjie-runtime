@@ -153,22 +153,10 @@ int SchdpollDel(struct Schedule *schedule, FdHandle fd, struct SchdpollDesc *pd,
 int SchdpollWaitPark(void *arg, CJThreadHandle cjthread)
 {
     std::atomic<uintptr_t> *waiter = (std::atomic<uintptr_t> *)arg;
-    uintptr_t old;
     uintptr_t expected = PD_NOWAIT;
-
-    while (1) {
-        old = *waiter;
-        // If the status changes to ready or closing after entering the park state, do not park.
-        if (old == PD_READY || old == PD_CLOSING) {
-            return -1;
-        }
-        // Convert from nowait to cjthread so that the cjthread is subsequently woken up.
-        if (atomic_compare_exchange_weak(waiter, &expected, (uintptr_t)cjthread)) {
-            return 0;
-        }
-    }
-
-    return 0;
+    // Only an empty slot admits a waiter. A readiness or close racing
+    // the park is consumed by SchdpollWait on the rollback path.
+    return waiter->compare_exchange_strong(expected, reinterpret_cast<uintptr_t>(cjthread)) ? 0 : -1;
 }
 
 /* Monitor the corresponding pd and call copark to let out the cjthread.
@@ -190,8 +178,8 @@ bool SchdpollWait(struct SchdpollDesc *pd, SchdpollEventType type)
     // Check whether the event is ready or closed before entering the park.
     state = *waiter;
     if (state == PD_READY) {
-        atomic_store(waiter, (uintptr_t)PD_NOWAIT);
-        return true;
+        // Closing can supersede readiness between the load and consume.
+        return waiter->compare_exchange_strong(state, PD_NOWAIT);
     } else if (state == PD_CLOSING) {
         return false;
     }
@@ -244,8 +232,10 @@ struct CJThread *SchdpollReady(struct SchdpollDesc *pd, SchdpollEventType type, 
             cjthread = (struct CJThread *)old;
             if (atomic_compare_exchange_strong(&cjthread->state, &pending, CJTHREAD_READY)) {
                 TRACE_FINISH_ASYNC(TRACE_CJTHREAD_PARK, cjthread->id);
-                ScheduleTraceEvent(TRACE_EV_CJTHREAD_UNBLOCK, -1, CJThreadGet(), TraceArgNum::TRACE_ARGS_2,
-                                   CJThreadGetId(static_cast<CJThreadHandle>(cjthread)), CJTHREAD_NET_UNBLOCK);
+                if (g_scheduleManager.trace.openType & TRACE_EV_CJTHREAD_UNBLOCK) {
+                    ScheduleTraceEvent(TRACE_EV_CJTHREAD_UNBLOCK, -1, CJThreadGet(), TraceArgNum::TRACE_ARGS_2,
+                                       CJThreadGetId(static_cast<CJThreadHandle>(cjthread)), CJTHREAD_NET_UNBLOCK);
+                }
                 return cjthread;
             }
             return nullptr;

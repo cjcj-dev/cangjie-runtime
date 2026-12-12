@@ -233,8 +233,9 @@ public:
 
     private:
 
-    static void CacheCarrierMutator(Mutator* mutator);
-    void DetachMutator(Mutator& mutator, bool park);
+    static void CacheCarrierMutator(Mutator* mutator, bool republished = false);
+    static bool PassAllocationTail(Mutator& donor);
+    bool DetachMutator(Mutator& mutator, bool park);
     void WaitForManagementWriter(bool watchdog);
     std::mutex managementMutex;
     std::condition_variable managementChanged;

@@ -573,21 +573,19 @@ MRT_INLINE static void ProcessorSearchingMore(Processor* processor)
 }
 
 /* Find the next cjthread to be scheduled. */
-struct CJThread *ProcessorCJThreadGet(void)
+static CJThread* NextRunnable(Processor* curProcessor)
 {
     int ret;
     int num;
     struct CJThread *nextCJThread = nullptr;
-    struct Processor *curProcessor;
     struct Schedule *schedule;
     void *buf[SCHDPOLL_ACQUIRE_MAX_NUM];
     unsigned long long now;
     struct CJThread *expected;
 
-    do {
-        // Note: The curProcessor may change in each loop. Therefore, the value must be
-        // assigned in the loop and cannot be placed outside the loop.
-        curProcessor = ProcessorGet();
+    // Reuse the dispatcher's binding on entry. A retry after a stop or
+    // failed steal can be on a different processor.
+    for (;; curProcessor = ProcessorGet()) {
         schedule = static_cast<struct Schedule *>(curProcessor->schedule);
         if (schedule->scheduleType != SCHEDULE_DEFAULT &&
             (atomic_load_explicit(&schedule->state, std::memory_order_relaxed) == SCHEDULE_EXITING ||
@@ -639,10 +637,13 @@ struct CJThread *ProcessorCJThreadGet(void)
             }
         }
 
-        // Check the CJthreadNext corresponding to the current processor. Do not need to execute
-        // the cnt+1 because the processor does not need to be switched.
+        // Local handoffs inherit the current time slice.
         nextCJThread = ProcessorCJhreadNextRead(curProcessor);
         if (nextCJThread != nullptr) {
+            if (nextCJThread->pollOwner) {
+                // Poll streams must still reach the periodic fairness check.
+                ++curProcessor->schedCnt;
+            }
             const auto handoffs = curProcessor->localHandoffs.load(std::memory_order_relaxed);
             curProcessor->localHandoffs.store(handoffs + 1, std::memory_order_relaxed);
             ProcessorSearchingMore(curProcessor);
@@ -708,7 +709,7 @@ struct CJThread *ProcessorCJThreadGet(void)
                 LOG_ERROR(-1, "ThreadWaitWithLastCheck failed");
             }
         }
-    } while (1);
+    }
 
     ProcessorSearchingMore(curProcessor);
 
@@ -717,6 +718,11 @@ struct CJThread *ProcessorCJThreadGet(void)
 
     // nextCJThread cannont be null.
     return nextCJThread;
+}
+
+struct CJThread *ProcessorCJThreadGet(void)
+{
+    return NextRunnable(ProcessorGet());
 }
 
 /* Switch out the bound thread and replace it with a common thread. */
@@ -843,9 +849,14 @@ void ProcessorSchedule(void)
             continue;
         }
         // Finds a dispatchable cjthread and switches its state to RUNNING.
-        nextCJThread = ProcessorCJThreadGet();
+        nextCJThread = NextRunnable(processor);
+        nextCJThread->awaitingFirstDispatch = false;
         atomic_store_explicit(&nextCJThread->state, CJTHREAD_RUNNING, std::memory_order_relaxed);
+#ifdef TLS_COMMON_DYNAMIC
+        tlData->protectAddr = reinterpret_cast<uint8_t*>(nextCJThread->stack.stackGuard);
+#else
         ProtectAddrSet((uintptr_t)nextCJThread->stack.stackGuard);
+#endif
         if (nextCJThread->boundThread != nullptr) {
             ProcessorStartBoundCJThread(nextCJThread);
         } else {

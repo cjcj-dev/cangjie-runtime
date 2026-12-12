@@ -169,6 +169,7 @@ struct CJThread {
                                               Do not change it. */
     char name[CJTHREAD_NAME_SIZE];           /* cjthread name */
     bool isCJThread0;
+    bool awaitingFirstDispatch;
     uintptr_t uncoloredRootColor;
     MapleRuntime::CarrierLock uncoloredRootLock;
 #if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
@@ -183,6 +184,7 @@ struct CJThread {
 #endif
     MapleRuntime::CreatorFrameInfo creatorFrame; // Keep assembly and generated-code offsets stable.
     MapleRuntime::Mutator* parkedMutator; // Owned by the free carrier until reuse or destruction.
+    struct Processor* pollOwner;
 };
 
 // These fields are consumed by generated code and the context-switch assembly.
