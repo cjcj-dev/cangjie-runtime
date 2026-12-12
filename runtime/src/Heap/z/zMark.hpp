@@ -128,10 +128,10 @@ private:
     bool RebalanceWork(MarkContext& context, size_t workerId);
     static bool is_array(TypeInfo* type);
     void follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, TypeInfo* klass, bool finalizable);
-    void push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable);
-    void follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable);
-    void follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable);
-    void follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable);
+    void push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);
+    void follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);
+    void follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);
+    void follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride = 1);
     void follow_partial_array(MarkContext& ctx, const MarkStackEntry& entry, bool finalizable);
     void follow_array_object(MarkContext& ctx, MArray* array, bool finalizable);
     size_t CalculateNStripes(size_t nworkers) const;

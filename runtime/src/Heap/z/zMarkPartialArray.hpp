@@ -34,7 +34,7 @@ class BaseObject;
 namespace MarkPartialArray {
 
 // zMark.cpp:177-196: the entry stores ZAddress::offset(chunk) >> MIN_SIZE_SHIFT.
-MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable = false);
+MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable = false, size_t stride = 1);
 zpointer* Decode(const MarkStackEntry& entry);
 
 } // namespace MarkPartialArray

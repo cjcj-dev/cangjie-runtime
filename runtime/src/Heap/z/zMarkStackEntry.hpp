@@ -55,7 +55,7 @@ namespace MapleRuntime {
 //  |                                    |                                   |
 //  |                                    |            0-0 Final Flag (1-bit) *
 //  |                                    |
-//  |                                    * 31-2 Partial Array Length (30-bits)
+//  |                                    * 31-30 Partial Array Layout / 29-2 Length
 //  |
 //  * 63-32 Partial Array Address Offset (32-bits)
 //
@@ -70,12 +70,16 @@ private:
     typedef ZBitField<uint64_t, bool,      3,  1>  field_inc_live;
     typedef ZBitField<uint64_t, bool,      4,  1>  field_mark;
     typedef ZBitField<uint64_t, uintptr_t, 5,  59> field_object_address;
-    typedef ZBitField<uint64_t, size_t,    2,  30> field_partial_array_length;
+    typedef ZBitField<uint64_t, size_t,    2,  28> field_partial_array_length;
+    typedef ZBitField<uint64_t, uint8_t,   30, 2>  field_partial_array_layout;
     typedef ZBitField<uint64_t, size_t,    32, 32> field_partial_array_offset;
 
     uint64_t _entry;
 
 public:
+    enum class ArrayLayout : uint8_t { Contiguous, PairFirstWord, PairSecondWord };
+    static constexpr size_t MaxPartialArrayLength = (size_t(1) << 28) - 1;
+
     MarkStackEntry()
     {
         // This constructor is intentionally left empty and does not initialize
@@ -92,9 +96,11 @@ public:
                  field_partial_array::encode(false) |
                  field_finalizable::encode(finalizable)) {}
 
-    MarkStackEntry(size_t partial_array_offset, size_t partial_array_length, bool finalizable)
+    MarkStackEntry(size_t partial_array_offset, size_t partial_array_length, bool finalizable,
+                   ArrayLayout layout = ArrayLayout::Contiguous)
         : _entry(field_partial_array_offset::encode(partial_array_offset) |
                  field_partial_array_length::encode(partial_array_length) |
+                 field_partial_array_layout::encode(static_cast<uint8_t>(layout)) |
                  field_partial_array::encode(true) |
                  field_finalizable::encode(finalizable)) {}
 
@@ -116,6 +122,11 @@ public:
     size_t partial_array_length() const
     {
         return field_partial_array_length::decode(_entry);
+    }
+
+    ArrayLayout partial_array_layout() const
+    {
+        return static_cast<ArrayLayout>(field_partial_array_layout::decode(_entry));
     }
 
     bool follow() const

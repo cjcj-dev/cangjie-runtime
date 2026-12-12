@@ -9,6 +9,7 @@
 #include "Heap/z/zHeap.hpp"
 #include "Mutator/VMOperation.h"
 #include "Heap/z/zHeapIterator.hpp"
+#include "Heap/z/zFlatArray.inline.hpp"
 #include "Heap/z/zIterator.inline.hpp"
 #include "Heap/z/zVerify.hpp"
 #include "Heap/z/zMark.hpp"
@@ -574,9 +575,19 @@ void ZMark::MarkAndFollow(MarkContext& ctx, const MarkStackEntry& entry)
     if (follow && (klass->HasRefField() || klass->IsReferenceType())) {
         if (is_array(klass)) {
             follow_array_object(ctx, reinterpret_cast<MArray*>(object), finalizable);
-        } else {
-            follow_object(ctx.Stacks(), object, klass, finalizable);
+            return;
         }
+        if (klass->IsRawArray() && !ZVerifyOops) {
+            const size_t ref = ZFlatArray::PairReferenceOffset(klass->GetComponentTypeInfo());
+            if (ref != ZFlatArray::NoReference) {
+                DCHECK(!object->IsInvisibleObject());
+                auto* array = static_cast<MArray*>(object);
+                auto* start = reinterpret_cast<zpointer*>(array->ConvertToCArray() + ref);
+                follow_array_elements(ctx, start, array->GetLength(), finalizable, 2);
+                return;
+            }
+        }
+        follow_object(ctx.Stacks(), object, klass, finalizable);
     }
 }
 
@@ -841,81 +852,106 @@ void ZMark::verify_worker_stacks_empty() const
 namespace MapleRuntime {
 namespace MarkPartialArray {
 // zMark.cpp:177-183 encode_partial_array_offset / decode_partial_array_offset.
-MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable)
+MarkStackEntry Encode(const zpointer* chunkStart, size_t length, bool finalizable, size_t stride)
 {
+    using Layout = MarkStackEntry::ArrayLayout;
     const auto addr = reinterpret_cast<uintptr_t>(chunkStart);
-    DCHECK_D((addr & (MIN_SIZE - 1)) == 0, "Address misaligned");
-    const size_t offset = untype(ZAddress::offset(to_zaddress_unsafe(chunkStart))) >> MIN_SIZE_SHIFT;
-    return MarkStackEntry(offset, length, finalizable);
+    const auto aligned = AlignDown(addr, MIN_SIZE);
+    DCHECK_D(stride == 1 || stride == 2, "Invalid array stride");
+    DCHECK_D(addr == aligned || (stride == 2 && addr == aligned + sizeof(zpointer)), "Address misaligned");
+    const size_t offset = untype(ZAddress::offset(to_zaddress_unsafe(aligned))) >> MIN_SIZE_SHIFT;
+    const auto layout = stride == 1 ? Layout::Contiguous :
+        (addr == aligned ? Layout::PairFirstWord : Layout::PairSecondWord);
+    return MarkStackEntry(offset, length, finalizable, layout);
 }
 
 zpointer* Decode(const MarkStackEntry& entry)
 {
     const zoffset offset = to_zoffset(entry.partial_array_offset() << MIN_SIZE_SHIFT);
-    return reinterpret_cast<zpointer*>(untype(ZOffset::address_unsafe(offset)));
+    auto* const start = reinterpret_cast<zpointer*>(untype(ZOffset::address_unsafe(offset)));
+    return start + (entry.partial_array_layout() == MarkStackEntry::ArrayLayout::PairSecondWord);
 }
 
 } // namespace MarkPartialArray
 
 // ZGC zMark.cpp:185-196: worker continuations remain local until a full
 // stack is published by MarkThreadLocalStacks::Push.
-void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
+void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride)
 {
     MarkStripe* const stripe = stripes.StripeForAddress(reinterpret_cast<uintptr_t>(start));
-    const MarkStackEntry entry = MarkPartialArray::Encode(start, length, finalizable);
+    const MarkStackEntry entry = MarkPartialArray::Encode(start, length, finalizable, stride);
     ctx.Stacks().Push(stripes, stripe, entry, false);
 }
 
-static void mark_barrier_on_oop_array(MarkThreadLocalStacks& stacks, zpointer* start, size_t length, bool finalizable, bool young)
+template<size_t stride, bool finalizable>
+static void mark_barrier_on_old_oop_array(MarkThreadLocalStacks& stacks, zpointer* start, size_t length)
 {
     for (size_t i = 0; i < length; ++i) {
-        auto& field = HeapSlotAt(start + i);
-        if (young) {
-            ZBarrier::MarkBarrierOnYoungOopField(field, &stacks);
-        } else {
-            ZBarrier::MarkBarrierOnOldOopField(field, finalizable, &stacks);
-        }
+        ZBarrier::MarkBarrierOnOldOopField(HeapSlotAt(start + i * stride), finalizable, &stacks);
     }
 }
 
-void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
+void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride)
 {
-    DCHECK_D(length <= MarkPartialArray::MIN_LENGTH, "Too large, should be split");
-    mark_barrier_on_oop_array(ctx.Stacks(), start, length, finalizable,
-                              generation == MarkingStacks::MarkingGeneration::YOUNG);
+    DCHECK_D(length <= MarkPartialArray::MIN_LENGTH / stride, "Too large, should be split");
+    auto& stacks = ctx.Stacks();
+    const bool young = generation == MarkingStacks::MarkingGeneration::YOUNG;
+    if (stride == 2) {
+        if (young) {
+            ZBarrier::MarkBarrierOnYoungOopPairs(start, length, &stacks);
+        } else if (finalizable) {
+            mark_barrier_on_old_oop_array<2, true>(stacks, start, length);
+        } else {
+            mark_barrier_on_old_oop_array<2, false>(stacks, start, length);
+        }
+    } else if (young) {
+        for (size_t i = 0; i < length; ++i) {
+            ZBarrier::MarkBarrierOnYoungOopField(HeapSlotAt(start + i), &stacks);
+        }
+    } else if (finalizable) {
+        mark_barrier_on_old_oop_array<1, true>(stacks, start, length);
+    } else {
+        mark_barrier_on_old_oop_array<1, false>(stacks, start, length);
+    }
 }
 
-void ZMark::follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
+void ZMark::follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride)
 {
     using namespace MarkPartialArray;
-    DCHECK_D(length > MIN_LENGTH, "Too small, should not be split");
-    zpointer* const end = start + length;
-    zpointer* const middleStart = AlignUp(start + 1, MIN_SIZE);
-    const size_t middleLength = AlignDown(static_cast<size_t>(end - middleStart), MIN_LENGTH);
-    zpointer* const middleEnd = middleStart + middleLength;
-    if (end > middleEnd) {
-        push_partial_array(ctx, middleEnd, end - middleEnd, finalizable);
+    const size_t minLength = MIN_LENGTH / stride;
+    DCHECK_D(length > minLength, "Too small, should not be split");
+    // Align the following chunk while preserving the reference column of each pair.
+    const auto address = reinterpret_cast<uintptr_t>(start);
+    const size_t wordOffset = (address / sizeof(zpointer)) % stride;
+    zpointer* const middleStart = AlignUp(start - wordOffset + 1, MIN_SIZE) + wordOffset;
+    const size_t leading = static_cast<size_t>(middleStart - start) / stride;
+    const size_t middleLength = AlignDown(length - leading, minLength);
+    const size_t trailing = length - leading - middleLength;
+    if (trailing != 0) {
+        push_partial_array(ctx, middleStart + middleLength * stride, trailing, finalizable, stride);
     }
-    for (zpointer* part = middleEnd; part > middleStart;) {
-        const size_t count = AlignUp(static_cast<size_t>(part - middleStart) / 2, MIN_LENGTH);
-        part -= count;
-        push_partial_array(ctx, part, count, finalizable);
+    const size_t maxChunk = AlignDown(MarkStackEntry::MaxPartialArrayLength, minLength);
+    for (size_t remaining = middleLength; remaining != 0;) {
+        const size_t count = std::min(AlignUp(remaining / 2, minLength), maxChunk);
+        remaining -= count;
+        push_partial_array(ctx, middleStart + remaining * stride, count, finalizable, stride);
     }
-    follow_array_elements_small(ctx, start, middleStart - start, finalizable);
+    follow_array_elements_small(ctx, start, leading, finalizable, stride);
 }
 
-void ZMark::follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable)
+void ZMark::follow_array_elements(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride)
 {
-    if (length <= MarkPartialArray::MIN_LENGTH) {
-        follow_array_elements_small(ctx, start, length, finalizable);
+    if (length <= MarkPartialArray::MIN_LENGTH / stride) {
+        follow_array_elements_small(ctx, start, length, finalizable, stride);
     } else {
-        follow_array_elements_large(ctx, start, length, finalizable);
+        follow_array_elements_large(ctx, start, length, finalizable, stride);
     }
 }
 
 void ZMark::follow_partial_array(MarkContext& ctx, const MarkStackEntry& entry, bool finalizable)
 {
-    follow_array_elements(ctx, MarkPartialArray::Decode(entry), entry.partial_array_length(), finalizable);
+    const size_t stride = entry.partial_array_layout() == MarkStackEntry::ArrayLayout::Contiguous ? 1 : 2;
+    follow_array_elements(ctx, MarkPartialArray::Decode(entry), entry.partial_array_length(), finalizable, stride);
 }
 
 // ZGC zMark.cpp:273-313: discovery is closure state, not an object-kind
@@ -962,31 +998,6 @@ void ZMark::follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, Typ
             ZIterator::oop_iterate(object, klass, &closure);
         }
     } else {
-        if (klass->IsRawArray() && !ZVerifyOops) {
-            auto* component = klass->GetComponentTypeInfo();
-            const auto map = component->GetGCTib().tag;
-            constexpr size_t stride = 2 * sizeof(zpointer);
-            if (component->IsStructType() && component->GetComponentSize() == stride &&
-                (map == (SIGN_BIT | 1) || map == (SIGN_BIT | 2))) {
-                auto* array = static_cast<MArray*>(object);
-                DCHECK(!object->IsInvisibleObject());
-                uintptr_t slot = reinterpret_cast<uintptr_t>(array->ConvertToCArray()) +
-                    ((map & 1) == 0 ? sizeof(zpointer) : 0);
-                const uintptr_t end = slot + array->GetLength() * stride;
-                const uintptr_t bad = ZPointerStoreBadMask;
-                // Decode the component bitmap once and keep the young-store
-                // predicate in the scan. Stale words still take the same mark
-                // and self-heal barrier using the already loaded value.
-                for (; slot < end; slot += stride) {
-                    auto& field = HeapSlotAt<>(slot);
-                    const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
-                    if ((raw(observed) & bad) != 0) {
-                        ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(field, observed, &stacks);
-                    }
-                }
-                return;
-            }
-        }
         ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure(stacks);
         ZIterator::oop_iterate(object, klass, &closure);
     }

@@ -156,6 +156,31 @@ inline void ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpo
                       ColorStoreGood, field, observed);
 }
 
+inline void ZBarrier::MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks)
+{
+#if defined(MRT_DEBUG) && MRT_DEBUG == 1
+    z_verify_safepoints_are_blocked();
+#endif
+    const uintptr_t bad = ZPointerStoreBadMask;
+    zpointer previous = zpointer::null;
+    zpointer healed = zpointer::null;
+    for (size_t i = 0; i < length; ++i) {
+        auto& field = HeapSlotAt(start + 2 * i);
+        const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
+        if ((raw(observed) & bad) == 0 || is_null_any(observed)) {
+            continue;
+        }
+        // Repeated references (such as slices of one string) share the mark
+        // and remap result for this chunk. This loop never yields across a
+        // color flip. Each slot still needs its own conditional heal.
+        if (observed != previous) {
+            previous = observed;
+            healed = ColorStoreGood(MarkFromYoungSlowPath(make_load_good(observed), stacks), observed);
+        }
+        self_heal(IsStoreGoodOrNullAnyFastPath, field.AsZPointer(), observed, healed, false);
+    }
+}
+
 // ZZBarrier::remset_barrier_on_oop_field, zBarrier.inline.hpp:681-684.
 inline zaddress ZBarrier::RemsetBarrierOnOopField(RefField<>& field)
 {

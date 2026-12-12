@@ -8,6 +8,7 @@
 #include "Heap/z/zVerify.hpp"
 #include "Heap/z/zJNICritical.hpp"
 #include "Heap/z/zIterator.inline.hpp"
+#include "Heap/z/zFlatArray.inline.hpp"
 #include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zMark.hpp"
 #include <array>
@@ -125,14 +126,8 @@ void ZRelocate::add_remset(volatile zpointer* p)
 }
 
 // ZGC zRelocate.cpp:1227-1255.
-static void RemapAndMaybeAddRemset(RefField<>& field)
+static void RemapAndMaybeAddRemset(volatile zpointer* p, zpointer ptr)
 {
-    volatile zpointer* const p = field.AsZPointer();
-    const zpointer ptr = field.GetFieldValue();
-    if (ZPointer::is_store_good(ptr)) {
-        // ZGC zRelocate.cpp:1230-1232: store-good already has a remset entry.
-        return;
-    }
     const zaddress address = ZBarrier::load_barrier_on_oop_field_preloaded(p, ptr);
     if (is_null(address)) {
         return;
@@ -141,6 +136,38 @@ static void RemapAndMaybeAddRemset(RefField<>& field)
         return;
     }
     ZRelocate::add_remset(p);
+}
+
+static void AddRemsetForFlipPromotedObject(BaseObject* object)
+{
+    TypeInfo* const klass = object->GetTypeInfo();
+    if (klass->IsRawArray() && !ZVerifyOops) {
+        const size_t ref = ZFlatArray::PairReferenceOffset(klass->GetComponentTypeInfo());
+        if (ref != ZFlatArray::NoReference) {
+            if (object->IsInvisibleObject()) {
+                return;
+            }
+            auto* array = static_cast<MArray*>(object);
+            const auto start = reinterpret_cast<uintptr_t>(array->ConvertToCArray()) + ref;
+            const size_t length = array->GetLength();
+            const uintptr_t bad = ZPointerStoreBadMask;
+            for (size_t i = 0; i < length; ++i) {
+                auto& field = HeapSlotAt(start + i * ZFlatArray::PairSize);
+                const zpointer ptr = field.GetFieldValue(std::memory_order_relaxed);
+                // Store-good fields already have a remembered-set entry.
+                if ((raw(ptr) & bad) != 0) {
+                    RemapAndMaybeAddRemset(field.AsZPointer(), ptr);
+                }
+            }
+            return;
+        }
+    }
+    ZIterator::basic_oop_iterate_safe(object, klass, [](RefField<>& field) {
+        const zpointer ptr = field.GetFieldValue();
+        if (!ZPointer::is_store_good(ptr)) {
+            RemapAndMaybeAddRemset(field.AsZPointer(), ptr);
+        }
+    });
 }
 
 // These iterators scan promoted pages with an STS membership. ForwardTask
@@ -161,9 +188,7 @@ public:
     {
         SuspendibleThreadSetJoiner stsJoiner;
         for (ZPage* page; iter.next(&page);) {
-            ScanPromotedPage(page, [](BaseObject* object) {
-                ZIterator::basic_oop_iterate_safe(object, object->GetTypeInfo(), RemapAndMaybeAddRemset);
-            });
+            ScanPromotedPage(page, AddRemsetForFlipPromotedObject);
             SuspendibleThreadSet::yield();
             if (ZGeneration::young()->Workers()->should_worker_resize()) {
                 return;

@@ -37,6 +37,7 @@
 #include "Heap/z/zBarrier.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
 #include "gc_heap_fixture.hpp"
+#include "mark_publication_fixture.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zMarkContext.hpp"
 #include "Common/SuspendibleThreadSet.h"
@@ -246,7 +247,7 @@ GC_TEST(PartialArray, EncodeDecodeRoundtrip)
     SlotBuf buf(MarkPartialArray::MIN_LENGTH, fx.heapStart + 2 * ZGranuleSize);
     MarkStackEntry entry = MarkPartialArray::Encode(reinterpret_cast<zpointer*>(buf.slots), MarkPartialArray::MIN_LENGTH);
     GC_EXPECT_TRUE(entry.partial_array());
-    // zMarkStackEntry.hpp:82-83: 32-bit page offset + 30-bit length.
+    // The offset is measured in aligned chunks, the length in elements.
     GC_EXPECT_EQ(entry.partial_array_offset(),
                  untype(ZAddress::offset(to_zaddress(reinterpret_cast<MAddress>(buf.slots)))) >>
                      MarkPartialArray::MIN_SIZE_SHIFT);
@@ -273,6 +274,104 @@ GC_TEST(PartialArray, PageOffsetChunkRoundtrips)
 }
 
 #ifdef MRT_TESTABLE_INTERNALS
+namespace {
+void FollowPairArray(bool young, bool finalizable, size_t column)
+{
+    GcHeapFixture fx;
+    const PageAge age = young ? PageAge::eden : PageAge::old;
+    fx.region0()->reset(age);
+    fx.region1()->reset(age);
+    HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj0) + TYPEINFO_PTR_SIZE).StoreColoured(zpointer::null);
+    HeapSlotAt<>(reinterpret_cast<MAddress>(fx.obj1) + TYPEINFO_PTR_SIZE).StoreColoured(zpointer::null);
+    const auto first = StoreGoodPointer(fx.obj0);
+    const auto last = StoreGoodPointer(fx.obj1);
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
+    RestoreMarkFlips restore;
+    if (young) {
+        ZGlobalsPointers::flip_young_mark_start();
+        restore.young = true;
+    } else {
+        ZGlobalsPointers::flip_old_mark_start();
+        restore.old = true;
+    }
+    GC_EXPECT_TRUE(ZPointer::is_store_bad(first));
+    GC_EXPECT_TRUE(ZPointer::is_mark_bad(first));
+
+    alignas(TypeInfo) unsigned char componentStorage[sizeof(TypeInfo)]{};
+    alignas(TypeInfo) unsigned char arrayStorage[sizeof(TypeInfo)]{};
+    auto* component = reinterpret_cast<TypeInfo*>(componentStorage);
+    component->SetType(TypeKind::TYPE_KIND_STRUCT);
+    component->SetInstanceSize(2 * sizeof(zpointer));
+    component->SetFlagHasRefField();
+    GCTib map{};
+    map.tag = SIGN_BIT | (uintptr_t(1) << column);
+    component->SetGCTib(map);
+    auto* type = reinterpret_cast<TypeInfo*>(arrayStorage);
+    type->SetType(TypeKind::TYPE_KIND_RAWARRAY);
+    type->SetFlagHasRefField();
+    type->SetComponentTypeInfo(component);
+
+    constexpr size_t count = 3 * MarkPartialArray::MIN_LENGTH + 19;
+    const MAddress address = fx.heapStart + 264;
+    auto* array = reinterpret_cast<MArray*>(address);
+    *reinterpret_cast<TypeInfo**>(array) = type;
+    array->SetLength(count);
+    auto* words = reinterpret_cast<zpointer*>(array->ConvertToCArray());
+    for (size_t i = 0; i < count; ++i) {
+        HeapSlotAt(words + 2 * i + column).StoreColoured(i + 1 == count ? last : first);
+        HeapSlotAt(words + 2 * i + (1 - column)).StoreColoured(zpointer::null);
+    }
+    fx.region0()->SetRegionAllocPtr(reinterpret_cast<MAddress>(words + 2 * count));
+
+    WorkerFixture worker;
+    SuspendibleThreadSetJoiner joiner;
+    ZMark& domain = young ? Heap::GetHeap().young().Mark() : Heap::GetHeap().old().Mark();
+    MarkContext context(1, 0, domain.Stripes(), domain.Stacks());
+    domain.MarkAndFollow(context, MarkStackEntry(untype(ZAddress::offset(from_object(array))),
+                                                 false, false, true, finalizable));
+    // The unique trailing target is reachable only via a continuation.
+    GC_EXPECT_FALSE(fx.region1()->is_object_marked_live(from_object(fx.obj1)));
+    size_t chunks = 0;
+    MarkStackEntry entry;
+    for (size_t stripe = 0; stripe < domain.Stripes().Count(); ++stripe) {
+        while (domain.Stacks().Pop(domain.Smr(), 0, domain.Stripes(), domain.Stripes().At(stripe), entry)) {
+            if (entry.partial_array()) {
+                ++chunks;
+                GC_EXPECT_EQ(entry.finalizable(), finalizable);
+            }
+            domain.MarkAndFollow(context, entry);
+        }
+    }
+    context.Cache().Flush();
+    GC_EXPECT_TRUE(chunks > 0);
+    for (size_t i = 0; i < count; ++i) {
+        const zpointer healed = HeapSlotAt(words + 2 * i + column).GetFieldValue();
+        GC_EXPECT_TRUE(ZPointer::is_load_good(healed));
+        GC_EXPECT_EQ(raw(ZPointer::uncolor(healed)), reinterpret_cast<uintptr_t>(i + 1 == count ? fx.obj1 : fx.obj0));
+        GC_EXPECT_TRUE(young ? ZPointer::is_store_good(healed) :
+                       finalizable ? ZPointer::is_marked_finalizable(healed) : ZPointer::is_mark_good(healed));
+        GC_EXPECT_EQ(raw(HeapSlotAt(words + 2 * i + (1 - column)).GetFieldValue()), 0u);
+    }
+    GC_EXPECT_TRUE(fx.region1()->is_object_marked_live(from_object(fx.obj1)));
+    GC_EXPECT_EQ(fx.region1()->is_object_marked_strong(from_object(fx.obj1)), !finalizable);
+}
+}
+
+GC_OTHER_VM_TEST(PartialArray, YoungPairContinuationsHealEverySlot)
+{
+    FollowPairArray(true, false, 0);
+}
+
+GC_OTHER_VM_TEST(PartialArray, OldPairContinuationsPreserveReferenceColumn)
+{
+    FollowPairArray(false, false, 1);
+}
+
+GC_OTHER_VM_TEST(PartialArray, FinalizablePairContinuationsPreserveMarkKind)
+{
+    FollowPairArray(false, true, 0);
+}
+
 // Product ZMark::MarkAndFollow consumes the encoded heap offset through its
 // partial-array branch (ZGC zMark.cpp:393-401); the sole non-null slot is reached.
 GC_OTHER_VM_TEST(PartialArray, ProductPushFollowRoundtrips)

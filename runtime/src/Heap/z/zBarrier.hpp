@@ -39,6 +39,7 @@ public:
     static void MarkBarrierOnOldOopField(RefField<>& field, bool finalizable, MarkThreadLocalStacks* stacks = nullptr);
     static void MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks = nullptr);
     static void MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks);
+    static void MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks);
     static zaddress RemsetBarrierOnOopField(RefField<>& field);
 
 

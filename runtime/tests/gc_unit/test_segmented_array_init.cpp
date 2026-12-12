@@ -167,6 +167,25 @@ BufferedStructEntryArrayInfos& GetBufferedStructEntryArrayInfos()
     return infos;
 }
 
+struct PairStructArrayTypeInfos : ByteArrayTypeInfos {
+    explicit PairStructArrayTypeInfos(size_t column)
+    {
+        component->SetType(TypeKind::TYPE_KIND_STRUCT);
+        component->SetInstanceSize(2 * sizeof(uintptr_t));
+        component->SetFlagHasRefField();
+        GCTib tib{};
+        tib.tag = SIGN_BIT | (uintptr_t(1) << column);
+        component->SetGCTib(tib);
+    }
+};
+
+TypeInfo* GetPairStructArrayType(size_t column)
+{
+    static PairStructArrayTypeInfos first(0);
+    static PairStructArrayTypeInfos second(1);
+    return (column == 0 ? first : second).array;
+}
+
 // External controller: a real collection is already waiting for the mutator
 // when allocation starts. The first product yield lets mark-start proceed.
 // Neither initialization nor a synthetic payload is compiled into this test.
@@ -312,7 +331,9 @@ void* RunDirtySmallArrayCase(void*)
 void* RunArrayCase(void* argument)
 {
     const uintptr_t mode = reinterpret_cast<uintptr_t>(argument);
-    const bool flatRefs = (mode & 128) != 0;
+    const bool flatPair = (mode & 256) != 0;
+    const size_t pairColumn = (mode & 512) == 0 ? 0 : 1;
+    const bool flatRefs = flatPair || (mode & 128) != 0;
     const bool plainStruct = (mode & 64) != 0;
     const bool primitive = (mode & 1) != 0 || plainStruct;
     const bool small = (mode & 2) != 0;
@@ -330,7 +351,8 @@ void* RunArrayCase(void* argument)
     const uint64_t oldBefore = (*ZGeneration::old()).seqnum();
     const uintptr_t colorBefore = ::g_cjStoreGoodMask;
     // Initialize fixture metadata before a GC is queued.
-    TypeInfo* arrayType = flatRefs ? GetBufferedStructEntryArrayInfos().array : plainStruct ? GetPlainStructArrayTypeInfos().array :
+    TypeInfo* arrayType = flatPair ? GetPairStructArrayType(pairColumn) :
+        flatRefs ? GetBufferedStructEntryArrayInfos().array : plainStruct ? GetPlainStructArrayTypeInfos().array :
         primitive ? GetByteArrayTypeInfos().array : GetReferenceArrayTypeInfos().array;
     ArrayGCWindow window(mutator, young || full, young, twice ? 2 : 1);
     window.before = before;
@@ -342,7 +364,12 @@ void* RunArrayCase(void* argument)
     size_t mismatches = 0;
     const uintptr_t expected = primitive || small ? 0 :
         (::g_cjStoreGoodMask | ((young || full) ? ZPointerRememberedMask : 0));
-    if (flatRefs) {
+    if (flatPair) {
+        const auto* words = reinterpret_cast<const uintptr_t*>(array->ConvertToCArray());
+        for (size_t i = 0; i < length; ++i) {
+            mismatches += words[2 * i + pairColumn] != expected || words[2 * i + (1 - pairColumn)] != 0;
+        }
+    } else if (flatRefs) {
         const auto* words = reinterpret_cast<const uintptr_t*>(array->ConvertToCArray());
         for (size_t i = 0; i < length; ++i) {
             mismatches += words[3 * i] != 0 || words[3 * i + 1] != expected || words[3 * i + 2] != 0;
@@ -1089,6 +1116,13 @@ GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, FlatStructReferencesRecoloredAcross
 {
     GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
     GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 128 | 4), 0);
+}
+GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, FlatPairsPreserveBothColumnsAcrossYoungGc)
+{
+    GC_EXPECT_EQ(setenv("cjDynamicSoftMaxHeapSize", "0", 1), 0);
+    // Check both reference placements and include a final partial segment.
+    GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 256 | 32 | 4), 0);
+    GC_EXPECT_EQ(RunRuntimeCase(RunArrayCase, 512 | 256 | 32 | 4), 0);
 }
 GC_RUNTIME_OTHER_VM_TEST(SegmentedArrayInit, PlainStructArrayYieldsToYoungGc)
 {

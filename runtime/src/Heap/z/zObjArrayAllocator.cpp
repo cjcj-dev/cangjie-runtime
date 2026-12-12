@@ -11,6 +11,7 @@
 #include <cstddef>
 
 #include "Heap/z/zAddress.hpp"
+#include "Heap/z/zFlatArray.inline.hpp"
 #include "Heap/z/zUtils.hpp"
 #include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zCollectedHeap.hpp"
@@ -45,6 +46,18 @@ static void color_flat_segment(MArray* array, size_t processed, size_t bytes, ui
     }
 }
 
+// Large-array segment boundaries are whole pairs and the array is invisible.
+static void fill_flat_pairs(std::byte* start, size_t bytes, size_t ref, uintptr_t color)
+{
+    auto* words = reinterpret_cast<uintptr_t*>(start);
+    const size_t column = ref / sizeof(uintptr_t);
+    const size_t count = bytes / sizeof(uintptr_t);
+    for (size_t i = 0; i < count; i += 2) {
+        words[i + column] = color;
+        words[i + (1 - column)] = 0;
+    }
+}
+
 MArray* ZObjArrayAllocator::initialize(MAddress address) const
 {
     // ZGC zObjArrayAllocator.cpp:46-77: all specialization decisions are here.
@@ -72,6 +85,9 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
     TypeInfo* component = arrayClass.GetComponentTypeInfo();
     const bool isRefArray = component->IsRef();
     const bool flatRefs = !isRefArray && component->HasRefField();
+    const size_t pairRef = flatRefs ? ZFlatArray::PairReferenceOffset(component) : ZFlatArray::NoReference;
+    static_assert(MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE % ZFlatArray::PairSize == 0);
+    const bool flatPairs = pairRef != ZFlatArray::NoReference && contentSize % ZFlatArray::PairSize == 0;
     // zObjArrayAllocator.cpp:132-141: a safepoint may change either
     // generation sequence before its collection has completed.
     const uint64_t youngSequenceBefore = (*ZGeneration::young()).seqnum();
@@ -93,7 +109,9 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
             const uintptr_t coloredNull = seenGcSafepoint ? (::g_cjStoreGoodMask | ZPointerRememberedMask)
                                                          : ::g_cjStoreGoodMask;
             const uintptr_t fillValue = isRefArray ? coloredNull : 0;
-            if (flatRefs) {
+            if (flatPairs) {
+                fill_flat_pairs(start, segment, pairRef, coloredNull);
+            } else if (flatRefs) {
                 // Zero and colour each L1-sized sub-chunk back to back so the
                 // colouring pass hits lines the zero fill just wrote, instead
                 // of re-walking the whole 64 KiB segment from L2.
