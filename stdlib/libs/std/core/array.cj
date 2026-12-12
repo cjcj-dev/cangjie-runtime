@@ -868,7 +868,7 @@ public struct Array<T> {
             return
         }
         if (dst.size < this.len) {
-            throw IllegalArgumentException("Destination array size '${dst.size}' is less than source array size '${this.len}'.")
+            throw IllegalArgumentException(arrayCopyDestinationTooSmallMessage(dst.size, this.len))
         }
         if (this.len == 1) {
             arraySetUnchecked<T>(dst.rawptr, dst.start, arrayGetUnchecked<T>(this.rawptr, this.start))
@@ -1687,6 +1687,10 @@ private func arrayCopySourceIndexExceptionMessage(srcStart: Int64, arraySize: In
 
 private func arrayCopyDestinationIndexExceptionMessage(dstStart: Int64, arraySize: Int64): String {
     "Index out of bounds: dstStart '${dstStart}' is greater than or equal to target array size '${arraySize}'."
+}
+
+private func arrayCopyDestinationTooSmallMessage(destinationSize: Int64, sourceSize: Int64): String {
+    "Destination array size '${destinationSize}' is less than source array size '${sourceSize}'."
 }
 
 private func arrayCopyLengthOutOfBoundsExceptionMessage(

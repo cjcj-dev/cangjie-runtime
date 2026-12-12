@@ -6,6 +6,7 @@
 
 import std.collection.*
 import std.regex.*
+import std.sort.*
 import std.sync.*
 import std.time.*
 import std.unittest.*
@@ -38,6 +39,80 @@ private class ResizingKey <: Hashable & Equatable<ResizingKey> {
 
 @Test
 class StdlibHotPaths {
+    @TestCase
+    func listAppendAndRemoveInvalidateIterators(): Unit {
+        let list = ArrayList<String>(0)
+        let empty = list.iterator()
+        list.add("first")
+        @AssertThrows[ConcurrentModificationException](empty.next())
+        list.reserve(4)
+        list.add("second")
+        list.add("third")
+        let iter = list.iterator()
+        @Assert(iter.next(), Some("first"))
+        list[1] = "changed"
+        @Assert(iter.next(), Some("changed"))
+        @Assert(list.remove(at: 2), "third")
+        @AssertThrows[ConcurrentModificationException](iter.next())
+        list.add("last")
+        @Assert(list.remove(at: 0), "first")
+        @Assert(list[0], "changed")
+        @Assert(list[1], "last")
+        @AssertThrows[IndexOutOfBoundsException](list.remove(at: -1))
+        @AssertThrows[IndexOutOfBoundsException](list.remove(at: list.size))
+        @Assert(list.size, 2)
+    }
+
+    @TestCase
+    func nestedStringSlicesKeepUtf8Boundaries(): Unit {
+        let middle = "abé中cd"[2..8]
+        @Assert(middle[2..5], "中")
+        @Assert(middle[0..=1], "é")
+        @Assert(middle[6..], "")
+        @AssertThrows[IllegalArgumentException](middle[1..1])
+        @AssertThrows[IllegalArgumentException](middle[2..4])
+        @AssertThrows[IndexOutOfBoundsException](middle[2..7])
+    }
+
+    @TestCase
+    func wholeCopyRejectsShortDestinationBeforeWriting(): Unit {
+        let src = ["a", "b", "c", "d"][1..4]
+        let dst = ["x", "y", "z"]
+        try {
+            src.copyTo(dst[1..])
+            @Fail("Expected short destination to be rejected")
+        } catch (e: IllegalArgumentException) {
+            @Assert(e.message, "Destination array size '2' is less than source array size '3'.")
+        }
+        @Assert(dst[1], "y")
+        @Assert(dst[2], "z")
+    }
+
+    @TestCase
+    func stableIntegerSortPreservesOrderWithinComparatorGroups(): Unit {
+        let data = Array<Int64>(259, {i => i})
+        sort(data[1..258], by: {a, b => (b % 7).compare(a % 7)}, stable: true)
+        var index = 1
+        for (group in 0..7) {
+            for (i in 1..258 where i % 7 == 6 - group) {
+                @Assert(data[index], i)
+                index++
+            }
+        }
+        @Assert(data[0], 0)
+        @Assert(data[258], 258)
+        let small: Array<Int32> = [1, 4, 3, 2]
+        sort(small, by: {a, b => b.compare(a)}, stable: true)
+        @Assert(small, [4i32, 3i32, 2i32, 1i32])
+    }
+
+    @TestCase
+    func stableSortUsesGenericComparatorForStrings(): Unit {
+        let words = ["abc", "d", "ef", "g", "hij"]
+        sort(words, by: {a, b => a.size.compare(b.size)}, stable: true)
+        @Assert(words, ["d", "g", "ef", "abc", "hij"])
+    }
+
     @TestCase
     func regexKeepsMatchPositionsAcrossBlocks(): Unit {
         let input = "éa" * 87

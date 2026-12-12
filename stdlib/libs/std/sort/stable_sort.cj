@@ -53,6 +53,26 @@ func stableSortArray<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit {
     if (data.size < 2) {
         return
     }
+    // Keep the caller's ordering, but let TimSort read and move integers without generic boxing.
+    if (let Some(values) <- (data as Array<Int64>) &&
+        let Some(compare) <- (comparator as (Int64, Int64) -> Ordering)) {
+        stableSortInt64(values, compare)
+        return
+    }
+    if (let Some(values) <- (data as Array<Int32>) &&
+        let Some(compare) <- (comparator as (Int32, Int32) -> Ordering)) {
+        stableSortInt32(values, compare)
+        return
+    }
+    data.timSort(comparator)
+}
+
+// As with the natural-order paths, a concrete entry point enables specialization of timSort.
+private func stableSortInt64(data: Array<Int64>, comparator: (Int64, Int64) -> Ordering): Unit {
+    data.timSort(comparator)
+}
+
+private func stableSortInt32(data: Array<Int32>, comparator: (Int32, Int32) -> Ordering): Unit {
     data.timSort(comparator)
 }
 

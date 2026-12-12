@@ -554,11 +554,15 @@ public class ArrayList<T> <: List<T> {
      */
     @Frozen
     public func add(element: T): Unit {
-        if (mySize == myData.size) {
-            grow(mySize + 1)
+        let index = mySize
+        let data = myData
+        if (index == data.size) {
+            grow(index + 1)
+            myData[index] = element
+        } else {
+            data[index] = element
         }
-        myData[mySize] = element
-        mySize++
+        mySize = index + 1
         myVersion++
     }
     @Frozen
@@ -755,11 +759,14 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     public func remove(at!: Int64): T {
         checkRange(at)
-        let len: Int64 = mySize - at - 1
-        let removed = myData[at]
-        myData.copyTo(myData, at + 1, at, len)
-        myData[mySize - 1] = unsafe { zeroValue<T>() }
-        mySize--
+        let lastIndex = mySize - 1
+        let data = myData
+        let removed = data[at]
+        if (at < lastIndex) {
+            data.copyTo(data, at + 1, at, lastIndex - at)
+        }
+        data[lastIndex] = unsafe { zeroValue<T>() }
+        mySize = lastIndex
         myVersion++
         return removed
     }

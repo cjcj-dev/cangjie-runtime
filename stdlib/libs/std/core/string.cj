@@ -2491,7 +2491,8 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     // Use this method only with valid parameters.
     @Frozen
     private func sliceUnchecked(startIndex: Int64, len: Int64) {
-        return String(Array<Byte>(myData, Int64(this.start) + startIndex, len))
+        // A subrange of this String already fits the String length field.
+        return String(myData, UInt32(Int64(this.start) + startIndex), UInt32(len))
     }
 
 @When[local_mode_api == "on"]
