@@ -30,7 +30,8 @@ struct TenuringInputs {
     bool promoteAll = false;
 };
 
-inline uint32_t ComputeTenuringThreshold(const TenuringInputs& in)
+inline uint32_t ComputeTenuringThreshold(const TenuringInputs& in, uint32_t smallPageLimit = 0,
+                                         size_t youngCapacity = 0)
 {
     if (in.promoteAll) {
         return 0;
@@ -77,9 +78,21 @@ inline uint32_t ComputeTenuringThreshold(const TenuringInputs& in)
     // Flat or growing cohorts use HotSpot ZGC's decay and residency formula
     // (zGeneration.cpp:782-816).
     constexpr double target = ZYoungCompactionLimit / 100.0;
-    const double collected = static_cast<double>(in.youngGarbage) + youngLiveTotal;
+    const double live = static_cast<double>(youngLiveTotal);
+    const double garbage = static_cast<double>(in.youngGarbage);
+    const bool fitsSoftLimit = live <= (1.0 - target) * static_cast<double>(in.softMaxCapacity);
+    // zGeneration.cpp:749-816. Weight adjacent age ratios by their source
+    // bytes: sum(age[1..last]) < sum(age[0..last-1]) iff Eden exceeds the
+    // oldest cohort. A few long-lived objects in a sparse tail should not
+    // promote the entire graph. Leave room for another mark's allocations.
+    const bool shrinking = in.liveByAge[0] > in.liveByAge[lastPopulatedAge];
+    if (smallPageLimit != 0 && shrinking && fitsSoftLimit &&
+        youngLiveTotal <= youngCapacity / 2 && in.youngAllocated <= youngCapacity - youngLiveTotal &&
+        garbage >= target * live) {
+        return std::min(lastPopulatedAge + 1u, smallPageLimit);
+    }
     if (lifeExpectancy < 1.0 && in.youngAllocated <= in.youngGarbage &&
-        in.youngGarbage >= target * collected && youngLiveTotal <= (1.0 - target) * in.softMaxCapacity) {
+        garbage >= target * (garbage + live) && fitsSoftLimit) {
         return upperBound;
     }
     const uint32_t lowerBound = std::min(1u, upperBound);

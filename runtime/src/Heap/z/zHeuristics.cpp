@@ -12,6 +12,7 @@
 #include "Heap/z/zCPU.inline.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zNUMA.inline.hpp"
+#include "Heap/z/zPageAge.hpp"
 #include "Heap/z/z_globals.hpp"
 
 namespace MapleRuntime {
@@ -211,5 +212,17 @@ size_t ZHeuristics::significant_heap_overhead()
 size_t ZHeuristics::significant_young_overhead()
 {
     return static_cast<size_t>(g_maxHeapSize * (ZYoungCompactionLimit / 100));
+}
+
+uint32_t ZHeuristics::tenuring_limit(bool has_medium_pages)
+{
+    // zArguments.cpp:162-170. Charge each age for its relocation targets.
+    const size_t per_age = relocation_headroom(max_heap_size(), has_medium_pages);
+    const size_t budget = significant_young_overhead();
+    uint32_t ages = 0;
+    while (ages < kNumRelocationAges && per_age * ages < budget) {
+        ++ages;
+    }
+    return ages;
 }
 }

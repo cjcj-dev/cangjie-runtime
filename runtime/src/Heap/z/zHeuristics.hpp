@@ -28,6 +28,7 @@ public:
     static uint32_t nconcurrent_workers();
     static size_t significant_heap_overhead();
     static size_t significant_young_overhead();
+    static uint32_t tenuring_limit(bool has_medium_pages);
     static void set_max_heap_size(size_t bytes);
     static size_t max_heap_size();
 };

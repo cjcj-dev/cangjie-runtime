@@ -12,6 +12,7 @@
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zHeuristics.hpp"
+#include "Heap/z/zRelocationSetSelector.hpp"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "zunittest.hpp"
 
@@ -89,4 +90,46 @@ GC_COMPONENT_TEST(Startup, FirstEdenGranuleStaysSparse)
     GC_EXPECT_EQ(base[0], 1);
 }
 #endif
+
+GC_TEST(Tenuring, ShrinkingSurvivorsWithExpansionRoom)
+{
+    SoftMaxHeapSize.store(144 * MB);
+    auto& young = Heap::GetHeap().young();
+    TenuringInputs in;
+    in.softMaxCapacity = 144 * MB;
+    in.liveByAge[0] = 26 * MB;
+    in.liveByAge[1] = 18 * MB;
+    in.youngGarbage = 28 * MB;
+    in.youngAllocated = 52 * MB;
+    young.SelectTenuringThreshold(in);
+    GC_EXPECT_EQ(young.tenuring_threshold(), 2u);
+    in.youngGarbage = 0;
+    young.SelectTenuringThreshold(in);
+    GC_EXPECT_EQ(young.tenuring_threshold(), 1u);
+    in.promoteAll = true;
+    young.SelectTenuringThreshold(in);
+    GC_EXPECT_EQ(young.tenuring_threshold(), 0u);
+}
+
+GC_TEST(Tenuring, SparseTailDoesNotPromoteEdenSurvivors)
+{
+    SoftMaxHeapSize.store(144 * MB);
+    TenuringInputs in;
+    in.softMaxCapacity = 144 * MB;
+    in.liveByAge[0] = 38 * MB;
+    in.liveByAge[1] = 6 * MB;
+    in.liveByAge[2] = MB;
+    in.liveByAge[3] = 242 * KB;
+    in.liveByAge[4] = 34 * KB;
+    in.liveByAge[5] = 5 * KB;
+    in.liveByAge[6] = 50 * KB;
+    in.youngGarbage = 32 * MB;
+    in.youngAllocated = 48 * MB;
+    auto& young = Heap::GetHeap().young();
+    young.SelectTenuringThreshold(in);
+    GC_EXPECT_EQ(young.tenuring_threshold(), 7u);
+    in.youngAllocated = Heap::GetHeap().page_allocator().current_max_capacity();
+    young.SelectTenuringThreshold(in);
+    GC_EXPECT_EQ(young.tenuring_threshold(), 1u);
+}
 } // namespace MapleRuntime::GcUnit

@@ -36,6 +36,8 @@
 #include <unistd.h>
 
 #include "Concurrency/Concurrency.h"
+#include "CangjieRuntime.h"
+#include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zDriver.hpp"
@@ -1235,7 +1237,18 @@ void ZGenerationYoung::SelectTenuringThreshold(const TenuringInputs& inputs)
     } else if (ZTenuringThreshold != -1) {
         _tenuring_threshold = static_cast<uint32_t>(ZTenuringThreshold);
     } else {
-        _tenuring_threshold = ComputeTenuringThreshold(inputs);
+        uint32_t smallPageLimit = 0;
+        size_t youngCapacity = 0;
+        auto& regions = Heap::GetHeap().page_allocator();
+        if (ZHeuristics::use_dynamic_soft_max() && regions.largest_medium_page_size() == 0) {
+            const bool explicitLimit = Runtime::CurrentRef() && CangjieRuntime::GetGCParam().maxTenuringThresholdSet;
+            smallPageLimit = explicitLimit ? MaxTenuringThreshold : ZHeuristics::tenuring_limit(false);
+            const size_t capacity = regions.current_max_capacity();
+            const size_t reserved = regions.used_generation(ZGenerationId::old) +
+                                    ZHeuristics::collection_headroom(capacity, 0);
+            youngCapacity = capacity - std::min(capacity, reserved);
+        }
+        _tenuring_threshold = ComputeTenuringThreshold(inputs, smallPageLimit, youngCapacity);
     }
 }
 
