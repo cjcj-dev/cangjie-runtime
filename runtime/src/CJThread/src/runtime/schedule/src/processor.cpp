@@ -257,6 +257,13 @@ int ProcessorRelease(void)
     return 0;
 }
 
+static bool TryReserveSearcher(Schedule* schedule)
+{
+    auto& searching = schedule->schdThread.searchingNum;
+    unsigned expected = 0;
+    return searching.load() == 0 && searching.compare_exchange_strong(expected, 1u);
+}
+
 /* check again before stop the processor */
 int ProcessorStopWithLastCheck(void)
 {
@@ -271,29 +278,23 @@ int ProcessorStopWithLastCheck(void)
         LOG_ERROR(ret, "process release failed!");
         return ret;
     }
-    // Note: The processor has been released and may be immediately woken up and occupied
-    // by other threads. After exiting the search, need to perform a check, because new
-    // cjthreads may be generated here. If we don't check here, there will be two situations
-    // where the cjthread cannot be executed:
-    // 1. ProcessorWake in CJThreadReady does not perform ProcessorWake because it detects
-    // that searching_num is greater than or equal to 1, and at this time, the search thread
-    // just exits search
-    // 2. ProcessorWake in CJThreadReady does not perform ProcessorWake because it detects
-    // that the number of idle processors is 0, while all processors are currently undergoing
-    // ProcessorRelease
-    if (ScheduleAnyCJThread(schedule)) {
-        // get a new processor
-        newProcessor = static_cast<struct Processor *>(ThreadBindProcessor(static_cast<void *>(oldProcessor)));
+    // Publish the idle processor before checking for work. A producer that
+    // saw no idle processor or relied on the departing last searcher has
+    // already enqueued its work. Later producers can reserve the same slot.
+    auto& searching = schedule->schdThread.searchingNum;
+    while (schedule->schdProcessor.freeNum != 0 && searching == 0 &&
+           ScheduleAnyCJThread(schedule) && TryReserveSearcher(schedule)) {
+        newProcessor = static_cast<Processor*>(ThreadBindProcessor(oldProcessor));
         if (newProcessor != nullptr) {
-            // Enter the search state again and continue to search for tasks.
             newProcessor->thread->isSearching = true;
-            atomic_fetch_add(&schedule->schdThread.searchingNum, 1u);
             if (g_scheduleManager.trace.openType && (g_scheduleManager.trace.openType & TRACE_EV_PROC_WAKE)) {
                 ScheduleTraceEventOrigin(TRACE_EV_PROC_WAKE, -1, nullptr, 1,
                                          static_cast<unsigned long long>(ThreadGet()->tid));
             }
             return 0;
         }
+        // A concurrent release may have relied on our reservation.
+        searching.fetch_sub(1u);
     }
 
     // Release thread-related resources again. The thread has been unbound from the processor.
@@ -370,10 +371,9 @@ struct HandoffProbe {
     unsigned handoffs = 0;
     unsigned head = 0;
 
-    void Observe(Processor* processor, bool hasWork)
+    void Observe(Processor* processor)
     {
-        if ((owner == nullptr || hasWork) &&
-            processor->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
+        if (processor->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
             owner = processor;
             handoffs = processor->localHandoffs.load(std::memory_order_relaxed);
             head = processor->runq.head.load(std::memory_order_relaxed);
@@ -398,9 +398,9 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
     const auto count = processors.processorNum;
     const auto start = RandomPseudo(count);
     HandoffProbe probe;
+    bool deferred = false;
     for (unsigned round = 0; round < PROCESSOR_STEAL_ROUNDS; ++round) {
         const bool finalPass = round == PROCESSOR_STEAL_ROUNDS - 1;
-        bool deferred = false;
         for (unsigned offset = 0; offset < count; ++offset) {
             auto* peer = &processors.processorGroup[(start + offset) % count];
             if (peer == local) {
@@ -409,9 +409,10 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
             if (!finalPass) {
                 const auto queued = QueueLength(&peer->runq);
                 if (queued <= HandoffProbe::maxBacklog) {
-                    const bool hasWork = queued != 0 || peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
-                    probe.Observe(peer, hasWork);
-                    deferred |= hasWork;
+                    if (queued != 0 || peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr) {
+                        probe.Observe(peer);
+                        deferred = true;
+                    }
                     continue;
                 }
             } else if (probe.Draining(peer)) {
@@ -427,12 +428,18 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
                 if (auto* task = ProcessorTimerSteal(peer, now)) {
                     return task;
                 }
+                // A handoff arriving after an empty first pass has had no
+                // grace interval. If it persists, the next scan probes it.
+                if (!deferred && peer->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
+                    retry |= peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+                    continue;
+                }
                 if (auto* task = ProcessorCJhreadNextRead(peer)) {
                     return task;
                 }
             }
         }
-        if (!finalPass && (deferred || probe.owner != nullptr ||
+        if (!finalPass && (deferred ||
             schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD)) {
             usleep(1);
         }
@@ -484,9 +491,17 @@ struct CJThread *ProcessorSearchingSteal(unsigned long long now)
 
     bool retry = false;
     stealCJThread = TrySteal(now, retry);
-    // Stay registered while rechecking local, global and network work.
-    // Dropping searchingNum here would wake another thief on each spawn.
+    // Keep just the last thief registered across handoffs. Concurrent
+    // retirees must never both observe two searchers and drop to zero.
     if (stealCJThread == nullptr && retry && schedule->state != SCHEDULE_EXITING) {
+        auto& searching = schedule->schdThread.searchingNum;
+        unsigned count = searching.load();
+        while (count > 1) {
+            if (searching.compare_exchange_weak(count, count - 1)) {
+                thread->isSearching = false;
+                break;
+            }
+        }
         return nullptr;
     }
 
@@ -919,7 +934,6 @@ void ProcessorNonDefaultScheduleWake(struct Schedule *schedule)
 void ProcessorWake(struct Schedule *schedule, void *specPro)
 {
     struct Processor *processor;
-    unsigned int expected = 0;
 
     const ScheduleState state = schedule->state.load();
     if (state == SCHEDULE_INIT || state == SCHEDULE_EXITING || state == SCHEDULE_EXITED) {
@@ -930,28 +944,19 @@ void ProcessorWake(struct Schedule *schedule, void *specPro)
         return;
     }
 
-    // Check whether the processor is free.
-    if (schedule->schdProcessor.freeNum == 0) {
-        return;
-    }
-    // The search thread exists. Do not need to start a new thread.
-    if (atomic_load(&schedule->schdThread.searchingNum) != 0 ||
-        atomic_compare_exchange_strong(&schedule->schdThread.searchingNum, &expected, 1u) == false) {
-        return;
-    }
-
-    // Allocate a new processor and set the processor status to running.
-    processor = ProcessorAlloc(schedule, (struct Processor *)specPro);
-    if (processor == nullptr) {
-        atomic_fetch_sub(&schedule->schdThread.searchingNum, 1u);
-        return;
-    }
-    if (processor->thread == nullptr) {
-        ThreadAllocBindProcessor(processor, true);
-    } else {
-        // During sleep, the processor is unbound from the thread. Therefore, the processor
-        // should not go to this branch.
-        LOG_ERROR(ERRNO_SCHD_PROCESSOR_INVALID, "Processor's thread is not null");
+    while (schedule->schdProcessor.freeNum != 0 && TryReserveSearcher(schedule)) {
+        processor = ProcessorAlloc(schedule, static_cast<Processor*>(specPro));
+        if (processor != nullptr) {
+            if (processor->thread == nullptr) {
+                ThreadAllocBindProcessor(processor, true);
+            } else {
+                LOG_ERROR(ERRNO_SCHD_PROCESSOR_INVALID, "Processor's thread is not null");
+            }
+            return;
+        }
+        // Recheck availability after giving up the reservation, just as
+        // a departing searcher rechecks work after publishing an idle processor.
+        schedule->schdThread.searchingNum.fetch_sub(1u);
     }
 }
 

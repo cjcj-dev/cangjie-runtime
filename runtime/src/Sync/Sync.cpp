@@ -278,8 +278,12 @@ static NativeWaitSet* BorrowWaitSet(BaseObject* owner)
         node->next = nullptr;
         node->object.replace(owner);
     } else {
-        node = new PooledWaitSet(pool);
-        if (MRT_NewWaitQueue(&node->wq) != 0) { delete node; return nullptr; }
+        auto* pooled = new PooledWaitSet(pool);
+        if (MRT_NewWaitQueue(&pooled->wq) != 0) {
+            delete pooled;
+            return nullptr;
+        }
+        node = pooled;
         node->object = WeakHandle(&SyncWeakOopStorage(), owner);
     }
     return node;
