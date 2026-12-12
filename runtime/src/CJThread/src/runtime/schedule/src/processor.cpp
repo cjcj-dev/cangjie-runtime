@@ -109,9 +109,13 @@ struct CJThread *ProcessorGlobalRead(void *schedule, bool batch)
 
     schdCJThread = &((struct Schedule *)schedule)->schdCJThread;
     runDulink = &schdCJThread->runq;
+    if (schdCJThread->num.load(std::memory_order_acquire) == 0) {
+        return nullptr;
+    }
     pthread_mutex_lock(&(schdCJThread->mutex));
 
-    if (schdCJThread->num == 0) {
+    const auto queued = schdCJThread->num.load(std::memory_order_relaxed);
+    if (queued == 0) {
         pthread_mutex_unlock(&(schdCJThread->mutex));
         return nullptr;
     }
@@ -119,12 +123,12 @@ struct CJThread *ProcessorGlobalRead(void *schedule, bool batch)
     if (batch) {
         // The quantity is the number of processes in the global queue divided by the number
         // of processors. The value must be at least 1.
-        readNum = (schdCJThread->num + processorNum - 1) / processorNum;
+        readNum = (queued + processorNum - 1) / processorNum;
         if (readNum > PROCESSOR_QUEUE_CAPACITY) {
             readNum = PROCESSOR_QUEUE_CAPACITY;
         }
     }
-    schdCJThread->num -= readNum;
+    schdCJThread->num.store(queued - readNum, std::memory_order_relaxed);
 
     // Get one first
     cjthreadNext = DULINK_ENTRY(runDulink->next, struct CJThread, schdDulink);
@@ -156,44 +160,21 @@ struct CJThread *ProcessorGlobalRead(void *schedule, bool batch)
 /* Add a single cjthread to the local queue */
 int ProcessorLocalWrite(struct CJThread *cjthread, bool isReschd)
 {
-    int error;
-    struct Queue *runq;
-    struct Processor *processor;
-
-    processor = ProcessorGet();
-    runq = &processor->runq;
-
-    while (true) {
-        if (isReschd) {
-            error = QueuePushTail(runq, cjthread);
-            if (error == 0) {
-                return 0;
-            }
-            error = ProcessorGlobalWrite(&cjthread, 1);
-            if (error) {
-                LOG_ERROR(error, "write global queue failed!");
-            }
-            return error;
-        }
-
-        struct CJThread *obj = atomic_load_explicit(&processor->cjthreadNext, std::memory_order_relaxed);
-        if (atomic_compare_exchange_weak(&processor->cjthreadNext, &obj, cjthread)) {
-            if (obj == nullptr) {
-                return 0;
-            }
-            error = QueuePushTail(runq, obj);
-            if (error == 0) {
-                return 0;
-            }
-            // If add cjthread to local queue fail, add it to global queue
-            error = ProcessorGlobalWrite(&obj, 1);
-            if (error) {
-                LOG_ERROR(error, "write global queue failed!");
-            }
-            return error;
+    struct Processor *processor = ProcessorGet();
+    if (!isReschd) {
+        cjthread = processor->cjthreadNext.exchange(cjthread);
+        if (cjthread == nullptr) {
+            return 0;
         }
     }
-    return 0;
+    if (QueuePushTail(&processor->runq, cjthread) == 0) {
+        return 0;
+    }
+    int error = ProcessorGlobalWrite(&cjthread, 1);
+    if (error) {
+        LOG_ERROR(error, "write global queue failed!");
+    }
+    return error;
 }
 
 MRT_STATIC_INLINE unsigned long ProcessorQueueSteal(struct Processor *processor,
@@ -441,6 +422,17 @@ struct CJThread *ProcessorSteal(unsigned long long now)
     return nullptr;
 }
 
+static void ProcessorWakeAfterSearch(Schedule* schedule)
+{
+    // A producer could have relied on this searcher before it dropped the
+    // count. Check for that work before waking a replacement.
+    if (schedule->scheduleType != SCHEDULE_DEFAULT ||
+        (schedule->schdProcessor.freeNum != 0 && schedule->schdThread.searchingNum == 0 &&
+         ScheduleAnyCJThread(schedule))) {
+        ProcessorWake(schedule, nullptr);
+    }
+}
+
 /* Stealing schedulable cjthreads from other processors */
 struct CJThread *ProcessorSearchingSteal(unsigned long long now)
 {
@@ -471,13 +463,11 @@ struct CJThread *ProcessorSearchingSteal(unsigned long long now)
     // No matter whether it is stolen or not, you need to exit the search.
     thread->isSearching = false;
     atomic_fetch_sub(&schedule->schdThread.searchingNum, 1u);
-    // If a task is stolen, a new thread needs to be waked to ensure the concurrency.
     if (stealCJThread != nullptr) {
-        ProcessorWake(schedule, nullptr);
-        return stealCJThread;
+        ProcessorWakeAfterSearch(schedule);
     }
 
-    return nullptr;
+    return stealCJThread;
 }
 
 /* By default, the scheduler searches for other processors and steals cjthread tasks.
@@ -505,33 +495,28 @@ struct CJThread *ProcessorSearchingGlobal(void)
     return stealCJThread;
 }
 
-MRT_STATIC_INLINE unsigned long long ProcessorTimerCheck(void)
+MRT_STATIC_INLINE unsigned long long ProcessorTimerCheck(Processor* processor)
 {
     ProcessorCheckFunc checkFunc;
     unsigned long long now = 0;
 
     checkFunc = g_scheduleManager.check[PROCESSOR_TIMER_HOOK];
     if (checkFunc != nullptr) {
-        checkFunc(ProcessorGet(), &now, nullptr);
+        checkFunc(processor, &now, nullptr);
     }
 
     return now;
 }
 
-/* This function is similar to the wake function in ProcessorSearchingSteal. It exits the
- * search function and starts a new thread. However, the branch is different. Here is the
- * branch of the global queue and network IO, and the other is the branch of task theft. */
-MRT_INLINE static void ProcessorSearchingMore(void)
+/* Leave the search state after dispatching work from the local or global queues. */
+MRT_INLINE static void ProcessorSearchingMore(Processor* processor)
 {
-    struct Schedule *schedule;
-    struct Thread *thread;
-    // If a task is obtained through search, a new thread needs to be started to execute the task.
-    thread = ThreadGet();
+    auto* thread = processor->thread;
     if (thread->isSearching) {
         thread->isSearching = false;
-        schedule = ScheduleGet();
+        auto* schedule = static_cast<Schedule*>(processor->schedule);
         atomic_fetch_sub(&schedule->schdThread.searchingNum, 1u);
-        ProcessorWake(schedule, nullptr);
+        ProcessorWakeAfterSearch(schedule);
     }
 }
 
@@ -576,7 +561,7 @@ struct CJThread *ProcessorCJThreadGet(void)
         }
 
         // check timer first
-        now = ProcessorTimerCheck();
+        now = ProcessorTimerCheck(curProcessor);
 
         if (g_scheduleManager.trace.openType || g_scheduleManager.trace.shutdown) {
             nextCJThread = ScheduleGetTraceReader();
@@ -606,7 +591,7 @@ struct CJThread *ProcessorCJThreadGet(void)
         // the cnt+1 because the processor does not need to be switched.
         nextCJThread = ProcessorCJhreadNextRead(curProcessor);
         if (nextCJThread != nullptr) {
-            ProcessorSearchingMore();
+            ProcessorSearchingMore(curProcessor);
             return nextCJThread;
         }
 
@@ -667,7 +652,7 @@ struct CJThread *ProcessorCJThreadGet(void)
         }
     } while (1);
 
-    ProcessorSearchingMore();
+    ProcessorSearchingMore(curProcessor);
 
     // Update the number of processor switchover times.
     curProcessor->schedCnt++;
@@ -754,8 +739,11 @@ void ProcessorSchedule(void)
     struct Schedule *schedule;
     struct Processor *processor;
     struct Thread *thread;
-    do {
+    auto* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
+    if (UNLIKELY(!tlData->markFlushRegistered || !tlData->cleanerRegistered)) {
         MapleRuntime::RegisterCurrentMarkFlushThread();
+    }
+    do {
         processor = ProcessorGet();
         schedule = static_cast<struct Schedule *>(processor->schedule);
         thread = processor->thread;
@@ -771,7 +759,6 @@ void ProcessorSchedule(void)
             // Because the binding thread is switched, preemption flag needs to be reset.
             ProtectAddrSet((uintptr_t)nextCJThread->stack.stackGuard);
             MapleRuntime::Mutator* mutator = nextCJThread->mutator;
-            MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
             tlData->SetMutatorForDispatch(mutator);
             mutator->PreparedToRun(tlData);
             if (g_scheduleManager.trace.openType && (g_scheduleManager.trace.openType & TRACE_EV_CJTHREAD_START)) {
@@ -805,7 +792,6 @@ void ProcessorSchedule(void)
             ProcessorStartBoundCJThread(nextCJThread);
         } else {
             MapleRuntime::Mutator* mutator = nextCJThread->mutator;
-            MapleRuntime::ThreadLocalData* tlData = MapleRuntime::ThreadLocal::GetThreadLocalData();
             tlData->SetMutatorForDispatch(mutator);
             mutator->PreparedToRun(tlData);
             if (g_scheduleManager.trace.openType && (g_scheduleManager.trace.openType & TRACE_EV_CJTHREAD_START)) {
@@ -900,8 +886,8 @@ void ProcessorWake(struct Schedule *schedule, void *specPro)
     struct Processor *processor;
     unsigned int expected = 0;
 
-    if (schedule->state == SCHEDULE_INIT || schedule->state == SCHEDULE_EXITING  ||
-        schedule->state == SCHEDULE_EXITED) {
+    const ScheduleState state = schedule->state.load();
+    if (state == SCHEDULE_INIT || state == SCHEDULE_EXITING || state == SCHEDULE_EXITED) {
         return;
     }
     if (schedule->scheduleType != SCHEDULE_DEFAULT) {

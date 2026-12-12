@@ -86,8 +86,8 @@ struct ScheduleCJThread {
     bool stackProtect;                        /* whether to enable cjthread stack protection */
     bool stackGrow;                           /* whether to enable cjthread stack scaling */
 
-    pthread_mutex_t mutex;                    /* locks that protect this variable */
-    unsigned long long num;                   /* total number of nodes in runq */
+    pthread_mutex_t mutex;                    /* protects runq and serializes changes to num */
+    std::atomic<unsigned long long> num;       /* total number of nodes in runq */
     struct Dulink runq;                       /* cjthread to run(global queue) */
     struct ScheduleGfreeList gfreelist;       /* global cjthread free list */
 };

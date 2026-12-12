@@ -129,9 +129,9 @@ bool FastSchmonProcessorPreemptCheck(struct Processor *processor)
 }
 
 // Work the local runq cannot see, for the existing SYSCALL retake only.
-// The global FIFO counter is the one ProcessorGlobalRead consumes, under
-// schdCJThread.mutex (schedule.cpp:1436). An expired timer is not on that
-// counter. freeNum > 0: TimerSchmonCheck wakes an idle processor and
+// The global FIFO counter tracks work available to ProcessorGlobalRead.
+// An expired timer is not part of that count.
+// freeNum > 0: TimerSchmonCheck wakes an idle processor and
 // ProcessorTimerSteal runs the heap (timer.cpp). freeNum == 0:
 // ProcessorWake returns (processor.cpp:901) and this retake uses the
 // checkReady hook (timer.cpp TimerCheckReady).

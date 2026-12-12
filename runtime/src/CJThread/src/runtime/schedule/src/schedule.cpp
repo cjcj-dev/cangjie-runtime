@@ -1436,10 +1436,7 @@ int ScheduleGlobalWrite(struct CJThread *cjthreadList[], unsigned int num)
 
 unsigned long long ScheduleGlobalQueueCount(struct Schedule *schedule)
 {
-    pthread_mutex_lock(&schedule->schdCJThread.mutex);
-    unsigned long long num = schedule->schdCJThread.num;
-    pthread_mutex_unlock(&schedule->schdCJThread.mutex);
-    return num;
+    return schedule->schdCJThread.num.load();
 }
 
 /* Check whether there are any cjthreads waiting to run in the schedule. */
@@ -1449,21 +1446,20 @@ bool ScheduleAnyCJThread(ScheduleHandle scheduleHandle)
     struct Schedule *schedule = (struct Schedule *)scheduleHandle;
     struct Processor *processor;
 
+    if (ScheduleGlobalQueueCount(schedule) != 0) {
+        return true;
+    }
     for (i = 0; i < schedule->schdProcessor.processorNum; ++i) {
         processor = &schedule->schdProcessor.processorGroup[i];
         if (QueueLength(&processor->runq) != 0) {
             return true;
         }
-        if (atomic_load_explicit(&processor->cjthreadNext, std::memory_order_relaxed) !=
-            static_cast<struct CJThread *>(nullptr)) {
+        if (processor->cjthreadNext.load() != nullptr) {
             return true;
         }
     }
 
-    if (atomic_load(&schedule->lastCJThread) != static_cast<struct CJThread *>(nullptr)) {
-        return true;
-    }
-    return ScheduleGlobalQueueCount(schedule) != 0;
+    return schedule->lastCJThread.load() != nullptr;
 }
 
 unsigned long long ScheduleCJThreadCount(void)

@@ -102,13 +102,14 @@ void WaitqueueCallback(void *arg)
     TimerRelease(node->timer);
     node->timer = nullptr;
     *node->timeout = 1;
-    CJThreadReady((CJThreadHandle)node->cjthread);
+    CJThreadHandle cjthread = node->cjthread;
     free(node);
+    atomic_fetch_sub(&queue->timerNwait, 1u);
     error = pthread_mutex_unlock(&queue->mutex);
     if (error) {
         LOG_ERROR(error, "unlock wq lock after wq released");
     }
-    atomic_fetch_sub(&queue->timerNwait, 1u);
+    CJThreadReady(cjthread);
     return;
 }
 
@@ -182,6 +183,9 @@ int WaitqueueWakeOne(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc, vo
     if (queue == nullptr) {
         return ERRNO_QUEUE_DOESNT_EXIST;
     }
+    if (callbackFunc == nullptr && queue->nwait.load(std::memory_order_acquire) == 0) {
+        return ERRNO_QUEUE_IS_EMPTY;
+    }
     pthread_mutex_lock(&queue->mutex);
     ret = WaitqueueWakePreparation(queue, callbackFunc, arg);
     if (ret != 0) {
@@ -213,15 +217,15 @@ int WaitqueueWakeOne(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc, vo
     LinkInit(listNode);
     queue->nwait--;
     // An untimed node is on the waiter's stack and expires at CJThreadReady.
+    CJThreadHandle cjthread = wqNode->cjthread;
     const TimerHandle timer = wqNode->timer;
-    CJThreadReady(wqNode->cjthread);
-    pthread_mutex_unlock(&queue->mutex);
-
     if (timer != nullptr) {
         TimerRelease(timer);
         atomic_fetch_sub(&queue->timerNwait, 1u);
         free(wqNode);
     }
+    pthread_mutex_unlock(&queue->mutex);
+    CJThreadReady(cjthread);
     return 0;
 }
 
@@ -236,12 +240,21 @@ int WaitqueueWakeAll(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc,
     if (queue == nullptr) {
         return ERRNO_QUEUE_DOESNT_EXIST;
     }
+    if (callbackFunc == nullptr && queue->nwait.load(std::memory_order_acquire) == 0) {
+        return ERRNO_QUEUE_IS_EMPTY;
+    }
     pthread_mutex_lock(&queue->mutex);
     ret = WaitqueueWakePreparation(queue, callbackFunc, arg);
     if (ret != 0) {
         pthread_mutex_unlock(&queue->mutex);
         return ret;
     }
+    Schedule* local = queue->nwait > 1 ? ScheduleGet() : nullptr;
+    if (local != nullptr && (local->scheduleType != SCHEDULE_DEFAULT || CJThreadGet() == nullptr)) {
+        local = nullptr;
+    }
+    bool wakeLocal = false;
+    CJThreadHandle last = nullptr;
     listNode = queue->head.next;
     while (listNode != nullptr) {
         struct Link *next = listNode->next;
@@ -259,17 +272,28 @@ int WaitqueueWakeAll(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc,
         }
         LinkRemove(listNode);
         LinkInit(listNode);
+        CJThreadHandle cjthread = wqNode->cjthread;
         const TimerHandle timer = wqNode->timer;
-        CJThreadReady(wqNode->cjthread);
         if (timer != nullptr) {
             TimerRelease(timer);
             atomic_fetch_sub(&queue->timerNwait, 1u);
             free(wqNode);
         }
         queue->nwait--;
+        if (next == nullptr) {
+            last = cjthread;
+            break;
+        }
+        wakeLocal |= CJThreadReadyForBroadcast(cjthread, local);
         listNode = next;
     }
     pthread_mutex_unlock(&queue->mutex);
+    if (last != nullptr) {
+        wakeLocal |= CJThreadReadyForBroadcast(last, local);
+    }
+    if (wakeLocal) {
+        ProcessorWake(local, nullptr);
+    }
     return 0;
 }
 
@@ -297,6 +321,8 @@ int WaitqueuePush(struct WaitqueueInner *queue, WqCallbackFunc callbackFunc,
     if (queue->nwait == UINT32_MAX) {
         return ERRNO_WQ_MAX_NUM;
     }
+    // Publish the waiter before the callback can release the caller's mutex.
+    // A concurrent notify uses this count before locking the queue.
     queue->nwait++;
     ret = WaitqueueCallbackCheck(callbackFunc, arg);
     if (ret != 0) {

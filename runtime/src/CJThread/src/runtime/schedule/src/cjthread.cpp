@@ -1861,15 +1861,24 @@ bool ShouldWakeDirectly(Schedule* schedule, CJThread* cjthread)
     return false;
 }
 
-/* CJThread ready, adds the specified cjthread to the running queue. */
-void CJThreadReady(CJThreadHandle readyCJThread)
+static bool CJThreadCanEnqueueLocally(const Schedule* schedule)
+{
+#ifdef TLS_COMMON_DYNAMIC
+    const uintptr_t* tls = g_getTlsFunc();
+    return tls[CJTHREAD_OFFSET] != 0 && tls[SCHEDULE_OFFSET] == reinterpret_cast<uintptr_t>(schedule);
+#else
+    return CJThreadGet() != nullptr && ScheduleGet() == schedule;
+#endif
+}
+
+bool CJThreadReadyForBroadcast(CJThreadHandle readyCJThread, Schedule* deferWake)
 {
     struct CJThread *cjthread = (struct CJThread *)readyCJThread;
     CJThreadState expected = CJTHREAD_PENDING;
     struct Schedule *schedule;
     if (readyCJThread == nullptr) {
         LOG_ERROR(ERRNO_SCHD_CJTHREAD_NULL, "ready_cjthread is null");
-        return;
+        return false;
     }
 
     if (g_scheduleManager.trace.openType && (g_scheduleManager.trace.openType & TRACE_EV_CJTHREAD_UNBLOCK)) {
@@ -1889,21 +1898,31 @@ void CJThreadReady(CJThreadHandle readyCJThread)
         // do not push cjthread to global or local list.
         if (ShouldWakeDirectly(schedule, cjthread)) {
             ProcessorWake(schedule, nullptr);
-            return;
+            return false;
         }
         TRACE_FINISH_ASYNC(TRACE_CJTHREAD_PARK, cjthread->id);
         if (schedule->scheduleType == SCHEDULE_UI_THREAD &&
             g_scheduleManager.postTaskFunc != nullptr) {
             AddToCJSingleModeThreadList(cjthread);
-            return;
+            return false;
         }
-        if (ScheduleGet() != schedule || CJThreadGet() == nullptr) {
+        if (!CJThreadCanEnqueueLocally(schedule)) {
             ScheduleGlobalWrite(&cjthread, 1);
         } else {
             ProcessorLocalWrite(cjthread);
         }
+        if (schedule == deferWake) {
+            return true;
+        }
         ProcessorWake(schedule, nullptr);
     }
+    return false;
+}
+
+/* CJThread ready, adds the specified cjthread to the running queue. */
+void CJThreadReady(CJThreadHandle readyCJThread)
+{
+    CJThreadReadyForBroadcast(readyCJThread, nullptr);
 }
 
 /* Add cjthreads to the running queue in batches. Cjthreads have been set to the ready
