@@ -67,6 +67,20 @@ struct ProcessorFreelist {
     struct Dulink freeList;
     unsigned int cjthreadNum;
     std::atomic<struct CJThread*> recent;
+    // A short burst can reuse normally retired stacks without taking the
+    // freelist lock. Cancellation still goes through the regular freelist.
+    std::atomic<struct CJThread*> spare[3];
+
+    CJThread* TakeRecent()
+    {
+        if (auto* task = recent.exchange(nullptr)) { return task; }
+        for (auto& slot : spare) {
+            if (slot.load() != nullptr) {
+                if (auto* task = slot.exchange(nullptr)) { return task; }
+            }
+        }
+        return nullptr;
+    }
 };
 
 /**

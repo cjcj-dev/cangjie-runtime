@@ -218,14 +218,14 @@ void PackageInitTable::Fail(void* token, uint32_t failure) noexcept
 
 void PackageInitTable::OwnerExit() noexcept
 {
-    const CJThreadHandle caller = CJThreadGetHandle();
-    if (caller == nullptr) {
-        return;
-    }
     auto& graph = Coordinator();
     // An exiting initializer published its token on this logical CJThread.
     // A thread without a token can only be in waitingOn while inside Begin.
     if (!graph.hasActiveOwners.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const CJThreadHandle caller = CJThreadGetHandle();
+    if (caller == nullptr) {
         return;
     }
     ScopedEnterSaferegion safe(false);

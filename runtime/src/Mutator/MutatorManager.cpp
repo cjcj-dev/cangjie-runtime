@@ -180,13 +180,16 @@ Mutator* MutatorManager::CreateMutator()
 
 void MutatorManager::TransitMutatorToExit()
 {
-    Mutator* mutator = Mutator::GetMutator();
-    CHECK_DETAIL(mutator != nullptr, "Mutator has not initialized or has been fini: %p", mutator);
     PackageInitTable::OwnerExit();
+    // OwnerExit may enter a saferegion. Sample the binding afterwards.
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    Mutator* mutator = tls->mutator;
+    if (UNLIKELY(mutator == nullptr)) { mutator = ConcurrencyModel::GetMutator(); }
+    CHECK_DETAIL(mutator != nullptr, "Mutator has not initialized or has been fini: %p", mutator);
     // threads.cpp:1089-1104 (Threads::remove): final publication and removal
     // must both complete before the exiting thread becomes safepoint-safe.
     const bool park = mutator->reusableCarrier;
-    const bool republished = DetachMutator(*mutator, park, ThreadLocal::GetThreadLocalData());
+    const bool republished = DetachMutator(*mutator, park, tls);
     (void)mutator->EnterSaferegion(false, &mutator->GetHandshakeState());
     mutator->ResetMutator();
 #ifdef INTERPRETER_ENABLED

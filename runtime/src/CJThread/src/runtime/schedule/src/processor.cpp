@@ -811,9 +811,18 @@ static MRT_INLINE void CacheRetiredThread(Processor* owner, CJThread* retired)
         return;
     }
     auto* displaced = owner->freelist.recent.exchange(retired);
+    if (UNLIKELY(displaced != nullptr)) {
+        for (auto& slot : owner->freelist.spare) {
+            CJThread* empty = nullptr;
+            if (slot.compare_exchange_strong(empty, displaced)) {
+                displaced = nullptr;
+                break;
+            }
+        }
+    }
     // A suspend can have completed its drain after our initial state check.
     if (UNLIKELY(schedule->state != SCHEDULE_RUNNING)) {
-        if (auto* cached = owner->freelist.recent.exchange(nullptr)) {
+        while (auto* cached = owner->freelist.TakeRecent()) {
             CJThreadFree(cached, false);
         }
     }
@@ -948,6 +957,9 @@ int ProcessorInit(void *schedule, struct Processor *processor, unsigned int proc
     // Init local cjthread free list
     processor->freelist.cjthreadNum = 0;
     processor->freelist.recent.store(nullptr, std::memory_order_relaxed);
+    for (auto& slot : processor->freelist.spare) {
+        slot.store(nullptr, std::memory_order_relaxed);
+    }
     DulinkInit(&processor->freelist.freeList);
     error = PthreadSpinInit(&processor->lock);
     if (error != 0) {
@@ -1188,7 +1200,7 @@ struct CJThread *ProcessorFreelistGet(struct Processor *processor)
     unsigned int count;
     unsigned int rest = 0;
 
-    if (auto* recent = pfreelist->recent.exchange(nullptr)) {
+    if (auto* recent = pfreelist->TakeRecent()) {
         return recent;
     }
     if (pfreelist->cjthreadNum == 0 && gfreelist->freeCJThreadNum == 0) {

@@ -1467,7 +1467,7 @@ static MRT_INLINE CJThread* TryReuseThread(CJThread* current, const void* argSta
     if (!current || !current->thread) { return nullptr; }
     auto* processor = static_cast<Processor*>(current->thread->processor);
     if (!processor) { return nullptr; }
-    auto* task = processor->freelist.recent.exchange(nullptr, std::memory_order_acquire);
+    auto* task = processor->freelist.TakeRecent();
     if (!task || !ResetCachedStack(task)) { return nullptr; }
 
     // CJThreadMexit cleared the guard under the visitor lock. No visitor can
