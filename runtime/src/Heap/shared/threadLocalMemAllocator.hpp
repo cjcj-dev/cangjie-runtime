@@ -15,8 +15,7 @@ public:
 private:
     MAddress allocate(bool& alreadyZeroed) const;
     MAddress mem_allocate(bool& alreadyZeroed) const;
-    MAddress mem_allocate_inside_tlab_fast(bool& alreadyZeroed) const;
-    MAddress mem_allocate_inside_tlab_slow() const;
+    MAddress mem_allocate_inside_tlab_slow(AllocBuffer* tlab) const;
     MAddress mem_allocate_outside_tlab() const;
     const size_t _size;
     const AllocType _type;

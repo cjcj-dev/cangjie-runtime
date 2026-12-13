@@ -828,8 +828,14 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
     const size_t committed_after = _anon_committed.fetch_add(length, std::memory_order_relaxed) + length;
     const size_t thp_threshold = 48 * MB;
     const bool dynamic = ZHeuristics::use_dynamic_soft_max();
-    const bool small_heap = _size < thp_threshold || (dynamic && committed_after < thp_threshold &&
-        SoftMaxHeapSize.load(std::memory_order_relaxed) < thp_threshold);
+    // A small automatic heap can touch a separate granule for every Eden
+    // shard and survivor age. A few bytes in each would fault in 2 MiB.
+    // End the extra sparse window as soon as an Eden shard fills. This
+    // hint only affects future mappings, so stale observations are benign.
+    const size_t soft = SoftMaxHeapSize.load(std::memory_order_relaxed);
+    const bool sparse_start = soft <= 64 * MB && !_dense_eden.load(std::memory_order_relaxed);
+    const bool small_heap = _size < thp_threshold || (dynamic && committed_after <= thp_threshold &&
+        (soft < thp_threshold || sparse_start));
     const bool force_thp = z_env_flag_true("cjUseTransparentHugePages");
     const bool use_thp = _anon_thp && (force_thp || !small_heap);
     const bool first = dynamic && !force_thp && committed_after == length;

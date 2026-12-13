@@ -29,6 +29,7 @@ private:
   bool      _anon_thp;
   bool      _initialized;
   mutable std::atomic<bool> _startup_page_pending{false};
+  std::atomic<bool> _dense_eden{false};
   mutable std::atomic<size_t> _anon_committed;
 
   void warn_available_space(size_t max_capacity) const;
@@ -63,6 +64,7 @@ public:
   bool is_initialized() const;
   bool uses_anonymous_backing() const { return _use_anon; }
   void promote_startup_page(uintptr_t base) const;
+  void note_dense_eden() { _dense_eden.store(true, std::memory_order_relaxed); }
 
   void warn_commit_limits(size_t max_capacity) const;
 

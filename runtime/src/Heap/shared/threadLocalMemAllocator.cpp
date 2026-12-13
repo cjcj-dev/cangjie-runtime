@@ -10,19 +10,12 @@
 #include "Sanitizer/SanitizerInterface.h"
 #endif
 namespace MapleRuntime {
-MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_fast(bool& alreadyZeroed) const
-{
-    AllocBuffer* tlab = ThreadLocal::GetMutator()->tlab();
-    alreadyZeroed = tlab->IsTLABPrecleared();
-    return tlab->Allocate(_size, _type);
-}
 // gc/shared/memAllocator.cpp:255-325: the refill schedule (retain, retire,
 // compute_size, allocate_new_tlab, clear, fill) belongs to this function.
 // gc/shared/threadLocalAllocBuffer.hpp:142,152,167,170 only provides the
 // basic operations it calls; the TLAB class has no allocation dispatch.
-MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow() const
+MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow(AllocBuffer* tlab) const
 {
-    AllocBuffer* tlab = ThreadLocal::GetMutator()->tlab();
     // Retain the tlab and allocate the object outside it when the free amount
     // is too large to discard.
     if (tlab->TLABFree() > tlab->RefillWasteLimit()) {
@@ -56,14 +49,14 @@ MAddress ThreadLocalMemAllocator::mem_allocate(bool& alreadyZeroed) const
 {
     // Native callers without a mutator have no TLAB; that is the only
     // adaptation, gc/shared/memAllocator.cpp:327-350 only splits on UseTLAB.
-    const bool useTLAB = ThreadLocal::GetMutator() != nullptr;
-    if (useTLAB) {
-        const MAddress addr = mem_allocate_inside_tlab_fast(alreadyZeroed);
+    if (auto* mutator = ThreadLocal::GetMutator()) {
+        // The buffer belongs to the logical mutator even if refill migrates it.
+        auto* tlab = mutator->tlab();
+        alreadyZeroed = tlab->IsTLABPrecleared();
+        const MAddress addr = tlab->Allocate(_size, _type);
         if (addr != 0) { return addr; }
-    }
-    if (useTLAB) {
-        const MAddress addr = mem_allocate_inside_tlab_slow();
-        if (addr != 0) { alreadyZeroed = true; return addr; }
+        const MAddress refilled = mem_allocate_inside_tlab_slow(tlab);
+        if (refilled != 0) { alreadyZeroed = true; return refilled; }
     }
     const MAddress addr = mem_allocate_outside_tlab();
     alreadyZeroed = addr != 0 && Heap::page(to_zaddress_unsafe(addr))->has_zeroed_tail();

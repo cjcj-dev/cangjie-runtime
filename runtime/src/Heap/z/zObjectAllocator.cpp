@@ -101,6 +101,13 @@ uintptr_t ZObjectAllocator::PerAge::alloc_object_in_shared_page(
     ZPage* page = __atomic_load_n(shared, __ATOMIC_ACQUIRE);
     uintptr_t addr = page == nullptr ? 0 : page->alloc_object_atomic(size);
     if (addr != 0) { return addr; }
+#if defined(__linux__) || defined(hongmeng)
+    // A failed small allocation on an existing Eden page means at least
+    // seven eighths of that page have been allocated, even for a max TLAB.
+    if (page != nullptr && type == ZPageType::small && age == PageAge::eden) {
+        Heap::GetHeap().page_allocator().note_dense_eden();
+    }
+#endif
     ZPage* fresh = alloc_page(type, pageSize, flags);
     if (fresh == nullptr) { return 0; }
     addr = fresh->alloc_object(size);

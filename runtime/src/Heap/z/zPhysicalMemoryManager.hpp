@@ -38,6 +38,7 @@ public:
   bool is_initialized() const;
 #if defined(__linux__) || defined(hongmeng)
   void promote_startup_page(uintptr_t base) const { _backing.promote_startup_page(base); }
+  void note_dense_eden() { _backing.note_dense_eden(); }
 #endif
   bool commits_zeroed_memory() const {
 #if defined(__linux__) || defined(hongmeng)
