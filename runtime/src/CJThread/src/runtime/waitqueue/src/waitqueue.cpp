@@ -250,6 +250,22 @@ int WaitqueueWakeAll(struct Waitqueue *wqHandle, WqCallbackFunc callbackFunc,
     bool wakeLocal = false;
     CJThreadHandle last = nullptr;
     listNode = queue->head.next;
+    if (queue->timerNwait.load(std::memory_order_relaxed) == 0) {
+        // With no timer callbacks, the broadcast owns the entire list.
+        // Detach once so new arrivals can enqueue during the wakeups.
+        LinkInit(&queue->head);
+        queue->tail = nullptr;
+        queue->nwait = 0;
+        pthread_mutex_unlock(&queue->mutex);
+        while (listNode != nullptr) {
+            auto* node = LINK_ENTRY(listNode, struct WaitqueueNode, listNode);
+            // Publishing the task can immediately retire its stack node.
+            listNode = listNode->next;
+            wakeLocal |= CJThreadReadyForBroadcast(node->cjthread, local);
+        }
+        if (wakeLocal) { ProcessorWake(local, nullptr); }
+        return 0;
+    }
     while (listNode != nullptr) {
         struct Link *next = listNode->next;
         wqNode = LINK_ENTRY(listNode, struct WaitqueueNode, listNode);

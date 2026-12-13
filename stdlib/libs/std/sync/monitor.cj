@@ -29,10 +29,12 @@ public class Monitor <: ReentrantMutex {
     }
 
     // Final overrides let the compiler inline the fast paths at Monitor call sites.
+    @Frozen
     public override func lock(): Unit {
         mutexLock(mutex)
     }
 
+    @Frozen
     public override func unlock(): Unit {
         let lock = mutex
         checkMutexOwned(lock)
@@ -46,6 +48,7 @@ public class Monitor <: ReentrantMutex {
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      * @throws IllegalArgumentException if `timeout <= Duration.Zero`
      */
+    @Frozen
     public func wait(timeout!: Duration = Duration.Max): Bool {
         checkMutexStatus()
         let timeoutNanos = syncTimeoutNanos(timeout)
@@ -56,6 +59,7 @@ public class Monitor <: ReentrantMutex {
      * @brief Wake up a single thread waiting on this mutex (no particular admission policy implied).
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
+    @Frozen
     public func notify(): Unit {
         checkMutexStatus()
         monitorNotify(carrier)
@@ -65,6 +69,7 @@ public class Monitor <: ReentrantMutex {
      * @brief Wake up all threads waiting on this mutex (no particular admission policy implied).
      * @throws IllegalSynchronizationStateException if current thread does not hold this mutex
      */
+    @Frozen
     public func notifyAll(): Unit {
         checkMutexStatus()
         monitorNotifyAll(carrier)

@@ -33,6 +33,7 @@ public open class ReentrantMutex <: Lock {
      * @brief Acquire the ownership of the lock, blocks if the lock is not available.
      * Support reentrant.
      */
+    @Frozen
     public open func lock(): Unit {
         mutexLock(mutex)
     }
@@ -42,6 +43,7 @@ public open class ReentrantMutex <: Lock {
      * @return false if the lock is not available;
      * @return returns true, otherwise.
      */
+    @Frozen
     public open func tryLock(): Bool {
         return mutexTryLock(mutex)
     }
@@ -51,6 +53,7 @@ public open class ReentrantMutex <: Lock {
      * If there are other threads blocking on this lock, then wake up one of them.
      * @throws IllegalSynchronizationStateException if the current thread does not hold the lock
      */
+    @Frozen
     public open func unlock(): Unit {
         let carrier = mutex
         checkMutexOwned(carrier)

@@ -501,9 +501,24 @@ static void DoSpin()
     }
 }
 
+static inline int64_t CurrentMutexThreadId()
+{
+#if defined(__linux__) && defined(__x86_64__)
+    // Match the compiler's lock fast path. A newly attached native
+    // thread may still need CJThreadId to allocate its first ID.
+    auto* thread = ThreadLocal::GetThreadLocalData()->cjthread;
+    if (LIKELY(thread != nullptr)) {
+        int64_t id;
+        __builtin_memcpy(&id, thread + CangjieRuntimeLayout::ThreadIdX86Offset, sizeof(id));
+        if (LIKELY(id != INVALID_THREAD_ID)) { return id; }
+    }
+#endif
+    return MRT_GetCurrentThreadID();
+}
+
 static bool MCC_MutexLockSlowPathImpl(CJMutex* mutex, uint64_t count)
 {
-    int64_t currThreadId = MRT_GetCurrentThreadID();
+    int64_t currThreadId = CurrentMutexThreadId();
     if (mutex->ownerThreadId.load(std::memory_order_acquire) == currThreadId) {
 #if defined(CANGJIE_TSAN_SUPPORT)
         Sanitizer::TsanAcquire(reinterpret_cast<void*>(mutex));
@@ -661,7 +676,7 @@ static bool MCC_MutexLockImpl(const void* ptr, uint64_t count)
     int64_t expected = 0;
     // Fast path: try to acquire the mutex
     if (mutex->state.compare_exchange_strong(expected, LOCKED)) {
-        int64_t currThreadId = MRT_GetCurrentThreadID();
+        int64_t currThreadId = CurrentMutexThreadId();
         mutex->ownCount += count;
         mutex->ownerThreadId.store(currThreadId, std::memory_order_release);
 #if defined(CANGJIE_TSAN_SUPPORT)
@@ -693,7 +708,7 @@ void MCC_MutexLockSlowPath(void* ptr)
 bool MCC_MutexTryLock(void* ptr)
 {
     CJMutex* mutex = CastToT<CJMutex*>(ptr);
-    int64_t currThreadId = MRT_GetCurrentThreadID();
+    int64_t currThreadId = CurrentMutexThreadId();
     int64_t currOwner = mutex->ownerThreadId.load(std::memory_order_acquire);
     // Fast path: try to acquire the mutex
     if (currOwner == currThreadId) {
@@ -730,19 +745,7 @@ bool MCC_MutexTryLock(void* ptr)
 bool MCC_MutexCheckStatus(const void* ptr)
 {
     CJMutex* mutex = CastToT<CJMutex*>(ptr);
-#if defined(__linux__) && defined(__x86_64__)
-    // Match the compiler's lock fast path. A newly attached native
-    // thread may still need CJThreadId to allocate its first ID.
-    auto* thread = ThreadLocal::GetThreadLocalData()->cjthread;
-    if (LIKELY(thread != nullptr)) {
-        int64_t id;
-        __builtin_memcpy(&id, thread + CangjieRuntimeLayout::ThreadIdX86Offset, sizeof(id));
-        if (LIKELY(id != INVALID_THREAD_ID)) {
-            return mutex->ownerThreadId.load(std::memory_order_acquire) == id;
-        }
-    }
-#endif
-    const auto id = MRT_GetCurrentThreadID();
+    const auto id = CurrentMutexThreadId();
     return mutex->ownerThreadId.load(std::memory_order_acquire) == id;
 }
 
