@@ -876,9 +876,23 @@ void RegionManager::disable_safe_destroy() const
     _safe_destroy.disable_deferred_delete();
 }
 
+#if defined(__linux__) || defined(hongmeng)
+void RegionManager::promote_startup_page(ZPage* page, bool collapse) const
+{
+    if (page->_startup_page_pending.load(std::memory_order_relaxed) &&
+        page->_startup_page_pending.exchange(false, std::memory_order_relaxed)) {
+        physicalMemory->promote_startup_page(page->GetRegionStart(), collapse);
+    }
+}
+#endif
+
 void RegionManager::prepare_memory_for_free(ZPage* page, ZArray<ZVirtualMemory>* vmems)
 {
     const ZVirtualMemory vmem = page->virtual_memory();
+#if defined(__linux__) || defined(hongmeng)
+    // A sparse shard can return to the cache as part of a future medium or large page.
+    promote_startup_page(page, false /* collapse */);
+#endif
     if (page->is_medium()) {
         CHECK(mediumPagesByShift[medium_size_class(vmem.size())].fetch_sub(1, std::memory_order_relaxed) > 0);
         CHECK(mediumPages.fetch_sub(1, std::memory_order_relaxed) > 0);

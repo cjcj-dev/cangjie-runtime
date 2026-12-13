@@ -80,6 +80,15 @@ ZPage* RegionManager::AllocateSharedPage(size_t size, ZPageType role,
     ZPage* page = Heap::alloc_page(size, role, age, flags);
     if (page == nullptr) { return nullptr; }
     page->reset(age);
+#if defined(__linux__) || defined(hongmeng)
+    // One cache extent can supply several independent Eden and survivor shards.
+    // Set the advice before publishing this shard to concurrent allocators.
+    if (page->is_small()) {
+        const uintptr_t base = page->GetRegionStart();
+        const bool deferred = physicalMemory->defer_startup_thp(base, base == reservedStart);
+        page->_startup_page_pending.store(deferred, std::memory_order_relaxed);
+    }
+#endif
     return page;
 }
 
@@ -167,15 +176,13 @@ uintptr_t ZObjectAllocator::PerAge::alloc_small_object(size_t size, ZAllocationF
     const uintptr_t addr = alloc_object_in_shared_page(shared_small_page_addr(), ZPageType::small,
                                                        ZPageSizeSmall, size, flags);
 #if defined(__linux__) || defined(hongmeng)
-    // zObjectAllocator.cpp:63-84. The successful allocation owns a unique
-    // interval even with concurrent refills. Only one can cross this point.
-    constexpr size_t threshold = 16 * KB;
-    if (UNLIKELY(addr != 0 && age == PageAge::eden && (addr % ZPageSizeSmall) < threshold)) {
-        auto& allocator = Heap::GetHeap().page_allocator();
-        const size_t offset = addr - allocator.GetSpaceStartAddress();
-        if (offset < threshold && offset + size >= threshold) {
-            allocator.promote_startup_page();
-        }
+    // Allow one cold TLAB's worth of allocations per shard (SmallObjectCap).
+    // Each shard can cross this point even after another Eden shard fills.
+    constexpr size_t threshold = 32 * KB;
+    const size_t offset = addr % ZPageSizeSmall;
+    if (UNLIKELY(addr != 0 && offset < threshold && offset + size >= threshold)) {
+        ZPage* const page = Heap::page(to_zaddress_unsafe(addr));
+        Heap::GetHeap().page_allocator().promote_startup_page(page, true /* collapse */);
     }
 #endif
     return addr;

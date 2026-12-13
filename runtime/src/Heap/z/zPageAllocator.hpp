@@ -373,7 +373,7 @@ public:
     // Platform reservation bounds are absolute addresses.
     MAddress GetSpaceStartAddress() const { return reservedStart; }
 #if defined(__linux__) || defined(hongmeng)
-    void promote_startup_page() const { physicalMemory->promote_startup_page(reservedStart); }
+    void promote_startup_page(ZPage* page, bool collapse) const;
     void note_dense_eden() const { physicalMemory->note_dense_eden(); }
 #endif
     MAddress GetSpaceEndAddress() const { return reservedEnd; }

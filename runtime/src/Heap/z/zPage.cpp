@@ -248,6 +248,11 @@ ZPage* ZPage::clone_for_promotion() const
     CHECK(IsYoungRegion());
     ZPage* page = new ZPage(_type, PageAge::old, _virtual);
     page->_top = _top;
+#if defined(__linux__) || defined(hongmeng)
+    // In-place promotion replaces the descriptor but keeps the same mapping.
+    page->_startup_page_pending.store(_startup_page_pending.load(std::memory_order_relaxed),
+                                      std::memory_order_relaxed);
+#endif
     return page;
 }
 

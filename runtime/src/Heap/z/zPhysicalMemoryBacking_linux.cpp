@@ -126,6 +126,7 @@ static const char* ZPreferredHugetlbfsMountpoints[] = {
 static int z_fallocate_hugetlbfs_attempts = 3;
 static bool z_fallocate_supported = true;
 static std::atomic<bool> z_madv_populate_write_supported{true};
+static constexpr size_t thp_threshold = 48 * MB;
 
 static bool z_sysfs_bracket_equals(const char* path, const char* token1, const char* token2) {
   FILE* const file = fopen(path, "r");
@@ -822,25 +823,16 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
       (void)mprotect(target, length, PROT_NONE); // best effort: undo a partial change
       return false;
     }
-    // zPhysicalMemoryBacking_linux.cpp:448-451. Advice leaves the backing
-    // demand-paged. The first granule also serves tiny applications that
-    // never fill a single TLAB, so keep it sparse until allocation picks up.
+    // Priming and reserve refills can commit several granules together.
+    // Defer THP for sparse shards only once the allocator assigns a small page.
     const size_t committed_after = _anon_committed.fetch_add(length, std::memory_order_relaxed) + length;
-    const size_t thp_threshold = 48 * MB;
-    const bool dynamic = ZHeuristics::use_dynamic_soft_max();
-    // A small automatic heap can touch a separate granule for every Eden
-    // shard and survivor age. A few bytes in each would fault in 2 MiB.
-    // End the extra sparse window as soon as an Eden shard fills. This
-    // hint only affects future mappings, so stale observations are benign.
-    const size_t soft = SoftMaxHeapSize.load(std::memory_order_relaxed);
-    const bool sparse_start = soft <= 64 * MB && !_dense_eden.load(std::memory_order_relaxed);
-    const bool small_heap = _size < thp_threshold || (dynamic && committed_after <= thp_threshold &&
-        (soft < thp_threshold || sparse_start));
+    const bool small_heap = _size < thp_threshold || (ZHeuristics::use_dynamic_soft_max() &&
+        committed_after <= thp_threshold && SoftMaxHeapSize.load(std::memory_order_relaxed) < thp_threshold);
     const bool force_thp = z_env_flag_true("cjUseTransparentHugePages");
     const bool use_thp = _anon_thp && (force_thp || !small_heap);
-    const bool first = dynamic && !force_thp && committed_after == length;
-    const size_t sparse = !use_thp ? length : first ? ZGranuleSize : 0;
-    if (sparse != 0 && madvise(target, sparse, MADV_NOHUGEPAGE) != 0 && errno != EINVAL) {
+    if (use_thp) {
+      (void)madvise(target, length, MADV_HUGEPAGE);
+    } else if (madvise(target, length, MADV_NOHUGEPAGE) != 0 && errno != EINVAL) {
       // EINVAL: kernel built without THP, so nothing can be promoted. Any other
       // error leaves THP=always free to inflate the granule: fail this commit.
       ZErrno err;
@@ -848,12 +840,6 @@ bool ZPhysicalMemoryBacking::commit_inner(zbacking_offset offset, size_t length)
       _anon_committed.fetch_sub(length, std::memory_order_relaxed);
       (void)mprotect(target, length, PROT_NONE); // best effort; the VMA stays reserved
       return false;
-    }
-    if (length > sparse) {
-      (void)madvise(static_cast<char*>(target) + sparse, length - sparse, MADV_HUGEPAGE);
-    }
-    if (first && use_thp) {
-      _startup_page_pending.store(true, std::memory_order_relaxed);
     }
     return true;
   }
@@ -992,14 +978,25 @@ size_t ZPhysicalMemoryBacking::uncommit(zbacking_offset offset, size_t length) c
   return length;
 }
 
-void ZPhysicalMemoryBacking::promote_startup_page(uintptr_t base) const {
-  if (!_startup_page_pending.exchange(false, std::memory_order_relaxed)) {
-    return;
+bool ZPhysicalMemoryBacking::defer_startup_thp(uintptr_t base, bool first) const {
+  // The ready reserve can push committed bytes past the THP threshold
+  // without a single full Eden shard. Use actual shard demand here.
+  if (!_anon_thp || _dense_eden.load(std::memory_order_relaxed) || _size < thp_threshold ||
+      !ZHeuristics::use_dynamic_soft_max()) {
+    return false;
   }
+  const size_t soft = SoftMaxHeapSize.load(std::memory_order_relaxed);
+  if (soft < thp_threshold || (!first && soft > 64 * MB) || z_env_flag_true("cjUseTransparentHugePages")) {
+    return false;
+  }
+  return madvise(reinterpret_cast<void*>(base), ZGranuleSize, MADV_NOHUGEPAGE) == 0;
+}
+
+void ZPhysicalMemoryBacking::promote_startup_page(uintptr_t base, bool collapse) const {
   // The first writes already installed base pages. Collapse is best effort
   // (older kernels return EINVAL) and preserves concurrently written bytes.
   void* const page = reinterpret_cast<void*>(base);
-  if (madvise(page, ZGranuleSize, MADV_HUGEPAGE) == 0) {
+  if (madvise(page, ZGranuleSize, MADV_HUGEPAGE) == 0 && collapse) {
     (void)madvise(page, ZGranuleSize, MADV_COLLAPSE);
   }
 }

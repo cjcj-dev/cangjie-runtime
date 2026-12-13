@@ -69,6 +69,9 @@ private:
     // Initially true only for entirely new anonymous backing. Revoked before
     // any allocation-top rewind can hand out bytes previously owned by an object.
     std::atomic<bool> _zeroed_tail{false};
+#if defined(__linux__) || defined(hongmeng)
+    std::atomic<bool> _startup_page_pending{false};
+#endif
     ZLiveMap _livemap;
     ZRememberedSet _remembered_set;
     bool _relocate_promoted;
