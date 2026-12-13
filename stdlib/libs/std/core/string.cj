@@ -16,6 +16,12 @@ func vectorCompare32(arr1: RawArray<Byte> @local?, offset1: Int64, arr2: RawArra
 @Intrinsic
 func vectorCompare32(arr1: RawArray<Byte>, offset1: Int64, arr2: RawArray<Byte>, offset2: Int64): Int64
 
+@FastNative
+foreign func CJ_CORE_IndexOfByte(data: CPointer<Byte>, length: Int64, target: Byte): Int64
+
+@FastNative
+foreign func CJ_CORE_CountOfByte(data: CPointer<Byte>, length: Int64, target: Byte): Int64
+
 @Intrinsic
 func vectorIndexByte32(arr: RawArray<Byte>, offset: Int64, target: Byte): Int64
 
@@ -763,7 +769,9 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         var i = fromIndex
         let rawptr = this.myData
         var begin = Int64(this.start) + i
-        while (i + VECTOR_OFFSET_32 <= size) {
+        // Probe nearby bytes before paying the pinning cost for a long search.
+        let limit = if (size - i >= 2048) { i + 512 } else { size }
+        while (i + VECTOR_OFFSET_32 <= limit) {
             let vecCmpRes: Int64 = vectorIndexByte32(rawptr, begin, b)
             // when any position byte is matched, return a value different from 32
             if (vecCmpRes != 32) {
@@ -773,6 +781,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             begin += VECTOR_OFFSET_32
         }
 
+        if (limit < size) {
+            let ptr = acquireRaw()
+            let pos = unsafe { CJ_CORE_IndexOfByte(ptr + i, size - i, b) }
+            releaseRaw(ptr)
+            return if (pos < 0) { -1 } else { i + pos }
+        }
         for (j in i..size) {
             if (arrayGetUnchecked(this.myData, Int64(this.start) + j) == b) {
                 return j
@@ -926,6 +940,13 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return utf8RuneSize(myData, Int64(start), Int64(length)) + 1
         }
         unsafe {
+            if (str.length == 1) {
+                let b = arrayGetUnchecked(str.myData, Int64(str.start))
+                let ptr = acquireRaw()
+                let count = CJ_CORE_CountOfByte(ptr, size, b)
+                releaseRaw(ptr)
+                return count
+            }
             var ptr1: CPointer<UInt8> = this.acquireRaw()
             var ptr2: CPointer<UInt8> = str.acquireRaw()
             var res: Int64 = CJ_CORE_CountString(ptr1, ptr2, size, str.size)
@@ -1410,10 +1431,23 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func toAsciiLower(): String {
+        var first = 0
+        while (first < size) {
+            let c = arrayGetUnchecked(myData, Int64(start) + first)
+            if (c >= ASCII_A && c <= ASCII_Z) {
+                break
+            }
+            first++
+        }
+        if (first == size) {
+            return this
+        }
         let newRawPtr = rawArrayAllocate<UInt8>(this.size)
         rawArrayInitByValue(newRawPtr, this.size, 0)
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in Int64(length) - 1..=0 : -1) {
+        if (first > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, Int64(start), 0, first)
+        }
+        for (i in first..size) {
             var c: UInt8 = arrayGetUnchecked(this.myData, i + Int64(start))
             if (ASCII_A <= c && c <= ASCII_Z) {
                 arraySetUnchecked(newRawPtr, i, c + ASCII_UPPER_LOWER_DIFFERENCE)
@@ -2306,6 +2340,24 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         }
     }
 
+    // At most two overlapping loads cover 8..16 bytes without crossing either slice.
+    @Frozen
+    @OverflowWrapping
+    private func compareWords(str: String): Ordering {
+        let x = Int64(start)
+        let y = Int64(str.start)
+        let a = readWord(myData, x)
+        let b = readWord(str.myData, y)
+        if (a != b) {
+            return if (a < b) { Ordering.LT } else { Ordering.GT }
+        }
+        if (length == 8) {
+            return Ordering.EQ
+        }
+        let last = size - 8
+        return readWord(myData, x + last).compare(readWord(str.myData, y + last))
+    }
+
     @Frozen
     private func compareVector(str: String): Ordering {
         let diff = firstVectorDiff(str)
@@ -2316,19 +2368,25 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     }
 
     @Frozen
+    @OverflowWrapping
     private func compareBlock(str: String): Ordering {
         if (sameStorage(str)) {
             return Ordering.EQ
         }
-        let diff = firstDifference(myData, Int64(start), str.myData, Int64(str.start), 128)
-        if (diff == 128) {
+        // Test equality masks first and locate a byte only in the unequal vector.
+        let pos = firstUnequalVector(myData, Int64(start), str.myData, Int64(str.start), 128)
+        if (pos == 128) {
             return Ordering.EQ
         }
-        return compareAt(str, diff)
+        let lane = vectorCompare32(myData, Int64(start) + pos, str.myData, Int64(str.start) + pos)
+        return compareAt(str, pos + lane)
     }
 
     @Frozen
     private func compareSlices(str: String): Ordering {
+        if (length >= 8 && length <= 16 && length == str.length) {
+            return compareWords(str)
+        }
         if (IS_SIMD_SUPPORTED && length > 128 && length == str.length) {
             return compareLong(str)
         }
@@ -2390,6 +2448,9 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         }
         if (!IS_SIMD_SUPPORTED || size < 32) {
             let last = size - 8
+            if (last <= 8) {
+                return readWord(a, x) == readWord(b, y) && readWord(a, x + last) == readWord(b, y + last)
+            }
             while (i < last) {
                 if (readWord(a, x + i) != readWord(b, y + i)) {
                     return false
@@ -2467,6 +2528,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public operator const func +(other: String): String {
+        if (length == 0) {
+            return other
+        }
+        if (other.length == 0) {
+            return this
+        }
         let newLen = this.size + other.size
         if (newLen > Int64(UInt32.Max)) {
             throw IllegalArgumentException("String size '${newLen}' exceeds maximum allowed size '${UInt32.Max}'.")

@@ -7,6 +7,7 @@
  */
 
 #include "core.h"
+#include <string.h>
 
 // PrimeRK is the prime base used in Rabin-Karp algorithm.
 static const uint32_t PRIME_RK = 16777619;
@@ -109,15 +110,11 @@ int64_t CJ_CORE_RabinKarpR(Strptr* org, Strptr* sub, uint32_t hashP, uint32_t po
 
 int64_t CJ_CORE_IndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
 {
-    if (orgSize < 0) {
+    if (orgSize <= 0) {
         return -1;
     }
-    for (int64_t i = 0; i < orgSize; i++) {
-        if (orgStr[i] == pat) {
-            return i;
-        }
-    }
-    return -1;
+    const uint8_t* found = (const uint8_t*)memchr(orgStr, pat, (size_t)orgSize);
+    return found == NULL ? -1 : found - orgStr;
 }
 
 int64_t CJ_CORE_LastIndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
@@ -141,7 +138,21 @@ int64_t CJ_CORE_CountOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
         return 0;
     }
     int64_t total = 0;
-    for (int64_t i = 0; i < orgSize; ++i) {
+    int64_t i = 0;
+    // Sparse matches benefit from the platform memchr. Switch to the dense
+    // reduction if repeated calls would inspect less than a cache line each.
+    while (orgSize >= 1024 && i < orgSize) {
+        const uint8_t* found = (const uint8_t*)memchr(orgStr + i, pat, (size_t)(orgSize - i));
+        if (found == NULL) {
+            return total;
+        }
+        i = found - orgStr + 1;
+        ++total;
+        if (total >= 8 && i / 64 < total) {
+            break;
+        }
+    }
+    for (; i < orgSize; ++i) {
         if (orgStr[i] == pat) {
             total += 1;
         }

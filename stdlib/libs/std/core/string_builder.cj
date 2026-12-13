@@ -239,11 +239,15 @@ public class StringBuilder <: ToString {
         if (str.isEmpty()) {
             return
         }
-        var strData = unsafe { str.rawData() }
-        var itemLen = strData.size
-        this.grow(itemLen)
-        strData.copyTo(this.data, 0, this.endIndex, itemLen)
-        this.endIndex += itemLen
+        let itemLen = str.size
+        grow(itemLen)
+        let dest = data.start + endIndex
+        if (itemLen == 1) {
+            arraySetUnchecked(data.rawptr, dest, arrayGetUnchecked(str.myData, Int64(str.start)))
+        } else {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, data.rawptr, Int64(str.start), dest, itemLen)
+        }
+        endIndex += itemLen
     }
 
     @OverflowWrapping

@@ -20,6 +20,31 @@ const longCmp = (s64a < s64b)
 @Test
 class StringComparison {
     @TestCase
+    func byteSearchAndCountRespectSliceBounds(): Unit {
+        let input = ("!" + "a" * 4096 + "\0!" + "a" * 4096 + "!")[1..8195]
+        @Assert(input.indexOf(b'!', 1).getOrThrow(), 4097)
+        @Assert(input.indexOf(b'!', 4098).isNone())
+        @Assert(input.indexOf(b'\0').getOrThrow(), 4096)
+        @Assert(input.count("!"), 1)
+        @Assert(input.count("a"), 8192)
+        @Assert(input.count("\0"), 1)
+        @Assert(input.count("z"), 0)
+    }
+
+    @TestCase
+    func builderAppendsItsOwnSlicesAcrossGrowth(): Unit {
+        let builder = StringBuilder(3)
+        builder.append("xé")
+        let original = builder.toString()
+        builder.append(original[1..])
+        builder.append(original[..1])
+        @Assert(original, "xé")
+        @Assert(builder.toString(), "xééx")
+        @Assert("!AbCé"[1..].toAsciiLower(), "abcé")
+        @Assert("!abcé"[1..].toAsciiLower(), "abcé")
+    }
+
+    @TestCase
     func constantComparisons(): Unit {
         @Assert(eq)
         @Assert(equalContents)
