@@ -165,6 +165,7 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, StartupThpFollowsEachShard)
     GC_EXPECT_TRUE(ZPageTest::StartupPagePending(unmapped).load());
     if (!ZLargePages::is_transparent()) { return; }
 
+    CPUAffinity affinity;
     auto& allocator = Heap::GetHeap().object_allocator();
     auto* eden = allocator.allocator(PageAge::eden);
     const size_t primed = manager.GetCachedBytes();
@@ -201,6 +202,7 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, StartupThpFollowsEachShard)
     GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*promoted).load());
     ZGeneration::young()->in_place_relocate_promote(sparse, promoted);
     manager.safe_destroy_page(sparse);
+    GC_EXPECT_TRUE(HasVmFlag(base, "nh"));
     Heap::free_page(promoted);
     GC_EXPECT_EQ(manager.GetCachedBytes(), primed - ZPageSizeSmall);
     GC_EXPECT_TRUE(HasVmFlag(base, "hg"));

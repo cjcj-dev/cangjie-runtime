@@ -51,7 +51,7 @@
 namespace MapleRuntime {
 class ZPageTest {
 public:
-#if defined(__linux__)
+#if defined(__linux__) || defined(hongmeng)
     static std::atomic<bool>& StartupPagePending(ZPage& page) { return page._startup_page_pending; }
 #endif
 
