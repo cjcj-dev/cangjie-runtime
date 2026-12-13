@@ -246,6 +246,7 @@ void RunArrayCollection(const char* variant, size_t helpers, bool markOnly = fal
     const bool major = std::strncmp(variant, "major", 5) == 0;
     const bool commonRoot = std::strcmp(variant, "major-common") == 0;
     const bool finalizable = std::strcmp(variant, "major-finalizable") == 0;
+    const bool leaves = std::strcmp(variant, "major-leaves") == 0;
     MutatorManager manager;
     MarkPortRuntime runtime(manager);
     GcHeapFixture fx;
@@ -273,6 +274,14 @@ void RunArrayCollection(const char* variant, size_t helpers, bool markOnly = fal
         structType->SetGCTib(tib);
         TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
             reinterpret_cast<uintptr_t>(structTypeStorage), sizeof(structTypeStorage));
+    }
+    alignas(TypeInfo) unsigned char leafTypeStorage[sizeof(TypeInfo)]{};
+    if (leaves) {
+        fx.typeInfo = reinterpret_cast<TypeInfo*>(leafTypeStorage);
+        fx.typeInfo->SetType(TypeKind::TYPE_KIND_CLASS);
+        fx.typeInfo->SetInstanceSize(sizeof(void*));
+        TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
+            reinterpret_cast<uintptr_t>(leafTypeStorage), sizeof(leafTypeStorage));
     }
     arrayType->SetComponentTypeInfo(structArray ? structType : fx.typeInfo);
     TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
@@ -308,6 +317,13 @@ void RunArrayCollection(const char* variant, size_t helpers, bool markOnly = fal
     slots[tail1].StoreColoured(StoreGoodPointer(children[1]));
     slots[tail2].StoreColoured(StoreGoodPointer(children[2]));
     slots[referenceSlots - 1].StoreColoured(StoreGoodPointer(children[3]));
+    if (leaves) {
+        // Repeat the same leaves across independently processed chunks.
+        // The last child above remains reachable only through the final slot.
+        for (size_t i = referenceSlots / 2; i + 1 < referenceSlots; ++i) {
+            slots[i].StoreColoured(StoreGoodPointer(children[4 + i % (childrenCount - 4)]));
+        }
+    }
     BaseObject* finalizerRoot = nullptr;
     ReferenceLayoutFixture finalLayout(true);
     BaseObject* finalReference = nullptr;
@@ -414,6 +430,10 @@ GC_OTHER_VM_TEST(MarkPort203Entries, MajorSerialCollectionConsumesArrayTails)
 GC_OTHER_VM_TEST(MarkPort203Entries, MajorParallelCollectionConsumesArrayTails)
 {
     RunArrayCollection("major-common", 1);
+}
+GC_OTHER_VM_TEST(MarkPort203Entries, MajorParallelArrayCountsSharedLeavesOnce)
+{
+    RunArrayCollection("major-leaves", 1, false, 160 * MarkPartialArray::MIN_LENGTH + 17);
 }
 GC_OTHER_VM_TEST(MarkPort203Entries, MajorExportCollectionConsumesArrayTails)
 {

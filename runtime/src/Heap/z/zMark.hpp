@@ -85,7 +85,7 @@ public:
     template<bool resurrect, bool gcThread, bool follow, bool finalizable>
     void MarkObject(zaddress address);
     template<bool resurrect, bool gcThread, bool follow, bool finalizable>
-    void MarkObject(zaddress address, ZPage* page, MarkThreadLocalStacks* localStacks);
+    void MarkObject(zaddress address, ZPage* page, MarkThreadLocalStacks* localStacks, MarkLiveCache* cache = nullptr);
     void Start();
     void PrepareWork();
     void ResizeWorkers(size_t nworkers);

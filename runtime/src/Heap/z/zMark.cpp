@@ -874,8 +874,7 @@ zpointer* Decode(const MarkStackEntry& entry)
 
 } // namespace MarkPartialArray
 
-// ZGC zMark.cpp:185-196: worker continuations remain local until a full
-// stack is published by MarkThreadLocalStacks::Push.
+// ZGC zMark.cpp:185-196: enqueue continuations on the worker's local stacks.
 void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride)
 {
     MarkStripe* const stripe = stripes.StripeForAddress(reinterpret_cast<uintptr_t>(start));
@@ -884,10 +883,10 @@ void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length,
 }
 
 template<size_t stride, bool finalizable>
-static void mark_barrier_on_old_oop_array(MarkThreadLocalStacks& stacks, zpointer* start, size_t length)
+static void mark_barrier_on_old_oop_array(MarkContext& ctx, zpointer* start, size_t length)
 {
     for (size_t i = 0; i < length; ++i) {
-        ZBarrier::MarkBarrierOnOldOopField(HeapSlotAt(start + i * stride), finalizable, &stacks);
+        ZBarrier::MarkBarrierOnOldOopField(HeapSlotAt(start + i * stride), finalizable, &ctx.Stacks(), &ctx.Cache());
     }
 }
 
@@ -900,18 +899,18 @@ void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_
         if (young) {
             ZBarrier::MarkBarrierOnYoungOopPairs(start, length, &stacks);
         } else if (finalizable) {
-            mark_barrier_on_old_oop_array<2, true>(stacks, start, length);
+            mark_barrier_on_old_oop_array<2, true>(ctx, start, length);
         } else {
-            mark_barrier_on_old_oop_array<2, false>(stacks, start, length);
+            mark_barrier_on_old_oop_array<2, false>(ctx, start, length);
         }
     } else if (young) {
         for (size_t i = 0; i < length; ++i) {
             ZBarrier::MarkBarrierOnYoungOopField(HeapSlotAt(start + i), &stacks);
         }
     } else if (finalizable) {
-        mark_barrier_on_old_oop_array<1, true>(stacks, start, length);
+        mark_barrier_on_old_oop_array<1, true>(ctx, start, length);
     } else {
-        mark_barrier_on_old_oop_array<1, false>(stacks, start, length);
+        mark_barrier_on_old_oop_array<1, false>(ctx, start, length);
     }
 }
 
@@ -935,6 +934,12 @@ void ZMark::follow_array_elements_large(MarkContext& ctx, zpointer* start, size_
         const size_t count = std::min(AlignUp(remaining / 2, minLength), maxChunk);
         remaining -= count;
         push_partial_array(ctx, middleStart + remaining * stride, count, finalizable, stride);
+        // Leaf referents can finish without pushing any work. Publish large
+        // subranges separately so a whole array cannot stay on one worker's
+        // partial stack. Keep smaller splits local to amortize publication.
+        if (nworkers > 1 && count >= 64 * minLength) {
+            ctx.Stacks().Flush(stripes);
+        }
     }
     follow_array_elements_small(ctx, start, leading, finalizable, stride);
 }

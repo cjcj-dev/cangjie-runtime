@@ -6,6 +6,7 @@
 
 #pragma once
 #include "Heap/z/zMark.hpp"
+#include "Common/BaseObject.inline.h"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Mutator/ThreadLocal.h"
 
@@ -19,7 +20,7 @@ inline void ZMark::MarkObject(zaddress address)
 }
 
 template<bool resurrect, bool gcThread, bool follow, bool finalizable>
-inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStacks* localStacks)
+inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStacks* localStacks, MarkLiveCache* cache)
 {
     (void)to_object(address);
     if (page->IsAllocating()) {
@@ -41,10 +42,25 @@ inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStac
     if (resurrect) {
         terminate.SetResurrected(true);
     }
+    CHECK(page->IsYoungRegion() == (generation == MarkingStacks::MarkingGeneration::YOUNG));
+    if constexpr (gcThread && follow && !finalizable && !resurrect) {
+        // The array worker already owns the mark bit and a live-byte cache.
+        // For a leaf, accounting is the entire remaining MarkAndFollow job.
+        if (cache != nullptr) {
+            CHECK_DETAIL(page->IsRelocatable(), "mark consumer requires a relocatable page");
+            BaseObject* object = to_object(address);
+            TypeInfo* klass = object->GetTypeInfo();
+            if (!klass->HasRefField() && !klass->IsReferenceType()) {
+                if (incLive) {
+                    cache->IncLive(page, AlignUp(object->GetSize(klass), page->object_alignment()));
+                }
+                return;
+            }
+        }
+    }
     MarkThreadLocalStacks& stacks = localStacks != nullptr ? *localStacks : Stacks();
     const size_t stripe = stripes.StripeIndexForAddress(raw(address));
     const MarkStackEntry entry(untype(ZAddress::offset(address)), !markBeforePush, incLive, follow, finalizable);
-    CHECK(page->IsYoungRegion() == (generation == MarkingStacks::MarkingGeneration::YOUNG));
     const bool publish = !gcThread;
     stacks.Push(stripes, stripe, entry, publish);
 }

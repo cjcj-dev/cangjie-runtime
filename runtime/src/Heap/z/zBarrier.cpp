@@ -138,14 +138,14 @@ zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks
 }
 
 // ZZBarrier::mark_from_old_slow_path, zBarrier.cpp:185-203.
-zaddress ZBarrier::MarkFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks)
+zaddress ZBarrier::MarkFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks, MarkLiveCache* cache)
 {
     auto& old = (*ZGeneration::old());
     if (is_null(address)) return address;
     auto* page = Heap::page(address);
     if (!page->IsYoungRegion()) {
         ASSERT(old.IsPhaseMark());
-        old.Mark().MarkObject<false, true, true, false>(address, page, stacks);
+        old.Mark().MarkObject<false, true, true, false>(address, page, stacks, cache);
         return address;
     }
     return zaddress::null;
