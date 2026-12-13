@@ -132,7 +132,7 @@ extern "C" ObjRef MCC_NewObject(const TypeInfo* klass, MSize size)
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewObject return nullptr");
         return {};
     }
-    BarrierSet::barrier_set()->on_slowpath_allocation_exit(obj);
+    ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(obj);
     return obj;
 }
 
@@ -158,7 +158,7 @@ extern "C" ObjRef MCC_NewPinnedObject(const TypeInfo* klass, MSize size)
         ExceptionManager::CheckAndThrowPendingException("ObjectManager::NewPinnedObject return nullptr");
         return nullptr;
     }
-    BarrierSet::barrier_set()->on_slowpath_allocation_exit(obj);
+    ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(obj);
     return obj;
 }
 
@@ -178,7 +178,7 @@ extern "C" ArrayRef MCC_NewArray(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -193,7 +193,7 @@ extern "C" ArrayRef MCC_NewObjArray(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -208,7 +208,7 @@ extern "C" ArrayRef MCC_NewArray8(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -223,7 +223,7 @@ extern "C" ArrayRef MCC_NewArray16(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -238,7 +238,7 @@ extern "C" ArrayRef MCC_NewArray32(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -253,7 +253,7 @@ extern "C" ArrayRef MCC_NewArray64(const TypeInfo* arrayInfo, MIndex nElems)
     }
     // Only bounded arrays are allocation dominators in the AOT compiler.
     if (array->GetMArraySize() <= MArray::LARGE_ARRAY_INIT_SEGMENT_SIZE) {
-        BarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
+        ZBarrierSet::barrier_set()->on_slowpath_allocation_exit(array);
     }
     return array;
 }
@@ -401,9 +401,10 @@ extern "C" void CJ_MCC_ArrayCopyRef(const ObjectPtr dstObj, MAddress dstField, s
     HeapAccess<>::oop_arraycopy(srcObj, reinterpret_cast<std::byte*>(srcField), dstObj, reinterpret_cast<std::byte*>(dstField), length);
 }
 
-static ATTR_NO_INLINE void ArrayCopyStructSlow(ObjectPtr dstObj, MAddress dstField, size_t dstSize,
-                                              ObjectPtr srcObj, MAddress srcField, size_t srcSize)
+extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
+                                       const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
 {
+    MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
     CHECK(srcSize <= dstSize);
     const bool dstHeap = Heap::IsHeapAddress(dstField);
     const bool srcHeap = Heap::IsHeapAddress(srcField);
@@ -435,32 +436,6 @@ static ATTR_NO_INLINE void ArrayCopyStructSlow(ObjectPtr dstObj, MAddress dstFie
     }
     HeapAccess<>::value_arraycopy(layout, reinterpret_cast<std::byte*>(srcField), reinterpret_cast<std::byte*>(dstField),
                                   length, stride, srcHeap, dstHeap);
-}
-
-extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
-                                       const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
-{
-    MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    // Tail-dispatch a full SIMD batch of {reference, primitive} records.
-    // One reservation makes both heap tests simple range comparisons.
-    // The general entry handles other maps, overlap and non-heap payloads.
-    constexpr size_t batch = ZArrayCopy::WideBatchBytes;
-    using CopyBarrier = ZBarrierSet::AccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
-    if (LIKELY(srcSize == batch && dstSize >= batch && (srcField | dstField) % alignof(zpointer) == 0 &&
-               dstField - srcField >= batch && srcField - dstField >= batch &&
-               g_cjHeapRangeCount == 1 && Heap::IsHeapAddress(dstField) && Heap::IsHeapAddress(srcField) &&
-               dstObj != nullptr && !ZVerifyOops && ZArrayCopy::HasCachedAvx512())) {
-        auto* component = static_cast<MArray*>(dstObj)->GetComponentTypeInfo();
-        if (LIKELY(component->GetType() == TypeKind::TYPE_KIND_STRUCT && component->HasRefField() &&
-                   component->GetComponentSize() == 2 * sizeof(zpointer) &&
-                   component->GetGCTib().tag == (SIGN_BIT | 1))) {
-            return ZArrayCopy::CopyPairBatch(reinterpret_cast<std::byte*>(dstField),
-                                             reinterpret_cast<std::byte*>(srcField), CopyBarrier::oop_copy_one);
-        }
-    }
-#endif
-    ArrayCopyStructSlow(dstObj, dstField, dstSize, srcObj, srcField, srcSize);
 }
 
 template<typename Operation>

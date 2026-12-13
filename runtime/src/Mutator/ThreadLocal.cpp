@@ -230,7 +230,7 @@ void CleanThreadLocalData::AddToList(ThreadLocalData* tls)
     if (registered) { return; }
     auto& list = TheList();
     std::lock_guard<std::mutex> lock(list.mutex);
-    BarrierSet* barrier_set = BarrierSet::barrier_set();
+    ZBarrierSet* barrier_set = ZBarrierSet::barrier_set();
     if (barrier_set == nullptr) { return; }
     barrier_set->on_thread_attach(nativeData, nullptr, tls);
     // Bootstrap may run before colors are published; retry on the next attach.
@@ -248,7 +248,7 @@ void CleanThreadLocalData::RemoveFromList()
     auto& list = TheList();
     {
         std::lock_guard<std::mutex> lock(list.mutex);
-        BarrierSet::barrier_set()->on_thread_detach(nativeData);
+        ZBarrierSet::barrier_set()->on_thread_detach(nativeData);
         auto* link = &list.head;
         for (auto* node = link->load(std::memory_order_relaxed); node != nullptr;
              link = &node->next, node = link->load(std::memory_order_relaxed)) {
@@ -267,7 +267,7 @@ void CleanThreadLocalData::RemoveFromList()
 
 CleanThreadLocalData::CleanThreadLocalData() noexcept
 {
-    BarrierSet* barrier_set = BarrierSet::barrier_set();
+    ZBarrierSet* barrier_set = ZBarrierSet::barrier_set();
     if (barrier_set != nullptr) {
         barrier_set->on_thread_create(nativeData);
     }
@@ -289,7 +289,7 @@ CleanThreadLocalData::~CleanThreadLocalData()
         local->gcData = nullptr;
         local->nativeGCData = nullptr;
         if (nativeData.storeBarrierBuffer != nullptr) {
-            BarrierSet::barrier_set()->on_thread_destroy(nativeData);
+            ZBarrierSet::barrier_set()->on_thread_destroy(nativeData);
         }
         return;
     }
@@ -313,7 +313,7 @@ CleanThreadLocalData::~CleanThreadLocalData()
     }
     ThreadLocal::UnlockRdLock();
     if (nativeData.storeBarrierBuffer != nullptr) {
-        BarrierSet::barrier_set()->on_thread_destroy(nativeData);
+        ZBarrierSet::barrier_set()->on_thread_destroy(nativeData);
     }
 }
 

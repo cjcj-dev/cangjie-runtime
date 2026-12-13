@@ -265,12 +265,12 @@ void Mutator::AttachToGC()
 {
     // ZGC threads.cpp:1048-1064 and zBarrierSet.cpp:256-267: masks,
     // watermark epoch and store buffer are initialized inside Threads::add.
-    BarrierSet::barrier_set()->on_thread_attach(gcData, this, nullptr);
+    ZBarrierSet::barrier_set()->on_thread_attach(gcData, this, nullptr);
 }
 
 Mutator::Mutator() : cjthread(nullptr)
 {
-    if (BarrierSet* barrier_set = BarrierSet::barrier_set()) {
+    if (ZBarrierSet* barrier_set = ZBarrierSet::barrier_set()) {
         barrier_set->on_thread_create(gcData);
     }
 }
@@ -283,7 +283,7 @@ Mutator::~Mutator()
 #ifdef INTERPRETER_ENABLED
     DestroyInterpreterPart();
 #endif
-    if (BarrierSet* barrier_set = BarrierSet::barrier_set()) {
+    if (ZBarrierSet* barrier_set = ZBarrierSet::barrier_set()) {
         if (gcData.storeBarrierBuffer != nullptr) {
             barrier_set->on_thread_destroy(gcData);
         }

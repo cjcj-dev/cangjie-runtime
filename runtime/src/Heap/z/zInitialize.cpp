@@ -25,7 +25,7 @@ void ZInitialize::initialize(ZBarrierSet* barrier_set)
     ZStatValue::initialize();
     ZThreadLocalAllocBuffer::initialize();
     ZLargePages::initialize();
-    BarrierSet::set_barrier_set(barrier_set);
+    ZBarrierSet::set_barrier_set(barrier_set);
     ZJNICritical::initialize();
     ZDriver::initialize();
 }

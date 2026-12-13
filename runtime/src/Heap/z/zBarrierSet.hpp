@@ -5,22 +5,28 @@
 #define MRT_Z_BARRIER_SET_HPP
 
 #include "Common/BaseObject.h"
-#include "Heap/shared/barrierSet.hpp"
 #include "Heap/z/zAddress.hpp"
 #include "Heap/z/zAccessBackend.hpp"
 
 namespace MapleRuntime {
 class MArray;
-class ZBarrierSet : public BarrierSet {
-public:
-    ZBarrierSet() : BarrierSet(FakeRtti(GetName<ZBarrierSet>::value)) {}
-    void on_thread_create(ThreadGCData& data) override;
-    void on_thread_destroy(ThreadGCData& data) override;
-    void on_slowpath_allocation_exit(BaseObject* new_obj) override;
-    void on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLocalData* native) override;
-    void on_thread_detach(ThreadGCData& data) override;
+class Mutator;
+struct ThreadLocalData;
+struct ThreadGCData;
 
-    template<DecoratorSet decorators, typename BarrierSetT = ZBarrierSet>
+class ZBarrierSet {
+    static ZBarrierSet* _barrier_set;
+public:
+    static ZBarrierSet* barrier_set() { return _barrier_set; }
+    static void set_barrier_set(ZBarrierSet* barrier_set);
+
+    void on_thread_create(ThreadGCData& data);
+    void on_thread_destroy(ThreadGCData& data);
+    void on_slowpath_allocation_exit(BaseObject* new_obj);
+    void on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLocalData* native);
+    void on_thread_detach(ThreadGCData& data);
+
+    template<DecoratorSet decorators>
     class AccessBarrier {
         using Raw = RawAccessBarrier<decorators>;
         template<DecoratorSet expected> static void verify_decorators_present();

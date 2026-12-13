@@ -31,7 +31,7 @@ def check(condition, label, **values):
 def ptr(address):
     return struct.unpack("<Q",gdb.selected_inferior().read_memory(address,8))[0]
 def slot():
-    return int(gdb.parse_and_eval("MapleRuntime::BarrierSet::_barrier_set"))
+    return int(gdb.parse_and_eval("MapleRuntime::ZBarrierSet::_barrier_set"))
 def buffer(data): return ptr(data+40)
 def stack():
     result=[]; f=gdb.newest_frame()
@@ -157,7 +157,7 @@ for cls,field in (("Mutator","gcData"),("CleanThreadLocalData","nativeData")):
     dis=gdb.execute("disassemble '"+name+"'",to_string=True)
     print("LIFECYCLE_DESTRUCTOR_DISASSEMBLY "+dis)
     for address in re.findall(r"(0x[0-9a-f]+)[^\n]*\sret[q]?\s*(?:\n|$)",dis): DestructorRet(address)
-Entry("MapleRuntime::BarrierSet::set_barrier_set(MapleRuntime::BarrierSet*)","publish")
+Entry("MapleRuntime::ZBarrierSet::set_barrier_set(MapleRuntime::ZBarrierSet*)","publish")
 for event in counts:
     args="MapleRuntime::ThreadGCData&"
     if event=="attach": args+=", MapleRuntime::Mutator*, MapleRuntime::ThreadLocalData*"

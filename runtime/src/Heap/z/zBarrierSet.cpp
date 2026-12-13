@@ -7,10 +7,21 @@
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zPage.inline.hpp"
 #include "Mutator/Mutator.h"
+#include "Mutator/ThreadLocal.h"
 #include "Common/BaseObject.inline.h"
 #include <algorithm>
 
 namespace MapleRuntime {
+ZBarrierSet* ZBarrierSet::_barrier_set = nullptr;
+
+void ZBarrierSet::set_barrier_set(ZBarrierSet* barrier_set)
+{
+    assert(_barrier_set == nullptr && "Already initialized");
+    ThreadGCData& bootstrap = ThreadLocal::GetNativeGCData();
+    _barrier_set = barrier_set;
+    _barrier_set->on_thread_create(bootstrap);
+}
+
 void ZBarrierSet::on_thread_create(ThreadGCData& data)
 {
     if (data.storeBarrierBuffer != nullptr) { return; }

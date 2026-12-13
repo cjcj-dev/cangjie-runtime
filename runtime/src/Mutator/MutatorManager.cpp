@@ -248,7 +248,7 @@ bool MutatorManager::DetachMutator(Mutator& mutator, bool park, ThreadLocalData*
         // javaThread.cpp:831: retire the TLAB while the collector can still
         // see its owner. The same phase lock covers local-region removal.
         mutator.RetireAllocationState();
-        BarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
+        ZBarrierSet::barrier_set()->on_thread_detach(mutator.GetGCData());
         CHECK(mutator.GetGCData().storeBarrierBuffer->IsEmpty());
         if (park) {
             // Raw-data holds belong to the exiting logical task. Retire them
