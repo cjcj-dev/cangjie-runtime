@@ -52,6 +52,7 @@ private:
 };
 void VisitCJThreadRoots(const std::function<void(CJThreadRoot&)>& visitor);
 void CJThreadRootEntryBarrier();
+void CJThreadRootEntryBarrier(void* thread);
 void StoreCJThreadObject(void* object);
 struct ConcurrencyTask; // Task depends on the implementation of ConcurrencyModel
 

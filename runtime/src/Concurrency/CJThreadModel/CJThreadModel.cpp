@@ -84,9 +84,13 @@ void VisitCJThreadRoots(const std::function<void(CJThreadRoot&)>& visitor)
 
 void CJThreadRootEntryBarrier()
 {
+    CJThreadRootEntryBarrier(CJThreadGetHandle());
+}
+
+void CJThreadRootEntryBarrier(void* thread)
+{
     // zBarrierSetNMethod.cpp:39-43: fast guard check against the disarmed
     // (store good) value; the GC partial color is still armed.
-    auto thread = CJThreadGetHandle();
     if (!CJThreadRootsAreArmed(thread, ZPointerStoreGoodMask)) {
         return;
     }

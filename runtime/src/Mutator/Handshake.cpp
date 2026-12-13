@@ -218,22 +218,28 @@ public:
     void doit() override
     {
         ThreadsListHandle threads;
-        size_t issued = 0;
-        for (size_t i = 0; i < threads.length(); ++i) {
+        // Keep the SMR handle alive while retrying the issued handshakes.
+        // Indexed lookup walks the snapshot tree and also visits parked,
+        // GC-detached carriers that received no operation.
+        std::vector<HandshakeState*> targets;
+        const size_t count = threads.length();
+        targets.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
             Mutator* thread = threads.thread_at(i);
             auto lock = thread->LockLifecycle();
             if (thread->IsGCDetached()) { continue; }
-            thread->GetHandshakeState().enqueue_operation(op_, thread->Incarnation());
-            ++issued;
+            auto& state = thread->GetHandshakeState();
+            state.enqueue_operation(op_, thread->Incarnation());
+            targets.push_back(&state);
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (issued == 0) { return; }
+        if (targets.empty()) { return; }
         ArmAllThreadPolls();
         // handshake.cpp:274-280: count after arming; pending starts at one.
-        op_->add_target_count(issued - 1);
+        op_->add_target_count(targets.size() - 1);
         do {
-            for (size_t i = 0; i < threads.length(); ++i) {
-                (void)threads.thread_at(i)->GetHandshakeState().try_process();
+            for (auto* state : targets) {
+                (void)state->try_process();
             }
             if (!op_->is_completed()) { std::this_thread::yield(); }
         } while (!op_->is_completed());

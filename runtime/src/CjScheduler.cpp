@@ -402,7 +402,7 @@ void* WrapperTask(void* arg, unsigned int len)
     Mutator* mutator = reinterpret_cast<ThreadLocalData*>(threadData)->mutator;
     MRT_PreRunManagedCode(mutator, 0, reinterpret_cast<ThreadLocalData*>(threadData));
     // zBarrierSetNMethod.cpp:45-91: entry barrier before consuming group roots.
-    CJThreadRootEntryBarrier();
+    CJThreadRootEntryBarrier(mutator->GetCjthreadPtr());
     BaseObject* future = to_object(safe(RootSlotAt(&lwtData->obj).LoadPlain()));
     TypeInfo* typeInfo = future->GetTypeInfo();
 #if defined(__aarch64__)
@@ -695,7 +695,7 @@ static void* WrapperOfExecuteClosure(void* arg, unsigned int len)
     Mutator* mutator = reinterpret_cast<ThreadLocalData*>(threadData)->mutator;
     MRT_PreRunManagedCode(mutator, 0, reinterpret_cast<ThreadLocalData*>(threadData));
     // zBarrierSetNMethod.cpp:45-91: entry barrier before consuming group roots.
-    CJThreadRootEntryBarrier();
+    CJThreadRootEntryBarrier(mutator->GetCjthreadPtr());
     BaseObject* closureObj = to_object(safe(RootSlotAt(&lwtData->obj).LoadPlain()));
     TypeInfo* futureTi = lwtData->futureTi;
 #if defined(__aarch64__)

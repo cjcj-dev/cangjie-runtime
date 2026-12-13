@@ -666,19 +666,20 @@ static bool MCC_MutexLockSlowPathImpl(CJMutex* mutex, uint64_t count)
 /**
  * @brief Acquire the mutex.
  * @param ptr: raw pointer of a `CJMutex`.
- * @param count: number of acquision to hold the mutex.
+ * @param count: recursion depth to acquire.
+ * @param owner: logical thread ID saved by a monitor before releasing the mutex.
  * @return true if succeed in holding the mutex.
  * @return false if fail to acquire the mutex.
  */
-static bool MCC_MutexLockImpl(const void* ptr, uint64_t count)
+static bool MCC_MutexLockImpl(const void* ptr, uint64_t count, int64_t owner = INVALID_THREAD_ID)
 {
     CJMutex* mutex = CastToT<CJMutex*>(ptr);
     int64_t expected = 0;
     // Fast path: try to acquire the mutex
     if (mutex->state.compare_exchange_strong(expected, LOCKED)) {
-        int64_t currThreadId = CurrentMutexThreadId();
+        if (owner == INVALID_THREAD_ID) { owner = CurrentMutexThreadId(); }
         mutex->ownCount += count;
-        mutex->ownerThreadId.store(currThreadId, std::memory_order_release);
+        mutex->ownerThreadId.store(owner, std::memory_order_release);
 #if defined(CANGJIE_TSAN_SUPPORT)
         Sanitizer::TsanAcquire(ptr);
 #endif
@@ -814,8 +815,6 @@ void MCC_MutexUnlock(const void* ptr) { MRT_MutexUnlockImpl(ptr, 1); }
 // =====================================================
 // Following functions are used to implement monitors.
 // =====================================================
-static void MRT_MutexFullyLock(void* ptr, uint64_t count) { MCC_MutexLockImpl(ptr, count); }
-
 /**
  * @brief Fully unlock a mutex.
  * @return false. This function return a `false` value
@@ -869,11 +868,14 @@ bool MonitorWait(CJMutex* mutex, NativeWaitSet* waitNative, int64_t timeout)
         mutator = Mutator::GetMutator();
         owner = mutator->AddNativeFrameRoot(from_native_ref(mutex));
     }
+    // The caller holds the mutex. Its logical CJThread ID and depth both
+    // survive a park, including a resume on another physical thread.
+    const int64_t ownerId = mutex->ownerThreadId.load(std::memory_order_acquire);
     const uint64_t ownCount = mutex->ownCount;
     waitNative->busy.fetch_add(1);
     const bool notified = MRT_SuspendWithTimeout(&waitNative->wq, MRT_MutexFullyUnlock, mutex, timeout);
     BaseObject* updated = mutexNative != nullptr ? mutexNative->object.resolve() : to_object(safe(owner->LoadPlain()));
-    MRT_MutexFullyLock(reinterpret_cast<CJMutex*>(updated), ownCount);
+    MCC_MutexLockImpl(updated, ownCount, ownerId);
     waitNative->busy.fetch_sub(1);
     if (mutexNative != nullptr) {
         mutexNative->busy.fetch_sub(1);

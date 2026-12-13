@@ -1482,6 +1482,22 @@ static MRT_INLINE CJThread* TryReuseThread(CJThread* current, const void* argSta
 }
 #endif
 
+// Keep the common empty slot inline. The reschedule path appends a
+// displaced task without replacing the newly published one.
+static MRT_INLINE int EnqueueNext(Processor* local, CJThread* task)
+{
+    auto* displaced = local->cjthreadNext.exchange(task);
+    return displaced == nullptr ? 0 : ProcessorEnqueue(local, displaced, true);
+}
+
+static MRT_INLINE void WakeAfterEnqueue(Schedule* schedule)
+{
+    // Pair publication with the searcher's final recheck, as in TryReserveSearcher.
+    if (schedule->scheduleType != SCHEDULE_DEFAULT || schedule->schdThread.searchingNum.load() == 0) {
+        ProcessorWake(schedule, nullptr);
+    }
+}
+
 /* Copy diagnostic metadata into the child before publishing it. */
 CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJThreadAttr *attrUser, CJThreadFunc func,
                                      const void *argStart, unsigned int argSize, CJThreadCreateSource createSource,
@@ -1531,11 +1547,7 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
     // binding after ConstructMutator before accessing the local queue.
     auto* owner = current && current->thread ? static_cast<Processor*>(current->thread->processor) : nullptr;
     if (LIKELY(owner != nullptr && owner->schedule == targetSchedule)) {
-        // Keep the empty-slot case inline. ProcessorEnqueue's reschedule
-        // path appends a displaced task without replacing the new one.
-        if (auto* displaced = owner->cjthreadNext.exchange(newCJThread)) {
-            error = ProcessorEnqueue(owner, displaced, true);
-        }
+        error = EnqueueNext(owner, newCJThread);
     } else if (targetSchedule->scheduleType == SCHEDULE_UI_THREAD &&
         g_scheduleManager.postTaskFunc != nullptr) {
         error = AddToCJSingleModeThreadList(newCJThread);
@@ -1567,11 +1579,7 @@ CJThreadHandle CJThreadNewWithCreator(ScheduleHandle schedule, const struct CJTh
         return newCJThread;
     }
     
-    // Pair the slot publication with the searcher's final recheck. Preserve
-    // the sequentially consistent load used by TryReserveSearcher.
-    if (targetSchedule->scheduleType != SCHEDULE_DEFAULT || targetSchedule->schdThread.searchingNum.load() == 0) {
-        ProcessorWake(targetSchedule, nullptr);
-    }
+    WakeAfterEnqueue(targetSchedule);
     return newCJThread;
 }
 
@@ -2041,14 +2049,14 @@ bool CJThreadReadyForBroadcast(CJThreadHandle readyCJThread, Schedule* deferWake
             return false;
         }
         if (auto* local = LocalProcessor(schedule)) {
-            ProcessorEnqueue(local, cjthread);
+            EnqueueNext(local, cjthread);
         } else {
-            ScheduleGlobalWrite(&cjthread, 1);
+            EnqueueGlobal(cjthread);
         }
         if (schedule == deferWake) {
             return true;
         }
-        ProcessorWake(schedule, nullptr);
+        WakeAfterEnqueue(schedule);
     }
     return false;
 }
