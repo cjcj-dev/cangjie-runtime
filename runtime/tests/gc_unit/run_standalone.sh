@@ -394,6 +394,7 @@ MAIN_SOURCES=(
   "$SRC/test_zgc_soft_max_rss.cpp"
   "$SRC/test_gc_request_sync.cpp"
 
+  "$SRC/test_string_dedup.cpp"
   "$SRC/test_concurrent_gc_breakpoints.cpp"
   "$SRC/test_runtime_config.cpp"
   "$SRC/test_uncommitter.cpp"

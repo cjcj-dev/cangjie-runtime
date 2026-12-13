@@ -14,6 +14,7 @@
 #include "Common/OopStorage.h"
 #include <map>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 #include "Common/BaseObject.h"
@@ -77,6 +78,7 @@ public:
     void report_num_dead();
 private:
     OopStorage::ParState<true> state;
+    std::optional<OopStorage::ParState<true>> dedup;
     [[maybe_unused]] ZGenerationIdOptional generation;
 };
 class StaticRootsAdapterIterator {

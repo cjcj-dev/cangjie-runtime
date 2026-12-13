@@ -26,6 +26,7 @@
 #include "Heap/z/zAbort.inline.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zDriver.hpp"
+#include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zThread.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zUncommitter.hpp"
@@ -202,6 +203,7 @@ void ZCollectedHeap::stop()
         delete collected->_stat;
         collected->_stat = nullptr;
     }
+    StringDedup::Stop();
     // Native teardown does not destroy this process-lifetime heap. The drivers
     // and generation workers above can no longer submit safepoint work, so join
     // the runtime pool explicitly before runtime services are torn down.

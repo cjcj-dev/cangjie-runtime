@@ -9,6 +9,7 @@
 #include "LoaderManager.h"
 #include "Heap/z/zRootsIterator.hpp"
 #include "Heap/z/zAccess.hpp"
+#include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zMarkStack.hpp"
 #include "Heap/z/zMark.hpp"
@@ -61,11 +62,20 @@ OopStorageSetIteratorStrong::OopStorageSetIteratorStrong(unsigned workers,
 
 OopStorageSetIteratorWeak::OopStorageSetIteratorWeak(unsigned workers,
                                                      ZGenerationIdOptional generation)
-    : state(SyncWeakOopStorage(), workers), generation(generation) {}
+    : state(SyncWeakOopStorage(), workers), generation(generation)
+{
+    // Snapshot membership once for both iteration and dead-count reporting.
+    if (StringDedup::IsStarted()) {
+        dedup.emplace(StringDedup::Instance().WeakStorage(), workers);
+    }
+}
 
 void OopStorageSetIteratorWeak::report_num_dead()
 {
     state.storage()->report_num_dead(state.num_dead());
+    if (dedup) {
+        dedup->storage()->report_num_dead(dedup->num_dead());
+    }
 }
 
 void OopStorageSetIteratorStrong::Apply(const NativeSlotVisitor& visitor)
@@ -92,7 +102,7 @@ private:
     size_t numDead = 0;
 };
 
-void OopStorageSetIteratorWeak::Apply(const NativeSlotVisitor& visitor)
+static void ApplyWeakStorage(OopStorage::ParState<true>& state, const NativeSlotVisitor& visitor)
 {
     if (state.storage()->should_report_num_dead()) {
         DeadCounterClosure countingClosure(&visitor);
@@ -100,6 +110,14 @@ void OopStorageSetIteratorWeak::Apply(const NativeSlotVisitor& visitor)
         state.increment_num_dead(countingClosure.num_dead());
     } else {
         state.OopsDo(visitor);
+    }
+}
+
+void OopStorageSetIteratorWeak::Apply(const NativeSlotVisitor& visitor)
+{
+    ApplyWeakStorage(state, visitor);
+    if (dedup) {
+        ApplyWeakStorage(*dedup, visitor);
     }
 }
 

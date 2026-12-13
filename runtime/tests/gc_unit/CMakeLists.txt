@@ -87,6 +87,7 @@ set(GC_UNIT_SOURCES
     test_gc_request_sync.cpp
     test_p05_heuristics.cpp
 
+    test_string_dedup.cpp
     test_concurrent_gc_breakpoints.cpp
     test_runtime_config.cpp
     test_uncommitter.cpp
@@ -329,6 +330,7 @@ add_executable(cj_gc_uncommit_unit
     gc_unit_main.cpp
     gc_worker_fixture.cpp
     gc_cycle_sequence_fixture.cpp
+    test_string_dedup.cpp
     test_concurrent_gc_breakpoints.cpp
     test_runtime_config.cpp
     test_uncommitter.cpp
