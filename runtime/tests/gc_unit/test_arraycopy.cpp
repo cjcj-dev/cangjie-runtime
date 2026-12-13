@@ -896,6 +896,38 @@ GC_TEST(LocalRegionArrayCopy, KeepsOuterRootsAcrossInnerEnd)
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+GC_TEST(ArrayCopyVector, MatchingPrefixStillChecksEveryReference)
+{
+    if (!__builtin_cpu_supports("avx512f")) { return; }
+    GcHeapFixture heap;
+    constexpr size_t batch = ZArrayCopy::WideBatchBytes / sizeof(uintptr_t);
+    constexpr size_t words = 3 * batch;
+    alignas(64) uintptr_t src[words];
+    alignas(64) uintptr_t dst[words];
+    const uintptr_t good = raw(StoreGoodPointer(heap.obj1));
+    for (size_t i = 0; i < words; i += 2) {
+        src[i] = dst[i] = good;
+        src[i + 1] = dst[i + 1] = UINTPTR_MAX - i;
+    }
+    auto run = [&] {
+        return ZArrayCopy::Avx512<2, 0>(reinterpret_cast<std::byte*>(dst),
+                                        reinterpret_cast<std::byte*>(src), words);
+    };
+    for (size_t i = batch; i < words; i += 2) {
+        // Recoloring alone would make this bad source appear to match.
+        src[i] |= ZPointerLoadBadMask;
+        GC_EXPECT_EQ(run(), words - i / batch * batch);
+        src[i] = good;
+        dst[i] |= ZPointerStoreBadMask;
+        GC_EXPECT_EQ(run(), words - i / batch * batch);
+        GC_EXPECT_EQ(dst[i], good | ZPointerStoreBadMask);
+        dst[i] = good;
+    }
+    dst[words - 1] = 0;
+    GC_EXPECT_EQ(run(), 0u);
+    GC_EXPECT_EQ(std::memcmp(dst, src, sizeof(src)), 0);
+}
+
 GC_TEST(ArrayCopyVector, WordAlignedSecondReferenceLane)
 {
     GcHeapFixture heap;

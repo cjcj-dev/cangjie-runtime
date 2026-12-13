@@ -8,6 +8,41 @@
 
 package std.core
 
+// Keep the size test inline in callers of the frozen copyTo method.
+@Frozen
+private func arrayCopySplitThreshold(): Int64 {
+    1024 * 1024
+}
+
+// Split only disjoint heap arrays. Each leaf is an ordinary intrinsic copy,
+// so the runtime applies the same barriers as for a sequential copy.
+@When[backend == "cjnative" && os == "Linux" && arch == "x86_64"]
+private func copyLargeArray<T>(src: RawArray<T>, dst: RawArray<T>, srcStart: Int64, dstStart: Int64,
+    count: Int64, depth: Int64): Unit {
+    if (depth == 0 || count < arrayCopySplitThreshold() || intrinsicRefEqRawArray(src, dst)) {
+        intrinsicBuiltInCopyTo<T>(src, dst, srcStart, dstStart, count)
+        return
+    }
+    let half = count / 2
+    let left = try {
+        spawn { => copyLargeArray<T>(src, dst, srcStart, dstStart, half, depth - 1) }
+    } catch (_: SpawnException) {
+        intrinsicBuiltInCopyTo<T>(src, dst, srcStart, dstStart, count)
+        return
+    }
+    try {
+        copyLargeArray<T>(src, dst, srcStart + half, dstStart + half, count - half, depth - 1)
+    } finally {
+        left.get()
+    }
+}
+
+@When[backend != "cjnative" || os != "Linux" || arch != "x86_64"]
+private func copyLargeArray<T>(src: RawArray<T>, dst: RawArray<T>, srcStart: Int64, dstStart: Int64,
+    count: Int64, depth: Int64): Unit {
+    intrinsicBuiltInCopyTo<T>(src, dst, srcStart, dstStart, count)
+}
+
 // Size arithmetic for the `@local!` overload of `clone(range)`.
 // Size is ceil(|end_ - start_| / |step|). Computing it from magnitudes
 // keeps the intermediate arithmetic inside Int64 even when step is
@@ -870,11 +905,16 @@ public struct Array<T> {
         if (dst.size < this.len) {
             throw IllegalArgumentException(arrayCopyDestinationTooSmallMessage(dst.size, this.len))
         }
+        if (this.len > 1 && this.len < arrayCopySplitThreshold()) {
+            intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len)
+            return
+        }
         if (this.len == 1) {
             arraySetUnchecked<T>(dst.rawptr, dst.start, arrayGetUnchecked<T>(this.rawptr, this.start))
             return
         }
-        intrinsicBuiltInCopyTo<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len)
+        // At most eight chunks, including the caller's share.
+        copyLargeArray<T>(this.rawptr, dst.rawptr, this.start, dst.start, this.len, 3)
     }
 
     @Frozen

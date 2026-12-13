@@ -122,7 +122,7 @@ ALWAYS_INLINE inline bool HasCachedAvx512()
 // zBarrierSetAssembler_x86.cpp:635-946. The volatile access captures each
 // vector once. Only reference lanes participate in checking and recoloring.
 // Pass the predicate from the ISA-specific caller so it is inlined there.
-template<size_t bytes, bool probeFirst = true>
+template<size_t bytes>
 __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byte* src, size_t words,
     size_t stride, size_t ref, bool (*isClean)(const typename VectorType<bytes>::Type&))
 {
@@ -148,23 +148,27 @@ __attribute__((always_inline)) inline size_t VectorCopy(std::byte* dst, std::byt
         // Equality after recoloring proves the old destination needs no
         // barrier, but the original source still needs a load-bad check.
         // On any difference the normal loop captures and checks both sides
-        // afresh. Probe one vector first on bulk copies. For a single
-        // batch reduce all eight vectors under one predicate instead.
-        while (words >= batch) {
-            if constexpr (probeFirst) {
-                const Vector first = from[0];
-                const Vector expected = (first & ~clear) | storeGood;
-                if (!isClean((expected ^ to[0]) | (first & loadBad))) { break; }
-            }
-            Vector observed{};
-            Vector changed{};
+        // afresh. Probe only at the start of the range. Once the prefix
+        // matches, use one predicate per batch and independent reductions
+        // for the two halves to shorten the dependency chains.
+        bool checkPrefix = true;
+        if (words > batch) {
+            const Vector first = from[0];
+            const Vector expected = (first & ~clear) | storeGood;
+            checkPrefix = isClean((expected ^ to[0]) | (first & loadBad));
+        }
+        while (checkPrefix && words >= batch) {
+            Vector observed[2]{};
+            Vector changed[2]{};
 #pragma GCC unroll 8
-            for (size_t i = probeFirst ? 1 : 0; i < vectors; ++i) {
+            for (size_t i = 0; i < vectors; ++i) {
+                const size_t half = i / (vectors / 2);
                 const Vector value = from[i];
-                observed |= value;
-                changed |= to[i] ^ ((value & ~clear) | storeGood);
+                observed[half] |= value;
+                changed[half] |= to[i] ^ ((value & ~clear) | storeGood);
             }
-            if (!isClean(changed | (observed & loadBad))) { break; }
+            const Vector bad = (observed[0] | observed[1]) & loadBad;
+            if (!isClean(changed[0] | changed[1] | bad)) { break; }
             words -= batch;
             to += vectors;
             from += vectors;
@@ -248,7 +252,7 @@ __attribute__((target("avx512f"))) inline void CopyPairBatch(std::byte* dst, std
 {
     constexpr size_t words = WideBatchBytes / sizeof(uintptr_t);
     constexpr size_t lanes = words / WideBatchVectors;
-    const size_t remaining = VectorCopy<64, false>(dst, src, words, 2, 0, IsClean);
+    const size_t remaining = VectorCopy<64>(dst, src, words, 2, 0, IsClean);
     if (UNLIKELY(remaining != 0)) {
         // The full batch is still untouched. Retry one vector at a time,
         // with scalar barriers for groups containing a bad color.
