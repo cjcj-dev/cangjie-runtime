@@ -6,10 +6,12 @@
 #include <limits>
 #include <random>
 #include <vector>
+#include "Common/ScopedObjectAccess.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Common/WeakHandle.inline.h"
 #include "Heap/z/zAbort.inline.hpp"
 #include "Heap/z/zHeap.hpp"
+#include "Heap/z/zRootsIterator.hpp"
 #include "Heap/z/zThread.hpp"
 #include "ObjectModel/MArray.inline.h"
 
@@ -213,6 +215,8 @@ void StringDedup::Table::Initialize()
     numberOfEntries = 0;
     needBucketShrinking = false;
     std::lock_guard<std::mutex> guard(owner.monitor);
+    owner.workPending = false;
+    owner.requestsPending = false;
     deadCount.store(0, std::memory_order_relaxed);
     deadState.store(DeadState::good, std::memory_order_release);
 }
@@ -523,11 +527,32 @@ size_t StringDedup::Hash(BaseObject* object) const
 ArrayRef StringDedup::Canonical(const TypeInfo* arrayInfo, ArrayRef candidate)
 {
     if (!Accepts(arrayInfo, candidate)) return candidate;
-    if (!IsStarted()) Start();
+    if (!IsStarted()) {
+        Mutator* mutator = ThreadLocal::GetMutator();
+        if (mutator != nullptr && !mutator->InSaferegion()) {
+            // Singleton construction and thread creation can block on the loader.
+            // Keep the backing visible to GC until the mutator is active again.
+            HandleMark mark(*mutator);
+            Handle backing(mutator, candidate);
+            {
+                ScopedEnterSaferegion safe(false);
+                Instance().Start();
+            }
+            candidate = static_cast<ArrayRef>(backing());
+        } else {
+            Instance().Start();
+        }
+    }
+    return Instance().CanonicalImpl(candidate);
+}
+
+ArrayRef StringDedup::CanonicalImpl(ArrayRef candidate)
+{
     // The mutator remains outside a saferegion throughout find -> resolve.
     // There is no monitor wait, safepoint or ownership release between them.
     std::lock_guard<std::mutex> lock(tableMutex);
-    if (!IsStarted()) return candidate;
+    // Stop can win between the fast path and this lock, which orders its store.
+    if (!started.load(std::memory_order_relaxed)) return candidate;
     const uint32_t hash = Hash(candidate);
     WeakHandle value = table.Find(candidate, hash);
     if (value.is_empty()) {

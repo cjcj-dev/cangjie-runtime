@@ -64,11 +64,12 @@ public:
     static StringDedup& Instance();
     static bool IsStarted() { return started.load(std::memory_order_acquire); }
     static void Stop();
-    ArrayRef Canonical(const TypeInfo* arrayInfo, ArrayRef candidate);
+    static ArrayRef Canonical(const TypeInfo* arrayInfo, ArrayRef candidate);
     // Stable for the process lifetime, including before the service starts.
     OopStorage& WeakStorage() { return table.Storage(); }
 private:
     void Start();
+    ArrayRef CanonicalImpl(ArrayRef candidate);
     static bool Accepts(const TypeInfo* arrayInfo, ArrayRef candidate);
     size_t Hash(BaseObject* object) const;
     void NotifyWork();

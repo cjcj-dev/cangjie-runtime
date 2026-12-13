@@ -4,16 +4,21 @@
 #include <cstdio>
 #include <atomic>
 #include <chrono>
+#if defined(__linux__)
+#include <dirent.h>
+#include <fstream>
+#endif
 #include <thread>
 #include "CangjieRuntime.h"
 #include "gc_worker_fixture.hpp"
 #include "Common/ScopedObjectAccess.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Heap/z/concurrentGCBreakpoints.hpp"
-#include "Heap/z/zAbort.hpp"
+#include "Heap/z/zAbort.inline.hpp"
 #include "Heap/z/zPage.inline.hpp"
 #include "Heap/z/zResurrection.hpp"
 #include "Heap/z/zRootsIterator.hpp"
+#include "Mutator/Handshake.h"
 #include "Mutator/Mutator.inline.h"
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
@@ -40,6 +45,10 @@ public:
 
 class StringDedupTest {
 public:
+    static std::unique_lock<std::mutex> HoldStartup()
+    {
+        return std::unique_lock<std::mutex>(StringDedup::lifecycleMutex);
+    }
     static bool HasProcessor()
     {
         std::lock_guard<std::mutex> guard(StringDedup::lifecycleMutex);
@@ -214,6 +223,7 @@ GC_TEST(StringDedup, EmptyLengthNotInstalled)
     arrays.first->SetLength(0);
     auto* returned = MCC_StringDedupCanonicalImpl(arrays.heap.typeInfo, arrays.first);
     GC_EXPECT_TRUE(returned == arrays.first);
+    GC_EXPECT_FALSE(StringDedup::IsStarted());
     GC_EXPECT_EQ(StringDedupTest::Entries(), 0U);
 }
 
@@ -222,6 +232,7 @@ GC_TEST(StringDedup, NullCandidateReturned)
     ByteArrays arrays;
     auto* returned = MCC_StringDedupCanonicalImpl(arrays.heap.typeInfo, nullptr);
     GC_EXPECT_TRUE(returned == nullptr);
+    GC_EXPECT_FALSE(StringDedup::IsStarted());
     GC_EXPECT_EQ(StringDedupTest::Entries(), 0U);
 }
 
@@ -593,6 +604,137 @@ GC_RUNTIME_OTHER_VM_TEST(StringDedup, ResizeThenOldCallbacksShrink)
     GC_EXPECT_EQ(firstState, 1U);
     GC_EXPECT_TRUE(grown);
     GC_EXPECT_EQ(finiRC, E_OK);
+}
+
+namespace {
+// Hold the real lifecycle lock across both entries. A handshaker must be able
+// to visit and update each candidate before either caller can create a worker.
+class ColdCall final : public HandshakeClosure {
+public:
+    ColdCall() : HandshakeClosure("StringDedup cold start") {}
+
+    void Run()
+    {
+        auto& manager = MutatorManager::Instance();
+        auto* mutator = manager.CreateRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+        {
+            ScopedObjectAccess access;
+            HandleMark mark(*mutator);
+            Handle replacement(mutator, NewCycleBacking(true, 42));
+            original = NewCycleBacking(true, 42);
+            moved = static_cast<ArrayRef>(replacement());
+            const size_t depth = mutator->NativeFrameRootCount();
+            target.store(mutator, std::memory_order_release);
+            answer = MCC_StringDedupCanonicalImpl(DedupArrayType(), original);
+            restored = !mutator->InSaferegion() && !mutator->GetHandshakeState().observed_safe() &&
+                       mutator->NativeFrameRootCount() == depth;
+        }
+        // Keep the published mutator alive even if Canonical returned early.
+        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+        manager.DestroyRuntimeMutator(ThreadType::UNCOMMITTER_THREAD);
+    }
+
+    void RewriteWhileBlocked()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            auto* mutator = target.load(std::memory_order_acquire);
+            if (mutator && mutator->InSaferegion() && mutator->GetHandshakeState().observed_safe()) {
+                Handshake::execute(this, mutator);
+                return;
+            }
+            std::this_thread::yield();
+        }
+    }
+
+    void do_thread(Mutator* thread) override
+    {
+        if (!thread->InSaferegion() || !thread->GetHandshakeState().observed_safe()) return;
+        thread->VisitMutatorRoots([&](RootSlot& slot) {
+            if (slot.LoadPlain() == unsafe(from_object(original))) {
+                StorePlain(slot, from_object(moved));
+                rewritten = true;
+            }
+        });
+    }
+
+    std::atomic<Mutator*> target{nullptr};
+    std::atomic<bool> release{false};
+    ArrayRef original = nullptr;
+    ArrayRef moved = nullptr;
+    ArrayRef answer = nullptr;
+    bool rewritten = false;
+    bool restored = false;
+};
+
+#if defined(__linux__)
+unsigned DedupWorkers()
+{
+    DIR* tasks = opendir("/proc/self/task");
+    GC_EXPECT_TRUE(tasks != nullptr);
+    unsigned count = 0;
+    while (auto* entry = readdir(tasks)) {
+        std::ifstream comm(std::string("/proc/self/task/") + entry->d_name + "/comm");
+        std::string name;
+        if (std::getline(comm, name) && name == "StringDedup") ++count;
+    }
+    closedir(tasks);
+    return count;
+}
+#endif
+
+void CheckColdCalls(bool shutdown)
+{
+    StartDedupRuntime();
+    auto startup = StringDedupTest::HoldStartup();
+    ColdCall left;
+    ColdCall right;
+    std::thread first(&ColdCall::Run, &left);
+    std::thread second(&ColdCall::Run, &right);
+    left.RewriteWhileBlocked();
+    right.RewriteWhileBlocked();
+
+    std::thread stopper;
+    if (shutdown) {
+        stopper = std::thread([] { Heap::GetHeap().StopGCWork(); });
+        while (!ZAbort::should_abort()) std::this_thread::yield();
+    }
+    startup.unlock();
+    left.release.store(true, std::memory_order_release);
+    right.release.store(true, std::memory_order_release);
+    first.join();
+    second.join();
+    if (stopper.joinable()) stopper.join();
+
+    GC_EXPECT_TRUE(left.rewritten && right.rewritten);
+    GC_EXPECT_TRUE(left.restored && right.restored);
+    GC_EXPECT_EQ(StringDedup::IsStarted(), !shutdown);
+    GC_EXPECT_EQ(StringDedupTest::HasProcessor(), !shutdown);
+    if (shutdown) {
+        GC_EXPECT_TRUE(left.answer == left.moved && right.answer == right.moved);
+    } else {
+        GC_EXPECT_TRUE(left.answer == right.answer);
+        GC_EXPECT_TRUE(left.answer == left.moved || left.answer == right.moved);
+        GC_EXPECT_EQ(StringDedupTest::Entries(), 1U);
+#if defined(__linux__)
+        // pthread_create may return before the worker sets its name.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (DedupWorkers() == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        GC_EXPECT_EQ(DedupWorkers(), 1U);
+#endif
+    }
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+} // namespace
+
+GC_RUNTIME_OTHER_VM_TEST(StringDedup, ConcurrentFirstCallsAllowHandshake)
+{
+    CheckColdCalls(false);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(StringDedup, ShutdownDuringFirstCallsPreventsStartup)
+{
+    CheckColdCalls(true);
 }
 
 GC_RUNTIME_OTHER_VM_TEST(StringDedup, FirstCanonicalStartsWorkerAndSharesBacking)
