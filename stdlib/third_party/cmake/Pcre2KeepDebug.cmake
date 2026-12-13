@@ -10,6 +10,11 @@
 # DWARF in every build type: -g leaves the build type's optimization flags unchanged, and its shared
 # library is not linked with the toolchain's strip flag.
 add_compile_options("$<$<COMPILE_LANGUAGE:C>:-g>")
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    # Upstream PCRE2/SLJIT (e.g. sljitNativeARM_64.c total_size) triggers -Wshadow
+    # under Cangjie's strict -Werror toolchain policy on ARM64 targets.
+    add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wno-error>")
+endif()
 if(STRIP_FLAG)
     separate_arguments(pcre2_shared_linker_flags UNIX_COMMAND "${CMAKE_SHARED_LINKER_FLAGS}")
     list(REMOVE_ITEM pcre2_shared_linker_flags "${STRIP_FLAG}")
