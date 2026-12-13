@@ -435,17 +435,24 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
                 retry = true;
                 continue;
             }
-            if (auto* task = ProcessorCJThreadSteal(local, peer)) {
-                return task;
+            // A short burst arriving after an empty first pass has had
+            // no grace interval. Probe the running owner on the next
+            // scan before stealing from either its FIFO or handoff slot.
+            const bool probeNext = finalPass && !deferred &&
+                peer->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING &&
+                QueueLength(&peer->runq) <= HandoffProbe::maxBacklog;
+            if (!probeNext) {
+                if (auto* task = ProcessorCJThreadSteal(local, peer)) {
+                    return task;
+                }
             }
             if (finalPass) {
                 if (auto* task = ProcessorTimerSteal(peer, now)) {
                     return task;
                 }
-                // A handoff arriving after an empty first pass has had no
-                // grace interval. If it persists, the next scan probes it.
-                if (!deferred && peer->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
-                    retry |= peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+                if (probeNext) {
+                    retry |= QueueLength(&peer->runq) != 0 ||
+                        peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
                     continue;
                 }
                 if (auto* task = ProcessorCJhreadNextRead(peer)) {
