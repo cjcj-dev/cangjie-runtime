@@ -880,8 +880,10 @@ void RegionManager::disable_safe_destroy() const
 void RegionManager::promote_startup_page(ZPage* page, bool collapse) const
 {
     if (page->_startup_page_pending.load(std::memory_order_relaxed) &&
-        page->_startup_page_pending.exchange(false, std::memory_order_relaxed)) {
-        physicalMemory->promote_startup_page(page->GetRegionStart(), collapse);
+        page->_startup_page_pending.exchange(false, std::memory_order_relaxed) &&
+        !physicalMemory->promote_startup_page(page->GetRegionStart(), collapse)) {
+        // Retry transient advice failures when the page returns to the mapped cache.
+        page->_startup_page_pending.store(true, std::memory_order_relaxed);
     }
 }
 #endif

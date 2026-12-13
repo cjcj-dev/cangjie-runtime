@@ -8,6 +8,10 @@
 // with age enumeration corresponding to test_zPageAge.cpp.
 #include <algorithm>
 #include <atomic>
+#if defined(__linux__)
+#include <cinttypes>
+#include <fstream>
+#endif
 #include <limits>
 #include <thread>
 #include <vector>
@@ -22,6 +26,7 @@
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/z_globals.hpp"
 #if defined(__linux__)
+#include "Heap/z/zLargePages.inline.hpp"
 #include <sched.h>
 #include <unistd.h>
 #endif
@@ -88,6 +93,23 @@ struct SharedPageFixture {
     }
 };
 
+// Check the advice itself. Physical collapse depends on kernel support and memory pressure.
+bool HasVmFlag(uintptr_t address, const char* flag)
+{
+    std::ifstream smaps("/proc/self/smaps");
+    bool inRange = false;
+    std::string line;
+    while (std::getline(smaps, line)) {
+        uintptr_t start, end;
+        if (std::sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR, &start, &end) == 2) {
+            inRange = start <= address && address < end;
+        } else if (inRange && line.compare(0, 8, "VmFlags:") == 0) {
+            return (line + " ").find(std::string(" ") + flag + " ") != std::string::npos;
+        }
+    }
+    return false;
+}
+
 class CPUAffinity {
 public:
     CPUAffinity() : count(static_cast<size_t>(sysconf(_SC_NPROCESSORS_CONF))),
@@ -120,6 +142,68 @@ private:
     cpu_set_t* saved;
     cpu_set_t* selected;
 };
+}
+
+GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, StartupThpFollowsEachShard)
+{
+    GC_EXPECT_EQ(setenv("cjHeapBacking", "anon", 1), 0);
+    unsetenv("cjUseLargePages");
+    unsetenv("cjUseTransparentHugePages");
+    ZAutomaticHeapSizing = true;
+    ZSoftMaxExplicitlySet = false;
+    SoftMaxHeapSize.store(64 * MB);
+    ZHeuristics::set_max_heap_size(2 * GB);
+    ZHeuristics::set_medium_page_size();
+    CreateStandaloneHeap(1024);
+    SharedPageFixture fixture;
+    auto& manager = fixture.manager;
+
+    // A descriptor without a mapping makes MADV_HUGEPAGE fail deterministically.
+    ZPage unmapped;
+    ZPageTest::StartupPagePending(unmapped).store(true);
+    manager.promote_startup_page(&unmapped, true);
+    GC_EXPECT_TRUE(ZPageTest::StartupPagePending(unmapped).load());
+    if (!ZLargePages::is_transparent()) { return; }
+
+    auto& allocator = Heap::GetHeap().object_allocator();
+    auto* eden = allocator.allocator(PageAge::eden);
+    const size_t primed = manager.GetCachedBytes();
+    GC_EXPECT_EQ(primed, 4 * ZGranuleSize);
+    for (ZPageType type : {ZPageType::large, ZPageType::medium}) {
+        ZPage* page = eden->alloc_page(type, 2 * ZGranuleSize, NonBlockingAllocationFlags());
+        GC_EXPECT_TRUE(page != nullptr);
+        GC_EXPECT_EQ(manager.GetCachedBytes(), primed - page->size());
+        GC_EXPECT_FALSE(ZPageTest::StartupPagePending(*page).load());
+        GC_EXPECT_TRUE(HasVmFlag(page->GetRegionStart(), "hg"));
+        GC_EXPECT_TRUE(HasVmFlag(page->GetRegionStart() + ZGranuleSize, "hg"));
+        Heap::free_page(page);
+    }
+
+    // Keep a second shard sparse while Eden crosses the promotion threshold.
+    auto* survivor = allocator.allocator(PageAge::survivor1);
+    ZPage* sparse = survivor->alloc_page(ZPageType::small, ZPageSizeSmall, NonBlockingAllocationFlags());
+    GC_EXPECT_TRUE(sparse != nullptr);
+    const uintptr_t base = sparse->GetRegionStart();
+    GC_EXPECT_TRUE(HasVmFlag(base, "nh"));
+    constexpr size_t threshold = 32 * KB;
+    const uintptr_t address = allocator.alloc(threshold - 8);
+    GC_EXPECT_TRUE(address != 0);
+    ZPage* dense = Heap::page(to_zaddress_unsafe(address));
+    GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*dense).load());
+    GC_EXPECT_TRUE(HasVmFlag(address, "nh"));
+    GC_EXPECT_EQ(allocator.alloc(8), address + threshold - 8);
+    GC_EXPECT_FALSE(ZPageTest::StartupPagePending(*dense).load());
+    GC_EXPECT_TRUE(HasVmFlag(address, "hg"));
+    GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*sparse).load());
+    GC_EXPECT_TRUE(HasVmFlag(base, "nh"));
+
+    ZPage* promoted = sparse->clone_for_promotion();
+    GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*promoted).load());
+    ZGeneration::young()->in_place_relocate_promote(sparse, promoted);
+    manager.safe_destroy_page(sparse);
+    Heap::free_page(promoted);
+    GC_EXPECT_EQ(manager.GetCachedBytes(), primed - ZPageSizeSmall);
+    GC_EXPECT_TRUE(HasVmFlag(base, "hg"));
 }
 
 GC_OTHER_VM_TEST(SharedSmallPage, AgeRefillAndRetirement)

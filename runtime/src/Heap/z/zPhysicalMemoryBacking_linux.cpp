@@ -992,13 +992,17 @@ bool ZPhysicalMemoryBacking::defer_startup_thp(uintptr_t base, bool first) const
   return madvise(reinterpret_cast<void*>(base), ZGranuleSize, MADV_NOHUGEPAGE) == 0;
 }
 
-void ZPhysicalMemoryBacking::promote_startup_page(uintptr_t base, bool collapse) const {
+bool ZPhysicalMemoryBacking::promote_startup_page(uintptr_t base, bool collapse) const {
+  void* const page = reinterpret_cast<void*>(base);
+  if (madvise(page, ZGranuleSize, MADV_HUGEPAGE) != 0) {
+    return false;
+  }
   // The first writes already installed base pages. Collapse is best effort
   // (older kernels return EINVAL) and preserves concurrently written bytes.
-  void* const page = reinterpret_cast<void*>(base);
-  if (madvise(page, ZGranuleSize, MADV_HUGEPAGE) == 0 && collapse) {
+  if (collapse) {
     (void)madvise(page, ZGranuleSize, MADV_COLLAPSE);
   }
+  return true;
 }
 
 void ZPhysicalMemoryBacking::map(zaddress_unsafe addr, size_t size, zbacking_offset offset) const {

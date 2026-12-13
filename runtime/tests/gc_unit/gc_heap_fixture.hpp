@@ -51,6 +51,10 @@
 namespace MapleRuntime {
 class ZPageTest {
 public:
+#if defined(__linux__)
+    static std::atomic<bool>& StartupPagePending(ZPage& page) { return page._startup_page_pending; }
+#endif
+
     static void MakeRelocatable(ZPage& page) {
         const uint64_t epoch = page.generation()->seqnum();
         if (epoch > 0 && page.BirthSequence() >= epoch) {

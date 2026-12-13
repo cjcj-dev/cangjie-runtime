@@ -63,7 +63,7 @@ public:
   bool is_initialized() const;
   bool uses_anonymous_backing() const { return _use_anon; }
   bool defer_startup_thp(uintptr_t base, bool first) const;
-  void promote_startup_page(uintptr_t base, bool collapse) const;
+  bool promote_startup_page(uintptr_t base, bool collapse) const;
   void note_dense_eden() { _dense_eden.store(true, std::memory_order_relaxed); }
 
   void warn_commit_limits(size_t max_capacity) const;
