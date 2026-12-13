@@ -56,7 +56,7 @@ class Heap {
 public:
     static Heap& GetHeap();
     static Heap* heap() { return _heap; }
-    Heap(const HeapParam& param, double garbageThreshold);
+    Heap();
     ~Heap();
     ZRemembered& remembered();
     bool is_initialized() const { return _initialized; }

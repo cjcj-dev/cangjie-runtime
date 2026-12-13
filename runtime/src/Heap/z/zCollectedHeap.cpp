@@ -26,7 +26,6 @@
 #include "Heap/z/zAbort.inline.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zDriver.hpp"
-#include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zThread.hpp"
 #include "Heap/z/zGlobals.hpp"
 #include "Heap/z/zUncommitter.hpp"
@@ -46,18 +45,18 @@ ZCollectedHeap* ZCollectedHeap::heap()
     return _collected_heap;
 }
 
-void ZCollectedHeap::create(const HeapParam& param, double garbageThreshold)
+void ZCollectedHeap::create()
 {
     // Arguments are finalized by the caller before constructing the allocator,
     // page table and generations (ZGC zHeap.cpp:60-68).
-    static ImmortalWrapper<ZCollectedHeap> collected(param, garbageThreshold);
+    static ImmortalWrapper<ZCollectedHeap> collected;
     _collected_heap = &*collected;
 }
 
-ZCollectedHeap::ZCollectedHeap(const HeapParam& param, double garbageThreshold)
+ZCollectedHeap::ZCollectedHeap()
     : _barrier_set(),
       _initializer(&_barrier_set),
-      _heap(param, garbageThreshold),
+      _heap(),
       _driver_minor(new ZDriverMinor()),
       _driver_major(new ZDriverMajor()),
       _director(new ZDirector()),
@@ -89,7 +88,6 @@ void ZCollectedHeap::initialize_gc()
     initialize_gc_workers();
     _heap.page_allocator().StartUncommitters();
     _finalizer_processor.Start();
-    StringDedup::Instance().Start();
     if (Uncommitter::Enabled()) {
         LOG(RTLOG_INFO, "Uncommit: Enabled delay=%zus",
             static_cast<size_t>(Uncommitter::DelayNs() / SECOND_TO_NANO_SECOND));
@@ -204,7 +202,6 @@ void ZCollectedHeap::stop()
         delete collected->_stat;
         collected->_stat = nullptr;
     }
-    StringDedup::Instance().Stop();
     // Native teardown does not destroy this process-lifetime heap. The drivers
     // and generation workers above can no longer submit safepoint work, so join
     // the runtime pool explicitly before runtime services are torn down.

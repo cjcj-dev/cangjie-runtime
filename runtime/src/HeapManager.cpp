@@ -22,14 +22,14 @@ MAddress HeapManager::Allocate(size_t allocSize, AllocType allocType)
     return ThreadLocalMemAllocator(RoundUp<size_t>(allocSize, 8), allocType).allocate();
 }
 
-void HeapManager::Init(const HeapParam& param)
+void HeapManager::Init()
 {
     // Heap sizing precedes collector construction and runtime worker selection
     // (Universe::initialize_heap_sizes -> create_heap, zArguments.cpp:243).
     ZArguments::initialize_heap_flags_and_sizes();
     ZArguments::initialize();
     Logger::GetLogger().SetMinimumLogLevel(CangjieRuntime::GetLogParam().logLevel);
-    ZCollectedHeap::create(param, CangjieRuntime::GetGCParam().garbageThreshold);
+    ZCollectedHeap::create();
     CHECK_DETAIL(ZCollectedHeap::heap()->initialize(), "%s", ZInitialize::error_message());
     Heap::GetHeap().Init();
 }

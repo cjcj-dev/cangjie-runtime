@@ -21,7 +21,7 @@ public:
     ~HeapManager() = default;
 
     // runtime required lifecycle interfaces
-    void Init(const HeapParam& param);
+    void Init();
     void Fini();
 
     // alloc returns a memory address, not an "object" pointer that has not been initialized

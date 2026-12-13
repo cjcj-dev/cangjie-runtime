@@ -10,7 +10,6 @@
 #include "Mutator/MutatorManager.h"
 #include "Heap/z/zRootsIterator.hpp"
 #include "CompilerCalls.h"
-#include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zBarrierSet.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "Mutator/VMOperation.h"
@@ -738,9 +737,10 @@ extern "C" ArrayRef MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const Ar
     return array;
 }
 
-extern "C" ArrayRef MCC_StringDedupCanonicalImpl(const TypeInfo* arrayInfo, ArrayRef candidate)
+extern "C" ArrayRef MCC_StringDedupCanonicalImpl(const TypeInfo*, ArrayRef candidate)
 {
-    return StringDedup::Instance().Canonical(arrayInfo, candidate);
+    // Retain the exported entry point used by the std.core intrinsic.
+    return candidate;
 }
 
 extern "C" StackTraceData MCC_DecodeStackTraceImpl(const uint64_t ip, const uint64_t pc, const uint64_t funcDesc,

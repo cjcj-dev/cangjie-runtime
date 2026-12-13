@@ -323,13 +323,9 @@ public:
     // get metadataSize by regionNum or unitNumber
     // page-table geometry, not a reverse metadata array
     __attribute__((visibility("hidden"))) static size_t GetMetadataSize();
-#if defined(__EULER__)
-    void SetCacheRatio(double minSize, double maxSize, double defaultParam);
-#endif
     // ZPageAllocator::ZPageAllocator(min/initial/max capacity): the two memory
     // managers are constructed for max_capacity and consumed by the partitions.
-    void Initialize(size_t regionNum, uintptr_t regionInfoStart, ZVirtualMemoryManager& virtualMemory,
-                    ZPhysicalMemoryManager& physicalMemory, const HeapParam& heapParam, double garbageThreshold);
+    void Initialize(size_t regionNum, uintptr_t regionInfoStart, ZVirtualMemoryManager& virtualMemory);
     // Address envelope [lowest reserved offset, ZAddressOffsetMax).
     static ZVirtualMemory ReservedAddressSpan(const ZVirtualMemoryManager& virtualMemory);
     // P01 reverse-metadata ABI adapter; called only before runtime allocation.
@@ -381,7 +377,7 @@ public:
     bool is_initialized() const { return _initialized; }
     bool PrimeCache(size_t size);
     RegionManager();
-    RegionManager(const HeapParam& param, double garbageThreshold);
+    explicit RegionManager(size_t maxHeapSize);
 
     RegionManager(const RegionManager&) = delete;
 
@@ -425,11 +421,6 @@ public:
 
 
     void DumpRegionStats(const char* msg) const;
-
-
-#if defined(__EULER__)
-    double GetCacheRatio() const { return cacheRatio; }
-#endif
 
     uintptr_t GetRegionHeapStart() const { return regionHeapStart; }
     uintptr_t GetRegionHeapEnd() const { return regionHeapEnd; }
@@ -498,10 +489,6 @@ public:
         return usedPerGeneration[id == ZGenerationId::young ? 0 : 1].load(std::memory_order_relaxed);
     }
     size_t UsedGeneration(ZGenerationId id) const { return used_generation(id); }
-
-
-    void SetGarbageThreshold(double garbageThreshold);
-
 
 private:
     mutable ZSafeDelete<ZPage> _safe_destroy;
@@ -611,12 +598,6 @@ private:
     uintptr_t regionHeapEnd = 0;
 
     size_t heapCapacity = 0;
-
-    double fromSpaceGarbageThreshold = 0.5; // 0.5: default garbage ratio.
-    double exemptedRegionThreshold;
-#if defined(__EULER__)
-    double cacheRatio;
-#endif
 };
 
 #if defined(MRT_TESTABLE_INTERNALS)

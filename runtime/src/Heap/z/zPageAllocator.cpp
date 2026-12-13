@@ -5,7 +5,6 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
-#include "RuntimeConfig.h"
 #include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zInitialize.hpp"
 #include "Heap/z/zHeuristics.hpp"
@@ -27,7 +26,6 @@
 #include <processthreadsapi.h>
 #endif
 
-#include "Base/CString.h"
 #include "Base/LogFile.h"
 #include "Base/TimeUtils.h"
 #include "Heap/z/zCollectedHeap.hpp"
@@ -702,31 +700,6 @@ void RegionManager::PrintCacheOn() const
     }
 }
 
-void RegionManager::SetGarbageThreshold(double garbageThreshold)
-{
-    fromSpaceGarbageThreshold = garbageThreshold;
-}
-
-#if defined(__EULER__)
-void RegionManager::SetCacheRatio(double minSize, double maxSize, double defaultParam)
-{
-    auto env = GetRuntimeConfigValue("cjCacheRatio");
-    if (env == nullptr) {
-        cacheRatio = defaultParam;
-        return;
-    }
-    double size = CString::ParsePosDecFromEnv(env);
-    if (size - minSize >= 0 && maxSize - size >= 0) {
-        cacheRatio = size;
-        return;
-    } else {
-        LOG(RTLOG_ERROR, "Unsupported cjCacheRatio parameter.Valid cjCacheRatio range is [%f, %f].\n",
-            minSize, maxSize);
-    }
-    cacheRatio = defaultParam;
-}
-#endif
-
 ZVirtualMemory RegionManager::ReservedAddressSpan(const ZVirtualMemoryManager& virtualMemory)
 {
     // zPageTable.cpp:37-42: address tables cover the whole heap address
@@ -800,9 +773,7 @@ size_t RegionManager::ReleaseFreeHeap(size_t keepBytes)
     return released;
 }
 
-void RegionManager::Initialize(size_t pageSize, uintptr_t regionInfoAddr, ZVirtualMemoryManager& virtualMemory,
-                               ZPhysicalMemoryManager& physicalMemory, const HeapParam& heapParam,
-                               double garbageThreshold)
+void RegionManager::Initialize(size_t pageSize, uintptr_t regionInfoAddr, ZVirtualMemoryManager& virtualMemory)
 {
     // The capacity is in bytes; reservation boundaries span the virtual heap.
     const ZVirtualMemory span = ReservedAddressSpan(virtualMemory);
@@ -812,14 +783,9 @@ void RegionManager::Initialize(size_t pageSize, uintptr_t regionInfoAddr, ZVirtu
     this->regionHeapEnd = segments.back().End();
     heapCapacity = pageSize;
     CHECK(pageSize <= span.size());
-    SetGarbageThreshold(garbageThreshold);
-#if defined(__EULER__)
-    SetCacheRatio(0.0, 1.0, 1.0);
-#endif
     // propagate region heap layout
     ZPage::InitializeSegments(regionInfoAddr + metadataSize, segments);
     InitializePartitions(pageSize);
-    this->exemptedRegionThreshold = heapParam.exemptionThreshold;
     DLOG(REPORT, "region info @0x%zx+%zu, heap [0x%zx, 0x%zx), capacity bytes %zu", regionInfoAddr, metadataSize,
          regionHeapStart, regionHeapEnd, pageSize);
 }
@@ -1232,12 +1198,16 @@ RegionManager::~RegionManager()
 #endif
 }
 
-RegionManager::RegionManager(const HeapParam& vmHeapParam, double garbageThreshold) : RegionManager()
+RegionManager::RegionManager()
 {
 #if defined(MRT_TESTABLE_INTERNALS)
     ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
 #endif
-    const size_t alignedHeapSize = RegionManager::GetAlignedHeapSize(ZHeuristics::max_heap_size());
+}
+
+RegionManager::RegionManager(size_t maxHeapSize) : RegionManager()
+{
+    const size_t alignedHeapSize = RegionManager::GetAlignedHeapSize(maxHeapSize);
     const size_t maxCapacity = alignedHeapSize;
 
     // ZPageAllocator::ZPageAllocator (zPageAllocator.cpp:1201-1260): the
@@ -1279,8 +1249,7 @@ RegionManager::RegionManager(const HeapParam& vmHeapParam, double garbageThresho
     metadata.base = metadataBase;
     const auto metadataAddress = reinterpret_cast<uintptr_t>(metadata.base);
     CHECK(IsRepresentableLow48Range(metadataAddress, metadata.size));
-    Initialize(alignedHeapSize, metadataAddress, *virtualMemory, *physicalMemory, vmHeapParam,
-                             garbageThreshold);
+    Initialize(alignedHeapSize, metadataAddress, *virtualMemory);
 #if defined(MRT_DUMP_ADDRESS)
     VLOG(REPORT, "region metadata@%zx, heap @[0x%zx+%zu, 0x%zx)", metadataAddress, reservedStart, reservedEnd - reservedStart,
          reservedEnd);

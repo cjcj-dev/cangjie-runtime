@@ -29,7 +29,7 @@ discovered chain until the managed handler transfers it.
 | FnlzRoots.RegisteredFinalizerMovesAndCountsExactlyOnce | FinalDiscoveryProcessEnqueue and managed finalizer_once/finalizer_not_repeated. |
 | FnlzRoots.EnqueueBetweenIdleCheckAndCommitKeepsJobVisible | HeapMonitor protects pending publication and transfer; concurrent pending-list component and actual managed handler wakeup remain required. |
 | FnlzRoots.SharedBlockHandlesSurviveRegistrationGrowth | Managed registration chain replaces per-object native handles. ExportBlockGrowthKeepsSlotsAndReleaseSkipsVacancies retains native storage growth coverage; managed registration growth is not yet qualified. |
-| WeakRootsProduct.CollectionReportsDeadToOwnerOnce | Finalizer weak native storage is retired. StringDedup retains its own weak-owner cleanup assertions; Reference pending/managed cleanup has separate consumers. |
+| WeakRootsProduct.CollectionReportsDeadToOwnerOnce | Finalizer weak native storage is retired. Reference pending/managed cleanup has separate consumers. |
 | RootStorageSegments.Strong / WeakFinalizer | PendingRoot checks the one persistent slot. Export retains multi-block coverage. |
 | ReferenceProcessor.FinalDiscoveryIsClaimedOnce / DuplicateWeakPendingAcceptedOnce | Native Node CAS is retired. Discovery is entered once by object marking; MarkDiscovery1036 retains actual marking/strong-cycle controls. ConcurrentWorkersPublishOnePendingList checks distinct managed carriers. |
 

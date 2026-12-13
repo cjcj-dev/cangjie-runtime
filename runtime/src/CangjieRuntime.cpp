@@ -208,7 +208,7 @@ void CangjieRuntime::Init()
 #if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
     signalManager = NewAndInit<SignalManager>(concurrencyModel->GetStackGuardCheckFlag());
 #endif
-    heapManager = NewAndInit<HeapManager>(param.heapParam);
+    heapManager = NewAndInit<HeapManager>();
     typeInfoManager = &TypeInfoManager::GetTypeInfoManager();
     typeInfoManager->Init();
     loaderManager = LoaderManager::GetInstance();
@@ -218,7 +218,6 @@ void CangjieRuntime::Init()
 
     LOG(RTLOG_INFO, "Cangjie runtime started.");
     // Record runtime parameter to report. heap growth value needs to plus 1.
-#if not defined(__EULER__)
     VLOG(REPORT,
         "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\tExemption threshold: %.2f\n\t"
         "Heap utilization: %.2f\n\tHeap growth: %.2f\n\t"
@@ -230,20 +229,6 @@ void CangjieRuntime::Init()
         param.gcParam.gcInterval / MILLI_SECOND_TO_NANO_SECOND, param.gcParam.backupGCInterval / SECOND_TO_NANO_SECOND,
         static_cast<int>(param.logParam.logLevel), param.coParam.thStackSize,
         param.coParam.coStackSize, param.coParam.processorNum);
-#else
-    VLOG(REPORT,
-        "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\tExemption threshold: %.2f\n\t"
-        "Heap utilization: %.2f\n\tCache Ratio: %.2f\n\tHeap growth: %.2f\n\t"
-        "GC Threshold: %zu(KB)\n\t"
-        "Garbage threshold: %.2f\n\tGC interval: %" PRIu64 "ms\n\tBackup GC interval: %" PRIu64 "s\n\t"
-        "Log level: %d\n\tThread stack size: %zu(KB)\n\tCangjie stack size: %zu(KB)\n\tProcessor number: %d",
-        param.heapParam.heapSize, param.heapParam.regionSize, param.heapParam.exemptionThreshold,
-        param.heapParam.heapUtilization, Heap::GetHeap().page_allocator().GetCacheRatio(), 1 + param.heapParam.heapGrowth,
-        param.gcParam.gcThreshold / KB, param.gcParam.garbageThreshold,
-        param.gcParam.gcInterval / MILLI_SECOND_TO_NANO_SECOND, param.gcParam.backupGCInterval / SECOND_TO_NANO_SECOND,
-        static_cast<int>(param.logParam.logLevel), param.coParam.thStackSize,
-        param.coParam.coStackSize, param.coParam.processorNum);
-#endif
 }
 
 void* CangjieRuntime::CreateSubSchedulerAndInit(ScheduleType type)

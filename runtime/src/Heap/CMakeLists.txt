@@ -116,7 +116,6 @@ list(APPEND SRC_LIST
     "z/zMarkingSMR.cpp"
     "z/zMarkCache.cpp"
     "z/zReferenceProcessor.cpp"
-    "shared/stringdedup/stringDedup.cpp"
     "shared/collectedHeap.cpp"
     "z/zUncommitter.cpp"
     "z/zForwarding.cpp"

@@ -9,7 +9,6 @@
 #include "LoaderManager.h"
 #include "Heap/z/zRootsIterator.hpp"
 #include "Heap/z/zAccess.hpp"
-#include "Heap/shared/stringdedup/stringDedup.hpp"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zMarkStack.hpp"
 #include "Heap/z/zMark.hpp"
@@ -62,14 +61,11 @@ OopStorageSetIteratorStrong::OopStorageSetIteratorStrong(unsigned workers,
 
 OopStorageSetIteratorWeak::OopStorageSetIteratorWeak(unsigned workers,
                                                      ZGenerationIdOptional generation)
-    : states{{{SyncWeakOopStorage(), workers},
-              {StringDedup::Instance().WeakStorage(), workers}}}, generation(generation) {}
+    : state(SyncWeakOopStorage(), workers), generation(generation) {}
 
 void OopStorageSetIteratorWeak::report_num_dead()
 {
-    for (auto& state : states) {
-        state.storage()->report_num_dead(state.num_dead());
-    }
+    state.storage()->report_num_dead(state.num_dead());
 }
 
 void OopStorageSetIteratorStrong::Apply(const NativeSlotVisitor& visitor)
@@ -98,16 +94,12 @@ private:
 
 void OopStorageSetIteratorWeak::Apply(const NativeSlotVisitor& visitor)
 {
-    // oopStorageSetParState.inline.hpp:76-91: count in the clearing pass,
-    // then notify each owner once after every worker has finished.
-    for (auto& state : states) {
-        if (state.storage()->should_report_num_dead()) {
-            DeadCounterClosure countingClosure(&visitor);
-            state.OopsDo([&](NativeSlot& slot) { countingClosure.do_oop(&slot); });
-            state.increment_num_dead(countingClosure.num_dead());
-        } else {
-            state.OopsDo(visitor);
-        }
+    if (state.storage()->should_report_num_dead()) {
+        DeadCounterClosure countingClosure(&visitor);
+        state.OopsDo([&](NativeSlot& slot) { countingClosure.do_oop(&slot); });
+        state.increment_num_dead(countingClosure.num_dead());
+    } else {
+        state.OopsDo(visitor);
     }
 }
 

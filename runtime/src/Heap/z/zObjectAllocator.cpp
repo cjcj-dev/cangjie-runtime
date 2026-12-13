@@ -40,7 +40,6 @@
 #include "Heap/z/zRememberedSet.hpp"
 #include "Heap/shared/collectedHeap.hpp"
 #include "Heap/z/zForwardingTable.hpp"
-#include "Heap/z/zRelocationSetSelector.hpp"
 #include "Mutator/Mutator.inline.h"
 #include "Mutator/MutatorManager.h"
 #include "ObjectModel/RefField.inline.h"
@@ -255,51 +254,10 @@ void ZObjectAllocator::retire_pages(PageAgeRange ages)
     }
 }
 
-
-} // namespace MapleRuntime
-
-// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
-// This source file is part of the Cangjie project, licensed under Apache-2.0
-// with Runtime Library Exception.
-//
-// See https://cangjie-lang.cn/pages/LICENSE for license information.
-
-
-
-#include <atomic>
-#include <cstdlib>
-#include <cstring>
-
-#include "Heap/z/zCollectedHeap.hpp"
-#include "Heap/z/zDriver.hpp"
-#include "Heap/z/zDirector.hpp"
-#include "Heap/z/zUncommitter.hpp"
-#include "Base/TimeUtils.h"
-#if defined(CANGJIE_SANITIZER_SUPPORT) || defined(CANGJIE_GWPASAN_SUPPORT)
-#include "Sanitizer/SanitizerInterface.h"
-#endif
-#include "Common/ScopedObjectAccess.h"
-#include "Common/ColourEncoding.h"
-#include "Heap/z/zHeap.hpp"
-#include "Heap/z/zForwardingTable.hpp"
-#include "Mutator/Mutator.h"
-
-namespace MapleRuntime {
-
-}
-
-namespace MapleRuntime {
-RegionManager::RegionManager()
-    {
-#if defined(MRT_TESTABLE_INTERNALS)
-        ZWave1PageAllocatorTestAccess::ResetTestReserveHooks();
-#endif
-    }
-
 ZObjectAllocator::ZObjectAllocator()
 {
     for (PageAge age : kPageAgeRangeAll) {
         objectAllocators[untype(age)].initialize(age);
     }
 }
-}
+} // namespace MapleRuntime

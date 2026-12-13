@@ -98,8 +98,8 @@ private:
     FILE* file = nullptr;
 };
 
-Heap::Heap(const HeapParam& param, double garbageThreshold)
-    : _page_allocator(param, garbageThreshold),
+Heap::Heap()
+    : _page_allocator(ZHeuristics::max_heap_size()),
       _young(&_page_table, &_old.forwarding_table(), &_page_allocator)
 {
     _heap = this;

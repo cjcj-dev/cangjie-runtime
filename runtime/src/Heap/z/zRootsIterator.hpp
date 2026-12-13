@@ -76,7 +76,7 @@ public:
     void Apply(const NativeSlotVisitor& visitor);
     void report_num_dead();
 private:
-    std::array<OopStorage::ParState<true>, 2> states;
+    OopStorage::ParState<true> state;
     [[maybe_unused]] ZGenerationIdOptional generation;
 };
 class StaticRootsAdapterIterator {

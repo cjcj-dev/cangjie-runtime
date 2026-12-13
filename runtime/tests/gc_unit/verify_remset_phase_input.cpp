@@ -30,12 +30,8 @@ int main(int argc, char** argv)
     ZCPU::initialize();
     // Reserve exactly the fixture's pages: relocation must reuse its source
     // in place, while scan explicitly supplies its destination page below.
-    HeapParam params{};
-    params.heapSize = GcHeapFixture::kUnits * ZGranuleSize / 1024;
-    params.regionSize = ZGranuleSize / 1024;
-    params.exemptionThreshold = 0.8;
-    ZHeuristics::set_max_heap_size(params.heapSize * 1024);
-    ZCollectedHeap::create(params, 0.5);
+    ZHeuristics::set_max_heap_size(GcHeapFixture::kUnits * ZGranuleSize);
+    ZCollectedHeap::create();
     ThreadLocal::InitializeCleaner();
     WorkerFixture worker;
     GcVerifyFixture fixture;

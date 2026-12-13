@@ -21,9 +21,9 @@ const char* LOG_TYPE_NAMES[LOG_TYPE_NUMBER] = {
 
     "alloc", "region", "fragment",
 
-    "barrier", "ebarrier", "tbarrier", "pbarrier", "fbarrier",
+    "barrier",
 
-    "gcphase", "enum", "trace", "preforward", "forward", "fix", "finalize",
+    "gcphase", "enum", "trace", "forward", "finalize",
 
     "unwind", "exception", "signal",
 
@@ -78,16 +78,10 @@ void LogFile::SetFlags()
     logFile[FRAGMENT].enableLog = MRT_ENABLED_LOG(MRT_LOG_FRAGMENT);
     logFile[DEBUG].enableLog = MRT_ENABLED_LOG(MRT_LOG_DEBUG);
     logFile[BARRIER].enableLog = MRT_ENABLED_LOG(MRT_LOG_BARRIER);
-    logFile[EBARRIER].enableLog = MRT_ENABLED_LOG(MRT_LOG_EBARRIER);
-    logFile[TBARRIER].enableLog = MRT_ENABLED_LOG(MRT_LOG_TBARRIER);
-    logFile[PBARRIER].enableLog = MRT_ENABLED_LOG(MRT_LOG_PBARRIER);
-    logFile[FBARRIER].enableLog = MRT_ENABLED_LOG(MRT_LOG_FBARRIER);
     logFile[GCPHASE].enableLog = MRT_ENABLED_LOG(MRT_LOG_GCPHASE);
     logFile[ENUM].enableLog = MRT_ENABLED_LOG(MRT_LOG_ENUM);
     logFile[TRACE].enableLog = MRT_ENABLED_LOG(MRT_LOG_TRACE);
-    logFile[PREFORWARD].enableLog = MRT_ENABLED_LOG(MRT_LOG_PREFORWARD);
     logFile[FORWARD].enableLog = MRT_ENABLED_LOG(MRT_LOG_FORWARD);
-    logFile[FIX].enableLog = MRT_ENABLED_LOG(MRT_LOG_FIX);
     logFile[FINALIZE].enableLog = MRT_ENABLED_LOG(MRT_LOG_FINALIZE);
     logFile[UNWIND].enableLog = MRT_ENABLED_LOG(MRT_LOG_UNWIND);
     logFile[EXCEPTION].enableLog = MRT_ENABLED_LOG(MRT_LOG_EXCEPTION);

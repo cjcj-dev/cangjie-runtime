@@ -30,8 +30,8 @@ class ZCollectedHeap : public CollectedHeap {
     friend class ZCollectedHeapTest;
 public:
     static ZCollectedHeap* heap();
-    static void create(const HeapParam& param, double garbageThreshold);
-    ZCollectedHeap(const HeapParam& param, double garbageThreshold);
+    static void create();
+    ZCollectedHeap();
     ~ZCollectedHeap();
     static void stop();
     bool initialize();
