@@ -175,7 +175,6 @@ extern "C" MRT_EXPORT void CJ_MCC_ArrayCopyGeneric(const ObjectPtr dstObj, MAddr
 extern "C" MRT_EXPORT void CJ_MCC_CopyStructField(BaseObject* dstBase, void* dstField, size_t dstLen,
                                                   BaseObject* srcBase, void* srcField, size_t srcLen);
 
-extern "C" void CJ_MCC_IVCallInstrumentation(TypeInfo* cls, const char* callBaseKey);
 // interop
 extern "C" MRT_EXPORT void CJ_MCC_CrossAccessBarrier(U64 cjExport);
 extern "C" MRT_EXPORT U64 CJ_MCC_CreateExportHandle(BaseObject* obj);

@@ -2585,16 +2585,10 @@ extern "C" void CJ_MCC_ArrayCopyGeneric(const ObjectPtr dstObj, MAddress dstFiel
     }
 }
 
-extern "C" void CJ_MCC_CopyStructField(BaseObject* dstBase, void* dstField, size_t dstLen,
-                                       BaseObject* srcBase, void* srcField, size_t srcLen) {}
+// LLVM lowers cj_copy_struct_field to this symbol (Windows export ordinal 134).
+extern "C" void CJ_MCC_CopyStructField(BaseObject*, void*, size_t, BaseObject*, void*, size_t) {}
 
 extern "C" int32_t __ccc_personality_v0() { return 0; }
-// @deprecated
-extern "C" void CJ_MCC_IVCallInstrumentation(TypeInfo* cls, const char* callBaseKey)
-{
-    (void)cls;
-    (void)callBaseKey;
-}
 
 void CJ_MCC_CrossAccessBarrier(U64 cjExport)
 {

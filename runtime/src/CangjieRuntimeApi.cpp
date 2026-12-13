@@ -52,7 +52,6 @@
 #include "HeapManager.inline.h"
 
 CANGJIE_RT_API_DECLS_BEGIN
-const double ERRORESTIMATE = 1e-12;
 
 static std::atomic_bool g_runtimeInited = ATOMIC_VAR_INIT(false);
 static std::atomic_bool g_runtimeFinished = ATOMIC_VAR_INIT(false);
@@ -107,28 +106,7 @@ static bool CheckInitConfig(const struct RuntimeParam& param)
         LOG(RTLOG_ERROR, "RuntimeParam.heapParam.regionSize must be in range [%zuKB, 2048KB].\n", minRegionSize);
         return false;
     }
-    // Live region threshold must be in range (0, 1].
-    if (param.heapParam.exemptionThreshold - 0.0 < -ERRORESTIMATE &&
-    (param.heapParam.exemptionThreshold <= -ERRORESTIMATE || param.heapParam.exemptionThreshold - 1 > ERRORESTIMATE)) {
-        LOG(RTLOG_ERROR, "RuntimeParam.heapParam.exemptionThreshold must be in range (0, 1].\n");
-        return false;
-    }
-    // Heap utilization must be in range (0, 1].
-    if (param.heapParam.heapUtilization - 0.0 < -ERRORESTIMATE &&
-        (param.heapParam.heapUtilization <= -ERRORESTIMATE || param.heapParam.heapUtilization - 1 > ERRORESTIMATE)) {
-        LOG(RTLOG_ERROR, "RuntimeParam.heapParam.heapUtilization must be in range (0, 1].\n");
-        return false;
-    }
-    // Garbage ration must be in range [0.0, 1.0], which should be consistent with the documentation.
-    const double minGarbageRation = 0.0;
-    const double maxGarbageRation = 1;
-    if (param.gcParam.garbageThreshold - minGarbageRation >= 0 &&
-        maxGarbageRation - param.gcParam.garbageThreshold >= 0) {
-        return true;
-    } else {
-        LOG(RTLOG_ERROR, "param.gcParam.garbageThreshold must be in range [0.0, 1.0].\n");
-    }
-    return false;
+    return true;
 }
 
 RTErrorCode SetRuntimeInitFlag()
@@ -231,27 +209,11 @@ RTErrorCode InitCJRuntime(const struct RuntimeParam* param)
             .regionSize = param->heapParam.regionSize == 0 ? 64 : param->heapParam.regionSize,
             // Default value of heap size is 64 * 1024KB.
             .heapSize = initHeapSize,
-            // Default value of live region threshold is 80%.
-            .exemptionThreshold = param->heapParam.exemptionThreshold < ERRORESTIMATE ? \
-                0.8 : param->heapParam.exemptionThreshold,
-            // Default value of heap utilization is 80%.
-            .heapUtilization = param->heapParam.heapUtilization < ERRORESTIMATE ? \
-                0.8 : param->heapParam.heapUtilization,
-            // Default value of heap growth is 1 + 0.15.
-            .heapGrowth = param->heapParam.heapGrowth < ERRORESTIMATE ? 0.15 : param->heapParam.heapGrowth,
             .heapSizeSet = param->heapParam.heapSizeSet || param->heapParam.heapSize != 0,
             .softHeapSize = param->heapParam.softHeapSize,
             .softHeapSizeSet = param->heapParam.softHeapSizeSet || param->heapParam.softHeapSize != 0,
         },
         .gcParam = {
-            // Default value of gc threshold is heapSize.
-            .gcThreshold = param->gcParam.gcThreshold == 0 ? \
-                initHeapSize * MapleRuntime::KB : param->gcParam.gcThreshold * MapleRuntime::KB,
-            // Default value of garbage ratio is 50%.
-            .garbageThreshold = param->gcParam.garbageThreshold < ERRORESTIMATE ? 0.5 : param->gcParam.garbageThreshold,
-            // Default value of GC interval is 150ms.
-            .gcInterval = param->gcParam.gcInterval == 0 ? 150 * MapleRuntime::MILLI_SECOND_TO_NANO_SECOND :
-                param->gcParam.gcInterval * MapleRuntime::MILLI_SECOND_TO_NANO_SECOND,
             // Zero disables timer collections (ZGC z_globals.hpp:62-66).
             .backupGCInterval = param->gcParam.backupGCInterval * MapleRuntime::SECOND_TO_NANO_SECOND,
             .parallelGCThreads = param->gcParam.parallelGCThreads,

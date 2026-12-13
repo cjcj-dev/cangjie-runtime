@@ -217,16 +217,12 @@ void CangjieRuntime::Init()
     exceptionManager = NewAndInit<ExceptionManager>();
 
     LOG(RTLOG_INFO, "Cangjie runtime started.");
-    // Record runtime parameter to report. heap growth value needs to plus 1.
     VLOG(REPORT,
-        "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\tExemption threshold: %.2f\n\t"
-        "Heap utilization: %.2f\n\tHeap growth: %.2f\n\t"
-        "GC Threshold: %zu(KB)\n\tGarbage threshold: %.2f\n\tGC interval: %" PRIu64 "ms\n\tBackup GC interval: %" PRIu64 "s\n\t"
+        "Runtime parameter:\n\tHeap size: %zu(KB)\n\tRegion size: %zu(KB)\n\t"
+        "Backup GC interval: %" PRIu64 "s\n\t"
         "Log level: %d\n\tThread stack size: %zu(KB)\n\tCangjie stack size: %zu(KB)\n\t"
         "Processor number: %d", param.heapParam.heapSize, param.heapParam.regionSize,
-        param.heapParam.exemptionThreshold, param.heapParam.heapUtilization, 1 + param.heapParam.heapGrowth,
-        param.gcParam.gcThreshold / KB, param.gcParam.garbageThreshold,
-        param.gcParam.gcInterval / MILLI_SECOND_TO_NANO_SECOND, param.gcParam.backupGCInterval / SECOND_TO_NANO_SECOND,
+        param.gcParam.backupGCInterval / SECOND_TO_NANO_SECOND,
         static_cast<int>(param.logParam.logLevel), param.coParam.thStackSize,
         param.coParam.coStackSize, param.coParam.processorNum);
 }

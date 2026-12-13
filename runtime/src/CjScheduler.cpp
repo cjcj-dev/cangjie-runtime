@@ -139,54 +139,6 @@ static size_t InitRegionSize(size_t defaultParam)
     return defaultParam;
 }
 
-static double InitPercentParameterIncl(const char* name, double minSize, double maxSize, double defaultParam)
-{
-    auto env = GetRuntimeConfigValue(name);
-    if (env == nullptr) {
-        return defaultParam;
-    }
-    double size = CString::ParseValidFromEnv(env);
-    if (size - minSize >= 0 && maxSize - size >= 0) {
-        return size;
-    } else {
-        LOG(RTLOG_ERROR, "Unsupported %s parameter. The value must be a positive decimal. "
-                "Valid %s range is [%f, %f].\n", name, name, minSize, maxSize);
-    }
-    return defaultParam;
-}
-
-static double InitPercentParameter(const char* name, double minSize, double maxSize, double defaultParam)
-{
-    auto env = GetRuntimeConfigValue(name);
-    if (env != nullptr) {
-        double parameter = CString::ParsePosDecFromEnv(env);
-        if (parameter - minSize > 0 && maxSize - parameter >= 0) {
-            return parameter;
-        } else {
-            LOG(RTLOG_ERROR, "Unsupported %s parameter. The value must be a positive decimal. "
-                "Valid %s range is (%f, %f].\n", name, name, minSize, maxSize);
-        }
-    }
-    return defaultParam;
-}
-
-static size_t InitSizeParameter(const char* name, size_t minSize, size_t defaultParam)
-{
-    auto env = GetRuntimeConfigValue(name);
-    if (env != nullptr) {
-        size_t parameter = CString::ParseSizeFromEnv(env);
-        if (parameter > minSize) {
-            return parameter;
-        } else {
-            LOG(RTLOG_ERROR, "Unsupported %s parameter. The unit must be added "
-                "when configuring with positive integer value. "
-                "Valid %s range must be greater than %zuKB.\n",
-                name, name, minSize);
-        }
-    }
-    return defaultParam;
-}
-
 static uint64_t InitTimeParameter(const char* name, uint64_t minSize, uint64_t defaultParam)
 {
     auto env = GetRuntimeConfigValue(name);
@@ -199,22 +151,6 @@ static uint64_t InitTimeParameter(const char* name, uint64_t minSize, uint64_t d
                 "when configuring with positive integer value. "
                 "Valid %s range must be greater than %lluns.\n", name, name,
                 static_cast<unsigned long long>(minSize));
-        }
-    }
-    return defaultParam;
-}
-
-static double InitDecParameter(const char* name, double minSize, double defaultParam)
-{
-    auto env = GetRuntimeConfigValue(name);
-    if (env != nullptr) {
-        double parameter = CString::ParsePosDecFromEnv(env);
-        if (parameter - minSize > 0) {
-            return parameter;
-        } else {
-            LOG(RTLOG_ERROR, "Unsupported %s parameter. The value must be a positive decimal. "
-                "Valid %s range must be greater than %f.\n", name, name,
-                minSize);
         }
     }
     return defaultParam;
@@ -749,27 +685,9 @@ static RuntimeParam InitRuntimeParam()
 #endif
                 // Default heap size is 256MB if system memory size is greater than 1GB, otherwise is 64MB.
                 .heapSize = initHeapSize,
-                /*
-                 * The minimux live region threshold is 0% of region,
-                 * the maximum is 100% of region, default to 80% of region.
-                 */
-                .exemptionThreshold = InitPercentParameter("cjExemptionThreshold", 0.0, 1.0, 0.8),
-                /*
-                 * The minimux heap utilization is 0% of heap,
-                 * the maximum is 100% of heap, default to 80% of heap.
-                 */
-                .heapUtilization = InitPercentParameter("cjHeapUtilization", 0.0, 1.0, 0.8),
-                // Default heap growth is (1 + 0.15) = 1.15.
-                .heapGrowth = InitDecParameter("cjHeapGrowth", 0.0, 0.15),
                 .heapSizeSet = false,
             },
         .gcParam = {
-                // Default gc threshold is heapSize.
-                .gcThreshold = InitSizeParameter("cjGCThreshold", 0, initHeapSize) * KB,
-                // Default garbage ration is 50% of from space.
-                .garbageThreshold = InitPercentParameterIncl("cjGarbageThreshold", 0.0, 1.0, 0.5),
-                // Default GC interval is 150ms.
-                .gcInterval = InitTimeParameter("cjGCInterval", 0, 150 * MILLI_SECOND_TO_NANO_SECOND),
                 // Timer collections are disabled by default (ZGC z_globals.hpp:62-66).
                 .backupGCInterval = InitTimeParameter("cjBackupGCInterval", 0, 0),
                 .parallelGCThreads = InitGCWorkerCount("cjParallelGCThreads"),

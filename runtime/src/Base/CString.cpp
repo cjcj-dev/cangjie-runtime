@@ -496,30 +496,6 @@ size_t CString::ParsePosNumFromEnv(const CString& env)
     return temp;
 }
 
-double CString::ParsePosDecFromEnv(const CString& env)
-{
-    double temp = 0;
-    CString noBlankStr = env.RemoveBlankSpace();
-    if (IsPosDecimal(noBlankStr)) {
-        temp = std::atof(noBlankStr.Str());
-    } else {
-        return 0;
-    }
-    return temp;
-}
-
-double CString::ParseValidFromEnv(const CString& env)
-{
-    double temp = -1;
-    CString noBlankStr = env.RemoveBlankSpace();
-    if (IsPosDecimal(noBlankStr)) {
-        temp = std::atof(noBlankStr.Str());
-    } else {
-        return -1;
-    }
-    return temp;
-}
-
 // If `s` is "1" or "true" or "TRUE", return true.
 // Otherwise return false.
 bool CString::ParseFlagFromEnv(const CString& s) { return s == "1" || s == "true" || s == "TRUE"; }
@@ -541,22 +517,6 @@ bool CString::IsPosNumber(const CString& s)
         }
     }
     return true;
-}
-
-bool CString::IsPosDecimal(const CString& s)
-{
-    if (s.Length() == 0 || s == "+" || s == "0") {
-        return false;
-    }
-    char* endptr;
-    double number = std::strtod(s.str, &endptr);
-    if (*endptr != '\0') {
-        return false;
-    }
-    if (number > 0) {
-        return true;
-    }
-    return false;
 }
 
 bool CString::IsNumber(const CString& s)
