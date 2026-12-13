@@ -95,6 +95,14 @@ public class Matcher {
      *
      */
     public func find(): Option<MatchData> {
+        if (let Some(scanner) <- regex.bytePattern) {
+            let pos = scanner.next(input, iteratorOffset) ?? return None
+            iteratorOffset = pos.end
+            if (pos.start < begin || pos.end > end) {
+                return None
+            }
+            return MatchData(input, pos, 1, regex: regex)
+        }
         let current = if (let Some(existing) <- iterator) {
             existing
         } else {

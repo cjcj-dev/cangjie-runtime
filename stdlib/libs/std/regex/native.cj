@@ -49,6 +49,9 @@ foreign func CJ_REGEX_GetOvector(matchData: Pcre2MatchDataPtr): Pcre2OvectorPtr
 foreign func CJ_REGEX_GetOvectorCount(matchData: Pcre2MatchDataPtr): UInt32
 
 @FastNative
+foreign func CJ_REGEX_UsesLF(re: RegexHandlePtr): Bool
+
+@FastNative
 foreign func CJ_REGEX_UsesUtf(re: RegexHandlePtr): Bool
 
 foreign func CJ_REGEX_MatchBatch(re: RegexHandlePtr, subject: CPointer<UInt8>, length: UIntNative,

@@ -30,8 +30,6 @@ class FindIterator <: Iterator<MatchData> {
     private let input: String
     private let group: Bool
     private let pcre2md: Pcre2MatchDataPtr
-    private var positions = Array<Position>(1, repeat: Position.empty)
-    private var used = 0
 
     init(regex: Regex, input: String, group!: Bool = false) {
         this.regex = regex
@@ -44,25 +42,12 @@ class FindIterator <: Iterator<MatchData> {
         release(pcre2md)
     }
 
-    // Each returned MatchData retains its own slice. Allocate a new block
-    // when full so earlier results remain valid across resets and iteration.
-    func store(position: Position): Array<Position> {
-        if (used == positions.size) {
-            let capacity = if (used == 1) { 8 } else { 64 }
-            positions = Array<Position>(capacity, repeat: Position.empty)
-            used = 0
-        }
-        positions[used] = position
-        used++
-        return positions.slice(used - 1, 1)
-    }
-
     public func next(): Option<MatchData> {
         if (offset > input.size) {
             return None
         }
         try {
-            let result = regex.findNext(input, pcre2md, offset, group, this)
+            let result = regex.find(input, pcre2md, offset, group: group)
             if (let Some(md) <- result) {
                 offset = regex.nextMatchOffset(input, md.matchPosition())
             }
@@ -74,6 +59,145 @@ class FindIterator <: Iterator<MatchData> {
     }
 }
 
+// PCRE2's default byte tables classify only ASCII letters, digits and '_' as word bytes.
+// Restrict the scanner to nonempty, capture-free matches with no mode changes.
+@OverflowWrapping
+private func wordByte(b: Byte): Bool {
+    return (b | 0x20) - b'a' <= 25 || b - b'0' <= 9 || b == b'_'
+}
+
+struct BytePattern {
+    // An empty prefix denotes a word run. Literal prefixes optionally end in a
+    // repeated word byte (zero means absent) or a single non-newline byte.
+    private BytePattern(let prefix: String, let repeatByte: Byte, let dot: Bool) {}
+
+    static func parse(pattern: String, options: UInt32, re: RegexHandlePtr): ?BytePattern {
+        if (options != REGEX_NORMAL || pattern.isEmpty()) {
+            return None
+        }
+        if (pattern == #"\w+"#) {
+            return BytePattern("", 0, false)
+        }
+        var length = pattern.size
+        var repeatByte = 0u8
+        let dot = pattern[length - 1] == b'.'
+        if (dot) {
+            if (!unsafe { CJ_REGEX_UsesLF(re) }) {
+                return None
+            }
+            length--
+        } else if (length >= 2 && pattern[length - 1] == b'*') {
+            length -= 2
+            repeatByte = pattern[length]
+            if (!wordByte(repeatByte)) {
+                return None
+            }
+        }
+        // Bound the amount of work per candidate on near-matching prefixes.
+        if (length == 0 || length > 16) {
+            return None
+        }
+        for (i in 0..length) {
+            if (!wordByte(pattern[i])) {
+                return None
+            }
+        }
+        return BytePattern(pattern[..length], repeatByte, dot)
+    }
+
+    @OverflowWrapping
+    func next(input: String, offset: Int64): ?Position {
+        if (prefix.isEmpty()) {
+            var start = offset
+            while (start < input.size && !wordByte(input[start])) {
+                start++
+            }
+            if (start >= input.size) {
+                return None
+            }
+            var end = start + 1
+            while (end < input.size && wordByte(input[end])) {
+                end++
+            }
+            return Position(start, end)
+        }
+        var cursor = offset
+        while (cursor < input.size) {
+            let start = input.indexOf(prefix[0], cursor) ?? return None
+            var end = start + 1
+            var i = 1
+            while (i < prefix.size && end < input.size && input[end] == prefix[i]) {
+                i++
+                end++
+            }
+            if (i != prefix.size || (dot && (end == input.size || input[end] == b'\n'))) {
+                cursor = start + 1
+                continue
+            }
+            if (dot) {
+                end++
+            } else if (repeatByte != 0) {
+                while (end < input.size && input[end] == repeatByte) {
+                    end++
+                }
+            }
+            return Position(start, end)
+        }
+        return None
+    }
+
+    @OverflowWrapping
+    func count(input: String, begin: Int64, end: Int64): Int64 {
+        var cursor = begin
+        var count = 0
+        // PCRE2's count loop applies the inclusive limit to the search cursor.
+        if (prefix.size == 1 && !dot && repeatByte != prefix[0] && end == input.size) {
+            // A different repeated byte cannot swallow the start of another match.
+            if (begin == 0 && input.size >= 1024) {
+                return input.count(prefix)
+            }
+            while (let Some(start) <- input.indexOf(prefix[0], cursor)) {
+                count++
+                cursor = start + 1
+            }
+            return count
+        }
+        while (cursor <= end) {
+            let pos = next(input, cursor) ?? break
+            count++
+            cursor = pos.end
+        }
+        return count
+    }
+
+    func findAll(input: String, owner: ?Regex): Array<MatchData> {
+        // Keep sparse results on the stack so the common case scans the subject once.
+        var spans = VArray<Position, $8>({_: Int64 => Position.empty})
+        var used = 0
+        var cursor = 0
+        while (used < spans.size) {
+            let pos = next(input, cursor) ?? break
+            spans[used] = pos
+            used++
+            cursor = pos.end
+        }
+        if (used == 0) {
+            return Array<MatchData>()
+        }
+        let size = if (used < spans.size) { used } else { used + count(input, cursor, input.size) }
+        let result = Array<MatchData>(size, repeat: MatchData(input, spans[0], 1, regex: owner))
+        for (i in 1..used) {
+            result[i] = MatchData(input, spans[i], 1, regex: owner)
+        }
+        for (i in used..size) {
+            let pos = next(input, cursor).getOrThrow()
+            cursor = pos.end
+            result[i] = MatchData(input, pos, 1, regex: owner)
+        }
+        return result
+    }
+}
+
 /**
  * Regular Expression.
  * Description: Used to retrieve and replace text that conforms to a certain pattern.
@@ -81,6 +205,7 @@ class FindIterator <: Iterator<MatchData> {
 public class Regex {
     // A reference to the native compiled pattern and its lazy JIT state.
     let re: RegexHandlePtr
+    let bytePattern: ?BytePattern
 
     var pattern: String
     var flags: Array<RegexFlag>
@@ -115,6 +240,7 @@ public class Regex {
                 }
             }
             this.re = result.re
+            this.bytePattern = BytePattern.parse(pattern, options, result.re)
         }
     }
 
@@ -236,7 +362,7 @@ public class Regex {
     /**
      * find the group index by group name
      */
-    private func nameToIndex(name: String): Int64 {
+    func nameToIndex(name: String): Int64 {
         let map = getNamedGroups()
         return map.get(name) ?? throw IllegalArgumentException("Capture group '${name}' not found.")
     }
@@ -261,11 +387,6 @@ public class Regex {
     }
 
     func find(input: String, pcre2md: Pcre2MatchDataPtr, offset: Int64, group!: Bool): Option<MatchData> {
-        return findNext(input, pcre2md, offset, group, None)
-    }
-
-    func findNext(input: String, pcre2md: Pcre2MatchDataPtr, offset: Int64, group: Bool,
-                  iterator: ?FindIterator): Option<MatchData> {
         let rc = matchSubject(input, offset, pcre2md)
         if (rc < 0) {
             return None
@@ -273,17 +394,16 @@ public class Regex {
         let ovector = unsafe { CJ_REGEX_GetOvector(pcre2md) }
         if (group && rc > 1) {
             let positions = Array<Position>(rc, {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
-            return MatchData(input, positions, rc, nameToIndex: nameToIndex)
+            return MatchData(input, positions[0], rc, regex: this, positions: positions)
         }
         let position = unsafe { Position(ovector.read(0), ovector.read(1)) }
-        let positions = iterator?.store(position) ?? [position]
-        if (group) {
-            return MatchData(input, positions, rc, nameToIndex: nameToIndex)
-        }
-        return MatchData(input, positions, rc)
+        return MatchData(input, position, rc, regex: if (group) { Some(this) } else { None })
     }
 
     func allCount(input: String, begin: Int64, end: Int64): Int64 {
+        if (let Some(scanner) <- bytePattern) {
+            return scanner.count(input, begin, end)
+        }
         let length = UIntNative(input.size)
         let start = UIntNative(begin)
         let stop = UIntNative(end)
@@ -312,12 +432,11 @@ public class Regex {
      * @return Array<MatchData> indicates the matches.
      */
     public func findAll(input: String, group!: Bool = false): Array<MatchData> {
-        let list = ArrayList<MatchData>()
-        let resolveName: (String) -> Int64 = if (group) {
-            nameToIndex
-        } else {
-            {_: String => throw IllegalArgumentException("Capture group not enabled.")}
+        let owner: ?Regex = if (group) { Some(this) } else { None }
+        if (let Some(scanner) <- bytePattern) {
+            return scanner.findAll(input, owner)
         }
+        let list = ArrayList<MatchData>()
         let pcre2md = createMatchData()
         try {
             if (group && unsafe { CJ_REGEX_GetOvectorCount(pcre2md) } > 1) {
@@ -330,7 +449,7 @@ public class Regex {
                     }
                     let positions = Array<Position>(rc,
                         {i => unsafe { Position(ovector.read(2 * i), ovector.read(2 * i + 1)) }})
-                    list.add(MatchData(input, positions, rc, nameToIndex: resolveName))
+                    list.add(MatchData(input, positions[0], rc, regex: owner, positions: positions))
                     offset = nextMatchOffset(input, positions[0])
                 }
             } else {
@@ -349,13 +468,9 @@ public class Regex {
                         }
                     }
                     throwIfMatchError(count)
-                    // MatchData retains a view into this batch's managed array.
-                    let positions = Array<Position>(count, repeat: Position.empty)
                     for (i in 0..count) {
                         let span = batch.spans[i]
-                        positions[i] = Position(span.start, span.end)
-                        list.add(MatchData(input, positions.slice(i, 1), Int64(span.matchedPairs),
-                            nameToIndex: resolveName))
+                        list.add(MatchData(input, Position(span.start, span.end), Int64(span.matchedPairs), regex: owner))
                     }
                 }
             }

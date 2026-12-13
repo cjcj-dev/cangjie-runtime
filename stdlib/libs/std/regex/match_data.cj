@@ -27,19 +27,17 @@ public struct Position {
 public struct MatchData {
     MatchData(
         let input: String,
-        let positions: Array<Position>,
+        let whole: Position,
         let rc: Int64,
-        let nameToIndex!: (String) -> Int64 = {
-            _ => throw IllegalArgumentException("Capture group not enabled.")
-        }
+        let regex!: ?Regex = None,
+        let positions!: ?Array<Position> = None
     ) {}
 
     /**
      * Retrive the whole matched string.
      */
     public func matchString(): String {
-        let position = positions[0]
-        return input[position.start..position.end]
+        return input[whole.start..whole.end]
     }
 
     /**
@@ -48,13 +46,7 @@ public struct MatchData {
      * @throws IndexOutOfBoundsException if capture group not enabled, or group is less than zero or larger than groupCount()
      */
     public func matchString(group: Int64): String {
-        if (positions.size == 1 && rc > 1 && group > 0) {
-            throw IllegalArgumentException("Capture group not enabled.")
-        }
-        if (group < 0 || group >= rc) {
-            throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${rc - 1}.")
-        }
-        let position = positions[group]
+        let position = matchPosition(group)
         if (position.start == UNCAPTURED_GROUP_INDEX || position.end == UNCAPTURED_GROUP_INDEX) {
             return String.empty
         }
@@ -67,11 +59,7 @@ public struct MatchData {
      * @throws IllegalArgumentException if capture group not enabled or group name not found
      */
     public func matchString(group: String): String {
-        if (positions.size == 1 && rc > 1) {
-            throw IllegalArgumentException("Capture group not enabled.")
-        }
-        let index = nameToIndex(group)
-        let position = positions[index]
+        let position = matchPosition(group)
         if (position.start == UNCAPTURED_GROUP_INDEX || position.end == UNCAPTURED_GROUP_INDEX) {
             return String.empty
         }
@@ -84,7 +72,7 @@ public struct MatchData {
      * @throws IndexOutOfBoundsException if the length of `position` is less than 1
      */
     public func matchPosition(): Position {
-        return positions[0]
+        return whole
     }
 
     /**
@@ -93,13 +81,16 @@ public struct MatchData {
      * @throws IllegalArgumentException if capture group not enabled, or group is less than zero or larger than groupCount
      */
     public func matchPosition(group: Int64): Position {
-        if (positions.size == 1 && rc > 1 && group > 0) {
+        if (group == 0) {
+            return whole
+        }
+        if (positions.isNone() && rc > 1 && group > 0) {
             throw IllegalArgumentException("Capture group not enabled.")
         }
         if (group < 0 || group >= rc) {
             throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${rc - 1}.")
         }
-        return positions[group]
+        return positions.getOrThrow()[group]
     }
 
     /**
@@ -108,11 +99,11 @@ public struct MatchData {
      * @throws IllegalArgumentException if capture group not enabled or group name not found
      */
     public func matchPosition(group: String): Position {
-        if (positions.size == 1 && rc > 1) {
-            throw IllegalArgumentException("Capture group not enabled.")
-        }
-        let index = nameToIndex(group)
-        return positions[index]
+        let owner = regex ?? throw IllegalArgumentException("Capture group not enabled.")
+        let index = owner.nameToIndex(group)
+        // An optional trailing group can be absent from the returned ovector.
+        let groups = positions ?? throw IndexOutOfBoundsException("Unmatched group index: ${index}.")
+        return groups[index]
     }
 
     @Deprecated[message: "Use member function `public func groupCount(): Int64` instead."]

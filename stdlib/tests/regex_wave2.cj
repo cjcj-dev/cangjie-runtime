@@ -11,6 +11,52 @@ import std.unittest.*
 @Test
 class RegexWave2 {
     @TestCase
+    func byteScansAgreeWithPcre2(): Unit {
+        let input = ("!" + "éABA_123-abbb\nab🙂a\0aab,aba" * 100)[1..]
+        for (pattern in [#"\w+"#, "a", "ab*", "aa*", "ab.", "aba", "aab*", "ab.*", "a*"]) {
+            let regex = Regex(pattern, [])
+            // The non-capturing group keeps the reference on the general PCRE2 path.
+            let reference = Regex("(?:" + pattern + ")", [])
+            let matcher = Matcher(regex, input)
+            let expected = reference.findAll(input)
+            let found = regex.findAll(input, group: true)
+            @Assert(matcher.allCount(), expected.size)
+            @Assert(found.size, expected.size)
+            for (i in 0..expected.size) {
+                let pos = expected[i].matchPosition()
+                for (md in [found[i], matcher.find().getOrThrow()]) {
+                    @Assert(md.matchPosition(0).start, pos.start)
+                    @Assert(md.matchPosition().end, pos.end)
+                    @Assert(md.groupCount(), 0)
+                }
+            }
+            @Assert(matcher.find().isNone())
+            let other = Matcher(reference, input)
+            for (start in [0, 1, 5, input.size]) {
+                @Assert(matcher.setRegion(start, start).allCount(), other.setRegion(start, start).allCount())
+                @Assert(matcher.setRegion(start, input.size).allCount(), other.setRegion(start, input.size).allCount())
+            }
+        }
+    }
+
+    @TestCase
+    func byteScansPreserveFlagsAndMatcherState(): Unit {
+        let matcher = Matcher(Regex("ab*", []), "abb--a")
+        let first = matcher.find().getOrThrow()
+        @Assert(matcher.findAll().getOrThrow().size, 2)
+        @Assert(matcher.find().getOrThrow().matchPosition().start, 5)
+        @Assert(matcher.setRegion(0, 1).find().isNone())
+        @Assert(matcher.resetString("ab").find().getOrThrow().matchString(), "ab")
+        @Assert(first.matchString(0), "abb")
+        @AssertThrows[IllegalArgumentException](first.matchString("missing"))
+        @AssertThrows[IllegalArgumentException](first.matchPosition(1))
+        @Assert(Matcher(Regex("ab*", [RegexFlag.IgnoreCase]), "ABB").find().getOrThrow().matchString(), "ABB")
+        @Assert(Matcher(Regex(#"\w+"#, [RegexFlag.Unicode]), "éa").find().getOrThrow().matchString(), "éa")
+        @Assert(Matcher(Regex("a.", []), "aé").find().getOrThrow().matchPosition().end, 2)
+        @Assert(Matcher(Regex("a.", [RegexFlag.Unicode]), "aé").find().getOrThrow().matchPosition().end, 3)
+    }
+
+    @TestCase
     func iteratorResultsSurviveBlockReuseAndReset(): Unit {
         let matcher = Matcher(Regex("[a-z]+", []), "é" + "ab-" * 150)
         let first = matcher.find().getOrThrow()

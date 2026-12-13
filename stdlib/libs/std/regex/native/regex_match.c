@@ -450,6 +450,12 @@ extern uint32_t CJ_REGEX_GetOvectorCount(pcre2_match_data* matchData)
     return pcre2_get_ovector_count(matchData);
 }
 
+extern bool CJ_REGEX_UsesLF(const RegexHandle* handle)
+{
+    uint32_t newline = 0;
+    return pcre2_pattern_info(handle->re, PCRE2_INFO_NEWLINE, &newline) == 0 && newline == PCRE2_NEWLINE_LF;
+}
+
 extern bool CJ_REGEX_UsesUtf(const RegexHandle* handle)
 {
     uint32_t options = 0;
