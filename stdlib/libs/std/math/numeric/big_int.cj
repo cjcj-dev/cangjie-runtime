@@ -3599,9 +3599,12 @@ func mulByUInt32InSitu(rArr: Array<UInt32>, multiplicand: Array<UInt32>, multipl
     }
 }
 
-// Fast single-limb (<= 0xFFFF_FFFF) multiply: 64-bit paired 8x-unrolled single pass, exact allocation when no carry out
+// Fast single-limb (<= 0xFFFF_FFFF) multiply: 8x-unrolled single pass, exact allocation when no carry out
 @OverflowWrapping
 func mulBigByUInt32(bigInt: UInt64, bigArr: Array<UInt32>, s: UInt64): (UInt64, Array<UInt32>) {
+    if (s == 0) {
+        return (0, EMPTY_ARRAY)
+    }
     let lo = (bigInt & 0xFFFF_FFFF) * s
     let hi = (bigInt >> 32) * s + (lo >> 32)
     let rInt = (lo & 0xFFFF_FFFF) | ((hi & 0xFFFF_FFFF) << 32)
@@ -3706,6 +3709,9 @@ func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32
         return (int, EMPTY_ARRAY)
     }
     if (mulLen == 0) {
+        if (mulInt == 0) {
+            return (0, EMPTY_ARRAY)
+        }
         if (mulInt == 1) {
             return (mInt, mArr.clone())
         }
@@ -3715,6 +3721,9 @@ func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32
         return mulBigByUInt64(mInt, mArr, mulInt)
     }
     if (mLen == 0) {
+        if (mInt == 0) {
+            return (0, EMPTY_ARRAY)
+        }
         if (mInt == 1) {
             return (mulInt, mulArr.clone())
         }

@@ -391,7 +391,7 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
         leaveSession(true, false)
     }
 
-    // this should be only invoked from WriteSession.close()
+    // release a write session acquired by startWriting()
     @OverflowWrapping
     func leaveWrite(): Unit {
         leaveSession(false, true)

@@ -418,6 +418,77 @@ func testTcpSocketZeroClosure(): Unit {
     server.close()
 }
 
+func testModPowZeroCollapse(): Unit {
+    let cases = [
+        ((BigInt(1) << 64).modPow(BigInt(3), m: BigInt(1) << 128), "2^64 modPow 3 mod 2^128"),
+        ((BigInt(1) << 65).modPow(BigInt(3), m: BigInt(1) << 128), "2^65 modPow 3 mod 2^128"),
+        ((BigInt(1) << 70).modPow(BigInt(5), m: BigInt(1) << 128), "2^70 modPow 5 mod 2^128"),
+        ((BigInt(1) << 96).modPow(BigInt(7), m: BigInt(1) << 192), "2^96 modPow 7 mod 2^192"),
+        ((-(BigInt(1) << 64)).modPow(BigInt(3), m: BigInt(1) << 128), "(-2^64) modPow 3 mod 2^128")
+    ]
+    for ((r, label) in cases) {
+        assertTrue(r == BigInt(0), "${label}: r == 0 failed (got ${r}, sign=${r.sign})")
+        assertTrue(r.sign == 0, "${label}: r.sign == 0 failed (got ${r.sign})")
+        assertTrue(r.toString() == "0", "${label}: r.toString() == \"0\" failed (got ${r.toString()})")
+        var gotArith1 = false
+        try {
+            let _ = BigInt(10) / r
+        } catch (_: ArithmeticException) {
+            gotArith1 = true
+        }
+        assertTrue(gotArith1, "${label}: BigInt(10) / r must throw ArithmeticException")
+        var gotArith2 = false
+        try {
+            let _ = (BigInt(1) << 128) / r
+        } catch (_: ArithmeticException) {
+            gotArith2 = true
+        }
+        assertTrue(gotArith2, "${label}: (2^128) / r must throw ArithmeticException")
+    }
+}
+
+func testUdpSocketZeroClosure(): Unit {
+    let recvSock = UdpSocket(bindAt: IPSocketAddress(IPv4Address.localhost, 0))
+    recvSock.bind()
+    let recvAddr = recvSock.localAddress
+
+    let sendSock = UdpSocket(bindAt: IPSocketAddress(IPv4Address.localhost, 0))
+    sendSock.bind()
+
+    let payload = Array<Byte>(32, { i => UInt8((i * 11 + 5) & 0xFF) })
+    let recvBuf = Array<Byte>(64, repeat: 0)
+    for (iter in 0..50) {
+        payload[0] = UInt8(iter & 0xFF)
+        sendSock.sendTo(recvAddr, payload)
+        let (_, n) = recvSock.receiveFrom(recvBuf)
+        assertTrue(n == payload.size, "udp receiveFrom len mismatch: expected ${payload.size}, got ${n}")
+        for (k in 0..payload.size) {
+            if (recvBuf[k] != payload[k]) {
+                throw Exception("FAIL [udp-echo]: payload mismatch at iter=${iter} idx=${k}")
+            }
+        }
+    }
+
+    var gotEmptyUdp = false
+    try {
+        let _ = recvSock.receiveFrom(Array<Byte>())
+    } catch (_: IllegalArgumentException) {
+        gotEmptyUdp = true
+    }
+    assertTrue(gotEmptyUdp, "udp empty receiveFrom buffer must throw IllegalArgumentException")
+
+    recvSock.close()
+    sendSock.close()
+
+    var gotClosedUdpSend = false
+    try {
+        sendSock.sendTo(recvAddr, payload)
+    } catch (_: SocketException) {
+        gotClosedUdpSend = true
+    }
+    assertTrue(gotClosedUdpSend, "udp sendTo on closed socket must throw SocketException")
+}
+
 main(): Int64 {
     testBigIntEdgeCases()
     println("PASS: testBigIntEdgeCases")
@@ -427,8 +498,12 @@ main(): Int64 {
     println("PASS: testRandomizedStress (12000 cases)")
     testPiDigits100()
     println("PASS: testPiDigits100")
+    testModPowZeroCollapse()
+    println("PASS: testModPowZeroCollapse")
     testTcpSocketZeroClosure()
     println("PASS: testTcpSocketZeroClosure")
+    testUdpSocketZeroClosure()
+    println("PASS: testUdpSocketZeroClosure")
     println("ALL_TESTS_PASSED")
     return 0
 }
