@@ -73,18 +73,26 @@ bool ZPartition::prime(size_t size)
 {
     if (size == 0) { return true; }
     const bool trackZeroed = regionManager.physicalMemory->commits_zeroed_memory() && cache.is_empty();
+    if (!trackZeroed) {
+        invalidate_primed_zeroed();
+    }
     ZArray<ZVirtualMemory> vmems;
     const size_t claimedSize = claim_virtual(size, &vmems);
     CHECK(claimedSize == size);
     increase_capacity(claimedSize);
     for (const ZVirtualMemory vmem : vmems) {
         claim_physical(vmem);
-        if (commit_physical(vmem) != vmem.size()) { return false; }
+        if (commit_physical(vmem) != vmem.size()) {
+            invalidate_primed_zeroed();
+            return false;
+        }
         map_virtual(vmem);
         cache.insert(vmem);
     }
     if (trackZeroed && vmems.length() == 1) {
         primedZeroed = vmems.at(0);
+    } else {
+        invalidate_primed_zeroed();
     }
     return true;
 }

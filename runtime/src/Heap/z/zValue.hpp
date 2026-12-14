@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Heap/z/zGlobals.hpp"
+
 namespace MapleRuntime {
 //
 // Storage
@@ -38,6 +40,7 @@ public:
     // One cache-line-aligned group of page pointers per CPU (17 PageAge * 8B = 136B <= 192B),
     // fitting all startup PerAge slots in a single block with zero false sharing.
     static constexpr size_t Offset = 192;
+    static_assert(Offset % ZCacheLineSize == 0, "ZPerCPUStorage::Offset must be cache-line aligned");
     static size_t alignment();
     static uint32_t count();
     static uint32_t id();
@@ -56,6 +59,7 @@ public:
     // ReferenceProcessor 104B + 2x ZRelocate 32B = 264B <= 320B), fitting all startup
     // ZPerWorker values in one block without wasting 4 KiB per worker.
     static constexpr size_t Offset = 320;
+    static_assert(Offset % ZCacheLineSize == 0, "ZPerWorkerStorage::Offset must be cache-line aligned");
     static size_t alignment();
     static uint32_t count();
     static uint32_t id();

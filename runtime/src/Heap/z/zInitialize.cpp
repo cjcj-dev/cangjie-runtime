@@ -22,6 +22,9 @@ void ZInitialize::initialize(ZBarrierSet* barrier_set)
 {
     ZGlobalsPointers::initialize();
     ZCPU::initialize();
+    if (Logger::GetLogger().GetMinimumLogLevel() <= RTLOG_INFO) {
+        ZStatValue::initialize();
+    }
     ZThreadLocalAllocBuffer::initialize();
     ZLargePages::initialize();
     ZBarrierSet::set_barrier_set(barrier_set);

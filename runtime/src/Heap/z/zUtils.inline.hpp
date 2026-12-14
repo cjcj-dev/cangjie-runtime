@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
-#if defined(_WIN64)
+#if defined(_WIN32)
 #include <malloc.h>
 #endif
 
@@ -30,10 +30,11 @@ namespace MapleRuntime {
 // zUtils.inline.hpp:37-50
 inline uintptr_t ZUtils::alloc_aligned_unfreeable(size_t alignment, size_t size)
 {
+    assert(alignment != 0 && (alignment & (alignment - 1)) == 0);
     const size_t eff_align = alignment < sizeof(void*) ? sizeof(void*) : alignment;
     const size_t alloc_size = size == 0 ? 1 : size;
     void* aligned_addr = nullptr;
-#if defined(_WIN64)
+#if defined(_WIN32)
     aligned_addr = _aligned_malloc(alloc_size, eff_align);
     if (aligned_addr == nullptr) {
         LOG(RTLOG_FATAL, "ZGC alloc_aligned_unfreeable _aligned_malloc failed (%zu bytes, align %zu)",

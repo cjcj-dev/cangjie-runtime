@@ -333,7 +333,7 @@ ZStatCycleStats ZStatCycle::Stats(uint64_t now) const
 namespace MapleRuntime {
 bool ZStatValue::StorageReadyPublic()
 {
-    return base != nullptr;
+    return StorageReady();
 }
 
 ZStatSampler* ZStatSampler::first = nullptr;
@@ -341,27 +341,42 @@ uint32_t ZStatSampler::count = 0;
 ZStatCounter* ZStatCounter::first = nullptr;
 uint32_t ZStatCounter::count = 0;
 size_t ZStatValue::stride = 0;
-char* ZStatValue::base = nullptr;
+std::atomic<char*> ZStatValue::base{nullptr};
 
 ZStatValue::ZStatValue(const char* group, const char* name, uint32_t id, size_t size)
     : group(group), name(name), id(id), offset(stride)
 {
-    MRT_ASSERT(base == nullptr, "statistics registered after initialization");
+    const bool ready = StorageReady();
+    MRT_ASSERT(!ready, "statistics registered after initialization");
     stride += size;
-    if (base != nullptr) {
+    if (ready) {
         std::fprintf(stderr, "ZSTAT_LATE_REGISTER group=%s name=%s size=%zu stride=%zu\n",
                      group, name, size, stride);
     }
 }
 
 // zStat.cpp:362-369: one cache-line aligned, unfreeable block of
-// ZCPU::count() * stride bytes.
+// ZCPU::count() * stride bytes. Finalize stride and placement-new every
+// per-CPU slot before release-publishing base so concurrent readers never
+// observe unaligned stride or partially initialized storage.
 void ZStatValue::InitializeStorage()
 {
-    // ZInitialize may already have allocated the counters before heap construction.
-    if (base != nullptr) { return; }
-    stride = AlignUp(stride, ZCacheLineSize);
-    base = reinterpret_cast<char*>(ZUtils::alloc_aligned_unfreeable(ZCacheLineSize, stride * ZCPU::count()));
+    static std::once_flag storageOnce;
+    std::call_once(storageOnce, [] {
+        stride = AlignUp(stride, ZCacheLineSize);
+        char* const allocated = reinterpret_cast<char*>(
+            ZUtils::alloc_aligned_unfreeable(ZCacheLineSize, stride * ZCPU::count()));
+        for (const auto* sampler = ZStatSampler::First(); sampler != nullptr; sampler = sampler->Next()) {
+            sampler->Initialize(allocated);
+        }
+        for (const auto* counter = ZStatCounter::First(); counter != nullptr; counter = counter->Next()) {
+            counter->Initialize(allocated);
+        }
+        for (const auto* counter = ZStatUnsampledCounter::First(); counter != nullptr; counter = counter->Next()) {
+            counter->Initialize(allocated);
+        }
+        base.store(allocated, std::memory_order_release);
+    });
 }
 
 ZStatSampler::ZStatSampler(const char* group, const char* name, ZStatUnitPrinter printer)
@@ -391,15 +406,23 @@ void ZStatSampler::Sort()
 
 void ZStatSampler::Initialize() const
 {
-    for (uint32_t i = 0; i < ZCPU::count(); ++i) new (CpuLocal<CpuData>(i)) CpuData();
+    if (char* const storage = StorageBase()) {
+        Initialize(storage);
+    }
+}
+
+void ZStatSampler::Initialize(char* storage) const
+{
+    for (uint32_t i = 0; i < ZCPU::count(); ++i) new (CpuLocalIn<CpuData>(storage, i)) CpuData();
 }
 
 ZStatSamplerData ZStatSampler::CollectAndReset() const
 {
     ZStatSamplerData result;
-    if (!StorageReady()) return result;
+    char* const storage = StorageBase();
+    if (storage == nullptr) return result;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
-        auto& data = *CpuLocal<CpuData>(i);
+        auto& data = *CpuLocalIn<CpuData>(storage, i);
         if (data.nsamples.load(std::memory_order_relaxed) != 0) {
             result.Add({data.nsamples.exchange(0, std::memory_order_relaxed),
                         data.sum.exchange(0, std::memory_order_relaxed),
@@ -411,8 +434,9 @@ ZStatSamplerData ZStatSampler::CollectAndReset() const
 
 void ZStatCounter::Increment(uint64_t value) const
 {
-    if (!StorageReady()) return;
-    CpuLocal<CpuData>(ZCPU::id())->value.fetch_add(value, std::memory_order_relaxed);
+    char* const storage = StorageBase();
+    if (storage == nullptr) return;
+    CpuLocalIn<CpuData>(storage, ZCPU::id())->value.fetch_add(value, std::memory_order_relaxed);
 }
 
 ZStatCounter::ZStatCounter(const char* group, const char* name, ZStatUnitPrinter printer)
@@ -423,15 +447,23 @@ ZStatCounter::ZStatCounter(const char* group, const char* name, ZStatUnitPrinter
 
 void ZStatCounter::Initialize() const
 {
-    for (uint32_t i = 0; i < ZCPU::count(); ++i) new (CpuLocal<CpuData>(i)) CpuData();
+    if (char* const storage = StorageBase()) {
+        Initialize(storage);
+    }
+}
+
+void ZStatCounter::Initialize(char* storage) const
+{
+    for (uint32_t i = 0; i < ZCPU::count(); ++i) new (CpuLocalIn<CpuData>(storage, i)) CpuData();
 }
 
 void ZStatCounter::SampleAndReset() const
 {
-    if (!StorageReady()) return;
+    char* const storage = StorageBase();
+    if (storage == nullptr) return;
     uint64_t value = 0;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
-        value += CpuLocal<CpuData>(i)->value.exchange(0, std::memory_order_relaxed);
+        value += CpuLocalIn<CpuData>(storage, i)->value.exchange(0, std::memory_order_relaxed);
     }
     ZStatSample(sampler, value);
 }
@@ -445,17 +477,25 @@ ZStatUnsampledCounter::ZStatUnsampledCounter(const char* name)
     first = this;
 }
 
+void ZStatUnsampledCounter::Initialize(char* storage) const
+{
+    for (uint32_t i = 0; i < ZCPU::count(); ++i) new (CpuLocalIn<CpuData>(storage, i)) CpuData();
+}
+
 ZStatCounterData* ZStatUnsampledCounter::Get() const
 {
-    return reinterpret_cast<ZStatCounterData*>(CpuLocal<CpuData>(ZCPU::id()));
+    char* const storage = StorageBase();
+    if (storage == nullptr) return nullptr;
+    return reinterpret_cast<ZStatCounterData*>(CpuLocalIn<CpuData>(storage, ZCPU::id()));
 }
 
 ZStatCounterData ZStatUnsampledCounter::GetAndReset() const
 {
     ZStatCounterData all;
-    if (!StorageReady()) return all;
+    char* const storage = StorageBase();
+    if (storage == nullptr) return all;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
-        all.counter += CpuLocal<CpuData>(i)->value.exchange(0, std::memory_order_relaxed);
+        all.counter += CpuLocalIn<CpuData>(storage, i)->value.exchange(0, std::memory_order_relaxed);
     }
     return all;
 }
@@ -463,8 +503,8 @@ ZStatCounterData ZStatUnsampledCounter::GetAndReset() const
 // zStat.cpp:892-930
 void ZStatSample(const ZStatSampler& sampler, uint64_t value)
 {
-    if (!ZStatValue::StorageReadyPublic()) return;
     auto* const cpuData = sampler.CpuLocal<ZStatSampler::CpuData>(ZCPU::id());
+    if (cpuData == nullptr) return;
     cpuData->nsamples.fetch_add(1, std::memory_order_relaxed);
     cpuData->sum.fetch_add(value, std::memory_order_relaxed);
 
@@ -492,9 +532,9 @@ void ZStatInc(const ZStatCounter& counter, uint64_t increment)
 
 void ZStatInc(const ZStatUnsampledCounter& counter, uint64_t increment)
 {
-    if (!ZStatValue::StorageReadyPublic()) return;
-    reinterpret_cast<ZStatUnsampledCounter::CpuData*>(counter.Get())->value.fetch_add(
-        increment, std::memory_order_relaxed);
+    auto* const cpuData = reinterpret_cast<ZStatUnsampledCounter::CpuData*>(counter.Get());
+    if (cpuData == nullptr) return;
+    cpuData->value.fetch_add(increment, std::memory_order_relaxed);
 }
 
 static std::atomic<bool> zstatInitRequested{false};
@@ -506,16 +546,7 @@ static void TryInitStorage()
         !zstatHeapConstructed.load(std::memory_order_acquire)) {
         return;
     }
-    static std::once_flag storageOnce;
-    std::call_once(storageOnce, [] {
-        ZStatValue::initialize();
-        for (const auto* sampler = ZStatSampler::First(); sampler != nullptr; sampler = sampler->Next()) {
-            sampler->Initialize();
-        }
-        for (const auto* counter = ZStatCounter::First(); counter != nullptr; counter = counter->Next()) {
-            counter->Initialize();
-        }
-    });
+    ZStatValue::initialize();
 }
 
 void ZStat::Initialize()

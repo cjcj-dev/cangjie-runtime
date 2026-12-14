@@ -169,10 +169,16 @@ protected:
     // contention counters) can be reached before ZStat::Initialize in
     // embedding/test contexts. Samples taken before the per-CPU block
     // exists are discarded rather than touching unallocated storage.
-    static bool StorageReady() { return base != nullptr; }
+    static bool StorageReady() { return base.load(std::memory_order_acquire) != nullptr; }
+    static char* StorageBase() { return base.load(std::memory_order_acquire); }
+    template<typename T> T* CpuLocalIn(char* storage, size_t cpu) const
+    {
+        return reinterpret_cast<T*>(storage + stride * cpu + offset);
+    }
     template<typename T> T* CpuLocal(size_t cpu) const
     {
-        return reinterpret_cast<T*>(base + stride * cpu + offset);
+        char* const storage = StorageBase();
+        return storage == nullptr ? nullptr : CpuLocalIn<T>(storage, cpu);
     }
     static void InitializeStorage();
     friend class ZStat;
@@ -185,7 +191,7 @@ protected:
 private:
     // Each CPU starts on its own cache line. Counters within it share the line.
     static size_t stride;
-    static char* base;
+    static std::atomic<char*> base;
 };
 
 // zStat.hpp:252-277. Sampling goes through the free ZStatSample.
@@ -193,6 +199,7 @@ class ZStatSampler : public ZStatValue {
 public:
     ZStatSampler(const char* group, const char* name, ZStatUnitPrinter printer);
     void Initialize() const;
+    void Initialize(char* storage) const;
     ZStatSamplerData CollectAndReset() const;
     friend void ZStatSample(const ZStatSampler& sampler, uint64_t value);
     ZStatUnitPrinter Printer() const { return printer; }
@@ -219,6 +226,7 @@ class ZStatCounter : public ZStatValue {
 public:
     ZStatCounter(const char* group, const char* name, ZStatUnitPrinter printer);
     void Initialize() const;
+    void Initialize(char* storage) const;
     void SampleAndReset() const;
     friend void ZStatInc(const ZStatCounter& counter, uint64_t increment);
     static ZStatCounter* First() { return first; }
@@ -237,6 +245,7 @@ private:
 class ZStatUnsampledCounter : public ZStatValue {
 public:
     ZStatUnsampledCounter(const char* name);
+    void Initialize(char* storage) const;
     ZStatCounterData* Get() const;
     ZStatCounterData GetAndReset() const;
     friend void ZStatInc(const ZStatUnsampledCounter& counter, uint64_t increment);
