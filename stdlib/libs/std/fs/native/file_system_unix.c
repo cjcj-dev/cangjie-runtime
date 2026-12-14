@@ -14,6 +14,7 @@
 
 static int64_t BuildSubPath(char* dirPath, const int64_t pathLen, const char* subName);
 static FsError* GetErrnoResult(void);
+static char* CJ_FS_ErrmesGet(int errnoValue);
 
 struct FolderNode {
     char* path;
@@ -250,6 +251,29 @@ extern FsError* CJ_FS_ReadLink(const char* path)
  * If this function succeeds, the `rtnCode` is the length of `realPath` and the `msg` is a null pointer.
  * If this function fails, the `rtnCode` is negative and the `msg` is the error message.
  */
+/**
+ * If this function succeeds, returns the length of `realPath` (> 0) with out->msg == NULL.
+ * If this function fails, returns -errno (< 0) and writes error details to `out`.
+ */
+extern int64_t CJ_FS_NormalizePathInto(const char* path, char* realPath, FsError* out)
+{
+    const char* res = realpath(path, realPath);
+    if (res == NULL) {
+        int savedErrno = errno;
+        if (out != NULL) {
+            out->rtnCode = -savedErrno;
+            out->msg = CJ_FS_ErrmesGet(savedErrno);
+        }
+        return -savedErrno;
+    }
+    int64_t len = (int64_t)strlen(realPath);
+    if (out != NULL) {
+        out->rtnCode = len;
+        out->msg = NULL;
+    }
+    return len;
+}
+
 extern FsError* CJ_FS_NormalizePath(const char* path, char* realPath)
 {
     // path normalization
@@ -766,68 +790,75 @@ static char* CJ_FS_ErrmesGet(int errnoValue)
     return buf;
 }
 
+extern int32_t CJ_FS_OpenFileInto(const char* path, int32_t openMode, FsInfo* out)
+{
+    if (out == NULL) {
+        return EINVAL;
+    }
+    int flags = 0;
+    switch (openMode) {
+        case CJ_RDONLY:
+            flags = O_RDONLY;
+            break;
+        case CJ_WRONLY:
+            flags = O_WRONLY | O_CREAT | O_TRUNC;
+            break;
+        case CJ_APPEND:
+            flags = O_WRONLY | O_CREAT | O_APPEND;
+            break;
+        case CJ_RDWT:
+            flags = O_RDWR | O_CREAT;
+            break;
+        default:
+            break;
+    }
+
+    // Fast path: direct open() with O_NOFOLLOW avoids realpath() syscall walk on normal files.
+    int32_t fd = open(path, flags | O_NOFOLLOW, DEFFILEMODE);
+    if (fd >= 0) {
+        out->fd = (intptr_t)fd;
+        out->msg = NULL;
+        return 0;
+    }
+
+    int savedErrno = errno;
+    if (savedErrno == ELOOP) {
+        // Final component may be a symlink; resolve via realpath() to preserve exact symlink semantics.
+        char realPath[PATH_MAX + 1] = {0x00};
+        if (realpath(path, realPath) == NULL) {
+            savedErrno = errno;
+            if (savedErrno == ENOENT && (flags & O_CREAT)) {
+                fd = open(path, flags | O_NOFOLLOW | O_EXCL, DEFFILEMODE);
+                if (fd >= 0) {
+                    out->fd = (intptr_t)fd;
+                    out->msg = NULL;
+                    return 0;
+                }
+                savedErrno = errno;
+            }
+        } else {
+            fd = open(realPath, flags | O_NOFOLLOW, DEFFILEMODE);
+            if (fd >= 0) {
+                out->fd = (intptr_t)fd;
+                out->msg = NULL;
+                return 0;
+            }
+            savedErrno = errno;
+        }
+    }
+
+    out->fd = -1;
+    out->msg = CJ_FS_ErrmesGet(savedErrno);
+    return savedErrno;
+}
+
 extern FsInfo* CJ_FS_OpenFile(const char* path, int32_t openMode)
 {
     FsInfo* result = GetDefaultFsResult();
     if (result == NULL) {
         return NULL;
     }
-
-    char realPath[PATH_MAX + 1] = {0x00};
-    const char* filePath = realPath;
-    bool useOriginPath = false;
-    // path normalization
-    if (realpath(path, realPath) == NULL) {
-        /**
-         * If there is no error, realpath() returns a pointer to the resolved_path.
-         *
-         * Otherwise, it returns NULL, the contents of the array resolved_path are
-         * undefined, and errno is set to indicate the error.
-         *
-         * @see https://man7.org/linux/man-pages/man3/realpath.3.html
-         */
-        if (errno != ENOENT) { // No such file or directory
-            result->fd = -1;
-            result->msg = CJ_FS_ErrmesGet(errno);
-            return result;
-        }
-        // create new file by origin path
-        useOriginPath = true;
-        filePath = path;
-    }
-
-    size_t access = 0;
-    switch (openMode) {
-        case CJ_RDONLY:
-            access = O_RDONLY;
-            break;
-        case CJ_WRONLY:
-            access = O_WRONLY | O_CREAT | O_TRUNC;
-            break;
-        case CJ_APPEND:
-            access = O_WRONLY | O_CREAT | O_APPEND;
-            break;
-        case CJ_RDWT:
-            access = O_RDWR | O_CREAT;
-            break;
-        default:;
-    }
-    /**
-     * @see https://man7.org/linux/man-pages/man2/open.2.html
-     *
-     *      int open(const char *pathname, int flags, mode_t mode);
-     *
-     */
-    access |= O_NOFOLLOW;
-    if (useOriginPath && (access & O_CREAT)) {
-        access |= O_EXCL;
-    }
-    int32_t fd = open(filePath, (int)(access), DEFFILEMODE);
-
-    result->fd = (intptr_t)fd;
-    if (fd == -1) {
-        result->msg = CJ_FS_ErrmesGet(errno);
-    }
+    (void)CJ_FS_OpenFileInto(path, openMode, result);
     return result;
 }
 

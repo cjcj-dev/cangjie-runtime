@@ -8,8 +8,6 @@
 
 package std.sort
 
-import std.math.*
-
 extend<T> Array<T> {
     @OverflowWrapping
     func reverseRange(begin: Int64, end: Int64): Unit {
@@ -130,7 +128,7 @@ extend<T> Array<T> where T <: Comparable<T> {
     func isAscending(begin: Int64, end: Int64): Bool {
         var i = begin
         while (i < end) {
-            if (this[i] > this[i + 1]) {
+            if (unsafe { this.getUnchecked(i) } > unsafe { this.getUnchecked(i + 1) }) {
                 return false
             }
             i++
@@ -142,7 +140,7 @@ extend<T> Array<T> where T <: Comparable<T> {
     func isDescending(begin: Int64, end: Int64): Bool {
         var i = begin
         while (i < end) {
-            if (this[i] < this[i + 1]) {
+            if (unsafe { this.getUnchecked(i) } < unsafe { this.getUnchecked(i + 1) }) {
                 return false
             }
             i++
@@ -327,7 +325,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         var r = start + len
         while (l < r) {
             let m = l + ((r - l) >> 1)
-            if (point < this[m]) {
+            if (point < unsafe { this.getUnchecked(m) }) {
                 r = m
             } else {
                 l = m + 1
@@ -343,7 +341,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         var r = start + len
         while (l < r) {
             let m = l + ((r - l) >> 1)
-            if (point <= this[m]) {
+            if (point <= unsafe { this.getUnchecked(m) }) {
                 r = m
             } else {
                 l = m + 1
@@ -355,52 +353,43 @@ extend<T> Array<T> where T <: Comparable<T> {
     // The queried position is just greater than and equal the previous value.
     @OverflowWrapping
     func queryGT(point: T, start: Int64, len: Int64, r: Bool) {
-        var gallopMax = len
         if (r) {
             let end = start + len - 1
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                if (point < this[end - gallopMid]) {
-                    return this.binaryQueryGT(point, start, len - gallopMid)
-                } else {
-                    gallopMax = gallopMid
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                if (point < this[end - ofs]) {
+            while (ofs < len) {
+                if (point < unsafe { this.getUnchecked(end - ofs) }) {
                     lastOfs = ofs
                     ofs = (ofs << 1) + 1
+                    if (ofs <= 0) {
+                        ofs = len
+                        break
+                    }
                 } else {
                     break
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryGT(point, start + len - ofs, ofs - lastOfs)
         } else {
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                if (point < this[start + gallopMid]) {
-                    gallopMax = gallopMid
-                } else {
-                    return this.binaryQueryGT(point, start + gallopMid, len - gallopMid)
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                if (point < this[start + ofs]) {
+            while (ofs < len) {
+                if (point < unsafe { this.getUnchecked(start + ofs) }) {
                     break
                 } else {
                     lastOfs = ofs
                     ofs = (ofs << 1) + 1
+                    if (ofs <= 0) {
+                        ofs = len
+                        break
+                    }
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryGT(point, start + lastOfs, ofs - lastOfs)
         }
@@ -409,52 +398,43 @@ extend<T> Array<T> where T <: Comparable<T> {
     // The queried position is just less than and equal the next value.
     @OverflowWrapping
     func queryLT(point: T, start: Int64, len: Int64, r: Bool) {
-        var gallopMax = len
         if (r) {
             let end = start + len - 1
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                if (point > this[end - gallopMid]) {
-                    gallopMax = gallopMid
-                } else {
-                    return this.binaryQueryLT(point, start, len - gallopMid)
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                if (point > this[end - ofs]) {
+            while (ofs < len) {
+                if (point > unsafe { this.getUnchecked(end - ofs) }) {
                     break
                 } else {
                     lastOfs = ofs
                     ofs = (ofs << 1) + 1
+                    if (ofs <= 0) {
+                        ofs = len
+                        break
+                    }
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryLT(point, start + len - ofs, ofs - lastOfs)
         } else {
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                if (point > this[start + gallopMid]) {
-                    return this.binaryQueryLT(point, start + gallopMid, len - gallopMid)
-                } else {
-                    gallopMax = gallopMid
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                if (point > this[start + ofs]) {
+            while (ofs < len) {
+                if (point > unsafe { this.getUnchecked(start + ofs) }) {
                     lastOfs = ofs
                     ofs = (ofs << 1) + 1
+                    if (ofs <= 0) {
+                        ofs = len
+                        break
+                    }
                 } else {
                     break
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryLT(point, start + lastOfs, ofs - lastOfs)
         }
@@ -738,7 +718,7 @@ extend<T> Array<T> {
         var r = start + len
         while (l < r) {
             let m = l + ((r - l) >> 1)
-            match (comparator(point, this[m])) {
+            match (comparator(point, unsafe { this.getUnchecked(m) })) {
                 case LT => r = m
                 case _ => l = m + 1
             }
@@ -753,7 +733,7 @@ extend<T> Array<T> {
         var r = start + len
         while (l < r) {
             let m = l + ((r - l) >> 1)
-            match (comparator(point, this[m])) {
+            match (comparator(point, unsafe { this.getUnchecked(m) })) {
                 case GT => l = m + 1
                 case _ => r = m
             }
@@ -764,52 +744,45 @@ extend<T> Array<T> {
     // The queried position is just greater than and equal the previous value.
     @OverflowWrapping
     func queryGT(point: T, start: Int64, len: Int64, comparator: (T, T) -> Ordering, r: Bool) {
-        var gallopMax = len
         if (r) {
             let end = start + len - 1
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                match (comparator(point, this[end - gallopMid])) {
-                    case LT => return this.binaryQueryGT(point, start, len - gallopMid, comparator)
-                    case _ => gallopMax = gallopMid
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                let t = this[end - ofs]
+            while (ofs < len) {
+                let t = unsafe { this.getUnchecked(end - ofs) }
                 match (comparator(point, t)) {
                     case LT =>
                         lastOfs = ofs
                         ofs = (ofs << 1) + 1
+                        if (ofs <= 0) {
+                            ofs = len
+                            break
+                        }
                     case _ => break
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryGT(point, start + len - ofs, ofs - lastOfs, comparator)
         } else {
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                match (comparator(point, this[start + gallopMid])) {
-                    case LT => gallopMax = gallopMid
-                    case _ => return this.binaryQueryGT(point, start + gallopMid, len - gallopMid, comparator)
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                let t = this[start + ofs]
+            while (ofs < len) {
+                let t = unsafe { this.getUnchecked(start + ofs) }
                 match (comparator(point, t)) {
                     case LT => break
                     case _ =>
                         lastOfs = ofs
                         ofs = (ofs << 1) + 1
+                        if (ofs <= 0) {
+                            ofs = len
+                            break
+                        }
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryGT(point, start + lastOfs, ofs - lastOfs, comparator)
         }
@@ -818,52 +791,45 @@ extend<T> Array<T> {
     // The queried position is just less than and equal the next value.
     @OverflowWrapping
     func queryLT(point: T, start: Int64, len: Int64, comparator: (T, T) -> Ordering, r: Bool) {
-        var gallopMax = len
         if (r) {
             let end = start + len - 1
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                match (comparator(point, this[end - gallopMid])) {
-                    case GT => gallopMax = gallopMid
-                    case _ => return this.binaryQueryLT(point, start, len - gallopMid, comparator)
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                let t = this[end - ofs]
+            while (ofs < len) {
+                let t = unsafe { this.getUnchecked(end - ofs) }
                 match (comparator(point, t)) {
                     case GT => break
                     case _ =>
                         lastOfs = ofs
                         ofs = (ofs << 1) + 1
+                        if (ofs <= 0) {
+                            ofs = len
+                            break
+                        }
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryLT(point, start + len - ofs, ofs - lastOfs, comparator)
         } else {
-            if (len > 64) {
-                let gallopMid = Int64(sqrt(Float64(len)))
-                match (comparator(point, this[start + gallopMid])) {
-                    case GT => return this.binaryQueryLT(point, start + gallopMid, len - gallopMid, comparator)
-                    case _ => gallopMax = gallopMid
-                }
-            }
             var ofs = 1
             var lastOfs = 0
-            while (ofs < gallopMax) {
-                let t = this[start + ofs]
+            while (ofs < len) {
+                let t = unsafe { this.getUnchecked(start + ofs) }
                 match (comparator(point, t)) {
                     case GT =>
                         lastOfs = ofs
                         ofs = (ofs << 1) + 1
+                        if (ofs <= 0) {
+                            ofs = len
+                            break
+                        }
                     case _ => break
                 }
             }
-            if (ofs > gallopMax) {
-                ofs = gallopMax
+            if (ofs > len) {
+                ofs = len
             }
             return this.binaryQueryLT(point, start + lastOfs, ofs - lastOfs, comparator)
         }

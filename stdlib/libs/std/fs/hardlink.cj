@@ -29,6 +29,9 @@ public class HardLink {
                     throw FSException("Memory allocation failed in native code when creating hard link '${link}' to '${to}'.")
                 }
                 let ret = pret.read()
+                if (ret.rtnCode == 0 && ret.msg.isNull()) {
+                    return
+                }
                 LibC.free(pret)
                 if (ret.rtnCode != 0) {
                     try {

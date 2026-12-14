@@ -117,7 +117,7 @@ public class Directory {
         func walkFuncWrapper(cstr: CString): Bool {
             let fileName = cstr.toString()
             unsafe { LibC.free(cstr) }
-            let fullPathName = String.join([absPathStr, fileName], delimiter: SLASH_STRING)
+            let fullPathName = joinPathStrings(absPathStr, fileName, true)
             f(FileInfo(Path(fullPathName), false))
         }
 
@@ -155,7 +155,7 @@ public class Directory {
         if (containsSlash(name)) {
             throw FSException("Directory name '${name}' cannot contain path separator.")
         }
-        let pathStr = String.join([parent, name], delimiter: SLASH_STRING)
+        let pathStr = joinPathStrings(parent, name, true)
         if (exists(pathStr)) {
             throw FSException("Cannot create subdirectory: '${name}' already exists in '${pathStr}'.")
         }

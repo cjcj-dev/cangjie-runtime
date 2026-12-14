@@ -20,19 +20,10 @@ import std.collection.*
  */
 @Frozen
 public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T> {
-    if (descending) {
-        let comparator = {l: T, r: T => r.compare(l)}
-        if (stable) {
-            stableSortArray(data, comparator)
-        } else {
-            unstableSortArray(data, comparator)
-        }
+    if (stable) {
+        stableSortArray(data, descending: descending)
     } else {
-        if (stable) {
-            stableSortArray(data)
-        } else {
-            unstableSortArray(data)
-        }
+        unstableSortArray(data, descending: descending)
     }
 }
 
@@ -364,17 +355,15 @@ extend<T> Array<T> <: SortExtension where T <: Comparable<T> {
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sortDescending(): Unit {
-        let comparator = {l: T, r: T => r.compare(l)}
-        unstableSortArray(this, comparator)
+        unstableSortArray(this, descending: true)
     }
 
     @Deprecated[message: "Use global function `public func sort<T>(data: Array<T>, stable!: Bool = false, descending!: Bool = false): Unit where T <: Comparable<T>` instead."]
     public func sortDescending(stable!: Bool): Unit {
-        let comparator = {l: T, r: T => r.compare(l)}
         if (stable) {
-            stableSortArray(this, comparator)
+            stableSortArray(this, descending: true)
         } else {
-            unstableSortArray(this, comparator)
+            unstableSortArray(this, descending: true)
         }
     }
 }

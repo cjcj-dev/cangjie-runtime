@@ -139,15 +139,25 @@ public class File <: Resource & IOStream & Seekable {
         PathValidator.throwIfEmptyOrContainsNullByte("path", path, true)
 
         let filePath: Path = Path(path)
-        let parent = filePath.parent
-        if (!parent.isEmpty() && !exists(parent)) {
-            throw FSException("Cannot open file: parent directory '${parent}' does not exist.")
-        }
         // Because `filePath` may not exist before `openFile` is executed, `FileInfo` does not check whether the path exists.
         _fileDescriptor = FileDescriptor()
         _fileInfo = FileInfo(filePath, false)
         _openMode = mode
-        openFile()
+        let (ok, fsInfoErrMsg) = openFile()
+        if (!ok) {
+            let parent = filePath.parent
+            if (!parent.isEmpty() && !exists(parent)) {
+                throw FSException("Cannot open file: parent directory '${parent}' does not exist.")
+            }
+            if (_openMode == Read && !exists(_fileInfo.path)) {
+                throw FSException("Cannot open file '${_fileInfo.path}': file does not exist or permission denied.")
+            }
+            var errMsg = "Failed to open file '${_fileInfo.path}'."
+            if (fsInfoErrMsg != "") {
+                errMsg += " ${fsInfoErrMsg}."
+            }
+            throw FSException(errMsg)
+        }
     }
 
     @When[local_mode_api == "on"]
@@ -155,14 +165,24 @@ public class File <: Resource & IOStream & Seekable {
         PathValidator.throwIfEmptyOrContainsNullByte("path", path, true)
 
         let filePath: Path @local! = Path(path) @local!
-        let parent = filePath.parent
-        if (!parent.isEmpty() && !exists(parent)) {
-            throw FSException("Cannot open file: parent directory '${parent}' does not exist.")
-        }
         _fileDescriptor = FileDescriptor()
         _fileInfo = FileInfo(filePath, false)
         _openMode = mode
-        openFile()
+        let (ok, fsInfoErrMsg) = openFile()
+        if (!ok) {
+            let parent = filePath.parent
+            if (!parent.isEmpty() && !exists(parent)) {
+                throw FSException("Cannot open file: parent directory '${parent}' does not exist.")
+            }
+            if (_openMode == Read && !exists(_fileInfo.path)) {
+                throw FSException("Cannot open file '${_fileInfo.path}': file does not exist or permission denied.")
+            }
+            var errMsg = "Failed to open file '${_fileInfo.path}'."
+            if (fsInfoErrMsg != "") {
+                errMsg += " ${fsInfoErrMsg}."
+            }
+            throw FSException(errMsg)
+        }
     }
 
     /**
@@ -247,6 +267,9 @@ public class File <: Resource & IOStream & Seekable {
                 throw FSException("Failed to truncate file '${_fileInfo.path}': native function returned null.")
             }
             let result = resultPtr.read()
+            if (result.rtnCode == 0 && result.msg.isNull()) {
+                return
+            }
             LibC.free(resultPtr)
 
             try {
@@ -593,89 +616,71 @@ public class File <: Resource & IOStream & Seekable {
      * @throws FSException if path is invalid
      */
     @When[local_mode_api == "on"]
-    private func openFile(this @local?): Unit {
-        let isExists = exists(_fileInfo.path)
-        let (r, w, s, openMode): (Bool, Bool, Bool, Int32) = match ((_openMode, isExists)) {
-            case (Read, false)        => throw FSException("Cannot open file '${_fileInfo.path}': file does not exist or permission denied.")
-            case (Read, _)            => (true, false, true, READ_ONLY)
-            case (Write, _)           => (false, true, true, WRITE_ONLY)
-            case (OpenMode.Append, _) => (false, true, false, APPEND)
-            case (ReadWrite, _)       => (true, true, true, READ_WRITE)
+    private func openFile(this @local?): (Bool, String) {
+        let (r, w, s, openMode): (Bool, Bool, Bool, Int32) = match (_openMode) {
+            case Read            => (true, false, true, READ_ONLY)
+            case Write           => (false, true, true, WRITE_ONLY)
+            case OpenMode.Append => (false, true, false, APPEND)
+            case ReadWrite       => (true, true, true, READ_WRITE)
         }
         _canRead = r
         _canWrite = w
         _canSeek = s
-        var fsInfoCp: CPointer<FsInfo>
-        var fsInfo: FsInfo
+        var fsInfo = FsInfo()
         var fsInfoErrMsg = ""
 
         let pathStr = _fileInfo.path.toString()
         unsafe {
             let cPath = LibC.mallocCString(pathStr)
-            fsInfoCp = CJ_FS_OpenFile(cPath, openMode)
+            let errCode = CJ_FS_OpenFileInto(cPath, openMode, inout fsInfo)
             LibC.free(cPath)
-            if (fsInfoCp.isNull()) {
-                throw FSException("Failed to open file '${_fileInfo.path}'.")
-            }
-            fsInfo = fsInfoCp.read()
-            LibC.free(fsInfoCp)
-            try {
-                fsInfoErrMsg = fsInfo.msg.toString()
-            } finally {
-                LibC.free(fsInfo.msg)
-            }
             _fileDescriptor._fileHandle = fsInfo.fd
-        }
-        if (!isHandleValid(_fileDescriptor._fileHandle)) {
-            var errMsg = "Failed to open file '${_fileInfo.path}'."
-            if (fsInfoErrMsg != "") {
-                errMsg += " ${fsInfoErrMsg}."
+            if (errCode == 0 && isHandleValid(_fileDescriptor._fileHandle)) {
+                return (true, "")
             }
-            throw FSException(errMsg)
+            if (!fsInfo.msg.isNull()) {
+                try {
+                    fsInfoErrMsg = fsInfo.msg.toString()
+                } finally {
+                    LibC.free(fsInfo.msg)
+                }
+            }
         }
+        return (false, fsInfoErrMsg)
     }
 
     @When[local_mode_api != "on"]
-    private func openFile(): Unit {
-        let isExists = exists(_fileInfo.path)
-        let (r, w, s, openMode): (Bool, Bool, Bool, Int32) = match ((_openMode, isExists)) {
-            case (Read, false)        => throw FSException("Cannot open file '${_fileInfo.path}': file does not exist or permission denied.")
-            case (Read, _)            => (true, false, true, READ_ONLY)
-            case (Write, _)           => (false, true, true, WRITE_ONLY)
-            case (OpenMode.Append, _) => (false, true, false, APPEND)
-            case (ReadWrite, _)       => (true, true, true, READ_WRITE)
+    private func openFile(): (Bool, String) {
+        let (r, w, s, openMode): (Bool, Bool, Bool, Int32) = match (_openMode) {
+            case Read            => (true, false, true, READ_ONLY)
+            case Write           => (false, true, true, WRITE_ONLY)
+            case OpenMode.Append => (false, true, false, APPEND)
+            case ReadWrite       => (true, true, true, READ_WRITE)
         }
         _canRead = r
         _canWrite = w
         _canSeek = s
-        var fsInfoCp: CPointer<FsInfo>
-        var fsInfo: FsInfo
+        var fsInfo = FsInfo()
         var fsInfoErrMsg = ""
 
         let pathStr = _fileInfo.path.toString()
         unsafe {
             let cPath = LibC.mallocCString(pathStr)
-            fsInfoCp = CJ_FS_OpenFile(cPath, openMode)
+            let errCode = CJ_FS_OpenFileInto(cPath, openMode, inout fsInfo)
             LibC.free(cPath)
-            if (fsInfoCp.isNull()) {
-                throw FSException("Failed to open file '${pathStr}'.")
-            }
-            fsInfo = fsInfoCp.read()
-            LibC.free(fsInfoCp)
-            try {
-                fsInfoErrMsg = fsInfo.msg.toString()
-            } finally {
-                LibC.free(fsInfo.msg)
-            }
             _fileDescriptor._fileHandle = fsInfo.fd
-        }
-        if (!isHandleValid(_fileDescriptor._fileHandle)) {
-            var errMsg = "Failed to open file '${pathStr}'."
-            if (fsInfoErrMsg != "") {
-                errMsg += " ${fsInfoErrMsg}."
+            if (errCode == 0 && isHandleValid(_fileDescriptor._fileHandle)) {
+                return (true, "")
             }
-            throw FSException(errMsg)
+            if (!fsInfo.msg.isNull()) {
+                try {
+                    fsInfoErrMsg = fsInfo.msg.toString()
+                } finally {
+                    LibC.free(fsInfo.msg)
+                }
+            }
         }
+        return (false, fsInfoErrMsg)
     }
 
     @When[local_mode_api == "on"]
@@ -756,9 +761,69 @@ public class File <: Resource & IOStream & Seekable {
      * @since 0.17.4
      */
     @When[local_mode_api == "on"]
-    private func directRead(this @local?, buffer: Array<Byte> @local?): Int64 {
+    private func directReadStack512(this @local?, buffer: Array<Byte> @local?, bufSize: Int64): Int64 {
         unsafe {
-            let bufSize: Int64 = buffer.size
+            var stackBuf: VArray<Byte, $512> = VArray<Byte, $512>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    @When[local_mode_api == "on"]
+    private func directReadStack2048(this @local?, buffer: Array<Byte> @local?, bufSize: Int64): Int64 {
+        unsafe {
+            var stackBuf: VArray<Byte, $2048> = VArray<Byte, $2048>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    @When[local_mode_api == "on"]
+    private func directReadStack8192(this @local?, buffer: Array<Byte> @local?, bufSize: Int64): Int64 {
+        unsafe {
+            var stackBuf: VArray<Byte, $8192> = VArray<Byte, $8192>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    @When[local_mode_api == "on"]
+    private func directRead(this @local?, buffer: Array<Byte> @local?): Int64 {
+        let bufSize: Int64 = buffer.size
+        if (bufSize <= 512) {
+            return directReadStack512(buffer, bufSize)
+        }
+        if (bufSize <= 2048) {
+            return directReadStack2048(buffer, bufSize)
+        }
+        if (bufSize <= 8192) {
+            return directReadStack8192(buffer, bufSize)
+        }
+        unsafe {
             let native: CPointer<Byte> = LibC.malloc<Byte>(count: bufSize)
             if (native.isNull()) {
                 throw FSException("Failed to allocate a native buffer of ${bufSize} bytes for file '${_fileInfo.path}'.")
@@ -778,9 +843,66 @@ public class File <: Resource & IOStream & Seekable {
         }
     }
 
-    private func directRead(buffer: Array<Byte>): Int64 {
+    private func directReadStack512(buffer: Array<Byte>, bufSize: Int64): Int64 {
         unsafe {
-            let bufSize: Int64 = buffer.size
+            var stackBuf: VArray<Byte, $512> = VArray<Byte, $512>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    private func directReadStack2048(buffer: Array<Byte>, bufSize: Int64): Int64 {
+        unsafe {
+            var stackBuf: VArray<Byte, $2048> = VArray<Byte, $2048>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    private func directReadStack8192(buffer: Array<Byte>, bufSize: Int64): Int64 {
+        unsafe {
+            var stackBuf: VArray<Byte, $8192> = VArray<Byte, $8192>(repeat: 0u8)
+            let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
+            if (readSize > 0) {
+                let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                releaseArrayRawData(bufPtr)
+                if (rc != 0) {
+                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+                }
+            }
+            return readSize
+        }
+    }
+
+    private func directRead(buffer: Array<Byte>): Int64 {
+        let bufSize: Int64 = buffer.size
+        if (bufSize <= 512) {
+            return directReadStack512(buffer, bufSize)
+        }
+        if (bufSize <= 2048) {
+            return directReadStack2048(buffer, bufSize)
+        }
+        if (bufSize <= 8192) {
+            return directReadStack8192(buffer, bufSize)
+        }
+        unsafe {
             let native: CPointer<Byte> = LibC.malloc<Byte>(count: bufSize)
             if (native.isNull()) {
                 throw FSException("Failed to allocate a native buffer of ${bufSize} bytes for file '${_fileInfo.path}'.")
@@ -800,6 +922,51 @@ public class File <: Resource & IOStream & Seekable {
         }
     }
 
+    private func directWriteStack512(buffer: Array<Byte>, bufSize: Int64): Unit {
+        unsafe {
+            var stackBuf: VArray<Byte, $512> = VArray<Byte, $512>(repeat: 0u8)
+            let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
+            releaseArrayRawData(bufPtr)
+            if (rc != 0) {
+                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            }
+            if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
+                throw FSException("Failed to write to file '${_fileInfo.path}'.")
+            }
+        }
+    }
+
+    private func directWriteStack2048(buffer: Array<Byte>, bufSize: Int64): Unit {
+        unsafe {
+            var stackBuf: VArray<Byte, $2048> = VArray<Byte, $2048>(repeat: 0u8)
+            let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
+            releaseArrayRawData(bufPtr)
+            if (rc != 0) {
+                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            }
+            if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
+                throw FSException("Failed to write to file '${_fileInfo.path}'.")
+            }
+        }
+    }
+
+    private func directWriteStack8192(buffer: Array<Byte>, bufSize: Int64): Unit {
+        unsafe {
+            var stackBuf: VArray<Byte, $8192> = VArray<Byte, $8192>(repeat: 0u8)
+            let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
+            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
+            releaseArrayRawData(bufPtr)
+            if (rc != 0) {
+                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            }
+            if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
+                throw FSException("Failed to write to file '${_fileInfo.path}'.")
+            }
+        }
+    }
+
     /**
      * Write the array to the file and return the bytes successfully written into the file.
      *
@@ -810,8 +977,20 @@ public class File <: Resource & IOStream & Seekable {
      * @throws FSException if system failed to write the file
      */
     private func directWrite(buffer: Array<Byte>): Unit {
+        let bufSize: Int64 = buffer.size
+        if (bufSize <= 512) {
+            directWriteStack512(buffer, bufSize)
+            return
+        }
+        if (bufSize <= 2048) {
+            directWriteStack2048(buffer, bufSize)
+            return
+        }
+        if (bufSize <= 8192) {
+            directWriteStack8192(buffer, bufSize)
+            return
+        }
         unsafe {
-            let bufSize: Int64 = buffer.size
             let native: CPointer<Byte> = LibC.malloc<Byte>(count: bufSize)
             if (native.isNull()) {
                 throw FSException("Failed to allocate a native buffer of ${bufSize} bytes for file '${_fileInfo.path}'.")

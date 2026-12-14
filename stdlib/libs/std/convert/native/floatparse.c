@@ -7,6 +7,7 @@
  */
 
 #define _GNU_SOURCE
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <locale.h>
@@ -21,14 +22,8 @@
 #define HAS_STRTOD_L 0
 #endif
 
-extern double* CJ_STRTOD(char* str)
+static double ParseDoubleCLocale(const char* str, char** endPtr)
 {
-    if (str == NULL) {
-        return NULL;
-    }
-    char* p = NULL;
-    double value;
-
 #if HAS_STRTOD_L
     static locale_t cLocale = NULL;
     static atomic_int localeInitState = 0;
@@ -44,14 +39,47 @@ extern double* CJ_STRTOD(char* str)
     while (atomic_load(&localeInitState) == 1) {
     }
     if (cLocale != NULL) {
-        value = strtod_l(str, &p, cLocale);
-    } else {
-        value = strtod(str, &p);
+        return strtod_l(str, endPtr, cLocale);
     }
-#else
-    value = strtod(str, &p);
 #endif
+    return strtod(str, endPtr);
+}
 
+extern int32_t CJ_STRTOD_LEN(const uint8_t* ptr, size_t len, double* out)
+{
+    if (ptr == NULL || out == NULL || len == 0) {
+        return 0;
+    }
+    char stackBuf[128];
+    char* buf = stackBuf;
+    if (len >= sizeof(stackBuf)) {
+        buf = (char*)malloc(len + 1);
+        if (buf == NULL) {
+            return 0;
+        }
+    }
+    memcpy(buf, ptr, len);
+    buf[len] = '\0';
+
+    char* p = NULL;
+    double value = ParseDoubleCLocale(buf, &p);
+    int32_t ok = (p != NULL && (size_t)(p - buf) == len) ? 1 : 0;
+    if (buf != stackBuf) {
+        free(buf);
+    }
+    if (ok) {
+        *out = value;
+    }
+    return ok;
+}
+
+extern double* CJ_STRTOD(char* str)
+{
+    if (str == NULL) {
+        return NULL;
+    }
+    char* p = NULL;
+    double value = ParseDoubleCLocale(str, &p);
     if (p == NULL || strlen(p) > 0) {
         return NULL;
     }

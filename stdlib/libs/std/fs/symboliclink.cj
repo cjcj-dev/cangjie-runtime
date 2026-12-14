@@ -29,6 +29,9 @@ public class SymbolicLink {
                     throw FSException("Memory allocation failed in native code.")
                 }
                 let ret = pRet.read()
+                if (ret.rtnCode == 0 && ret.msg.isNull()) {
+                    return
+                }
                 LibC.free(pRet)
                 if (ret.rtnCode == 0) {
                     return

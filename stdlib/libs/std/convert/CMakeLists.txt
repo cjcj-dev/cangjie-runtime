@@ -9,6 +9,7 @@ add_subdirectory(native)
 
 set(CONVERT_SRCS
     base.cj
+    float_pow5_table.cj
     parsable.cj
     formattable.cj
     CACHE INTERNAL "")

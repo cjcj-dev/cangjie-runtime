@@ -578,17 +578,37 @@ func fixLongPath(path: String @local?): String @local? {
     path
 }
 
+func joinPathStrings(left: String, right: String, addSlash: Bool): String {
+    let leftRaw = unsafe { left.rawData() }
+    let rightRaw = unsafe { right.rawData() }
+    let leftLen = leftRaw.size
+    let rightLen = rightRaw.size
+    let slashLen = if (addSlash) { 1 } else { 0 }
+    let totalLen = leftLen + slashLen + rightLen
+    let buf = Array<Byte>(totalLen, repeat: 0u8)
+    leftRaw.copyTo(buf, 0, 0, leftLen)
+    if (addSlash) {
+        unsafe { buf.setUnchecked(leftLen, PATH_SEPARATOR_BYTE) }
+    }
+    if (rightLen > 0) {
+        rightRaw.copyTo(buf, 0, leftLen + slashLen, rightLen)
+    }
+    return unsafe { String.fromUtf8Unchecked(buf) }
+}
+
 func callNativeFunc(path: String, nativeFunc: CFunc<(CString) -> CPointer<FsError>>, errMsgPrefix: String): Unit {
     unsafe {
         let cPath = LibC.mallocCString(path)
         let resultptr = nativeFunc(cPath)
+        LibC.free(cPath)
         if (resultptr.isNull()) {
-            LibC.free(cPath)
             throw FSException("Memory allocation failed in native code.")
         }
         let result = resultptr.read()
+        if (result.rtnCode == 0 && result.msg.isNull()) {
+            return
+        }
         LibC.free(resultptr)
-        LibC.free(cPath)
         if (result.rtnCode < 0) {
             try {
                 let errMessage = result.msg.toString()

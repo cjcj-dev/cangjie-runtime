@@ -20,8 +20,23 @@ public func unstableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
     unstableSortArray(data)
 }
 
-func unstableSortArray<T>(data: Array<T>): Unit where T <: Comparable<T> {
+func unstableSortArray<T>(data: Array<T>, descending!: Bool = false): Unit where T <: Comparable<T> {
     if (data.size < 2) {
+        return
+    }
+    if (tryPrimitiveUnstableSort(data, descending)) {
+        return
+    }
+    if (descending) {
+        let comparator = {l: T, r: T => r.compare(l)}
+        if (data.isAscending(0, data.size - 1, comparator)) {
+            return
+        }
+        if (data.isDescending(0, data.size - 1, comparator)) {
+            data.reverseRange(0, data.size - 1)
+            return
+        }
+        data.introSort(0, data.size - 1, data.depth(), comparator)
         return
     }
     if (data.isAscending(0, data.size - 1)) {
@@ -29,9 +44,6 @@ func unstableSortArray<T>(data: Array<T>): Unit where T <: Comparable<T> {
     }
     if (data.isDescending(0, data.size - 1)) {
         data.reverseRange(0, data.size - 1)
-        return
-    }
-    if (tryPrimitiveUnstableSort(data)) {
         return
     }
     data.introSort(0, data.size - 1, data.depth())

@@ -78,6 +78,9 @@ public func remove(path: String, recursive!: Bool = false): Unit {
                 throw FSException("Memory allocation failed in native code when removing '${path}'.")
             }
             let ret = pret.read()
+            if (ret.rtnCode == 0 && ret.msg.isNull()) {
+                return
+            }
             LibC.free(pret)
             if (ret.rtnCode == 0) {
                 return
@@ -141,6 +144,9 @@ public func rename(sourcePath: String, to!: String, overwrite!: Bool = false): U
             throw FSException("Memory allocation failed in native code when renaming '${sourcePath}' to '${to}'.")
         }
         let result = unsafe { resultptr.read() }
+        if (result.rtnCode == 0 && result.msg.isNull()) {
+            return
+        }
         unsafe { LibC.free(resultptr) }
         if (result.rtnCode == 0) {
             return

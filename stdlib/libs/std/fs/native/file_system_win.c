@@ -428,10 +428,12 @@ extern FsError* CJ_FS_NormalizePath(const char* path, char* realPath)
     if (dwRet > NORMALIZE_PATH_BUF_SIZE) {
         return GetLastErrorResult();
     }
-    FsError* result = GetDefaultResult();
+    FsError* result = (FsError*)malloc(sizeof(FsError));
     if (result == NULL) {
         return NULL;
     }
+    result->rtnCode = 0;
+    result->msg = NULL;
     char* tempRealPath = Wchar2Char(temp);
     if (tempRealPath == NULL) {
         free(result);
@@ -444,6 +446,27 @@ extern FsError* CJ_FS_NormalizePath(const char* path, char* realPath)
     free((void*)tempRealPath);
     result->rtnCode = (int64_t)strlen(realPath);
     return result;
+}
+
+extern int64_t CJ_FS_NormalizePathInto(const char* path, char* realPath, FsError* out)
+{
+    FsError* res = CJ_FS_NormalizePath(path, realPath);
+    if (res == NULL) {
+        if (out != NULL) {
+            out->rtnCode = -1;
+            out->msg = NULL;
+        }
+        return -1;
+    }
+    int64_t code = res->rtnCode;
+    if (out != NULL) {
+        out->rtnCode = res->rtnCode;
+        out->msg = res->msg;
+    }
+    if (res->rtnCode != 0 || res->msg != NULL) {
+        free(res);
+    }
+    return code;
 }
 
 static bool IsLinkToFDirExists(const char* path)
@@ -982,27 +1005,41 @@ static HANDLE OpenFile4Win32(const wchar_t* wPath, int32_t openMode)
     return fd;
 }
 
+extern int32_t CJ_FS_OpenFileInto(const char* path, int32_t openMode, FsInfo* out)
+{
+    if (out == NULL) {
+        return EINVAL;
+    }
+    out->fd = NULL;
+    out->msg = NULL;
+
+    const wchar_t* wPath = GetWPath(path);
+    if (wPath == NULL) {
+        DWORD err = GetLastError();
+        out->msg = CJ_FS_FormatMessage(err);
+        return (int32_t)err;
+    }
+
+    HANDLE fd = OpenFile4Win32(wPath, openMode);
+    free((void*)wPath);
+    if (fd == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        out->fd = NULL;
+        out->msg = CJ_FS_FormatMessage(err);
+        return (int32_t)err;
+    }
+    out->fd = fd;
+    out->msg = NULL;
+    return 0;
+}
+
 extern FsInfo* CJ_FS_OpenFile(const char* path, int32_t openMode)
 {
     FsInfo* result = GetDefaultFsResult();
     if (result == NULL) {
         return NULL;
     }
-
-    const wchar_t* wPath = GetWPath(path);
-
-    if (wPath == NULL) {
-        result->msg = CJ_FS_FormatMessage(GetLastError());
-        return result;
-    }
-
-    HANDLE fd = OpenFile4Win32(wPath, openMode);
-    free((void*)wPath);
-    result->fd = fd;
-    if (fd == INVALID_HANDLE_VALUE) {
-        result->fd = NULL;
-        result->msg = CJ_FS_FormatMessage(GetLastError());
-    }
+    (void)CJ_FS_OpenFileInto(path, openMode, result);
     return result;
 }
 

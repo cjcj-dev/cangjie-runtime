@@ -17,6 +17,7 @@ package std.fs
 foreign {
     // Path
     func CJ_FS_NormalizePath(path: CString, realPath: CPointer<UInt8>): CPointer<FsError> // (<= 0): error, (> 0): real path size
+    func CJ_FS_NormalizePathInto(path: CString, realPath: CPointer<UInt8>, out: CPointer<FsError>): Int64
 
     // FileInfo
     func CJ_FS_PathSize(path: CString): Int64 // -1: failed, (>= 0): file size
@@ -47,6 +48,7 @@ foreign {
 
     // File
     func CJ_FS_OpenFile(path: CString, openMode: Int32): CPointer<FsInfo>
+    func CJ_FS_OpenFileInto(path: CString, openMode: Int32, out: CPointer<FsInfo>): Int32
     func CJ_FS_Seek(fd: FileHandle, whence: Int32, offset: Int64): Int64 // -1: failed, (>= 0): distance from the start position
     func CJ_FS_CloseFile(fd: FileHandle): Int64 // -1: failed, (>= 0): success
     func CJ_FS_GetFileSize(fd: FileHandle): Int64 // -1: failed, (>= 0): file size
@@ -83,12 +85,12 @@ foreign {
  */
 @C
 struct FsError {
-    let rtnCode: Int64 = -1
-    let msg: CString = CString(CPointer<UInt8>())
+    var rtnCode: Int64 = -1
+    var msg: CString = CString(CPointer<UInt8>())
 }
 
 @C
 struct FsInfo {
-    let fd: FileHandle = InvalidHandle
-    let msg: CString = CString(CPointer<UInt8>())
+    var fd: FileHandle = InvalidHandle
+    var msg: CString = CString(CPointer<UInt8>())
 }

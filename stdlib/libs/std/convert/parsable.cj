@@ -18,6 +18,9 @@ package std.convert
 @FastNative
 foreign func CJ_STRTOD(str: CString): CPointer<Float64>
 
+@FastNative
+foreign func CJ_STRTOD_LEN(ptr: CPointer<UInt8>, len: UIntNative, out: CPointer<Float64>): Int32
+
 /**
  * @Description Provide an unified abstraction to support specific types of parsing from strings.
  *
@@ -1168,104 +1171,434 @@ func toRadixStringCom(u: UInt64, radix: Int64): String {
     }
 }
 
+@OverflowWrapping
+private func isAsciiWsByte(b: Byte): Bool {
+    b == 0x20u8 || (b >= 0x09u8 && b <= 0x0Du8)
+}
+
+@OverflowWrapping
+private func clz64(x: UInt64): Int64 {
+    var v = x
+    var n: Int64 = 0
+    if ((v & 0xFFFF_FFFF_0000_0000u64) == 0u64) {
+        n += 32
+        v <<= 32
+    }
+    if ((v & 0xFFFF_0000_0000_0000u64) == 0u64) {
+        n += 16
+        v <<= 16
+    }
+    if ((v & 0xFF00_0000_0000_0000u64) == 0u64) {
+        n += 8
+        v <<= 8
+    }
+    if ((v & 0xF000_0000_0000_0000u64) == 0u64) {
+        n += 4
+        v <<= 4
+    }
+    if ((v & 0xC000_0000_0000_0000u64) == 0u64) {
+        n += 2
+        v <<= 2
+    }
+    if ((v & 0x8000_0000_0000_0000u64) == 0u64) {
+        n += 1
+    }
+    return n
+}
+
+@OverflowWrapping
+private func umul128(a: UInt64, b: UInt64): (UInt64, UInt64) {
+    let aLo = a & 0xFFFF_FFFFu64
+    let aHi = a >> 32
+    let bLo = b & 0xFFFF_FFFFu64
+    let bHi = b >> 32
+
+    let p00 = aLo * bLo
+    let p01 = aLo * bHi
+    let p10 = aHi * bLo
+    let p11 = aHi * bHi
+
+    let mid = (p00 >> 32) + (p01 & 0xFFFF_FFFFu64) + (p10 & 0xFFFF_FFFFu64)
+    let lo = (p00 & 0xFFFF_FFFFu64) | (mid << 32)
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    return (hi, lo)
+}
+
+private func parseFloatFromCffiBytes(bytes: Array<Byte>, start: Int64, len: Int64): (Int32, Float64) {
+    var out: Float64 = 0.0
+    var ok: Int32 = 0
+    unsafe {
+        let handle = acquireArrayRawData(bytes)
+        ok = CJ_STRTOD_LEN(handle.pointer + start, UIntNative(len), inout out)
+        releaseArrayRawData(handle)
+    }
+    if (ok != 0) {
+        return (0, out)
+    }
+    return (2, 0.0)
+}
+
+@OverflowWrapping
+private func eiselLemireFloat64(mantissa: UInt64, exp10: Int64, isNeg: Bool): (Bool, Float64) {
+    if (exp10 < FLOAT_POW5_MIN_EXP) {
+        let bits = if (isNeg) { 0x8000_0000_0000_0000u64 } else { 0u64 }
+        return (true, Float64.fromBits(bits))
+    }
+    if (exp10 > FLOAT_POW5_MAX_EXP) {
+        let bits = if (isNeg) { 0xFFF0_0000_0000_0000u64 } else { 0x7FF0_0000_0000_0000u64 }
+        return (true, Float64.fromBits(bits))
+    }
+    let lz = clz64(mantissa)
+    let w = mantissa << lz
+    let idx = exp10 - FLOAT_POW5_MIN_EXP
+    let hi = unsafe { FLOAT_POW5_HI.getUnchecked(idx) }
+    var (upper, lower) = umul128(w, hi)
+    if ((upper & 0x1FFu64) == 0x1FFu64) {
+        let lo = unsafe { FLOAT_POW5_LO.getUnchecked(idx) }
+        let (mid2, _) = umul128(w, lo)
+        let merged = lower + mid2
+        if (merged < lower) {
+            upper += 1u64
+        }
+        lower = merged
+        if (lower == 0xFFFF_FFFF_FFFF_FFFFu64 && (upper & 0x1FFu64) == 0x1FFu64) {
+            return (false, 0.0)
+        }
+    }
+    let upperbit = Int64(upper >> 63)
+    let shift = 9 + upperbit
+    let mant54 = upper >> shift
+    var biasedExp = ((217706 * exp10) >> 16) + 1086 + upperbit - lz
+    if (biasedExp < -54) {
+        let bits = if (isNeg) { 0x8000_0000_0000_0000u64 } else { 0u64 }
+        return (true, Float64.fromBits(bits))
+    }
+    if (biasedExp > 2047) {
+        let bits = if (isNeg) { 0xFFF0_0000_0000_0000u64 } else { 0x7FF0_0000_0000_0000u64 }
+        return (true, Float64.fromBits(bits))
+    }
+    if (biasedExp <= 0 || biasedExp == 2047) {
+        return (false, 0.0)
+    }
+    if ((mant54 & 1u64) == 1u64) {
+        let stickyMask = (1u64 << shift) - 1u64
+        if ((upper & stickyMask) == 0u64) {
+            return (false, 0.0)
+        }
+    }
+    var mant53 = (mant54 + 1u64) >> 1
+    if (mant53 >= (1u64 << 53)) {
+        mant53 >>= 1
+        biasedExp += 1
+        if (biasedExp >= 2047) {
+            let bits = if (isNeg) { 0xFFF0_0000_0000_0000u64 } else { 0x7FF0_0000_0000_0000u64 }
+            return (true, Float64.fromBits(bits))
+        }
+    }
+    let signBit = if (isNeg) { 0x8000_0000_0000_0000u64 } else { 0u64 }
+    let bits = signBit | (UInt64(biasedExp) << 52) | (mant53 & 0x000F_FFFF_FFFF_FFFFu64)
+    return (true, Float64.fromBits(bits))
+}
+
+@OverflowWrapping
+func parseFloat64Core(data: String): (Int32, Float64) {
+    let bytes = unsafe { data.rawData() }
+    let rawLen = bytes.size
+    if (rawLen == 0) {
+        return (1, 0.0)
+    }
+    var start: Int64 = 0
+    var end: Int64 = rawLen
+    if (unsafe { bytes.getUnchecked(0) } <= 0x20u8) {
+        while (start < end && isAsciiWsByte(unsafe { bytes.getUnchecked(start) })) {
+            start++
+        }
+        if (start == end) {
+            return (2, 0.0)
+        }
+    }
+    if (unsafe { bytes.getUnchecked(end - 1) } <= 0x20u8) {
+        while (end > start && isAsciiWsByte(unsafe { bytes.getUnchecked(end - 1) })) {
+            end--
+        }
+    }
+
+    var p = start
+    var isNeg = false
+    let b0 = unsafe { bytes.getUnchecked(p) }
+    if (b0 == b'-') {
+        isNeg = true
+        p++
+        if (p == end) {
+            return (2, 0.0)
+        }
+    } else if (b0 == b'+') {
+        p++
+        if (p == end) {
+            return (2, 0.0)
+        }
+    }
+
+    let c0 = unsafe { bytes.getUnchecked(p) }
+    if (!((c0 >= b'0' && c0 <= b'9') || c0 == b'.')) {
+        return parseFloatFromCffiBytes(bytes, start, end - start)
+    }
+    if (c0 == b'0' && p + 1 < end) {
+        let c1 = unsafe { bytes.getUnchecked(p + 1) }
+        if (c1 == b'x' || c1 == b'X') {
+            return parseFloatFromCffiBytes(bytes, start, end - start)
+        }
+    }
+
+    var mantissa: UInt64 = 0u64
+    var exp10: Int64 = 0
+    var sigDigits: Int64 = 0
+    var hasDigit = false
+    var truncated = false
+
+    while (p < end && unsafe { bytes.getUnchecked(p) } == b'0') {
+        hasDigit = true
+        p++
+    }
+    while (p < end) {
+        let c = unsafe { bytes.getUnchecked(p) }
+        if (c < b'0' || c > b'9') {
+            break
+        }
+        let d = c - b'0'
+        hasDigit = true
+        if (sigDigits < 19) {
+            mantissa = mantissa * 10u64 + UInt64(d)
+            sigDigits++
+        } else {
+            exp10++
+            if (d != 0u8) {
+                truncated = true
+            }
+        }
+        p++
+    }
+    if (p < end && unsafe { bytes.getUnchecked(p) } == b'.') {
+        p++
+        if (sigDigits == 0) {
+            while (p < end && unsafe { bytes.getUnchecked(p) } == b'0') {
+                hasDigit = true
+                exp10--
+                p++
+            }
+        }
+        while (p < end) {
+            let c = unsafe { bytes.getUnchecked(p) }
+            if (c < b'0' || c > b'9') {
+                break
+            }
+            let d = c - b'0'
+            hasDigit = true
+            if (sigDigits < 19) {
+                mantissa = mantissa * 10u64 + UInt64(d)
+                sigDigits++
+                exp10--
+            } else if (d != 0u8) {
+                truncated = true
+            }
+            p++
+        }
+    }
+    if (!hasDigit) {
+        return (2, 0.0)
+    }
+
+    if (p < end) {
+        let ec = unsafe { bytes.getUnchecked(p) }
+        if (ec == b'e' || ec == b'E') {
+            p++
+            if (p == end) {
+                return (2, 0.0)
+            }
+            var expNeg = false
+            let es = unsafe { bytes.getUnchecked(p) }
+            if (es == b'-') {
+                expNeg = true
+                p++
+            } else if (es == b'+') {
+                p++
+            }
+            if (p == end) {
+                return (2, 0.0)
+            }
+            var expVal: Int64 = 0
+            var hasExpDigit = false
+            while (p < end) {
+                let c = unsafe { bytes.getUnchecked(p) }
+                if (c < b'0' || c > b'9') {
+                    break
+                }
+                let d = c - b'0'
+                hasExpDigit = true
+                if (expVal < 1_000_000_000) {
+                    expVal = expVal * 10 + Int64(d)
+                }
+                p++
+            }
+            if (!hasExpDigit) {
+                return (2, 0.0)
+            }
+            if (expNeg) {
+                exp10 -= expVal
+            } else {
+                exp10 += expVal
+            }
+        }
+    }
+    if (p != end) {
+        return (2, 0.0)
+    }
+
+    if (truncated) {
+        return parseFloatFromCffiBytes(bytes, start, end - start)
+    }
+    if (mantissa == 0u64) {
+        let bits = if (isNeg) { 0x8000_0000_0000_0000u64 } else { 0u64 }
+        return (0, Float64.fromBits(bits))
+    }
+
+    if (mantissa <= 9007199254740991u64 && exp10 >= -22 && exp10 <= 22) {
+        var v = Float64(mantissa)
+        if (exp10 > 0) {
+            v *= unsafe { FLOAT_POW10_EXACT.getUnchecked(exp10) }
+        } else if (exp10 < 0) {
+            v /= unsafe { FLOAT_POW10_EXACT.getUnchecked(-exp10) }
+        }
+        if (isNeg) {
+            v = -v
+        }
+        return (0, v)
+    }
+
+    let (ok, val) = eiselLemireFloat64(mantissa, exp10, isNeg)
+    if (ok) {
+        return (0, val)
+    }
+    return parseFloatFromCffiBytes(bytes, start, end - start)
+}
+
+func throwFloatParseError(status: Int32): Nothing {
+    if (status == 1) {
+        throw IllegalArgumentException("The string is empty.")
+    }
+    throw IllegalArgumentException("The string does not comply with the floating point number syntax.")
+}
+
+@OverflowWrapping
+func parseFloat64(data: String): Float64 {
+    let bytes = unsafe { data.rawData() }
+    let n = bytes.size
+    if (n > 0 && n <= 15) {
+        let b0 = unsafe { bytes.getUnchecked(0) }
+        if (b0 >= b'0' && b0 <= b'9') {
+            var m: UInt64 = UInt64(b0 - b'0')
+            var i: Int64 = 1
+            var dotPos: Int64 = -1
+            var ok = true
+            while (i < n) {
+                let c = unsafe { bytes.getUnchecked(i) }
+                if (c >= b'0' && c <= b'9') {
+                    m = m * 10u64 + UInt64(c - b'0')
+                } else if (c == b'.' && dotPos < 0) {
+                    dotPos = i
+                } else {
+                    ok = false
+                    break
+                }
+                i++
+            }
+            if (ok) {
+                if (dotPos < 0 || dotPos == n - 1) {
+                    return Float64(m)
+                }
+                return Float64(m) / unsafe { FLOAT_POW10_EXACT.getUnchecked(n - 1 - dotPos) }
+            }
+        }
+    }
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return value
+    }
+    throwFloatParseError(status)
+}
+
+@OverflowWrapping
+func tryParseFloat64(data: String): Option<Float64> {
+    let bytes = unsafe { data.rawData() }
+    let n = bytes.size
+    if (n > 0 && n <= 15) {
+        let b0 = unsafe { bytes.getUnchecked(0) }
+        if (b0 >= b'0' && b0 <= b'9') {
+            var m: UInt64 = UInt64(b0 - b'0')
+            var i: Int64 = 1
+            var dotPos: Int64 = -1
+            var ok = true
+            while (i < n) {
+                let c = unsafe { bytes.getUnchecked(i) }
+                if (c >= b'0' && c <= b'9') {
+                    m = m * 10u64 + UInt64(c - b'0')
+                } else if (c == b'.' && dotPos < 0) {
+                    dotPos = i
+                } else {
+                    ok = false
+                    break
+                }
+                i++
+            }
+            if (ok) {
+                if (dotPos < 0 || dotPos == n - 1) {
+                    return Some(Float64(m))
+                }
+                return Some(Float64(m) / unsafe { FLOAT_POW10_EXACT.getUnchecked(n - 1 - dotPos) })
+            }
+        }
+    }
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return Some(value)
+    }
+    return None
+}
+
+func parseFloat32(data: String): Float32 {
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return Float32.fromFloat64(value)
+    }
+    throwFloatParseError(status)
+}
+
+func tryParseFloat32(data: String): Option<Float32> {
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return Some(Float32.fromFloat64(value))
+    }
+    return None
+}
+
+func parseFloat16(data: String): Float16 {
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return Float16.fromFloat64(value)
+    }
+    throwFloatParseError(status)
+}
+
+func tryParseFloat16(data: String): Option<Float16> {
+    let (status, value) = parseFloat64Core(data)
+    if (status == 0) {
+        return Some(Float16.fromFloat64(value))
+    }
+    return None
+}
+
 interface FloatParsable<T> {
     static func fromFloat64(n: Float64): T
-}
-
-func parseFloat<T>(data: String): T where T <: FloatParsable<T> {
-    match (doParseFloat<T>(data)) {
-        case Success(n) => n
-        case Failure(str) => throw IllegalArgumentException(str)
-    }
-}
-
-func tryParseFloat<T>(data: String): Option<T> where T <: FloatParsable<T> {
-    match (doParseFloat<T>(data)) {
-        case Success(n) => Some(n)
-        case _ => None
-    }
-}
-
-func doParseFloat<T>(data: String): ConvertResult<T> where T <: FloatParsable<T> {
-    if (data.isEmpty()) {
-        return Failure("The string is empty.")
-    }
-    var inputStr = data.trimAscii()
-    if (inputStr.isEmpty()) {
-        return Failure("The string does not comply with the floating point number syntax.")
-    }
-    let trimmedStr = inputStr
-
-    var result: Float64 = 0.0
-    var pointNum = 0
-    var isNative = false
-    var formatBaseNum: Float64 = 10.0
-    var digitCount = 0
-    match (inputStr[0]) {
-        case '-' =>
-            isNative = true
-            inputStr = inputStr[1..]
-        case '+' => inputStr = inputStr[1..]
-        case _ => ()
-    }
-    if (inputStr.isEmpty()) {
-        return Failure("The string does not comply with the floating point number syntax.")
-    }
-    var pointIndex = inputStr.size - 1
-
-    for (index in 0..inputStr.size) {
-        if (pointNum > 1) {
-            return Failure("The string does not comply with the floating point number syntax.")
-        }
-        if (inputStr[index] >= b'0' && inputStr[index] <= b'9') {
-            result = result * formatBaseNum + Float64(inputStr[index] - b'0')
-            digitCount++
-        } else if (inputStr[index] == b' ') {
-            return Failure("The string does not comply with the floating point number syntax.")
-        } else if (inputStr[index] == b'.') {
-            pointNum++
-            pointIndex = index
-            continue
-        } else {
-            return doParseFloatFromCffi<T>(trimmedStr)
-        }
-    }
-    if (pointNum > 1) {
-        return Failure("The string does not comply with the floating point number syntax.")
-    }
-    if (digitCount == 0) {
-        return Failure("The string does not comply with the floating point number syntax.")
-    }
-    if (digitCount > FLOAT64_MAX_DECIMAL_DIGITS) {
-        return doParseFloatFromCffi<T>(trimmedStr)
-    }
-    
-    var df = inputStr.size - pointIndex - 1
-    var leftMove: Float64 = 1.0
-    for (_ in 0..df) {
-        leftMove *= formatBaseNum
-    }
-    if (isNative) {
-        result = -(result / leftMove)
-    } else {
-        result = result / leftMove
-    }
-    return Success(T.fromFloat64(result))
-}
-
-func doParseFloatFromCffi<T>(data: String): ConvertResult<T> where T <: FloatParsable<T> {
-    var result: Float64
-    unsafe {
-        let cStr = LibC.mallocCString(data)
-        let resultPtr = CJ_STRTOD(cStr)
-        LibC.free(cStr)
-        if (resultPtr.isNull()) {
-            return Failure("The string does not comply with the floating point number syntax.")
-        }
-        result = resultPtr.read()
-        LibC.free(resultPtr)
-    }
-    Success(T.fromFloat64(result))
 }
 
 extend Float16 <: FloatParsable<Float16> {
@@ -1317,7 +1650,7 @@ extend Float16 <: Parsable<Float16> {
      */
     @Frozen
     public static func parse(data: String): Float16 {
-        parseFloat<Float16>(data)
+        parseFloat16(data)
     }
 
     /**
@@ -1328,8 +1661,9 @@ extend Float16 <: Parsable<Float16> {
      *
      * @since 0.31.2
      */
+    @Frozen
     public static func tryParse(data: String): Option<Float16> {
-        tryParseFloat<Float16>(data)
+        tryParseFloat16(data)
     }
 }
 
@@ -1352,7 +1686,7 @@ extend Float32 <: Parsable<Float32> {
      */
     @Frozen
     public static func parse(data: String): Float32 {
-        parseFloat<Float32>(data)
+        parseFloat32(data)
     }
 
     /**
@@ -1363,8 +1697,9 @@ extend Float32 <: Parsable<Float32> {
      *
      * @since 0.31.2
      */
+    @Frozen
     public static func tryParse(data: String): Option<Float32> {
-        tryParseFloat<Float32>(data)
+        tryParseFloat32(data)
     }
 }
 
@@ -1387,13 +1722,13 @@ extend Float64 <: Parsable<Float64> {
      */
     @Frozen
     public static func parse(data: String): Float64 {
-        parseFloat<Float64>(data)
+        parseFloat64(data)
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public static func parse(data: String @local?): Float64 {
-        parseFloat<Float64>(String(data))
+        parseFloat64(String(data))
     }
 
     /**
@@ -1405,8 +1740,9 @@ extend Float64 <: Parsable<Float64> {
      *
      * @since 0.31.2
      */
+    @Frozen
     public static func tryParse(data: String): Option<Float64> {
-        tryParseFloat<Float64>(data)
+        tryParseFloat64(data)
     }
 }
 

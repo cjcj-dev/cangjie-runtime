@@ -110,13 +110,8 @@ static int8_t Chmod(const char* cPath, mode_t mask)
 
 extern FsError* GetDefaultResult(void)
 {
-    FsError* result = (FsError*)malloc(sizeof(FsError));
-    if (result == NULL) {
-        return NULL;
-    }
-    result->rtnCode = 0;
-    result->msg = NULL;
-    return result;
+    static FsError g_fsSuccessResult = {0, NULL};
+    return &g_fsSuccessResult;
 }
 
 extern FsInfo* GetDefaultFsResult(void)

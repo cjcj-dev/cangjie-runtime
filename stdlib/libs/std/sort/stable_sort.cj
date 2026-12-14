@@ -8,8 +8,6 @@
 
 package std.sort
 
-import std.math.*
-
 /*
  * Stable ascending sort
  *
@@ -22,11 +20,16 @@ public func stableSort<T>(data: Array<T>): Unit where T <: Comparable<T> {
     stableSortArray(data)
 }
 
-func stableSortArray<T>(data: Array<T>): Unit where T <: Comparable<T> {
+func stableSortArray<T>(data: Array<T>, descending!: Bool = false): Unit where T <: Comparable<T> {
     if (data.size < 2) {
         return
     }
-    if (tryPrimitiveStableSort(data)) {
+    if (tryPrimitiveStableSort(data, descending)) {
+        return
+    }
+    if (descending) {
+        let comparator = {l: T, r: T => r.compare(l)}
+        data.timSort(comparator)
         return
     }
     data.timSort()
@@ -234,7 +237,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         var l1 = len1
         var s2 = start2
         var l2 = len2
-        this[ti] = this[s2]
+        unsafe { this.setUnchecked(ti, this.getUnchecked(s2)) }
         ti++
         s2++
         l2--
@@ -245,11 +248,11 @@ extend<T> Array<T> where T <: Comparable<T> {
             c1 = 0
             c2 = 0
             continueBreak = false
-            var t1 = arr[s1]
-            var t2 = this[s2]
+            var t1 = unsafe { arr.getUnchecked(s1) }
+            var t2 = unsafe { this.getUnchecked(s2) }
             while (true) {
                 if (t1 > t2) {
-                    this[ti] = t2
+                    unsafe { this.setUnchecked(ti, t2) }
                     ti++
                     s2++
                     l2--
@@ -262,9 +265,9 @@ extend<T> Array<T> where T <: Comparable<T> {
                     if (c2 > 4) {
                         break
                     }
-                    t2 = this[s2]
+                    t2 = unsafe { this.getUnchecked(s2) }
                 } else {
-                    this[ti] = t1
+                    unsafe { this.setUnchecked(ti, t1) }
                     ti++
                     s1++
                     l1--
@@ -277,7 +280,7 @@ extend<T> Array<T> where T <: Comparable<T> {
                     if (c1 > 4) {
                         break
                     }
-                    t1 = arr[s1]
+                    t1 = unsafe { arr.getUnchecked(s1) }
                 }
             }
             if (continueBreak) {
@@ -335,7 +338,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         var leftRest = len1
         var rightTail = len2 - 1
         var rightRest = len2
-        this[rightTarget] = this[leftTail]
+        unsafe { this.setUnchecked(rightTarget, this.getUnchecked(leftTail)) }
         rightTarget--
         leftTail--
         leftRest--
@@ -346,11 +349,11 @@ extend<T> Array<T> where T <: Comparable<T> {
             leftBatch = 0
             rightBatch = 0
             stopFromRight = false
-            var leftTailValue = this[leftTail]
-            var rightTailValue = rightBuffer[rightTail]
+            var leftTailValue = unsafe { this.getUnchecked(leftTail) }
+            var rightTailValue = unsafe { rightBuffer.getUnchecked(rightTail) }
             while (true) {
                 if (leftTailValue > rightTailValue) {
-                    this[rightTarget] = leftTailValue
+                    unsafe { this.setUnchecked(rightTarget, leftTailValue) }
                     rightTarget--
                     leftTail--
                     leftRest--
@@ -364,9 +367,9 @@ extend<T> Array<T> where T <: Comparable<T> {
                         break
                     }
 
-                    leftTailValue = this[leftTail]
+                    leftTailValue = unsafe { this.getUnchecked(leftTail) }
                 } else {
-                    this[rightTarget] = rightTailValue
+                    unsafe { this.setUnchecked(rightTarget, rightTailValue) }
                     rightTarget--
                     rightTail--
                     rightRest--
@@ -379,7 +382,7 @@ extend<T> Array<T> where T <: Comparable<T> {
                     if (rightBatch > 4) {
                         break
                     }
-                    rightTailValue = rightBuffer[rightTail]
+                    rightTailValue = unsafe { rightBuffer.getUnchecked(rightTail) }
                 }
             }
             if (stopFromRight) {
@@ -442,7 +445,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         // 1.44 and the +8 covers constant terms for small sizes, so the
         // formula is a strict upper bound on the stack depth; do not tighten
         // it into a lower-bound estimate.
-        let stackLen = Int64(log2(Float64(this.size)) * 3.0 / 2.0) + 8
+        let stackLen = (timSortLog2Ceil(this.size) * 3) / 2 + 8
         let startArr = Array<Int64>(stackLen, repeat: 0)
         let lengthArr = Array<Int64>(stackLen, repeat: 0)
         var endIndex = -1
@@ -633,7 +636,7 @@ extend<T> Array<T> {
         var leftRemain = len1
         var rightCursor = start2
         var rightRemain = len2
-        this[targetIndex] = this[rightCursor]
+        unsafe { this.setUnchecked(targetIndex, this.getUnchecked(rightCursor)) }
         targetIndex++
         rightCursor++
         rightRemain--
@@ -644,12 +647,12 @@ extend<T> Array<T> {
             leftCount = 0
             rightCount = 0
             shouldStop = false
-            var leftValue = cmpBuffer[leftCursor]
-            var rightValue = this[rightCursor]
+            var leftValue = unsafe { cmpBuffer.getUnchecked(leftCursor) }
+            var rightValue = unsafe { this.getUnchecked(rightCursor) }
             while (true) {
                 match (compareBy(leftValue, rightValue)) {
                     case GT =>
-                        this[targetIndex] = rightValue
+                        unsafe { this.setUnchecked(targetIndex, rightValue) }
                         targetIndex++
                         rightCursor++
                         rightRemain--
@@ -663,9 +666,9 @@ extend<T> Array<T> {
                             break
                         }
 
-                        rightValue = this[rightCursor]
+                        rightValue = unsafe { this.getUnchecked(rightCursor) }
                     case _ =>
-                        this[targetIndex] = leftValue
+                        unsafe { this.setUnchecked(targetIndex, leftValue) }
                         targetIndex++
                         leftCursor++
                         leftRemain--
@@ -679,7 +682,7 @@ extend<T> Array<T> {
                             break
                         }
 
-                        leftValue = cmpBuffer[leftCursor]
+                        leftValue = unsafe { cmpBuffer.getUnchecked(leftCursor) }
                 }
             }
             if (shouldStop) {
@@ -738,7 +741,7 @@ extend<T> Array<T> {
         var cmpLeftRest = len1
         var cmpRightTail = len2 - 1
         var cmpRightRest = len2
-        this[cmpRightTarget] = this[cmpLeftTail]
+        unsafe { this.setUnchecked(cmpRightTarget, this.getUnchecked(cmpLeftTail)) }
         cmpRightTarget--
         cmpLeftTail--
         cmpLeftRest--
@@ -749,12 +752,12 @@ extend<T> Array<T> {
             cmpLeftBatch = 0
             cmpRightBatch = 0
             cmpStopFromRight = false
-            var cmpLeftTailValue = this[cmpLeftTail]
-            var cmpRightTailValue = rightCmpBuffer[cmpRightTail]
+            var cmpLeftTailValue = unsafe { this.getUnchecked(cmpLeftTail) }
+            var cmpRightTailValue = unsafe { rightCmpBuffer.getUnchecked(cmpRightTail) }
             while (true) {
                 match (compareBy(cmpLeftTailValue, cmpRightTailValue)) {
                     case GT =>
-                        this[cmpRightTarget] = cmpLeftTailValue
+                        unsafe { this.setUnchecked(cmpRightTarget, cmpLeftTailValue) }
                         cmpRightTarget--
                         cmpLeftTail--
                         cmpLeftRest--
@@ -768,9 +771,9 @@ extend<T> Array<T> {
                             break
                         }
 
-                        cmpLeftTailValue = this[cmpLeftTail]
+                        cmpLeftTailValue = unsafe { this.getUnchecked(cmpLeftTail) }
                     case _ =>
-                        this[cmpRightTarget] = cmpRightTailValue
+                        unsafe { this.setUnchecked(cmpRightTarget, cmpRightTailValue) }
                         cmpRightTarget--
                         cmpRightTail--
                         cmpRightRest--
@@ -783,7 +786,7 @@ extend<T> Array<T> {
                         if (cmpRightBatch > 4) {
                             break
                         }
-                        cmpRightTailValue = rightCmpBuffer[cmpRightTail]
+                        cmpRightTailValue = unsafe { rightCmpBuffer.getUnchecked(cmpRightTail) }
                 }
             }
             if (cmpStopFromRight) {
@@ -846,7 +849,7 @@ extend<T> Array<T> {
         // 1.44 and the +8 covers constant terms for small sizes, so the
         // formula is a strict upper bound on the stack depth; do not tighten
         // it into a lower-bound estimate.
-        let cmpRunStackLen = Int64(log2(Float64(this.size)) * 3.0 / 2.0) + 8
+        let cmpRunStackLen = (timSortLog2Ceil(this.size) * 3) / 2 + 8
         let cmpRunStartArr = Array<Int64>(cmpRunStackLen, repeat: 0)
         let cmpRunLengthArr = Array<Int64>(cmpRunStackLen, repeat: 0)
         var cmpStackTop = -1
@@ -875,6 +878,17 @@ extend<T> Array<T> {
         }
         this.mergeAll(cmpRunStartArr, cmpRunLengthArr, cmpStackTop, cmpTemp, compareBy)
     }
+}
+
+@OverflowWrapping
+private func timSortLog2Ceil(size: Int64): Int64 {
+    var x = size
+    var bits: Int64 = 0
+    while (x > 1) {
+        x >>= 1
+        bits++
+    }
+    return bits + 1
 }
 
 class TempArray<T> {

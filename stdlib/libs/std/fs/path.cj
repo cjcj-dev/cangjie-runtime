@@ -225,16 +225,13 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
             if (isSlash(_rawPath[_rawPath.size - 1])) {
                 return this
             }
-            return Path(String.join([_rawPath, SLASH_STRING]))
+            return Path(joinPathStrings(_rawPath, "", true))
         }
         if (isAbsolutePath(path)) {
             throw FSException("Invalid argument 'path': '${path}' cannot be an absolute path.")
         }
-        var newPath = if (isSlash(_rawPath[_rawPath.size - 1])) {
-            String.join([_rawPath, path])
-        } else {
-            String.join([_rawPath, path], delimiter: SLASH_STRING)
-        }
+        let addSlash = !isSlash(_rawPath[_rawPath.size - 1])
+        let newPath = joinPathStrings(_rawPath, path, addSlash)
         checkWindowsSpecialPrefix(newPath)
         return Path(newPath)
     }
@@ -436,6 +433,9 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
     }
 
     public operator func ==(other: Path): Bool {
+        if (_rawPath == other._rawPath) {
+            return true
+        }
         this.normalize()._rawPath == other.normalize()._rawPath
     }
 
@@ -457,20 +457,15 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
     static func canonicalizePath(pathStr: String): Array<Byte> {
         unsafe {
             var realPathArr = Array<Byte>(PATH_MAX_SIZE, repeat: 0)
+            var result = FsError()
             let cPath = LibC.mallocCString(pathStr)
             var arrPtr: CPointerHandle<Byte> = acquireArrayRawData(realPathArr)
-            let resultptr = CJ_FS_NormalizePath(cPath, arrPtr.pointer)
+            let availLen = CJ_FS_NormalizePathInto(cPath, arrPtr.pointer, inout result)
             releaseArrayRawData(arrPtr)
             LibC.free(cPath)
-            if (resultptr.isNull()) {
-                throw FSException("Memory allocation failed in native code.")
-            }
-            let result = resultptr.read()
-            LibC.free(resultptr)
-            let availLen = result.rtnCode
             if (availLen <= 0) {
                 try {
-                    let errMessage = result.msg.toString()
+                    let errMessage = if (result.msg.isNull()) { "" } else { result.msg.toString() }
                     throw FSException("Failed to canonicalize path '${pathStr}': error code '${result.rtnCode}', ${errMessage.trimAscii()}.")
                 } finally {
                     LibC.free(result.msg)
@@ -485,20 +480,15 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         exclave {
             unsafe {
                 var realPathArr: Array<Byte> @local! = Array<Byte>(PATH_MAX_SIZE, repeat: 0)
+                var result = FsError()
                 let cPath = LibC.mallocCString(pathStr)
                 let arrPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(realPathArr)
-                let resultptr = CJ_FS_NormalizePath(cPath, arrPtr.pointer)
+                let availLen = CJ_FS_NormalizePathInto(cPath, arrPtr.pointer, inout result)
                 releaseArrayRawData(arrPtr)
                 LibC.free(cPath)
-                if (resultptr.isNull()) {
-                    throw FSException("Failed malloc in C code!")
-                }
-                let result = resultptr.read()
-                LibC.free(resultptr)
-                let availLen = result.rtnCode
                 if (availLen <= 0) {
                     try {
-                        let errMessage = result.msg.toString()
+                        let errMessage = if (result.msg.isNull()) { "" } else { result.msg.toString() }
                         throw FSException("Failed to canonical path `${pathStr}` return ${result.rtnCode}: \"${errMessage.trimAscii()}\".")
                     } finally {
                         LibC.free(result.msg)
@@ -528,7 +518,7 @@ class PathValidator {
     }
 
     static func throwIfContainsNullByte(name: String, path: String, isInput: Bool): Unit {
-        if (path.contains(NULL_BYTE)) {
+        if (path.indexOf(0u8).isSome()) {
             throw IllegalArgumentException(generateExceptionMessage(name, "value '${unsafe { path.rawData() }}' contains null character", isInput))
         }
     }
