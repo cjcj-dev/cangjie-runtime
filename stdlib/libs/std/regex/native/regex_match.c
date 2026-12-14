@@ -178,7 +178,7 @@ static void FreeMatchContext(MatchContext* state)
 
 #ifdef _WIN32
 static INIT_ONCE matchContextOnce = INIT_ONCE_STATIC_INIT;
-static DWORD matchContextKey = FLS_OUT_OF_INDEXES;
+static _Atomic DWORD matchContextKey = FLS_OUT_OF_INDEXES;
 
 static VOID CALLBACK DestroyMatchContext(PVOID data)
 {
@@ -190,33 +190,19 @@ static BOOL CALLBACK InitMatchContextKey(PINIT_ONCE once, PVOID param, PVOID* co
     (void)once;
     (void)param;
     (void)context;
-    matchContextKey = FlsAlloc(DestroyMatchContext);
+    atomic_store_explicit(&matchContextKey, FlsAlloc(DestroyMatchContext), memory_order_release);
     return TRUE;
 }
 #else
-#ifndef CJ_REGEX_NO_THREAD_LOCAL
-#if defined(__clang__) && defined(__has_extension)
-#if !__has_extension(c_thread_local)
-#define CJ_REGEX_NO_THREAD_LOCAL 1
-#endif
-#elif defined(__APPLE__) && defined(__APPLE_EMBEDDED_SIMULATOR__) && defined(__x86_64__)
-#define CJ_REGEX_NO_THREAD_LOCAL 1
-#endif
-#endif
-
 static pthread_once_t matchContextOnce = PTHREAD_ONCE_INIT;
 static pthread_key_t matchContextKey;
 static int matchContextKeyStatus;
-#ifndef CJ_REGEX_NO_THREAD_LOCAL
 // The key owns the allocation. Cache its pointer to avoid pthread_getspecific on every match.
 static _Thread_local MatchContext* threadMatchContext;
-#endif
 
 static void DestroyMatchContext(void* data)
 {
-#ifndef CJ_REGEX_NO_THREAD_LOCAL
     threadMatchContext = NULL;
-#endif
     FreeMatchContext(data);
 }
 
@@ -229,10 +215,11 @@ static void InitMatchContextKey(void)
 static MatchContext* GetExistingThreadState(void)
 {
 #ifdef _WIN32
-    if (matchContextKey == FLS_OUT_OF_INDEXES) {
+    DWORD key = atomic_load_explicit(&matchContextKey, memory_order_acquire);
+    if (key == FLS_OUT_OF_INDEXES) {
         return NULL;
     }
-    return FlsGetValue(matchContextKey);
+    return FlsGetValue(key);
 #else
     return threadMatchContext;
 #endif
@@ -241,23 +228,21 @@ static MatchContext* GetExistingThreadState(void)
 static MatchContext* GetThreadState(void)
 {
 #ifdef _WIN32
-    if (!InitOnceExecuteOnce(&matchContextOnce, InitMatchContextKey, NULL, NULL) ||
-        matchContextKey == FLS_OUT_OF_INDEXES) {
+    if (!InitOnceExecuteOnce(&matchContextOnce, InitMatchContextKey, NULL, NULL)) {
         return NULL;
     }
-    MatchContext* cached = FlsGetValue(matchContextKey);
-#elif defined(CJ_REGEX_NO_THREAD_LOCAL)
-    if (pthread_once(&matchContextOnce, InitMatchContextKey) != 0 || matchContextKeyStatus != 0) {
+    DWORD key = atomic_load_explicit(&matchContextKey, memory_order_acquire);
+    if (key == FLS_OUT_OF_INDEXES) {
         return NULL;
     }
-    MatchContext* cached = pthread_getspecific(matchContextKey);
+    MatchContext* cached = FlsGetValue(key);
 #else
     MatchContext* cached = threadMatchContext;
 #endif
     if (cached != NULL) {
         return cached;
     }
-#if !defined(_WIN32) && !defined(CJ_REGEX_NO_THREAD_LOCAL)
+#ifndef _WIN32
     if (pthread_once(&matchContextOnce, InitMatchContextKey) != 0 || matchContextKeyStatus != 0) {
         return NULL;
     }
@@ -269,14 +254,14 @@ static MatchContext* GetThreadState(void)
     }
 
 #ifdef _WIN32
-    if (!FlsSetValue(matchContextKey, state)) {
+    if (!FlsSetValue(key, state)) {
 #else
     if (pthread_setspecific(matchContextKey, state) != 0) {
 #endif
         FreeMatchContext(state);
         return NULL;
     }
-#if !defined(_WIN32) && !defined(CJ_REGEX_NO_THREAD_LOCAL)
+#ifndef _WIN32
     threadMatchContext = state;
 #endif
     return state;
@@ -669,7 +654,7 @@ extern int64_t CJ_REGEX_MatchSpan(RegexHandle* handle, const unsigned char* subj
     uint32_t options = (anchored && !handle->isAnchored) ? PCRE2_ANCHORED : 0u;
     const pcre2_code* re = options == 0u ? SelectMatchCode(state, handle, length, false) : handle->re;
     int rc = MatchWithOptions(state, &re, handle, subject, length, offset, options, md);
-    if (rc >= 0 && outSpan != NULL) {
+    if (rc > 0 && outSpan != NULL) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(md);
         outSpan->start = ovector[0];
         outSpan->end = ovector[1];

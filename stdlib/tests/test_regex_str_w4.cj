@@ -147,7 +147,9 @@ func testStringSplitExhaustive(): Unit {
         ("," + "x,," * 45),
         "," * 80,
         "a" * 3000,
-        ("a" * 2500) + "," + ("b" * 2500)
+        ("a" * 2500) + "," + ("b" * 2500),
+        ("xxx," + ("v," * 45) + ",yyy")[3..(4 + 90)],
+        ("zzz,," + ("w,," * 40) + ",,end")[3..(5 + 120 + 2)]
     ]
     let limits: Array<Int64> = [-5, -1, 0, 1, 2, 3, 4, 5, 31, 32, 33, 34, 100, Int64.Max]
 
@@ -224,27 +226,37 @@ func testRegexCoreAndCaptures(): Unit {
     checkEq(nm2.matchString("word"), "abc", "named word opt")
     checkEq(nm2.groupCount(), 1, "named opt groupCount")
 
-    // > 64 capture groups (tests heap fallback beyond 64-pair stack buffer!)
-    var pat70 = StringBuilder("^")
-    var subj70 = StringBuilder()
-    for (_ in 0..70) {
-        pat70.append("(a)")
-        subj70.append("a")
+    // Exact stack-vs-heap ovector boundary: 63 groups (rc=64, stack) vs 64 groups (rc=65, heap) & 70 groups
+    for (numGroups in [63, 64, 70]) {
+        var patN = StringBuilder("^")
+        var subjN = StringBuilder()
+        for (_ in 0..numGroups) {
+            patN.append("(a)")
+            subjN.append("a")
+        }
+        let rN = Regex(patN.toString())
+        let mN = rN.find(subjN.toString(), group: true).getOrThrow()
+        checkEq(mN.groupCount(), numGroups, "${numGroups} groups groupCount")
+        checkEq(mN.matchString(1), "a", "${numGroups} groups [1]")
+        checkEq(mN.matchPosition(numGroups).start, numGroups - 1, "${numGroups} groups last.start")
+        checkEq(mN.matchPosition(numGroups).end, numGroups, "${numGroups} groups last.end")
     }
-    let r70 = Regex(pat70.toString())
-    let m70 = r70.find(subj70.toString(), group: true).getOrThrow()
-    checkEq(m70.groupCount(), 70, "70 groups groupCount")
-    checkEq(m70.matchString(1), "a", "70 groups [1]")
-    checkEq(m70.matchPosition(70).start, 69, "70 groups [70].start")
-    checkEq(m70.matchPosition(70).end, 70, "70 groups [70].end")
 
     // Flags: IgnoreCase, MultiLine, Unicode
     check(Regex("hello", [RegexFlag.IgnoreCase]).matches("HeLLo"), "IgnoreCase")
     checkEq(Regex("^line", [RegexFlag.MultiLine]).findAll("line1\nline2\nline3").size, 3, "MultiLine")
     checkEq(Regex(#"\p{L}+"#, [RegexFlag.Unicode]).find("123你好世界456").getOrThrow().matchString(), "你好世界", "Unicode")
 
-    // Embedded NUL in pattern
-    check(Regex("abc\0(").matches("abc"), "embedded NUL")
+    // Embedded NUL & empty patterns hitting TLS compile cache repeatedly
+    for (_ in 0..3) {
+        check(Regex("abc\0def").matches("abc"), "embedded NUL def")
+        checkEq(Regex("abc\0def").find("abcdef").getOrThrow().matchString(), "abc", "embedded NUL truncates at NUL")
+        check(Regex("abc\0(").matches("abc"), "embedded NUL invalid tail ignored")
+        let empRe = Regex("")
+        check(empRe.matches(""), "empty pattern matches empty")
+        check(empRe.matches("xyz"), "empty pattern matches non-empty")
+        checkEq(empRe.find("xyz").getOrThrow().matchPosition().end, 0, "empty pattern span")
+    }
 
     // Invalid regex throws RegexException
     var threw = false
