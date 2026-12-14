@@ -194,21 +194,42 @@ static BOOL CALLBACK InitMatchContextKey(PINIT_ONCE once, PVOID param, PVOID* co
     return TRUE;
 }
 #else
+#ifndef CJ_REGEX_NO_THREAD_LOCAL
+#if defined(__clang__) && defined(__has_extension)
+#if !__has_extension(c_thread_local)
+#define CJ_REGEX_NO_THREAD_LOCAL 1
+#endif
+#elif defined(__APPLE__) && defined(__APPLE_EMBEDDED_SIMULATOR__) && defined(__x86_64__)
+#define CJ_REGEX_NO_THREAD_LOCAL 1
+#endif
+#endif
+
 static pthread_once_t matchContextOnce = PTHREAD_ONCE_INIT;
 static pthread_key_t matchContextKey;
 static int matchContextKeyStatus;
+#ifdef CJ_REGEX_NO_THREAD_LOCAL
+static atomic_int matchContextKeyReady;
+#else
 // The key owns the allocation. Cache its pointer to avoid pthread_getspecific on every match.
 static _Thread_local MatchContext* threadMatchContext;
+#endif
 
 static void DestroyMatchContext(void* data)
 {
+#ifndef CJ_REGEX_NO_THREAD_LOCAL
     threadMatchContext = NULL;
+#endif
     FreeMatchContext(data);
 }
 
 static void InitMatchContextKey(void)
 {
     matchContextKeyStatus = pthread_key_create(&matchContextKey, DestroyMatchContext);
+#ifdef CJ_REGEX_NO_THREAD_LOCAL
+    if (matchContextKeyStatus == 0) {
+        atomic_store_explicit(&matchContextKeyReady, 1, memory_order_release);
+    }
+#endif
 }
 #endif
 
@@ -220,6 +241,11 @@ static MatchContext* GetExistingThreadState(void)
         return NULL;
     }
     return FlsGetValue(key);
+#elif defined(CJ_REGEX_NO_THREAD_LOCAL)
+    if (atomic_load_explicit(&matchContextKeyReady, memory_order_acquire) == 0) {
+        return NULL;
+    }
+    return pthread_getspecific(matchContextKey);
 #else
     return threadMatchContext;
 #endif
@@ -236,13 +262,18 @@ static MatchContext* GetThreadState(void)
         return NULL;
     }
     MatchContext* cached = FlsGetValue(key);
+#elif defined(CJ_REGEX_NO_THREAD_LOCAL)
+    if (pthread_once(&matchContextOnce, InitMatchContextKey) != 0 || matchContextKeyStatus != 0) {
+        return NULL;
+    }
+    MatchContext* cached = pthread_getspecific(matchContextKey);
 #else
     MatchContext* cached = threadMatchContext;
 #endif
     if (cached != NULL) {
         return cached;
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(CJ_REGEX_NO_THREAD_LOCAL)
     if (pthread_once(&matchContextOnce, InitMatchContextKey) != 0 || matchContextKeyStatus != 0) {
         return NULL;
     }
@@ -261,7 +292,7 @@ static MatchContext* GetThreadState(void)
         FreeMatchContext(state);
         return NULL;
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(CJ_REGEX_NO_THREAD_LOCAL)
     threadMatchContext = state;
 #endif
     return state;
