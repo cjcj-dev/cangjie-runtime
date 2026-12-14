@@ -309,14 +309,21 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns A new HashSet containing the transformed elements from the original HashSet.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func map<R>(transform: (T) -> R): HashSet<R> where R <: Hashable & Equatable<R> {
-        let entries = myMap.entries
         var result: HashSet<R> = HashSet<R>(this.size)
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0) {
-                result.add(transform(entries[i].key))
+        if (myMap.count == 0) {
+            return result
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0) {
+                result.add(transform(slot.key))
             }
+            i++
         }
         return result
     }
@@ -328,14 +335,21 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns a new HashSet containing elements that satisfy the filtering condition.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func filter(predicate: (T) -> Bool): HashSet<T> {
-        let entries = myMap.entries
         var result: HashSet<T> = HashSet<T>(this.size)
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0 && predicate(entries[i].key)) {
-                result.add(entries[i].key)
+        if (myMap.count == 0) {
+            return result
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0 && predicate(slot.key)) {
+                result.add(slot.key)
             }
+            i++
         }
         return result
     }
@@ -347,17 +361,24 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns a new HashSet after filtering and mapping.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func filterMap<R>(transform: (T) -> Option<R>): HashSet<R> where R <: Hashable & Equatable<R> {
-        let entries = myMap.entries
         var result: HashSet<R> = HashSet<R>(this.size)
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0) {
-                match (transform(entries[i].key)) {
+        if (myMap.count == 0) {
+            return result
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0) {
+                match (transform(slot.key)) {
                     case Some(v) => result.add(v)
-                    case None => continue
+                    case None => ()
                 }
             }
+            i++
         }
         return result
     }
@@ -368,13 +389,20 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @param action the given operation function.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func forEach(action: (T) -> Unit): Unit {
-        let entries = myMap.entries
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0) {
-                action(entries[i].key)
+        if (myMap.count == 0) {
+            return
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0) {
+                action(slot.key)
             }
+            i++
         }
     }
 
@@ -385,13 +413,20 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns true if all elements in the HashSet satisfy the condition, otherwise returns false.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func all(predicate: (T) -> Bool): Bool {
-        let entries = myMap.entries
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0 && !predicate(entries[i].key)) {
+        if (myMap.count == 0) {
+            return true
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0 && !predicate(slot.key)) {
                 return false
             }
+            i++
         }
         return true
     }
@@ -403,13 +438,20 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns Whether there is any element that satisfies the condition.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func any(predicate: (T) -> Bool): Bool {
-        let entries = myMap.entries
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0 && predicate(entries[i].key)) {
+        if (myMap.count == 0) {
+            return false
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0 && predicate(slot.key)) {
                 return true
             }
+            i++
         }
         return false
     }
@@ -421,15 +463,9 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns Whether all elements in the current HashSet do not satisfy the condition.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func none(predicate: (T) -> Bool): Bool {
-        let entries = myMap.entries
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0 && predicate(entries[i].key)) {
-                return false
-            }
-        }
-        return true
+        return !any(predicate)
     }
 
     /**
@@ -440,14 +476,21 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns the final computed value.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func fold<R>(initial: R, operation: (R, T) -> R): R {
         var result: R = initial
-        let entries = myMap.entries
-        let len = entries.size
-        for (i in 0..len) {
-            if (entries[i].hash >= 0) {
-                result = operation(result, entries[i].key)
+        if (myMap.count == 0) {
+            return result
+        }
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0) {
+                result = operation(result, slot.key)
             }
+            i++
         }
         return result
     }
@@ -459,29 +502,31 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @returns the final computed value.
      */
     @When[env != "ohos"]
+    @OverflowWrapping
     public func reduce(operation: (T, T) -> T): Option<T> {
-        if (size <= 0) {
+        if (myMap.count == 0) {
             return None<T>
         }
-        let entries = myMap.entries
-        let len = entries.size
-        var index = 0
+        let slotsArr = myMap.slots
+        let len = slotsArr.size
+        var i = 0
         var result: T = unsafe { zeroValue<T>() }
-        while (index < len) {
-            if (entries[index].hash >= 0) {
-                result = entries[index].key
-                index++
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            i++
+            if (slot.hash != 0) {
+                result = slot.key
                 break
             }
-            index++
         }
-        while (index < len) {
-            if (entries[index].hash >= 0) {
-                result = operation(result, entries[index].key)
+        while (i < len) {
+            let slot = unsafe { slotsArr.getUnchecked(i) }
+            if (slot.hash != 0) {
+                result = operation(result, slot.key)
             }
-            index++
+            i++
         }
-        return result
+        return Some(result)
     }
 
     /**
