@@ -43,9 +43,13 @@ public class Matcher {
      * @return MatchData's Option where the entire region matches this matcher's pattern.
      */
     public func fullMatch(): Option<MatchData> {
-        match (findFromBegin()) {
+        if (begin != 0) {
+            return None
+        }
+        match (regex.findFromAnchored(input, 0, group: true)) {
             case Some(md) =>
-                if (md.matchString().size != this.input.size) {
+                let pos = md.matchPosition()
+                if (pos.end - pos.start != this.input.size) {
                     return None
                 }
                 Some(md)
@@ -53,23 +57,12 @@ public class Matcher {
         }
     }
 
-    private func findFromBegin(): Option<MatchData> {
-        return regex.findFrom(input, begin, group: true)
-    }
-
     /**
      * Attempts to match the region against the pattern from beginning.
      * @return MatchData's Option where the entire region matches this matcher's pattern.
      */
     public func matchStart(): Option<MatchData> {
-        match (findFromBegin()) {
-            case Some(md) =>
-                if (this.input.startsWith(md.matchString())) {
-                    return md
-                }
-                None
-            case None => None
-        }
+        return regex.findFromAnchored(input, begin, group: true)
     }
 
     private func checkBounds(mdOption: Option<MatchData>): Bool {

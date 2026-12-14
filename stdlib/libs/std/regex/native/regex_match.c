@@ -38,8 +38,11 @@
 #define CJ_REGEX_BATCH_SIZE (64)
 #define CJ_REGEX_JIT_MIN_LENGTH (512)
 #define CJ_REGEX_CACHE_SLOTS (64)
+#define CJ_REGEX_TLS_CACHE_SLOTS (16)
 #define CJ_REGEX_CACHE_PATTERN_LIMIT (256)
 #define CJ_REGEX_CACHE_CODE_LIMIT (4096)
+#define CJ_REGEX_TLS_OVEC_INIT (32)
+#define CJ_REGEX_TLS_OVEC_MAX (256)
 
 typedef enum {
     JIT_COLD, JIT_WARM, JIT_COMPILING, JIT_READY, JIT_DISABLED
@@ -50,6 +53,10 @@ typedef struct RegexHandle {
     pcre2_code* jit;
     atomic_size_t refs;
     atomic_uchar jitState;
+    uint32_t ovecCount;
+    bool usesUtf;
+    bool usesLF;
+    bool isAnchored;
 } RegexHandle;
 
 typedef struct {
@@ -75,18 +82,23 @@ typedef struct {
 } MatchBatch;
 
 typedef struct {
-    pcre2_match_context* context;
-    pcre2_jit_stack* stack;
-} MatchContext;
-
-typedef struct {
     RegexHandle* handle;
     uint32_t options;
     size_t length;
     unsigned char pattern[CJ_REGEX_CACHE_PATTERN_LIMIT];
 } CacheEntry;
 
+typedef struct {
+    pcre2_match_context* context;
+    pcre2_jit_stack* stack;
+    pcre2_match_data* matchData;
+    uint32_t ovecCount;
+    CacheEntry* compileCache;
+} MatchContext;
+
 static CacheEntry compileCache[CJ_REGEX_CACHE_SLOTS];
+
+extern void CJ_REGEX_FreeCode(RegexHandle* handle);
 
 #ifdef _WIN32
 static SRWLOCK compileCacheLock = SRWLOCK_INIT;
@@ -144,8 +156,23 @@ static void PublishJitState(RegexHandle* handle, JitState state)
 
 static void FreeMatchContext(MatchContext* state)
 {
-    pcre2_jit_stack_free(state->stack);
-    pcre2_match_context_free(state->context);
+    if (state->compileCache != NULL) {
+        for (size_t i = 0; i < CJ_REGEX_TLS_CACHE_SLOTS; ++i) {
+            if (state->compileCache[i].handle != NULL) {
+                CJ_REGEX_FreeCode(state->compileCache[i].handle);
+            }
+        }
+        free(state->compileCache);
+    }
+    if (state->matchData != NULL) {
+        pcre2_match_data_free(state->matchData);
+    }
+    if (state->stack != NULL) {
+        pcre2_jit_stack_free(state->stack);
+    }
+    if (state->context != NULL) {
+        pcre2_match_context_free(state->context);
+    }
     free(state);
 }
 
@@ -199,7 +226,19 @@ static void InitMatchContextKey(void)
 }
 #endif
 
-static MatchContext* GetMatchContext(void)
+static MatchContext* GetExistingThreadState(void)
+{
+#ifdef _WIN32
+    if (matchContextKey == FLS_OUT_OF_INDEXES) {
+        return NULL;
+    }
+    return FlsGetValue(matchContextKey);
+#else
+    return threadMatchContext;
+#endif
+}
+
+static MatchContext* GetThreadState(void)
 {
 #ifdef _WIN32
     if (!InitOnceExecuteOnce(&matchContextOnce, InitMatchContextKey, NULL, NULL) ||
@@ -224,18 +263,10 @@ static MatchContext* GetMatchContext(void)
     }
 #endif
 
-    MatchContext* state = malloc(sizeof(*state));
+    MatchContext* state = calloc(1, sizeof(*state));
     if (state == NULL) {
         return NULL;
     }
-    state->context = pcre2_match_context_create(NULL);
-    if (state->context == NULL) {
-        free(state);
-        return NULL;
-    }
-    pcre2_set_match_limit(state->context, CJ_REGEX_MATCH_LIMIT);
-    pcre2_set_recursion_limit(state->context, CJ_REGEX_RECURSION_LIMIT);
-    state->stack = NULL;
 
 #ifdef _WIN32
     if (!FlsSetValue(matchContextKey, state)) {
@@ -251,6 +282,76 @@ static MatchContext* GetMatchContext(void)
     return state;
 }
 
+static MatchContext* GetMatchContext(void)
+{
+    MatchContext* state = GetThreadState();
+    if (state == NULL) {
+        return NULL;
+    }
+    if (state->context != NULL) {
+        return state;
+    }
+    state->context = pcre2_match_context_create(NULL);
+    if (state->context == NULL) {
+        return NULL;
+    }
+    pcre2_set_match_limit(state->context, CJ_REGEX_MATCH_LIMIT);
+    pcre2_set_recursion_limit(state->context, CJ_REGEX_RECURSION_LIMIT);
+    return state;
+}
+
+static pcre2_match_data* AcquireTlsMatchData(MatchContext* state, uint32_t needed,
+    uint32_t* acquiredCap, bool* fromTls)
+{
+    if (needed == 0) {
+        needed = 1;
+    }
+    if (needed <= CJ_REGEX_TLS_OVEC_MAX) {
+        pcre2_match_data* md = state->matchData;
+        uint32_t cap = state->ovecCount;
+        if (md != NULL && cap >= needed) {
+            // Take ownership out of TLS so nested/reentrant matches cannot alias this buffer.
+            state->matchData = NULL;
+            state->ovecCount = 0;
+            *acquiredCap = cap;
+            *fromTls = true;
+            return md;
+        }
+        uint32_t newCap = needed < CJ_REGEX_TLS_OVEC_INIT ? CJ_REGEX_TLS_OVEC_INIT : needed;
+        pcre2_match_data* fresh = pcre2_match_data_create(newCap, NULL);
+        if (fresh == NULL) {
+            *acquiredCap = 0;
+            *fromTls = false;
+            return NULL;
+        }
+        if (md != NULL) {
+            pcre2_match_data_free(md);
+        }
+        state->matchData = NULL;
+        state->ovecCount = 0;
+        *acquiredCap = pcre2_get_ovector_count(fresh);
+        *fromTls = true;
+        return fresh;
+    }
+    *acquiredCap = 0;
+    *fromTls = false;
+    return pcre2_match_data_create(needed, NULL);
+}
+
+static void ReleaseTlsMatchData(MatchContext* state, pcre2_match_data* md,
+    uint32_t acquiredCap, bool fromTls)
+{
+    if (md == NULL) {
+        return;
+    }
+    if (fromTls && state->matchData == NULL) {
+        state->matchData = md;
+        state->ovecCount = acquiredCap;
+    } else {
+        pcre2_match_data_free(md);
+    }
+}
+
 extern void CJ_REGEX_FreeCode(RegexHandle* handle)
 {
     if (handle != NULL && atomic_fetch_sub_explicit(&handle->refs, 1, memory_order_acq_rel) == 1) {
@@ -260,10 +361,29 @@ extern void CJ_REGEX_FreeCode(RegexHandle* handle)
     }
 }
 
+static uint32_t HashPattern(const unsigned char* pattern, size_t length, uint32_t options)
+{
+    uint32_t hash = 2166136261u ^ options;
+    for (size_t i = 0; i < length; ++i) {
+        hash = (hash ^ pattern[i]) * 16777619u;
+    }
+    return hash;
+}
+
+static size_t GlobalCacheIndex(uint32_t hash)
+{
+    return (hash ^ (hash >> 16)) % CJ_REGEX_CACHE_SLOTS;
+}
+
+static size_t TlsCacheIndex(size_t globalIndex)
+{
+    return globalIndex & (CJ_REGEX_TLS_CACHE_SLOTS - 1);
+}
+
 static RegexHandle* GetCachedCode(const CacheEntry* entry, const unsigned char* pattern, size_t length,
     uint32_t options)
 {
-    // Called under the cache lock, which keeps the cache's reference alive until we take our own.
+    // Called under the cache lock (or on the owning thread's TLS cache), keeping the cache's ref alive.
     RegexHandle* handle = entry->handle;
     if (handle != NULL && entry->options == options && entry->length == length &&
         memcmp(entry->pattern, pattern, length) == 0) {
@@ -271,6 +391,49 @@ static RegexHandle* GetCachedCode(const CacheEntry* entry, const unsigned char* 
         return handle;
     }
     return NULL;
+}
+
+static void StoreTlsCompileCache(size_t tlsIndex, const unsigned char* pattern, size_t length,
+    uint32_t options, RegexHandle* handle)
+{
+    MatchContext* state = GetThreadState();
+    if (state == NULL) {
+        return;
+    }
+    if (state->compileCache == NULL) {
+        state->compileCache = calloc(CJ_REGEX_TLS_CACHE_SLOTS, sizeof(CacheEntry));
+        if (state->compileCache == NULL) {
+            return;
+        }
+    }
+    CacheEntry* entry = &state->compileCache[tlsIndex];
+    RegexHandle* old = entry->handle;
+    memcpy(entry->pattern, pattern, length);
+    entry->length = length;
+    entry->options = options;
+    atomic_fetch_add_explicit(&handle->refs, 1, memory_order_relaxed);
+    entry->handle = handle;
+    CJ_REGEX_FreeCode(old);
+}
+
+// Wait-free, lock-free TLS compile cache probe suitable for @FastNative.
+extern RegexHandle* CJ_REGEX_TryCompileCached(const unsigned char* pattern, size_t length, uint32_t options)
+{
+    if (length > CJ_REGEX_CACHE_PATTERN_LIMIT) {
+        return NULL;
+    }
+    MatchContext* state = GetExistingThreadState();
+    if (state == NULL || state->compileCache == NULL) {
+        return NULL;
+    }
+    if (length == 0) {
+        pattern = (const unsigned char*)"";
+    } else if (memchr(pattern, 0, length) != NULL) {
+        return NULL;
+    }
+    uint32_t hash = HashPattern(pattern, length, options);
+    size_t tlsIndex = TlsCacheIndex(GlobalCacheIndex(hash));
+    return GetCachedCode(&state->compileCache[tlsIndex], pattern, length, options);
 }
 
 extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32_t options, CompileResult* result)
@@ -288,16 +451,25 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
     }
 
     CacheEntry* entry = NULL;
+    size_t tlsIndex = 0;
     if (length <= CJ_REGEX_CACHE_PATTERN_LIMIT) {
-        uint32_t hash = 2166136261u ^ options;
-        for (size_t i = 0; i < length; ++i) {
-            hash = (hash ^ pattern[i]) * 16777619u;
+        uint32_t hash = HashPattern(pattern, length, options);
+        size_t globalIndex = GlobalCacheIndex(hash);
+        tlsIndex = TlsCacheIndex(globalIndex);
+        MatchContext* tlsState = GetExistingThreadState();
+        if (tlsState != NULL && tlsState->compileCache != NULL) {
+            result->re = GetCachedCode(&tlsState->compileCache[tlsIndex], pattern, length, options);
+            if (result->re != NULL) {
+                result->errorCode = 0;
+                return;
+            }
         }
-        entry = &compileCache[(hash ^ (hash >> 16)) % CJ_REGEX_CACHE_SLOTS];
+        entry = &compileCache[globalIndex];
         LockCompileCache();
         result->re = GetCachedCode(entry, pattern, length, options);
         UnlockCompileCache();
         if (result->re != NULL) {
+            StoreTlsCompileCache(tlsIndex, pattern, length, options, result->re);
             result->errorCode = 0;
             return;
         }
@@ -316,6 +488,16 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
     handle->re = re;
     handle->jit = NULL;
     atomic_init(&handle->refs, 1);
+
+    uint32_t captureCount = 0;
+    (void)pcre2_pattern_info(re, PCRE2_INFO_CAPTURECOUNT, &captureCount);
+    handle->ovecCount = captureCount < UINT32_MAX ? captureCount + 1 : UINT32_MAX;
+    uint32_t allOptions = 0;
+    (void)pcre2_pattern_info(re, PCRE2_INFO_ALLOPTIONS, &allOptions);
+    handle->usesUtf = (allOptions & PCRE2_UTF) != 0;
+    handle->isAnchored = (allOptions & PCRE2_ANCHORED) != 0;
+    uint32_t newline = 0;
+    handle->usesLF = pcre2_pattern_info(re, PCRE2_INFO_NEWLINE, &newline) == 0 && newline == PCRE2_NEWLINE_LF;
 
     uint32_t limit;
     uint32_t jit = 0;
@@ -348,6 +530,7 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
         entry->handle = handle;
     }
     UnlockCompileCache();
+    StoreTlsCompileCache(tlsIndex, pattern, length, options, result->re);
     CJ_REGEX_FreeCode(release);
 }
 
@@ -424,19 +607,22 @@ static bool IsJitLimit(int rc)
     return rc == PCRE2_ERROR_JIT_STACKLIMIT || rc == PCRE2_ERROR_MATCHLIMIT;
 }
 
-static int Match(MatchContext* state, const pcre2_code** re, RegexHandle* handle,
-    const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, pcre2_match_data* matchData)
+static int MatchWithOptions(MatchContext* state, const pcre2_code** re, RegexHandle* handle,
+    const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, uint32_t options,
+    pcre2_match_data* matchData)
 {
     // Keep PCRE2's offset and UTF validation. Use a valid pointer for empty managed strings.
     if (length == 0) {
         subject = (const unsigned char*)"";
     }
-    int rc = pcre2_match(*re, subject, length, offset, 0, matchData, state->context);
+    int rc = pcre2_match(*re, subject, length, offset, options, matchData, state->context);
     if (*re != handle->re) {
-        return IsJitLimit(rc) ? pcre2_match(handle->re, subject, length, offset, 0, matchData, state->context) : rc;
+        return IsJitLimit(rc)
+            ? pcre2_match(handle->re, subject, length, offset, options, matchData, state->context)
+            : rc;
     }
     // Give each engine one attempt before returning an interpreter limit.
-    if (IsInterpreterLimit(rc)) {
+    if (options == 0 && IsInterpreterLimit(rc)) {
         const pcre2_code* jit = SelectMatchCode(state, handle, length, true);
         if (jit != handle->re) {
             int jitRc = pcre2_match(jit, subject, length, offset, 0, matchData, state->context);
@@ -449,6 +635,12 @@ static int Match(MatchContext* state, const pcre2_code** re, RegexHandle* handle
     return rc;
 }
 
+static int Match(MatchContext* state, const pcre2_code** re, RegexHandle* handle,
+    const unsigned char* subject, PCRE2_SIZE length, PCRE2_SIZE offset, pcre2_match_data* matchData)
+{
+    return MatchWithOptions(state, re, handle, subject, length, offset, 0, matchData);
+}
+
 extern int64_t CJ_REGEX_Match(RegexHandle* handle, const unsigned char* subject, PCRE2_SIZE length,
     PCRE2_SIZE offset, pcre2_match_data* matchData)
 {
@@ -459,6 +651,64 @@ extern int64_t CJ_REGEX_Match(RegexHandle* handle, const unsigned char* subject,
     const pcre2_code* re = SelectMatchCode(state, handle, length, false);
     return Match(state, &re, handle, subject, length, offset, matchData);
 }
+
+extern int64_t CJ_REGEX_MatchSpan(RegexHandle* handle, const unsigned char* subject, PCRE2_SIZE length,
+    PCRE2_SIZE offset, bool anchored, MatchSpan* outSpan)
+{
+    MatchContext* state = GetMatchContext();
+    if (state == NULL) {
+        return PCRE2_ERROR_NOMEMORY;
+    }
+    uint32_t cap = 0;
+    bool fromTls = false;
+    pcre2_match_data* md = AcquireTlsMatchData(state, handle->ovecCount, &cap, &fromTls);
+    if (md == NULL) {
+        return PCRE2_ERROR_NOMEMORY;
+    }
+    // If the compiled pattern is already anchored (e.g. starts with ^), keep options=0 so PCRE2 JIT stays enabled.
+    uint32_t options = (anchored && !handle->isAnchored) ? PCRE2_ANCHORED : 0u;
+    const pcre2_code* re = options == 0u ? SelectMatchCode(state, handle, length, false) : handle->re;
+    int rc = MatchWithOptions(state, &re, handle, subject, length, offset, options, md);
+    if (rc >= 0 && outSpan != NULL) {
+        const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(md);
+        outSpan->start = ovector[0];
+        outSpan->end = ovector[1];
+        outSpan->matchedPairs = (PCRE2_SIZE)rc;
+    }
+    ReleaseTlsMatchData(state, md, cap, fromTls);
+    return rc;
+}
+
+extern int64_t CJ_REGEX_MatchGroups(RegexHandle* handle, const unsigned char* subject, PCRE2_SIZE length,
+    PCRE2_SIZE offset, bool anchored, PCRE2_SIZE* outOvector, uint32_t outPairs)
+{
+    MatchContext* state = GetMatchContext();
+    if (state == NULL) {
+        return PCRE2_ERROR_NOMEMORY;
+    }
+    uint32_t cap = 0;
+    bool fromTls = false;
+    pcre2_match_data* md = AcquireTlsMatchData(state, handle->ovecCount, &cap, &fromTls);
+    if (md == NULL) {
+        return PCRE2_ERROR_NOMEMORY;
+    }
+    uint32_t options = (anchored && !handle->isAnchored) ? PCRE2_ANCHORED : 0u;
+    const pcre2_code* re = options == 0u ? SelectMatchCode(state, handle, length, false) : handle->re;
+    int rc = MatchWithOptions(state, &re, handle, subject, length, offset, options, md);
+    if (rc > 0 && outOvector != NULL && outPairs > 0) {
+        const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(md);
+        uint32_t copyPairs = (uint32_t)rc <= outPairs ? (uint32_t)rc : outPairs;
+        memcpy(outOvector, ovector, (size_t)copyPairs * 2u * sizeof(PCRE2_SIZE));
+    }
+    ReleaseTlsMatchData(state, md, cap, fromTls);
+    return rc;
+}
+
+extern uint32_t CJ_REGEX_GetCaptureCount(const RegexHandle* handle)
+{
+    return handle->ovecCount > 0 ? handle->ovecCount - 1 : 0;
+}
+
 extern PCRE2_SIZE* CJ_REGEX_GetOvector(pcre2_match_data* matchData)
 {
     return pcre2_get_ovector_pointer(matchData);
@@ -471,15 +721,12 @@ extern uint32_t CJ_REGEX_GetOvectorCount(pcre2_match_data* matchData)
 
 extern bool CJ_REGEX_UsesLF(const RegexHandle* handle)
 {
-    uint32_t newline = 0;
-    return pcre2_pattern_info(handle->re, PCRE2_INFO_NEWLINE, &newline) == 0 && newline == PCRE2_NEWLINE_LF;
+    return handle->usesLF;
 }
 
 extern bool CJ_REGEX_UsesUtf(const RegexHandle* handle)
 {
-    uint32_t options = 0;
-    (void)pcre2_pattern_info(handle->re, PCRE2_INFO_ALLOPTIONS, &options);
-    return (options & PCRE2_UTF) != 0;
+    return handle->usesUtf;
 }
 
 static PCRE2_SIZE NextMatchOffset(const unsigned char* subject, PCRE2_SIZE length, const PCRE2_SIZE* ovector, bool utf)
@@ -509,14 +756,26 @@ extern int64_t CJ_REGEX_MatchBatch(RegexHandle* handle, const unsigned char* sub
     if (state == NULL) {
         return PCRE2_ERROR_NOMEMORY;
     }
+    uint32_t cap = 0;
+    bool fromTls = false;
+    bool ownMd = (matchData == NULL);
+    if (ownMd) {
+        matchData = AcquireTlsMatchData(state, handle->ovecCount, &cap, &fromTls);
+        if (matchData == NULL) {
+            return PCRE2_ERROR_NOMEMORY;
+        }
+    }
     int64_t capacity = limit > 0 && limit < CJ_REGEX_BATCH_SIZE ? limit : CJ_REGEX_BATCH_SIZE;
     int64_t count = 0;
     const pcre2_code* re = SelectMatchCode(state, handle, length, false);
-    bool utf = CJ_REGEX_UsesUtf(handle);
+    bool utf = handle->usesUtf;
     while (count < capacity && *offset != PCRE2_UNSET && *offset <= length) {
         int rc = Match(state, &re, handle, subject, length, *offset, matchData);
         if (rc < 0) {
             if (rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_RECURSIONLIMIT || rc == PCRE2_ERROR_NOMEMORY) {
+                if (ownMd) {
+                    ReleaseTlsMatchData(state, matchData, cap, fromTls);
+                }
                 return rc;
             }
             *offset = PCRE2_UNSET;
@@ -525,6 +784,9 @@ extern int64_t CJ_REGEX_MatchBatch(RegexHandle* handle, const unsigned char* sub
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
         batch->spans[count++] = (MatchSpan){ ovector[0], ovector[1], (PCRE2_SIZE)rc };
         *offset = NextMatchOffset(subject, length, ovector, utf);
+    }
+    if (ownMd) {
+        ReleaseTlsMatchData(state, matchData, cap, fromTls);
     }
     return count;
 }
@@ -593,17 +855,29 @@ extern int64_t CJ_REGEX_Count(RegexHandle* handle, const unsigned char* subject,
     if (state == NULL) {
         return PCRE2_ERROR_NOMEMORY;
     }
+    uint32_t cap = 0;
+    bool fromTls = false;
+    bool ownMd = (matchData == NULL);
+    if (ownMd) {
+        matchData = AcquireTlsMatchData(state, handle->ovecCount, &cap, &fromTls);
+        if (matchData == NULL) {
+            return PCRE2_ERROR_NOMEMORY;
+        }
+    }
 
     PCRE2_SIZE startOffset = offset;
     int64_t count = 0;
     int matchResult = 0;
     const pcre2_code* re = SelectMatchCode(state, handle, length, false);
-    bool utf = CJ_REGEX_UsesUtf(handle);
+    bool utf = handle->usesUtf;
     while (startOffset != PCRE2_UNSET && startOffset <= end &&
         (matchResult = Match(state, &re, handle, subject, length, startOffset, matchData)) > 0) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
         startOffset = NextMatchOffset(subject, length, ovector, utf);
         count++;
+    }
+    if (ownMd) {
+        ReleaseTlsMatchData(state, matchData, cap, fromTls);
     }
     if (matchResult == PCRE2_ERROR_MATCHLIMIT || matchResult == PCRE2_ERROR_RECURSIONLIMIT ||
         matchResult == PCRE2_ERROR_NOMEMORY) {

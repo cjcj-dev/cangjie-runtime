@@ -3052,6 +3052,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (strLen == 0) {
             return this.splitOfStringForOneRune(maxSplits)
         }
+        if (strLen == 1) {
+            let delim = arrayGetUnchecked<UInt8>(str.myData, Int64(str.start))
+            if (delim < 128u8) {
+                return this.splitOfByte(delim, maxSplits, removeEmpty)
+            }
+        }
 
         var res: CPointer<Int64> = CPointer<Int64>()
         var indexes: CPointer<Int64> = CPointer<Int64>()
@@ -3079,6 +3085,119 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         } finally {
             unsafe { LibC.free(res) }
         }
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func splitOfByte(delim: UInt8, maxSplits: Int64, removeEmpty: Bool): Array<String> {
+        if (!removeEmpty) {
+            if (maxSplits == 1) {
+                return [this]
+            }
+            var buf = VArray<Int64, $32>(repeat: 0)
+            let maxDelims = if (maxSplits > 0) { maxSplits - 1 } else { size }
+            var count: Int64 = 0
+            var cursor: Int64 = 0
+            while (count < maxDelims && cursor < size) {
+                let pos = indexOfImpl(delim, cursor)
+                if (pos < 0) {
+                    break
+                }
+                if (count < 32) {
+                    buf[count] = pos
+                }
+                count++
+                cursor = pos + 1
+            }
+            if (count == 0) {
+                return [this]
+            }
+            let resLen = count + 1
+            let resArr = Array<String>(resLen, repeat: String.empty)
+            var itemStart: Int64 = 0
+            let cached = if (count < 32) { count } else { 32 }
+            for (j in 0..cached) {
+                let pos = buf[j]
+                resArr[j] = String(this.myData, UInt32(itemStart) + start, UInt32(pos - itemStart))
+                itemStart = pos + 1
+            }
+            var j = cached
+            while (j < count) {
+                let pos = indexOfImpl(delim, itemStart)
+                resArr[j] = String(this.myData, UInt32(itemStart) + start, UInt32(pos - itemStart))
+                j++
+                itemStart = pos + 1
+            }
+            resArr[count] = String(this.myData, UInt32(itemStart) + start, length - UInt32(itemStart))
+            return resArr
+        }
+
+        // removeEmpty == true
+        if (maxSplits == 1) {
+            let base = Int64(start)
+            for (i in 0..size) {
+                if (arrayGetUnchecked<UInt8>(myData, base + i) != delim) {
+                    return [this]
+                }
+            }
+            return EMPTY_STRING_ARRAY
+        }
+
+        var starts = VArray<Int64, $32>(repeat: 0)
+        var ends = VArray<Int64, $32>(repeat: 0)
+        let stopAfter = if (maxSplits > 0 && maxSplits < Int64.Max) { maxSplits + 1 } else { Int64.Max }
+        let base = Int64(start)
+        var segCount: Int64 = 0
+        var cursor: Int64 = 0
+        while (cursor < size && segCount < stopAfter) {
+            while (cursor < size && arrayGetUnchecked<UInt8>(myData, base + cursor) == delim) {
+                cursor++
+            }
+            if (cursor >= size) {
+                break
+            }
+            let segStart = cursor
+            let pos = indexOfImpl(delim, cursor)
+            let segEnd = if (pos < 0) { size } else { pos }
+            if (segCount < 32) {
+                starts[segCount] = segStart
+                ends[segCount] = segEnd
+            }
+            segCount++
+            cursor = if (pos < 0) { size } else { pos + 1 }
+        }
+        if (segCount == 0) {
+            return EMPTY_STRING_ARRAY
+        }
+        let truncated = maxSplits > 0 && segCount > maxSplits
+        let resLen = if (truncated) { maxSplits } else { segCount }
+        let resArr = Array<String>(resLen, repeat: String.empty)
+        let cached = if (resLen < 32) { resLen } else { 32 }
+        for (j in 0..cached) {
+            let segStart = starts[j]
+            let segEnd = if (j == resLen - 1 && truncated) { size } else { ends[j] }
+            resArr[j] = String(this.myData, UInt32(segStart) + start, UInt32(segEnd - segStart))
+        }
+        if (cached < resLen) {
+            var j = cached
+            cursor = ends[cached - 1] + 1
+            while (j < resLen) {
+                while (cursor < size && arrayGetUnchecked<UInt8>(myData, base + cursor) == delim) {
+                    cursor++
+                }
+                let segStart = cursor
+                if (j == resLen - 1 && truncated) {
+                    resArr[j] = String(this.myData, UInt32(segStart) + start, length - UInt32(segStart))
+                    break
+                }
+                let pos = indexOfImpl(delim, cursor)
+                let segEnd = if (pos < 0) { size } else { pos }
+                resArr[j] = String(this.myData, UInt32(segStart) + start, UInt32(segEnd - segStart))
+                j++
+                cursor = if (pos < 0) { size } else { pos + 1 }
+            }
+        }
+        return resArr
     }
 
     /**
