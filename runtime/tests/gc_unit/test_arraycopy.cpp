@@ -987,4 +987,344 @@ GC_TEST(ArrayCopyVector, ShortCleanVectorUsesCapturedLanes)
     GC_EXPECT_EQ(std::memcmp(destination, source, sizeof(source)), 0);
     GC_EXPECT_EQ(scalarCalls, 0u);
 }
+
+GC_TEST(ArrayCopyVector, BackwardDirtyGroupRecovery)
+{
+    const bool wide = __builtin_cpu_supports("avx512f");
+    const bool avx2 = __builtin_cpu_supports("avx2");
+    if (!wide && !avx2) { return; }
+    constexpr size_t words = 64;
+    constexpr size_t shift = 2; // 1-pair backward overlap (dst = buf + 2, src = buf + 0)
+    alignas(64) uintptr_t buf[words + shift + 2]{};
+    auto checkPair = [&](size_t refCol, auto copyFn, size_t expectedScalarCalls) {
+        const uintptr_t loadGoodStoreBad = (uintptr_t{1} << ZPointerFixedAddressShift) | ZPointerLoadGoodMask |
+            (ZPointerStoreBadMask & ZPointerRememberedMask);
+        const uintptr_t storeGood = (uintptr_t{1} << ZPointerFixedAddressShift) | ZPointerStoreGoodMask;
+        for (size_t i = 0; i < words + shift; i += 2) {
+            buf[i + refCol] = loadGoodStoreBad;
+            buf[i + 1 - refCol] = 0x10000ULL + i;
+        }
+        // Make destination clean except for one store-bad slot inside a vector group.
+        for (size_t i = 0; i < words; i += 2) {
+            buf[shift + i + refCol] = (i == 18) ? loadGoodStoreBad : storeGood;
+        }
+        // Re-seed source slots below shift so source elements are distinct and load-good.
+        std::vector<uintptr_t> expected(words + shift, 0);
+        for (size_t i = 0; i < words + shift; i += 2) {
+            const uintptr_t addr = ((uintptr_t{1} + i) << ZPointerFixedAddressShift);
+            buf[i + refCol] = (i == shift + 18) ? (addr | ZPointerLoadGoodMask | (ZPointerStoreBadMask & ZPointerRememberedMask))
+                                                : (addr | ZPointerStoreGoodMask);
+            buf[i + 1 - refCol] = 0x50000ULL + i;
+            expected[i + refCol] = addr | ZPointerStoreGoodMask;
+            expected[i + 1 - refCol] = 0x50000ULL + i;
+        }
+        static thread_local size_t scalarCalls;
+        scalarCalls = 0;
+        auto scalar = +[](volatile zpointer* dst, volatile zpointer* src) {
+            ++scalarCalls;
+            const uintptr_t value = raw(HeapSlotAt(src).GetFieldValue());
+            HeapSlotAt(dst).StoreColoured(to_zpointer(
+                (value & ~(ZPointerAllMetadataMask | ZPointerReservedMask)) | ZPointerStoreGoodMask));
+        };
+        copyFn(reinterpret_cast<std::byte*>(buf + shift), reinterpret_cast<std::byte*>(buf), words, scalar);
+        GC_EXPECT_EQ(scalarCalls, expectedScalarCalls);
+        for (size_t i = 0; i < words; i += 2) {
+            GC_EXPECT_EQ(buf[shift + i + refCol], expected[i + refCol]);
+            GC_EXPECT_EQ(buf[shift + i + 1 - refCol], expected[i + 1 - refCol]);
+        }
+    };
+    if (wide) {
+        checkPair(0, ZArrayCopy::Backward<2, 0>, 4u);
+        checkPair(1, ZArrayCopy::Backward<2, 1>, 4u);
+    } else if (avx2) {
+        checkPair(0, ZArrayCopy::Backward<2, 0>, 2u);
+        checkPair(1, ZArrayCopy::Backward<2, 1>, 2u);
+    }
+}
 #endif
+
+namespace {
+struct FastPairArrayFixture {
+    alignas(TypeInfo) unsigned char componentStorage[sizeof(TypeInfo)]{};
+    alignas(TypeInfo) unsigned char arrayStorage[sizeof(TypeInfo)]{};
+    MArray* array = nullptr;
+    MAddress content = 0;
+    size_t refOffset = 0;
+    size_t primOffset = 0;
+
+    FastPairArrayFixture(MAddress addr, size_t count, size_t refCol)
+        : array(reinterpret_cast<MArray*>(addr)),
+          refOffset(refCol * sizeof(zpointer)),
+          primOffset((1u - refCol) * sizeof(zpointer))
+    {
+        auto* component = reinterpret_cast<TypeInfo*>(componentStorage);
+        component->SetType(TypeKind::TYPE_KIND_STRUCT);
+        component->SetInstanceSize(2 * sizeof(zpointer));
+        component->SetFlagHasRefField();
+        GCTib map{};
+        map.tag = SIGN_BIT | (uintptr_t{1} << refCol);
+        component->SetGCTib(map);
+        auto* type = reinterpret_cast<TypeInfo*>(arrayStorage);
+        type->SetType(TypeKind::TYPE_KIND_RAWARRAY);
+        type->SetFlagHasRefField();
+        type->SetComponentTypeInfo(component);
+        *reinterpret_cast<TypeInfo**>(array) = type;
+        array->SetLength(count);
+        content = reinterpret_cast<MAddress>(array->ConvertToCArray());
+    }
+
+    HeapSlot<>& refSlot(size_t i) const { return HeapSlotAt<>(content + i * 2 * sizeof(zpointer) + refOffset); }
+    uintptr_t& primSlot(size_t i) const { return *reinterpret_cast<uintptr_t*>(content + i * 2 * sizeof(zpointer) + primOffset); }
+};
+
+struct FastRefArrayFixture {
+    alignas(TypeInfo) unsigned char componentStorage[sizeof(TypeInfo)]{};
+    alignas(TypeInfo) unsigned char arrayStorage[sizeof(TypeInfo)]{};
+    MArray* array = nullptr;
+    MAddress content = 0;
+
+    FastRefArrayFixture(MAddress addr, size_t count) : array(reinterpret_cast<MArray*>(addr))
+    {
+        auto* component = reinterpret_cast<TypeInfo*>(componentStorage);
+        component->SetType(TypeKind::TYPE_KIND_CLASS);
+        auto* type = reinterpret_cast<TypeInfo*>(arrayStorage);
+        type->SetType(TypeKind::TYPE_KIND_RAWARRAY);
+        type->SetFlagHasRefField();
+        type->SetComponentTypeInfo(component);
+        *reinterpret_cast<TypeInfo**>(array) = type;
+        array->SetLength(count);
+        content = reinterpret_cast<MAddress>(array->ConvertToCArray());
+    }
+
+    HeapSlot<>& refSlot(size_t i) const { return HeapSlotAt<>(content + i * sizeof(zpointer)); }
+};
+} // namespace
+
+GC_TEST(ArrayCopyFastPath, PairOddSizesAndAllAlignments)
+{
+    GcHeapFixture heap;
+    const size_t lengths[] = {0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 64, 1025};
+    const size_t pairSize = 2 * sizeof(zpointer);
+    const zpointer p0 = StoreGoodPointer(heap.obj0);
+    const zpointer p1 = StoreGoodPointer(heap.obj1);
+    const zpointer sentinel = StoreGoodPointer(heap.obj0);
+
+    for (size_t refCol : {0u, 1u}) {
+        for (size_t alignBytes : {0u, 8u, 16u, 24u, 32u, 40u, 48u, 56u}) {
+            // Ensure src and dst headers sit at all 8-byte offsets mod 64 (small-page MArray alignment).
+            const MAddress srcBase = ((heap.heapStart + 4096) & ~uintptr_t{63}) + alignBytes;
+            const MAddress dstBase = ((heap.heapStart + 65536) & ~uintptr_t{63}) + alignBytes;
+            constexpr size_t cap = 1030;
+            FastPairArrayFixture srcArr(srcBase, cap, refCol);
+            FastPairArrayFixture dstArr(dstBase, cap, refCol);
+            for (size_t n : lengths) {
+                for (size_t i = 0; i < n + 4; ++i) {
+                    srcArr.refSlot(i).StoreColoured((i & 1u) ? p1 : p0);
+                    srcArr.primSlot(i) = 0xAA000000ULL + i;
+                    dstArr.refSlot(i).StoreColoured(sentinel);
+                    dstArr.primSlot(i) = 0xBB000000ULL + i;
+                }
+                CJ_MCC_ArrayCopyStruct(dstArr.array, dstArr.content + pairSize, n * pairSize,
+                                       srcArr.array, srcArr.content + pairSize, n * pairSize);
+                // Leading and trailing sentinels must stay untouched.
+                GC_EXPECT_EQ(dstArr.refSlot(0).GetFieldValue(), sentinel);
+                GC_EXPECT_EQ(dstArr.primSlot(0), 0xBB000000ULL);
+                for (size_t i = 0; i < n; ++i) {
+                    const size_t idx = i + 1;
+                    GC_EXPECT_EQ(dstArr.refSlot(idx).GetFieldValue(), (idx & 1u) ? p1 : p0);
+                    GC_EXPECT_EQ(dstArr.primSlot(idx), 0xAA000000ULL + idx);
+                }
+                GC_EXPECT_EQ(dstArr.refSlot(n + 1).GetFieldValue(), sentinel);
+                GC_EXPECT_EQ(dstArr.primSlot(n + 1), 0xBB000000ULL + n + 1);
+            }
+        }
+    }
+}
+
+GC_TEST(ArrayCopyFastPath, RefOddSizesAndAllAlignments)
+{
+    GcHeapFixture heap;
+    const size_t lengths[] = {0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 64, 1025};
+    const zpointer p0 = StoreGoodPointer(heap.obj0);
+    const zpointer p1 = StoreGoodPointer(heap.obj1);
+    const zpointer sentinel = StoreGoodPointer(heap.obj0);
+
+    for (size_t dstWordOffset : {1u, 2u, 3u, 4u, 6u}) {
+        const MAddress srcBase = (heap.heapStart + 4096) & ~uintptr_t{63};
+        const MAddress dstBase = (heap.heapStart + 65536) & ~uintptr_t{63};
+        constexpr size_t cap = 1040;
+        FastRefArrayFixture srcArr(srcBase, cap);
+        FastRefArrayFixture dstArr(dstBase, cap);
+        for (size_t n : lengths) {
+            for (size_t i = 0; i < n + dstWordOffset + 2; ++i) {
+                srcArr.refSlot(i).StoreColoured((i % 3 == 0) ? p1 : p0);
+                dstArr.refSlot(i).StoreColoured(sentinel);
+            }
+            CJ_MCC_ArrayCopyRef(dstArr.array, dstArr.content + dstWordOffset * sizeof(zpointer), n * sizeof(zpointer),
+                                srcArr.array, srcArr.content + sizeof(zpointer), n * sizeof(zpointer));
+            GC_EXPECT_EQ(dstArr.refSlot(dstWordOffset - 1).GetFieldValue(), sentinel);
+            for (size_t i = 0; i < n; ++i) {
+                GC_EXPECT_EQ(dstArr.refSlot(dstWordOffset + i).GetFieldValue(), ((i + 1) % 3 == 0) ? p1 : p0);
+            }
+            GC_EXPECT_EQ(dstArr.refSlot(dstWordOffset + n).GetFieldValue(), sentinel);
+        }
+    }
+}
+
+GC_TEST(ArrayCopyFastPath, PairAndRefOverlapsForwardAndBackward)
+{
+    GcHeapFixture heap;
+    const size_t lengths[] = {1, 2, 3, 7, 8, 15, 16, 31, 32, 33, 64, 1025};
+    const size_t shifts[] = {1, 3, 7, 16, 31};
+    const size_t pairSize = 2 * sizeof(zpointer);
+    const zpointer p0 = StoreGoodPointer(heap.obj0);
+    const zpointer p1 = StoreGoodPointer(heap.obj1);
+    const MAddress base = (heap.heapStart + 4096) & ~uintptr_t{63};
+    constexpr size_t cap = 1100;
+
+    for (size_t refCol : {0u, 1u}) {
+        FastPairArrayFixture arr(base, cap, refCol);
+        for (size_t n : lengths) {
+            for (size_t shift : shifts) {
+                for (bool backward : {false, true}) {
+                    std::vector<zpointer> initRef(n + shift + 2);
+                    std::vector<uintptr_t> initPrim(n + shift + 2);
+                    for (size_t i = 0; i < n + shift + 2; ++i) {
+                        initRef[i] = ((i * 7 + 1) & 1u) ? p1 : p0;
+                        initPrim[i] = 0xCC000000ULL + i;
+                        arr.refSlot(i).StoreColoured(initRef[i]);
+                        arr.primSlot(i) = initPrim[i];
+                    }
+                    const size_t srcIdx = backward ? 1u : (1u + shift);
+                    const size_t dstIdx = backward ? (1u + shift) : 1u;
+                    CJ_MCC_ArrayCopyStruct(arr.array, arr.content + dstIdx * pairSize, n * pairSize,
+                                           arr.array, arr.content + srcIdx * pairSize, n * pairSize);
+                    for (size_t i = 0; i < n; ++i) {
+                        GC_EXPECT_EQ(arr.refSlot(dstIdx + i).GetFieldValue(), initRef[srcIdx + i]);
+                        GC_EXPECT_EQ(arr.primSlot(dstIdx + i), initPrim[srcIdx + i]);
+                    }
+                }
+            }
+        }
+    }
+
+    FastRefArrayFixture refArr(base + 32768, cap);
+    for (size_t n : lengths) {
+        for (size_t shift : shifts) {
+            for (bool backward : {false, true}) {
+                std::vector<zpointer> initRef(n + shift + 2);
+                for (size_t i = 0; i < n + shift + 2; ++i) {
+                    initRef[i] = ((i % 5) < 2) ? p1 : p0;
+                    refArr.refSlot(i).StoreColoured(initRef[i]);
+                }
+                const size_t srcIdx = backward ? 1u : (1u + shift);
+                const size_t dstIdx = backward ? (1u + shift) : 1u;
+                CJ_MCC_ArrayCopyRef(refArr.array, refArr.content + dstIdx * sizeof(zpointer), n * sizeof(zpointer),
+                                    refArr.array, refArr.content + srcIdx * sizeof(zpointer), n * sizeof(zpointer));
+                for (size_t i = 0; i < n; ++i) {
+                    GC_EXPECT_EQ(refArr.refSlot(dstIdx + i).GetFieldValue(), initRef[srcIdx + i]);
+                }
+            }
+        }
+    }
+}
+
+GC_OTHER_VM_TEST(ArrayCopyFastPath, BadColorAndForwardingAcrossPeelMainTailAndBackward)
+{
+    GcHeapFixture heap;
+    heap.region0()->reset(PageAge::old);
+    heap.InstallPageOwner(heap.region1());
+    auto* generation = heap.region1()->generation();
+    auto* forwarding = generation->forwarding(to_zaddress_unsafe(reinterpret_cast<MAddress>(heap.obj1)));
+    GC_EXPECT_TRUE(forwarding != nullptr);
+    const auto from = from_object(heap.obj1);
+    const auto to = from_object(heap.obj0);
+    ForwardingCursor cursor = 0;
+    forwarding->find(to_zaddress_unsafe(untype(from)), &cursor);
+    GC_EXPECT_EQ(forwarding->insert(from, to, &cursor), to);
+    const zpointer staleLoadBad = StoreGoodPointer(heap.obj1);
+    if (generation->id() == ZGenerationId::young) {
+        ZGlobalsPointers::flip_young_relocate_start();
+    } else {
+        ZGlobalsPointers::flip_old_relocate_start();
+    }
+    GC_EXPECT_TRUE(ZPointer::is_load_bad(staleLoadBad));
+
+    ArrayCopyMutatorScope scope;
+    const zpointer storeBadDst = to_zpointer(raw(StoreGoodPointer(heap.obj0)) ^ ZPointerMarkedOldMask);
+    GC_EXPECT_TRUE(ZPointer::is_store_bad(storeBadDst));
+    const zpointer cleanNull = StoreGoodPointer(nullptr);
+    const size_t pairSize = 2 * sizeof(zpointer);
+
+    // Place array so content starts at +16 mod 64 (triggers head 16B peel!).
+    const MAddress base = ((heap.heapStart + 4096) & ~uintptr_t{63});
+    constexpr size_t n = 67; // exercises head peel, 4-vec batch, 1-vec, YMM tail, GPR tail
+    FastPairArrayFixture arr(base, 2 * n + 10, 0);
+    const size_t dirtyPositions[] = {0, 1, 17, 33, n - 1};
+
+    for (size_t dirtyIdx : dirtyPositions) {
+        for (bool backward : {false, true}) {
+            auto* buf = ThreadLocal::GetGCData().storeBarrierBuffer;
+            buf->Flush();
+            const size_t srcBase = 0;
+            const size_t dstBase = backward ? 3 : n + 2;
+            for (size_t i = 0; i < 2 * n + 10; ++i) {
+                arr.refSlot(i).StoreColoured(cleanNull);
+                arr.primSlot(i) = 0x77000000ULL + i;
+            }
+            // Seed a load-bad forwarded source at dirtyIdx and store-bad dest at (dirtyIdx ^ 1) % n.
+            const size_t storeBadIdx = (dirtyIdx == 0) ? 1 : (dirtyIdx - 1);
+            arr.refSlot(srcBase + dirtyIdx).StoreColoured(staleLoadBad);
+            if (!backward || (dstBase + storeBadIdx != srcBase + dirtyIdx)) {
+                arr.refSlot(dstBase + storeBadIdx).StoreColoured(storeBadDst);
+            }
+            CJ_MCC_ArrayCopyStruct(arr.array, arr.content + dstBase * pairSize, n * pairSize,
+                                   arr.array, arr.content + srcBase * pairSize, n * pairSize);
+            // Forwarded reference must arrive as obj0 (store-good) and primitive column must stay intact.
+            GC_EXPECT_EQ(arr.refSlot(dstBase + dirtyIdx).GetFieldValue(), StoreGoodPointer(heap.obj0));
+            GC_EXPECT_EQ(arr.primSlot(dstBase + dirtyIdx), 0x77000000ULL + srcBase + dirtyIdx);
+            if (!backward || (dstBase + storeBadIdx != srcBase + dirtyIdx)) {
+                GC_EXPECT_TRUE(buf->Pending() >= 1u);
+            }
+            buf->Flush();
+        }
+    }
+}
+
+GC_TEST(ArrayCopyFastPath, MultiReservationFallbackCopiesPairsAndRefs)
+{
+    GcHeapFixture heap;
+    const uintptr_t savedCount = g_cjHeapRangeCount;
+    const uintptr_t savedStart1 = g_cjHeapRangeStart[1];
+    const uintptr_t savedEnd1 = g_cjHeapRangeEnd[1];
+    // Simulate a second virtual reservation so fast-path g_cjHeapRangeCount == 1 yields to slow path.
+    g_cjHeapRangeStart[1] = g_cjHeapRangeEnd[0] + 0x1000000ULL;
+    g_cjHeapRangeEnd[1] = g_cjHeapRangeStart[1] + 0x200000ULL;
+    g_cjHeapRangeCount = 2;
+
+    const size_t pairSize = 2 * sizeof(zpointer);
+    const MAddress base = (heap.heapStart + 4096) & ~uintptr_t{63};
+    FastPairArrayFixture pairArr(base, 40, 0);
+    FastRefArrayFixture refArr(base + 8192, 40);
+    const zpointer p0 = StoreGoodPointer(heap.obj0);
+    const zpointer p1 = StoreGoodPointer(heap.obj1);
+    for (size_t i = 0; i < 40; ++i) {
+        pairArr.refSlot(i).StoreColoured(i < 17 ? p1 : p0);
+        pairArr.primSlot(i) = 0xDD00ULL + i;
+        refArr.refSlot(i).StoreColoured(i < 17 ? p1 : p0);
+    }
+    CJ_MCC_ArrayCopyStruct(pairArr.array, pairArr.content + 17 * pairSize, 17 * pairSize,
+                           pairArr.array, pairArr.content, 17 * pairSize);
+    CJ_MCC_ArrayCopyRef(refArr.array, refArr.content + 17 * sizeof(zpointer), 17 * sizeof(zpointer),
+                        refArr.array, refArr.content, 17 * sizeof(zpointer));
+
+    g_cjHeapRangeCount = savedCount;
+    g_cjHeapRangeStart[1] = savedStart1;
+    g_cjHeapRangeEnd[1] = savedEnd1;
+
+    for (size_t i = 0; i < 17; ++i) {
+        GC_EXPECT_EQ(pairArr.refSlot(17 + i).GetFieldValue(), p1);
+        GC_EXPECT_EQ(pairArr.primSlot(17 + i), 0xDD00ULL + i);
+        GC_EXPECT_EQ(refArr.refSlot(17 + i).GetFieldValue(), p1);
+    }
+}

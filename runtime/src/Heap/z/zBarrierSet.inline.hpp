@@ -309,9 +309,14 @@ inline void ZBarrierSet::AccessBarrier<decorators>::oop_arraycopy_in_heap_no_che
     const auto to = reinterpret_cast<uintptr_t>(dst);
     const size_t distance = from < to ? to - from : from - to;
     if (!ZVerifyOops && !(decorators & IS_DEST_UNINITIALIZED) &&
-        (from | to) % alignof(zpointer) == 0 && distance / sizeof(zpointer) >= length) {
-        ZArrayCopy::Disjoint<1, 0>(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
-                                   length, oop_copy_one);
+        (from | to) % alignof(zpointer) == 0) {
+        if (distance / sizeof(zpointer) >= length || to < from) {
+            ZArrayCopy::Disjoint<1, 0>(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
+                                       length, oop_copy_one);
+        } else {
+            ZArrayCopy::Backward<1, 0>(reinterpret_cast<std::byte*>(dst), reinterpret_cast<std::byte*>(src),
+                                       length, oop_copy_one);
+        }
     } else if (from > to) {
         for (size_t i = 0; i < length; ++i) { oop_copy_one(dst + i, src + i); }
     } else {
@@ -469,10 +474,14 @@ inline void ZBarrierSet::AccessBarrier<decorators>::struct_arraycopy_in_heap_no_
     if (reuse && !ZVerifyOops && (decorators & IS_DEST_UNINITIALIZED) == 0 &&
         ((from | to) % alignof(uintptr_t)) == 0 && (!overlap || distance % stride == 0)) {
         const bool twoWords = stride == 2 * sizeof(zpointer) && shared.count == 1;
-        if (twoWords && !overlap) {
+        if (twoWords) {
             const size_t ref = shared.slots[0];
             DCHECK(ref == 0 || ref == sizeof(zpointer));
-            ZArrayCopy::DisjointPairs(dst, src, length * 2, ref / sizeof(zpointer), oop_copy_one);
+            if (!overlap || to < from) {
+                ZArrayCopy::DisjointPairs(dst, src, length * 2, ref / sizeof(zpointer), oop_copy_one);
+            } else {
+                ZArrayCopy::BackwardPairs(dst, src, length * 2, ref / sizeof(zpointer), oop_copy_one);
+            }
             return;
         }
         constexpr size_t batch = 4;

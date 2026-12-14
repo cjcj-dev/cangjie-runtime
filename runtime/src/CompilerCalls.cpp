@@ -380,10 +380,23 @@ static void StoreMaybeLocalRef(ObjectPtr value, ObjectPtr owner, RefField<false>
 static void CopyMaybeLocalStruct(ObjectPtr owner, MAddress dst, size_t dstLen, ObjectPtr srcOwner,
                                  MAddress src, size_t srcLen, GCTib gctib);
 
-extern "C" void CJ_MCC_ArrayCopyRef(const ObjectPtr dstObj, MAddress dstField, size_t dstSize, const ObjectPtr srcObj,
-                                    MAddress srcField, size_t srcSize)
+static ALWAYS_INLINE TypeInfo* ReadArrayComponentTypeFast(const ObjectPtr array)
 {
-    MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
+#if !defined(__arm__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    // BaseObject::stateWord sits at offset 0 with TypeInfo* in the low 48 bits.
+    // Reading the 64-bit header directly avoids GetStateWord()'s unused acquire load of objectState.
+    uint64_t header;
+    __builtin_memcpy(&header, array, sizeof(header));
+    auto* arrayTi = reinterpret_cast<TypeInfo*>(header & ((uint64_t{1} << StateWord::ADDRESS_BIT_COUNT) - 1));
+    return arrayTi->GetComponentTypeInfo();
+#else
+    return static_cast<MArray*>(array)->GetComponentTypeInfo();
+#endif
+}
+
+static ATTR_NO_INLINE void ArrayCopyRefSlow(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
+                                            const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
+{
     const size_t length = std::min(srcSize, dstSize) / sizeof(zpointer);
     // RefArrayKlass::copy_array: establish the nonempty precondition before access barriers.
     if (length == 0) {
@@ -402,10 +415,41 @@ extern "C" void CJ_MCC_ArrayCopyRef(const ObjectPtr dstObj, MAddress dstField, s
     HeapAccess<>::oop_arraycopy(srcObj, reinterpret_cast<std::byte*>(srcField), dstObj, reinterpret_cast<std::byte*>(dstField), length);
 }
 
-extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
-                                       const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
+extern "C" void CJ_MCC_ArrayCopyRef(const ObjectPtr dstObj, MAddress dstField, size_t dstSize, const ObjectPtr srcObj,
+                                    MAddress srcField, size_t srcSize)
 {
     MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
+    const size_t length = (srcSize < dstSize ? srcSize : dstSize) / sizeof(zpointer);
+    if (UNLIKELY(length == 0 || srcField == dstField)) {
+        return;
+    }
+    if (LIKELY(!ZVerifyOops && g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const bool dstInHeap = (dstField - base) < span;
+        const bool srcInHeap = (srcField - base) < span;
+        const bool dstObjNotLocal = dstObj == nullptr || (reinterpret_cast<uintptr_t>(dstObj) - base) < span;
+        const bool srcObjNotLocal = srcObj == nullptr || (reinterpret_cast<uintptr_t>(srcObj) - base) < span;
+        if (LIKELY(dstInHeap && srcInHeap && dstObjNotLocal && srcObjNotLocal &&
+                   ((srcField | dstField) % alignof(zpointer)) == 0)) {
+            using CopyBarrier = ZBarrierSet::AccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+            const uintptr_t dist = dstField >= srcField ? dstField - srcField : srcField - dstField;
+            if (LIKELY(dist >= length * sizeof(zpointer) || dstField < srcField)) {
+                return ZArrayCopy::Disjoint<1, 0>(reinterpret_cast<std::byte*>(dstField),
+                                                  reinterpret_cast<std::byte*>(srcField),
+                                                  length, CopyBarrier::oop_copy_one);
+            }
+            return ZArrayCopy::Backward<1, 0>(reinterpret_cast<std::byte*>(dstField),
+                                              reinterpret_cast<std::byte*>(srcField),
+                                              length, CopyBarrier::oop_copy_one);
+        }
+    }
+    ArrayCopyRefSlow(dstObj, dstField, dstSize, srcObj, srcField, srcSize);
+}
+
+static ATTR_NO_INLINE void ArrayCopyStructSlow(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
+                                               const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
+{
     CHECK(srcSize <= dstSize);
     const bool dstHeap = Heap::IsHeapAddress(dstField);
     const bool srcHeap = Heap::IsHeapAddress(srcField);
@@ -437,6 +481,69 @@ extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField
     }
     HeapAccess<>::value_arraycopy(layout, reinterpret_cast<std::byte*>(srcField), reinterpret_cast<std::byte*>(dstField),
                                   length, stride, srcHeap, dstHeap);
+}
+
+extern "C" void CJ_MCC_ArrayCopyStruct(const ObjectPtr dstObj, MAddress dstField, size_t dstSize,
+                                       const ObjectPtr srcObj, MAddress srcField, size_t srcSize)
+{
+    MRT_ASSERT(dstSize <= SECUREC_MEM_MAX_LEN, "size too big in CJ_MCC_ArrayCopy");
+    // Fast leaf/tail-call entry for in-heap two-word {ref, prim}/{prim, ref}
+    // struct arrays (e.g. String, Option<Ref>) across all lengths and element-aligned
+    // overlaps. Everything else falls through to ArrayCopyStructSlow without
+    // forcing callee-saved register spills onto the hot path.
+    if (LIKELY(srcSize <= dstSize && dstObj != nullptr && !ZVerifyOops && g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        if (LIKELY((dstField - base) < span && (srcField - base) < span)) {
+            TypeInfo* component = ReadArrayComponentTypeFast(dstObj);
+            // TYPE_KIND_TUPLE/STRUCT/ENUM are > TYPE_KIND_VARRAY; ref types are < 0.
+            if (LIKELY(component->GetType() > TypeKind::TYPE_KIND_VARRAY &&
+                       (component->GetFlags() & FLAG_HAS_REF_FIELD) != 0 &&
+                       component->GetComponentSize() == 2 * sizeof(zpointer) &&
+                       (((srcField | dstField) & (alignof(zpointer) - 1)) | (srcSize & (2 * sizeof(zpointer) - 1))) == 0)) {
+                const uintptr_t tag = component->GetGCTib().tag;
+                using CopyBarrier = ZBarrierSet::AccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+                if (LIKELY(tag == (SIGN_BIT | 1u))) {
+                    if (UNLIKELY(srcSize == 0)) { return; }
+                    const size_t words = srcSize / sizeof(zpointer);
+                    // Both addresses lie in reservation 0 (span << 2^63), so unsigned
+                    // differences >= srcSize simultaneously check disjointness and src != dst.
+                    if (LIKELY((dstField - srcField) >= srcSize && (srcField - dstField) >= srcSize)) {
+                        return ZArrayCopy::Disjoint<2, 0>(reinterpret_cast<std::byte*>(dstField),
+                                                          reinterpret_cast<std::byte*>(srcField),
+                                                          words, CopyBarrier::oop_copy_one);
+                    }
+                    if (UNLIKELY(srcField == dstField)) { return; }
+                    const uintptr_t dist = dstField > srcField ? dstField - srcField : srcField - dstField;
+                    if (LIKELY((dist & (2 * sizeof(zpointer) - 1)) == 0)) {
+                        if (dstField < srcField) {
+                            return ZArrayCopy::Disjoint<2, 0>(reinterpret_cast<std::byte*>(dstField),
+                                                              reinterpret_cast<std::byte*>(srcField),
+                                                              words, CopyBarrier::oop_copy_one);
+                        }
+                        return ZArrayCopy::Backward<2, 0>(reinterpret_cast<std::byte*>(dstField),
+                                                          reinterpret_cast<std::byte*>(srcField),
+                                                          words, CopyBarrier::oop_copy_one);
+                    }
+                } else if (tag == (SIGN_BIT | 2u)) {
+                    if (UNLIKELY(srcSize == 0 || srcField == dstField)) { return; }
+                    const size_t words = srcSize / sizeof(zpointer);
+                    const uintptr_t dist = dstField > srcField ? dstField - srcField : srcField - dstField;
+                    if (LIKELY(dist >= srcSize || (dstField < srcField && (dist & (2 * sizeof(zpointer) - 1)) == 0))) {
+                        return ZArrayCopy::Disjoint<2, 1>(reinterpret_cast<std::byte*>(dstField),
+                                                          reinterpret_cast<std::byte*>(srcField),
+                                                          words, CopyBarrier::oop_copy_one);
+                    }
+                    if (LIKELY((dist & (2 * sizeof(zpointer) - 1)) == 0)) {
+                        return ZArrayCopy::Backward<2, 1>(reinterpret_cast<std::byte*>(dstField),
+                                                          reinterpret_cast<std::byte*>(srcField),
+                                                          words, CopyBarrier::oop_copy_one);
+                    }
+                }
+            }
+        }
+    }
+    ArrayCopyStructSlow(dstObj, dstField, dstSize, srcObj, srcField, srcSize);
 }
 
 template<typename Operation>
