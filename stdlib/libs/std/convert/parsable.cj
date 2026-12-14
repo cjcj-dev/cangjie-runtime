@@ -58,28 +58,34 @@ public interface RadixConvertible<T> {
 }
 
 @When[local_mode_api == "on"]
-func parseCompInt(rawData: Array<Byte> @local?, formatBaseNum: UInt64, multmin: UInt64, maxAbsVal: UInt64, isMark!: Bool = true): UInt64 {
-    var num: UInt64 = 0
-    var lineLength = 0
-    var rawDataSlice = rawData
-    if (isMark && formatBaseNum != 10) {
-        rawDataSlice = rawData[2..]
+@OverflowWrapping
+func parseCompInt(rawData: Array<Byte> @local?, startOffset: Int64, formatBaseNum: UInt64, multmin: UInt64,
+    maxAbsVal: UInt64, isMark!: Bool = true): UInt64 {
+    let end = rawData.size
+    var start = startOffset
+    if (isMark && formatBaseNum != 10u64) {
+        start += 2
     }
+    let sliceLen = end - start
+    var num: UInt64 = 0u64
+    var lineLength: Int64 = 0
     var digitCount: Int64 = 0
     var lastWasUnderscore: Bool = false
-    for (i in 0..rawDataSlice.size) {
-        var digit: UInt64 = 0
-        if (rawDataSlice[i] == b'_') {
+    var i = start
+    while (i < end) {
+        let b = unsafe { rawData.getUnchecked(i) }
+        if (b == b'_') {
             if (digitCount == 0 || lastWasUnderscore) {
                 throw IllegalArgumentException("The part of value convert failed.")
             }
             lastWasUnderscore = true
             lineLength++
+            i++
             continue
         }
         lastWasUnderscore = false
-        digit = DIGITS_UI64[Int64(rawDataSlice[i])]
-        if (digit >= formatBaseNum || lineLength >= rawDataSlice.size) {
+        let digit = decodeDigit(b)
+        if (digit >= formatBaseNum || lineLength >= sliceLen) {
             throw IllegalArgumentException("The part of value convert failed.")
         }
         if (num > multmin) {
@@ -91,6 +97,7 @@ func parseCompInt(rawData: Array<Byte> @local?, formatBaseNum: UInt64, multmin: 
         }
         num += digit
         digitCount++
+        i++
     }
     if (digitCount == 0 || lastWasUnderscore) {
         throw IllegalArgumentException("The part of value convert failed.")
@@ -98,28 +105,34 @@ func parseCompInt(rawData: Array<Byte> @local?, formatBaseNum: UInt64, multmin: 
     return num
 }
 
-func parseCompInt(rawData: Array<Byte>, formatBaseNum: UInt64, multmin: UInt64, maxAbsVal: UInt64, isMark!: Bool = true): UInt64 {
-    var num: UInt64 = 0
-    var lineLength = 0
-    var rawDataSlice = rawData
-    if (isMark && formatBaseNum != 10) {
-        rawDataSlice = rawData[2..]
+@OverflowWrapping
+func parseCompInt(rawData: Array<Byte>, startOffset: Int64, formatBaseNum: UInt64, multmin: UInt64, maxAbsVal: UInt64,
+    isMark!: Bool = true): UInt64 {
+    let end = rawData.size
+    var start = startOffset
+    if (isMark && formatBaseNum != 10u64) {
+        start += 2
     }
+    let sliceLen = end - start
+    var num: UInt64 = 0u64
+    var lineLength: Int64 = 0
     var digitCount: Int64 = 0
     var lastWasUnderscore: Bool = false
-    for (i in 0..rawDataSlice.size) {
-        var digit: UInt64 = 0
-        if (rawDataSlice[i] == b'_') {
+    var i = start
+    while (i < end) {
+        let b = unsafe { rawData.getUnchecked(i) }
+        if (b == b'_') {
             if (digitCount == 0 || lastWasUnderscore) {
                 throw IllegalArgumentException("The part of value convert failed.")
             }
             lastWasUnderscore = true
             lineLength++
+            i++
             continue
         }
         lastWasUnderscore = false
-        digit = DIGITS_UI64[Int64(rawDataSlice[i])]
-        if (digit >= formatBaseNum || lineLength >= rawDataSlice.size) {
+        let digit = decodeDigit(b)
+        if (digit >= formatBaseNum || lineLength >= sliceLen) {
             throw IllegalArgumentException("The part of value convert failed.")
         }
         if (num > multmin) {
@@ -131,6 +144,7 @@ func parseCompInt(rawData: Array<Byte>, formatBaseNum: UInt64, multmin: UInt64, 
         }
         num += digit
         digitCount++
+        i++
     }
     if (digitCount == 0 || lastWasUnderscore) {
         throw IllegalArgumentException("The part of value convert failed.")
@@ -138,45 +152,217 @@ func parseCompInt(rawData: Array<Byte>, formatBaseNum: UInt64, multmin: UInt64, 
     return num
 }
 
-func tryParseCompInt(rawData: Array<Byte>, formatBaseNum: UInt64, multmin: UInt64, maxAbsVal: UInt64,
-    isMark!: Bool = true): ConvertResult<UInt64> {
-    var num: UInt64 = 0
-    var lineLength = 0
-    var rawDatas = rawData
-    if (isMark && formatBaseNum != 10) {
-        rawDatas = rawData[2..]
+@OverflowWrapping
+func tryParseCompInt(rawData: Array<Byte>, startOffset: Int64, formatBaseNum: UInt64, multmin: UInt64,
+    maxAbsVal: UInt64, isMark!: Bool = true): (Bool, UInt64) {
+    let end = rawData.size
+    var start = startOffset
+    if (isMark && formatBaseNum != 10u64) {
+        start += 2
     }
+    let sliceLen = end - start
+    var num: UInt64 = 0u64
+    var lineLength: Int64 = 0
     var digitCount: Int64 = 0
     var lastWasUnderscore: Bool = false
-    for (i in 0..rawDatas.size) {
-        var digit: UInt64 = 0
-        if (rawDatas[i] == b'_') {
+    var i = start
+    while (i < end) {
+        let b = unsafe { rawData.getUnchecked(i) }
+        if (b == b'_') {
             if (digitCount == 0 || lastWasUnderscore) {
-                return Failure("The part of value convert failed.")
+                return (false, 0u64)
             }
             lastWasUnderscore = true
             lineLength++
+            i++
             continue
         }
         lastWasUnderscore = false
-        digit = DIGITS_UI64[Int64(rawDatas[i])]
-        if (digit >= formatBaseNum || lineLength >= rawDatas.size) {
-            return Failure("The part of value convert failed.")
+        let digit = decodeDigit(b)
+        if (digit >= formatBaseNum || lineLength >= sliceLen) {
+            return (false, 0u64)
         }
         if (num > multmin) {
-            return Failure("The part of value convert failed.")
+            return (false, 0u64)
         }
         num *= formatBaseNum
         if (maxAbsVal - num < digit) {
-            return Failure("The part of value convert failed.")
+            return (false, 0u64)
         }
         num += digit
         digitCount++
+        i++
     }
     if (digitCount == 0 || lastWasUnderscore) {
-        return Failure("The part of value convert failed.")
+        return (false, 0u64)
     }
-    return Success(num)
+    return (true, num)
+}
+
+@Frozen
+@OverflowWrapping
+func fastParseSignedCore(data: String, maxPos: UInt64, maxNeg: UInt64, maxDigits: Int64): (Int32, Int64) {
+    let bytes = unsafe { data.rawData() }
+    let n = bytes.size
+    if (n == 0) {
+        return (1, 0)
+    }
+    var pos: Int64 = 0
+    var isNeg = false
+    var b0 = unsafe { bytes.getUnchecked(0) }
+    if (b0 == b'-') {
+        if (n == 1) {
+            return (1, 0)
+        }
+        isNeg = true
+        pos = 1
+        b0 = unsafe { bytes.getUnchecked(1) }
+    }
+    let d0 = b0 - b'0'
+    if (d0 == 0u8) {
+        if (pos + 1 == n) {
+            return (0, 0)
+        }
+        return (2, 0)
+    }
+    if (d0 > 9u8) {
+        return (1, 0)
+    }
+    let len = n - pos
+    if (len > maxDigits) {
+        return (2, 0)
+    }
+    var acc: UInt64 = UInt64(d0)
+    var i = pos + 1
+    while (i < n) {
+        let c = unsafe { bytes.getUnchecked(i) }
+        let d = c - b'0'
+        if (d > 9u8) {
+            if (c == b'_') {
+                return (2, 0)
+            }
+            return (1, 0)
+        }
+        acc = acc * 10u64 + UInt64(d)
+        i++
+    }
+    let limit = if (isNeg) { maxNeg } else { maxPos }
+    if (acc > limit) {
+        return (1, 0)
+    }
+    if (isNeg) {
+        return (0, Int64(-acc))
+    }
+    return (0, Int64(acc))
+}
+
+@Frozen
+@OverflowWrapping
+func fastParseUnsignedCore(data: String, maxVal: UInt64, maxDigits: Int64): (Int32, UInt64) {
+    let bytes = unsafe { data.rawData() }
+    let n = bytes.size
+    if (n == 0) {
+        return (1, 0u64)
+    }
+    let b0 = unsafe { bytes.getUnchecked(0) }
+    let d0 = b0 - b'0'
+    if (d0 == 0u8) {
+        if (n == 1) {
+            return (0, 0u64)
+        }
+        return (2, 0u64)
+    }
+    if (d0 > 9u8) {
+        return (1, 0u64)
+    }
+    if (n > maxDigits) {
+        return (2, 0u64)
+    }
+    var acc: UInt64 = UInt64(d0)
+    var i: Int64 = 1
+    while (i < n) {
+        let c = unsafe { bytes.getUnchecked(i) }
+        let d = c - b'0'
+        if (d > 9u8) {
+            if (c == b'_') {
+                return (2, 0u64)
+            }
+            return (1, 0u64)
+        }
+        acc = acc * 10u64 + UInt64(d)
+        i++
+    }
+    if (acc > maxVal) {
+        return (1, 0u64)
+    }
+    return (0, acc)
+}
+
+@OverflowWrapping
+func parseSignedSlow(data: String, typeName: String, maxPos: UInt64, maxNeg: UInt64): Int64 {
+    let (bytes, startOffset, isNegative) = getDataAndFlag(data, true, typeName)
+    let maxAbs = if (isNegative == 0) { maxNeg } else { maxPos }
+    var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxAbs / 10u64, maxAbs)
+    if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+        (formatBaseNum, multmin, maxAbsVal) = getBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxAbs)
+    }
+    let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
+    if (isNegative == 0) {
+        return Int64(-num)
+    }
+    return Int64(num)
+}
+
+@OverflowWrapping
+func tryParseSignedSlow(data: String, maxPos: UInt64, maxNeg: UInt64): (Bool, Int64) {
+    let (ok, bytes, startOffset, isNegative) = getTryDataAndFlag(data, true)
+    if (!ok) {
+        return (false, 0)
+    }
+    let maxAbs = if (isNegative == 0) { maxNeg } else { maxPos }
+    var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxAbs / 10u64, maxAbs)
+    if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+        let (prefixOk, baseNum, mm, ma) = tryGetBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxAbs)
+        if (!prefixOk) {
+            return (false, 0)
+        }
+        (formatBaseNum, multmin, maxAbsVal) = (baseNum, mm, ma)
+    }
+    let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
+    if (!parsed) {
+        return (false, 0)
+    }
+    if (isNegative == 0) {
+        return (true, Int64(-n))
+    }
+    return (true, Int64(n))
+}
+
+@OverflowWrapping
+func parseUnsignedSlow(data: String, typeName: String, maxVal: UInt64): UInt64 {
+    let (bytes, startOffset, _) = getDataAndFlag(data, false, typeName)
+    var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxVal / 10u64, maxVal)
+    if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+        (formatBaseNum, multmin, maxAbsVal) = getBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxVal)
+    }
+    return parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
+}
+
+@OverflowWrapping
+func tryParseUnsignedSlow(data: String, maxVal: UInt64): (Bool, UInt64) {
+    let (ok, bytes, startOffset, _) = getTryDataAndFlag(data, false)
+    if (!ok) {
+        return (false, 0u64)
+    }
+    var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxVal / 10u64, maxVal)
+    if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+        let (prefixOk, baseNum, mm, ma) = tryGetBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxVal)
+        if (!prefixOk) {
+            return (false, 0u64)
+        }
+        (formatBaseNum, multmin, maxAbsVal) = (baseNum, mm, ma)
+    }
+    return tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
 }
 
 /*
@@ -198,22 +384,14 @@ extend Int8 <: Parsable<Int8> {
      * or if failing to convert to Int8, or if the value after conversion is out of the Int8 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): Int8 {
-        let (rawData, isNegative) = getDataAndFlag(data, true, "Int8")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = if (isNegative == 0) {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_MAXABSVAL_I8, MAXABSVAL_I8)
-        } else {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_I8, MAXVAL_I8)
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I8, MAXABSVAL_I8, 3)
+        if (status == 0) {
+            return Int8(val)
         }
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.I8, isNegative, rawData)
-        }
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)
-        if (isNegative == 0) {
-            return Int8(-num)
-        }
-        return Int8(num)
+        return Int8(parseSignedSlow(data, "Int8", MAXVAL_I8, MAXABSVAL_I8))
     }
 
     /**
@@ -225,38 +403,30 @@ extend Int8 <: Parsable<Int8> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<Int8> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, true, "Int8")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I8, MAXABSVAL_I8, 3)
+        if (status == 0) {
+            return Some(Int8(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosInt8[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.I8, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseSignedSlow(data, MAXVAL_I8, MAXABSVAL_I8)
+        if (ok) {
+            return Some(Int8(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int8(-n)
-                } else {
-                    return Int8(n)
-                }
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend Int8 <: RadixConvertible<Int8> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): Int8 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, true, "Int8", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I8,
-            isNegative, radix)
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, true, "Int8", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I8, isNegative, radix)
+        let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
         if (isNegative == 0) {
             return Int8(-num)
         }
@@ -265,23 +435,22 @@ extend Int8 <: RadixConvertible<Int8> {
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<Int8> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, true, "Int8", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, true, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I8,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int8(-n)
-                } else {
-                    return Int8(n)
-                }
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I8, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        if (isNegative == 0) {
+            return Some(Int8(-n))
+        }
+        return Some(Int8(n))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return Int64(this).toString(radix: radix)
     }
@@ -306,15 +475,14 @@ extend UInt8 <: Parsable<UInt8> {
      * or if failing to convert to UInt8, or if the value after conversion is out of the UInt8 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): UInt8 {
-        let (rawData, isNegative) = getDataAndFlag(data, false, "UInt8")
-        /* Processes binary underscores separately. */
-        var (formatBaseNum, multmin): (UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_UI8)
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, _) = getBaseInfos(TypeBase.UI8, isNegative, rawData)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI8, 3)
+        if (status == 0) {
+            return UInt8(val)
         }
-        return UInt8(parseCompInt(rawData, formatBaseNum, multmin, MAXVAL_UI8))
+        return UInt8(parseUnsignedSlow(data, "UInt8", MAXVAL_UI8))
     }
 
     /**
@@ -326,49 +494,48 @@ extend UInt8 <: Parsable<UInt8> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<UInt8> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, false, "UInt8")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI8, 3)
+        if (status == 0) {
+            return Some(UInt8(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosUInt8[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.UI8, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseUnsignedSlow(data, MAXVAL_UI8)
+        if (ok) {
+            return Some(UInt8(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) => UInt8(n)
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend UInt8 <: RadixConvertible<UInt8> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): UInt8 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, false, "UInt8", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI8,
-            isNegative, radix)
-        return UInt8(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false))
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, false, "UInt8", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI8, isNegative, radix)
+        return UInt8(parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false))
     }
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<UInt8> {
-        let (u8RawData, u8SignFlag) = getTryDataAndFlagWithRadix(value, false, "UInt8", radix)
-        if (u8RawData.size == 0) {
+        let (ok, bytes, startOffset, u8SignFlag) = getTryDataAndFlagWithRadix(value, false, radix)
+        if (!ok) {
             return None
         }
-        var (u8FormatBaseNum, u8Multmin, u8MaxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI8,
-            u8SignFlag, radix)
-        match (tryParseCompInt(u8RawData, u8FormatBaseNum, u8Multmin, u8MaxAbsVal, isMark: false)) {
-            case Success(u8Parsed) => UInt8(u8Parsed)
-            case Failure(_) => None
+        let (u8FormatBaseNum, u8Multmin, u8MaxAbsVal) = getBaseInfosWithRadix(TypeBase.UI8, u8SignFlag, radix)
+        let (parsed, u8Parsed) = tryParseCompInt(bytes, startOffset, u8FormatBaseNum, u8Multmin, u8MaxAbsVal,
+            isMark: false)
+        if (!parsed) {
+            return None
         }
+        return Some(UInt8(u8Parsed))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return UInt64(this).toString(radix: radix)
     }
@@ -393,22 +560,14 @@ extend Int16 <: Parsable<Int16> {
      * or if failing to convert to Int16, or if the value after conversion is out of the Int16 range,
      * @or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): Int16 {
-        let (rawData, isNegative) = getDataAndFlag(data, true, "Int16")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = if (isNegative == 0) {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_MAXABSVAL_I16, MAXABSVAL_I16)
-        } else {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_I16, MAXVAL_I16)
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I16, MAXABSVAL_I16, 5)
+        if (status == 0) {
+            return Int16(val)
         }
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.I16, isNegative, rawData)
-        }
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)
-        if (isNegative == 0) {
-            return Int16(-num)
-        }
-        return Int16(num)
+        return Int16(parseSignedSlow(data, "Int16", MAXVAL_I16, MAXABSVAL_I16))
     }
 
     /**
@@ -420,38 +579,30 @@ extend Int16 <: Parsable<Int16> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<Int16> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, true, "Int16")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I16, MAXABSVAL_I16, 5)
+        if (status == 0) {
+            return Some(Int16(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosInt16[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.I16, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseSignedSlow(data, MAXVAL_I16, MAXABSVAL_I16)
+        if (ok) {
+            return Some(Int16(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int16(-n)
-                } else {
-                    return Int16(n)
-                }
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend Int16 <: RadixConvertible<Int16> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): Int16 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, true, "Int16", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I16,
-            isNegative, radix)
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, true, "Int16", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I16, isNegative, radix)
+        let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
         if (isNegative == 0) {
             return Int16(-num)
         }
@@ -460,23 +611,22 @@ extend Int16 <: RadixConvertible<Int16> {
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<Int16> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, true, "Int16", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, true, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I16,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int16(-n)
-                } else {
-                    return Int16(n)
-                }
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I16, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        if (isNegative == 0) {
+            return Some(Int16(-n))
+        }
+        return Some(Int16(n))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return Int64(this).toString(radix: radix)
     }
@@ -501,15 +651,14 @@ extend UInt16 <: Parsable<UInt16> {
      * or if failing to convert to UInt16, or if the value after conversion is out of the UInt16 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): UInt16 {
-        let (rawData, isNegative) = getDataAndFlag(data, false, "UInt16")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10,
-            DECIMAL_OVERFLOW_LIMIT_UI16, MAXVAL_UI16)
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.UI16, isNegative, rawData)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI16, 5)
+        if (status == 0) {
+            return UInt16(val)
         }
-        return UInt16(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal))
+        return UInt16(parseUnsignedSlow(data, "UInt16", MAXVAL_UI16))
     }
 
     /**
@@ -521,49 +670,47 @@ extend UInt16 <: Parsable<UInt16> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<UInt16> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, false, "UInt16")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI16, 5)
+        if (status == 0) {
+            return Some(UInt16(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosUInt16[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.UI16, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseUnsignedSlow(data, MAXVAL_UI16)
+        if (ok) {
+            return Some(UInt16(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) => UInt16(n)
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend UInt16 <: RadixConvertible<UInt16> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): UInt16 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, false, "UInt16", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI16,
-            isNegative, radix)
-        return UInt16(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false))
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, false, "UInt16", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI16, isNegative, radix)
+        return UInt16(parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false))
     }
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<UInt16> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, false, "UInt16", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, false, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI16,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) => UInt16(n)
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI16, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        return Some(UInt16(n))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return UInt64(this).toString(radix: radix)
     }
@@ -587,22 +734,14 @@ extend Int32 <: Parsable<Int32> {
      * or if failing to convert to Int32, or if the value after conversion is out of the Int32 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): Int32 {
-        let (rawData, isNegative) = getDataAndFlag(data, true, "Int32")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = if (isNegative == 0) {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_MAXABSVAL_I32, MAXABSVAL_I32)
-        } else {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_I32, MAXVAL_I32)
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I32, MAXABSVAL_I32, 10)
+        if (status == 0) {
+            return Int32(val)
         }
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.I32, isNegative, rawData)
-        }
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)
-        if (isNegative == 0) {
-            return Int32(-num)
-        }
-        return Int32(num)
+        return Int32(parseSignedSlow(data, "Int32", MAXVAL_I32, MAXABSVAL_I32))
     }
 
     /**
@@ -614,38 +753,30 @@ extend Int32 <: Parsable<Int32> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<Int32> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, true, "Int32")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I32, MAXABSVAL_I32, 10)
+        if (status == 0) {
+            return Some(Int32(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosInt32[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.I32, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseSignedSlow(data, MAXVAL_I32, MAXABSVAL_I32)
+        if (ok) {
+            return Some(Int32(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int32(-n)
-                } else {
-                    return Int32(n)
-                }
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend Int32 <: RadixConvertible<Int32> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): Int32 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, true, "Int32", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I32,
-            isNegative, radix)
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, true, "Int32", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I32, isNegative, radix)
+        let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
         if (isNegative == 0) {
             return Int32(-num)
         }
@@ -654,23 +785,22 @@ extend Int32 <: RadixConvertible<Int32> {
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<Int32> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, true, "Int32", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, true, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I32,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int32(-n)
-                } else {
-                    return Int32(n)
-                }
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I32, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        if (isNegative == 0) {
+            return Some(Int32(-n))
+        }
+        return Some(Int32(n))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return Int64(this).toString(radix: radix)
     }
@@ -695,15 +825,14 @@ extend UInt32 <: Parsable<UInt32> {
      * or if failing to convert to UInt32, or if the value after conversion is out of the UInt32 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): UInt32 {
-        let (rawData, isNegative) = getDataAndFlag(data, false, "UInt32")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10,
-            DECIMAL_OVERFLOW_LIMIT_UI32, MAXVAL_UI32)
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.UI32, isNegative, rawData)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI32, 10)
+        if (status == 0) {
+            return UInt32(val)
         }
-        return UInt32(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal))
+        return UInt32(parseUnsignedSlow(data, "UInt32", MAXVAL_UI32))
     }
 
     /**
@@ -715,49 +844,48 @@ extend UInt32 <: Parsable<UInt32> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<UInt32> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, false, "UInt32")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI32, 10)
+        if (status == 0) {
+            return Some(UInt32(val))
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosUInt32[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.UI32, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseUnsignedSlow(data, MAXVAL_UI32)
+        if (ok) {
+            return Some(UInt32(slowVal))
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) => UInt32(n)
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend UInt32 <: RadixConvertible<UInt32> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): UInt32 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, false, "UInt32", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI32,
-            isNegative, radix)
-        return UInt32(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false))
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, false, "UInt32", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI32, isNegative, radix)
+        return UInt32(parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false))
     }
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<UInt32> {
-        let (u32RawData, u32SignFlag) = getTryDataAndFlagWithRadix(value, false, "UInt32", radix)
-        if (u32RawData.size == 0) {
+        let (ok, bytes, startOffset, u32SignFlag) = getTryDataAndFlagWithRadix(value, false, radix)
+        if (!ok) {
             return None
         }
-        var (u32FormatBaseNum, u32Multmin, u32MaxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(
-            TypeBase.UI32, u32SignFlag, radix)
-        match (tryParseCompInt(u32RawData, u32FormatBaseNum, u32Multmin, u32MaxAbsVal, isMark: false)) {
-            case Success(u32Parsed) => UInt32(u32Parsed)
-            case Failure(_) => None
+        let (u32FormatBaseNum, u32Multmin, u32MaxAbsVal) = getBaseInfosWithRadix(TypeBase.UI32, u32SignFlag, radix)
+        let (parsed, u32Parsed) = tryParseCompInt(bytes, startOffset, u32FormatBaseNum, u32Multmin, u32MaxAbsVal,
+            isMark: false)
+        if (!parsed) {
+            return None
         }
+        return Some(UInt32(u32Parsed))
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         return UInt64(this).toString(radix: radix)
     }
@@ -782,37 +910,27 @@ extend Int64 <: Parsable<Int64> {
      * or if failing to convert to Int64, or if the value after conversion is out of the Int64 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): Int64 {
-        let (rawData, isNegative) = getDataAndFlag(data, true, "Int64")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = if (isNegative == 0) {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_MAXABSVAL_I64, MAXABSVAL_I64)
-        } else {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_I64, MAXVAL_I64)
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I64, MAXABSVAL_I64, 19)
+        if (status == 0) {
+            return val
         }
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.I64, isNegative, rawData)
-        }
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)
-        if (isNegative == 0) {
-            return Int64(-num)
-        }
-        return Int64(num)
+        return parseSignedSlow(data, "Int64", MAXVAL_I64, MAXABSVAL_I64)
     }
 
     @When[local_mode_api == "on"]
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String @local?): Int64 {
-        let (rawData, isNegative) = getDataAndFlag(data, true, "Int64")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = if (isNegative == 0) {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_MAXABSVAL_I64, MAXABSVAL_I64)
-        } else {
-            (FOTMAT_BASE_NUM_UI64_10, DECIMAL_OVERFLOW_LIMIT_I64, MAXVAL_I64)
+        let (bytes, startOffset, isNegative) = getDataAndFlagLocal(data, true, "Int64")
+        let maxAbs = if (isNegative == 0) { MAXABSVAL_I64 } else { MAXVAL_I64 }
+        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxAbs / 10u64, maxAbs)
+        if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+            (formatBaseNum, multmin, maxAbsVal) = getBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxAbs)
         }
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.I64, isNegative, rawData)
-        }
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)
+        let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
         if (isNegative == 0) {
             return Int64(-num)
         }
@@ -828,38 +946,30 @@ extend Int64 <: Parsable<Int64> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<Int64> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, true, "Int64")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseSignedCore(data, MAXVAL_I64, MAXABSVAL_I64, 19)
+        if (status == 0) {
+            return Some(val)
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosInt64[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.I64, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseSignedSlow(data, MAXVAL_I64, MAXABSVAL_I64)
+        if (ok) {
+            return Some(slowVal)
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int64(-n)
-                } else {
-                    return Int64(n)
-                }
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend Int64 <: RadixConvertible<Int64> {
     @OverflowWrapping
     public static func parse(value: String, radix!: Int64): Int64 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, true, "Int64", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I64,
-            isNegative, radix)
-        var num: UInt64 = parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, true, "Int64", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I64, isNegative, radix)
+        let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
         if (isNegative == 0) {
             return Int64(-num)
         }
@@ -868,23 +978,22 @@ extend Int64 <: RadixConvertible<Int64> {
 
     @OverflowWrapping
     public static func tryParse(value: String, radix!: Int64): Option<Int64> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, true, "Int64", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, true, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.I64,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) =>
-                if (isNegative == 0) {
-                    return Int64(-n)
-                } else {
-                    return Int64(n)
-                }
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.I64, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        if (isNegative == 0) {
+            return Some(Int64(-n))
+        }
+        return Some(Int64(n))
     }
 
+    @Frozen
     @OverflowWrapping
     public func toString(radix!: Int64): String {
         if (radix == 10) {
@@ -893,23 +1002,12 @@ extend Int64 <: RadixConvertible<Int64> {
         if (radix < 2 || radix > 36) {
             throw IllegalArgumentException("The radix out of range.")
         }
-        var unum: UInt64 = 0
-        var isNegative = 1
-        if (this < 0) {
-            unum = UInt64(-this)
-            isNegative = 0
-        } else {
-            unum = UInt64(this)
-            isNegative = 1
+        let isNegative = this < 0
+        let unum: UInt64 = if (isNegative) { UInt64(-this) } else { UInt64(this) }
+        return match (radix) {
+            case 2 | 4 | 8 | 16 | 32 => toRadixString(unum, radix, isNegative)
+            case _ => toRadixStringCom(unum, radix, isNegative)
         }
-        var nums = match (radix) {
-            case 2 | 4 | 8 | 16 | 32 => toRadixString(unum, radix)
-            case _ => toRadixStringCom(unum, radix)
-        }
-        if (isNegative == 0) {
-            return "-${nums}"
-        }
-        return "${nums}"
     }
 }
 
@@ -932,27 +1030,27 @@ extend UInt64 <: Parsable<UInt64> {
      * or if failing to convert to UInt64, or if the value after conversion is out of the UInt64 range,
      * or if there is an invalid utf8 code in the string.
      */
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String): UInt64 {
-        let (rawData, isNegative) = getDataAndFlag(data, false, "UInt64")
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10,
-            DECIMAL_OVERFLOW_LIMIT_UI64, MAXVAL_UI64)
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.UI64, isNegative, rawData)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 19)
+        if (status == 0) {
+            return val
         }
-        return UInt64(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal))
+        return parseUnsignedSlow(data, "UInt64", MAXVAL_UI64)
     }
 
     @When[local_mode_api == "on"]
+    @Frozen
     @OverflowWrapping
     public static func parse(data: String @local?): UInt64 {
-        let (rawData, isNegative) = getDataAndFlag(data, false, "UInt64")
+        let (bytes, startOffset, _) = getDataAndFlagLocal(data, false, "UInt64")
         var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10,
             DECIMAL_OVERFLOW_LIMIT_UI64, MAXVAL_UI64)
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            (formatBaseNum, multmin, maxAbsVal) = getBaseInfos(TypeBase.UI64, isNegative, rawData)
+        if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+            (formatBaseNum, multmin, maxAbsVal) = getBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, MAXVAL_UI64)
         }
-        return UInt64(parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal))
+        return parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
     }
 
     /**
@@ -964,47 +1062,45 @@ extend UInt64 <: Parsable<UInt64> {
      *
      * @since 0.31.2
      */
+    @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<UInt64> {
-        let (rawData, isNegative) = getTryDataAndFlag(data, false, "UInt64")
-        if (rawData.size == 0) {
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 19)
+        if (status == 0) {
+            return Some(val)
+        }
+        if (status == 1) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = baseInfosUInt64[isNegative][10]
-        if (rawData.size > 1 && rawData[0] == b'0') {
-            match (tryGetBaseInfos(TypeBase.UI64, isNegative, rawData)) {
-                case Some(info) => (formatBaseNum, multmin, maxAbsVal) = info
-                case None => return None
-            }
+        let (ok, slowVal) = tryParseUnsignedSlow(data, MAXVAL_UI64)
+        if (ok) {
+            return Some(slowVal)
         }
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal)) {
-            case Success(n) => UInt64(n)
-            case Failure(_) => None
-        }
+        return None
     }
 }
 
 extend UInt64 <: RadixConvertible<UInt64> {
     public static func parse(value: String, radix!: Int64): UInt64 {
-        let (rawData, isNegative) = getDataAndFlagWithRadix(value, false, "UInt64", radix)
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI64,
-            isNegative, radix)
-        return parseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        let (bytes, startOffset, isNegative) = getDataAndFlagWithRadix(value, false, "UInt64", radix)
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI64, isNegative, radix)
+        return parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
     }
 
     public static func tryParse(value: String, radix!: Int64): Option<UInt64> {
-        let (rawData, isNegative) = getTryDataAndFlagWithRadix(value, false, "UInt64", radix)
-        if (rawData.size == 0) {
+        let (ok, bytes, startOffset, isNegative) = getTryDataAndFlagWithRadix(value, false, radix)
+        if (!ok) {
             return None
         }
-        var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = getBaseInfosWithRadix(TypeBase.UI64,
-            isNegative, radix)
-        match (tryParseCompInt(rawData, formatBaseNum, multmin, maxAbsVal, isMark: false)) {
-            case Success(n) => n
-            case Failure(_) => None
+        let (formatBaseNum, multmin, maxAbsVal) = getBaseInfosWithRadix(TypeBase.UI64, isNegative, radix)
+        let (parsed, n) = tryParseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal, isMark: false)
+        if (!parsed) {
+            return None
         }
+        return Some(n)
     }
 
+    @Frozen
     public func toString(radix!: Int64): String {
         if (radix == 10) {
             return this.toString()
@@ -1012,53 +1108,53 @@ extend UInt64 <: RadixConvertible<UInt64> {
         if (radix < 2 || radix > 36) {
             throw IllegalArgumentException("The radix out of range.")
         }
-        var nums = match (radix) {
-            case 2 | 4 | 8 | 16 | 32 => toRadixString(this, radix)
-            case _ => toRadixStringCom(this, radix)
+        return match (radix) {
+            case 2 | 4 | 8 | 16 | 32 => toRadixString(this, radix, false)
+            case _ => toRadixStringCom(this, radix, false)
         }
-        return "${nums}"
     }
 }
 
-func getDataAndFlag(data: String, isSigned: Bool, typeName: String): (Array<Byte>, Int64) {
+func getDataAndFlag(data: String, isSigned: Bool, typeName: String): (Array<Byte>, Int64, Int64) {
     checkParseDataNotEmpty(data)
     getDataAndFlagCore(data, isSigned, typeName, false)
 }
 
 @When[local_mode_api == "on"]
-exclave func getDataAndFlag(data: String @local?, isSigned: Bool, typeName: String): (Array<Byte>, Int64) @local? {
+exclave func getDataAndFlagLocal(data: String @local?, isSigned: Bool, typeName: String): (Array<Byte>, Int64, Int64) @local? {
     if (data.isEmpty()) {
         throw IllegalArgumentException("The string is empty.")
     }
-    let (rawData, isNegative) = match (data[0]) {
+    let dataBytes = unsafe { data.rawData() }
+    let (startOffset, isNegative) = match (unsafe { dataBytes.getUnchecked(0) }) {
         case '+' => throw IllegalArgumentException("Starting with \"+\" is illegal in ${typeName}.") // r'+'
         case '-' =>
             if (isSigned) {
-                (unsafe { data.rawData() }[1..], 0)
+                (1, 0)
             } else {
                 throw IllegalArgumentException("Starting with \"-\" is illegal in ${typeName}.")
             }
-        case _ => (unsafe { data.rawData() }, 1)
+        case _ => (0, 1)
     }
-    if (rawData.size == 0) {
+    if (dataBytes.size - startOffset == 0) {
         throw IllegalArgumentException("The value part is empty.")
     }
-    return (rawData, isNegative)
+    return (dataBytes, startOffset, isNegative)
 }
 
-func getTryDataAndFlag(data: String, isSigned: Bool, _: String): (Array<Byte>, Int64) {
+func getTryDataAndFlag(data: String, isSigned: Bool): (Bool, Array<Byte>, Int64, Int64) {
     getTryDataAndFlagCore(data, isSigned, false)
 }
 
-func getDataAndFlagWithRadix(data: String, isSigned: Bool, typeName: String, radix: Int64): (Array<Byte>, Int64) {
+func getDataAndFlagWithRadix(data: String, isSigned: Bool, typeName: String, radix: Int64): (Array<Byte>, Int64, Int64) {
     checkParseDataNotEmpty(data)
     checkParseRadix(radix)
     getDataAndFlagCore(data, isSigned, typeName, true)
 }
 
-func getTryDataAndFlagWithRadix(data: String, isSigned: Bool, _: String, radix: Int64): (Array<Byte>, Int64) {
+func getTryDataAndFlagWithRadix(data: String, isSigned: Bool, radix: Int64): (Bool, Array<Byte>, Int64, Int64) {
     if (!isValidParseRadix(radix)) {
-        return ([], 1)
+        return (false, unsafe { data.rawData() }, 0, 1)
     }
     getTryDataAndFlagCore(data, isSigned, true)
 }
@@ -1084,91 +1180,109 @@ private func getDataAndFlagCore(
     isSigned: Bool,
     typeName: String,
     prefixPlusAllowed: Bool
-): (Array<Byte>, Int64) {
+): (Array<Byte>, Int64, Int64) {
     let dataBytes = unsafe { data.rawData() }
-    let (rawData, isNegative) = match (data[0]) {
+    let (startOffset, isNegative) = match (unsafe { dataBytes.getUnchecked(0) }) {
         case '+' =>
             if (prefixPlusAllowed) {
-                (dataBytes[1..], 1)
+                (1, 1)
             } else {
                 throw IllegalArgumentException("Starting with \"+\" is illegal in ${typeName}.") // r'+'
             }
         case '-' =>
             if (isSigned) {
-                (dataBytes[1..], 0)
+                (1, 0)
             } else {
                 throw IllegalArgumentException("Starting with \"-\" is illegal in ${typeName}.")
             }
-        case _ => (dataBytes, 1)
+        case _ => (0, 1)
     }
-    if (rawData.size == 0) {
+    if (dataBytes.size - startOffset == 0) {
         throw IllegalArgumentException("The value part is empty.")
     }
-    return (rawData, isNegative)
+    return (dataBytes, startOffset, isNegative)
 }
 
-private func getTryDataAndFlagCore(data: String, isSigned: Bool, prefixPlusAllowed: Bool): (Array<Byte>, Int64) {
-    if (data.isEmpty()) {
-        return ([], 1)
-    }
+private func getTryDataAndFlagCore(data: String, isSigned: Bool, prefixPlusAllowed: Bool): (Bool, Array<Byte>, Int64, Int64) {
     let dataBytes = unsafe { data.rawData() }
-    let (rawData, isNegative) = match (data[0]) {
+    let n = dataBytes.size
+    if (n == 0) {
+        return (false, dataBytes, 0, 1)
+    }
+    let (startOffset, isNegative) = match (unsafe { dataBytes.getUnchecked(0) }) {
         case '+' =>
             if (prefixPlusAllowed) {
-                (dataBytes[1..], 1)
+                (1, 1)
             } else {
-                return ([], 0)
+                return (false, dataBytes, 0, 0)
             }
         case '-' =>
             if (isSigned) {
-                (dataBytes[1..], 0)
+                (1, 0)
             } else {
-                return ([], 0)
+                return (false, dataBytes, 0, 0)
             }
-        case _ => (dataBytes, 1)
+        case _ => (0, 1)
     }
-    if (rawData.size == 0) {
-        return ([], 1)
+    if (n - startOffset == 0) {
+        return (false, dataBytes, 0, 1)
     }
-    return (rawData, isNegative)
+    return (true, dataBytes, startOffset, isNegative)
 }
 
-func toRadixString(u: UInt64, radix: Int64): String {
-    var v: UInt64 = u
-    var str = ""
-    if (u > 0) {
-        while (v > 0) {
-            var index = Int64(v & UInt64(radix - 1))
-            var tmp = "${DIGITS[index]}"
-            str = str + tmp
-            v = (v >> MOVE_RADIX[radix])
-        }
-        let temp = str.toRuneArray()
-        temp.reverse()
-        return String(temp)
-    } else {
+@OverflowWrapping
+func toRadixString(u: UInt64, radix: Int64, isNegative: Bool): String {
+    if (u == 0u64) {
         return "0"
     }
+    let shift: Int64 = match (radix) {
+        case 2 => 1
+        case 4 => 2
+        case 8 => 3
+        case 16 => 4
+        case _ => 5
+    }
+    let shiftU64 = UInt64(shift)
+    let mask = UInt64(radix - 1)
+    let bits = 64 - clz64(u)
+    let digits = (bits + shift - 1) / shift
+    let totalLen = if (isNegative) { digits + 1 } else { digits }
+    let buf = Array<Byte>(totalLen, repeat: 0)
+    var v = u
+    var pos = totalLen - 1
+    while (v > 0u64) {
+        unsafe { buf.setUnchecked(pos, radixDigitByte(v & mask)) }
+        v >>= shiftU64
+        pos--
+    }
+    if (isNegative) {
+        unsafe { buf.setUnchecked(0, b'-') }
+    }
+    return unsafe { String.withRawData(buf) }
 }
 
-func toRadixStringCom(u: UInt64, radix: Int64): String {
-    var v: UInt64 = u
-    var r: UInt64 = UInt64(radix)
-    var str = ""
-    if (u > 0) {
-        while (v >= r) {
-            var q = v / r
-            var tmp = "${DIGITS[Int64(v - q * r)]}"
-            str = str + tmp
-            v = q
-        }
-        str = str + "${DIGITS[Int64(v)]}"
-        let temp = str.toRuneArray()
-        temp.reverse()
-        return String(temp)
-    } else {
+@OverflowWrapping
+func toRadixStringCom(u: UInt64, radix: Int64, isNegative: Bool): String {
+    if (u == 0u64) {
         return "0"
     }
+    let buf = Array<Byte>(44, repeat: 0)
+    var pos: Int64 = 44
+    var v: UInt64 = u
+    let r: UInt64 = UInt64(radix)
+    while (v >= r) {
+        let q = v / r
+        pos--
+        unsafe { buf.setUnchecked(pos, radixDigitByte(v - q * r)) }
+        v = q
+    }
+    pos--
+    unsafe { buf.setUnchecked(pos, radixDigitByte(v)) }
+    if (isNegative) {
+        pos--
+        unsafe { buf.setUnchecked(pos, b'-') }
+    }
+    return unsafe { String.withRawData(buf[pos..44]) }
 }
 
 @OverflowWrapping

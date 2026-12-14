@@ -13,17 +13,8 @@
  */
 package std.core
 
-let digits100: Array<Byte> = [
-    b'0',b'0',b'0',b'1',b'0',b'2',b'0',b'3',b'0',b'4',b'0',b'5',b'0',b'6',b'0',b'7',b'0',b'8',b'0',b'9', //00 ~ 09
-    b'1',b'0',b'1',b'1',b'1',b'2',b'1',b'3',b'1',b'4',b'1',b'5',b'1',b'6',b'1',b'7',b'1',b'8',b'1',b'9', //10 ~ 19
-    b'2',b'0',b'2',b'1',b'2',b'2',b'2',b'3',b'2',b'4',b'2',b'5',b'2',b'6',b'2',b'7',b'2',b'8',b'2',b'9', //20 ~ 29
-    b'3',b'0',b'3',b'1',b'3',b'2',b'3',b'3',b'3',b'4',b'3',b'5',b'3',b'6',b'3',b'7',b'3',b'8',b'3',b'9', //30 ~ 39
-    b'4',b'0',b'4',b'1',b'4',b'2',b'4',b'3',b'4',b'4',b'4',b'5',b'4',b'6',b'4',b'7',b'4',b'8',b'4',b'9', //40 ~ 49
-    b'5',b'0',b'5',b'1',b'5',b'2',b'5',b'3',b'5',b'4',b'5',b'5',b'5',b'6',b'5',b'7',b'5',b'8',b'5',b'9', //50 ~ 59
-    b'6',b'0',b'6',b'1',b'6',b'2',b'6',b'3',b'6',b'4',b'6',b'5',b'6',b'6',b'6',b'7',b'6',b'8',b'6',b'9', //60 ~ 69
-    b'7',b'0',b'7',b'1',b'7',b'2',b'7',b'3',b'7',b'4',b'7',b'5',b'7',b'6',b'7',b'7',b'7',b'8',b'7',b'9', //70 ~ 79
-    b'8',b'0',b'8',b'1',b'8',b'2',b'8',b'3',b'8',b'4',b'8',b'5',b'8',b'6',b'8',b'7',b'8',b'8',b'8',b'9', //80 ~ 89
-    b'9',b'0',b'9',b'1',b'9',b'2',b'9',b'3',b'9',b'4',b'9',b'5',b'9',b'6',b'9',b'7',b'9',b'8',b'9',b'9'] //90 ~ 99
+const DIGITS100_STR: String = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+const NEG_DIGITS10_STR: String = "-0-1-2-3-4-5-6-7-8-9"
 
 public class StringBuilder <: ToString {
     private var data: Array<UInt8>
@@ -37,7 +28,7 @@ public class StringBuilder <: ToString {
      */
     @Frozen
     public init() {
-        this.data = Array<UInt8>(defaultCapacity, repeat: 0)
+        this.data = Array<UInt8>(rawArrayAllocate<UInt8>(defaultCapacity), 0, defaultCapacity)
         this.endIndex = 0
     }
 
@@ -52,7 +43,7 @@ public class StringBuilder <: ToString {
     @Frozen
     public init(str: String) {
         let capacity = str.size + defaultCapacity
-        this.data = Array<UInt8>(capacity, repeat: 0)
+        this.data = Array<UInt8>(rawArrayAllocate<UInt8>(capacity), 0, capacity)
         unsafe { str.rawData().copyTo(this.data, 0, 0, str.size) }
         this.endIndex = str.size
     }
@@ -91,7 +82,7 @@ public class StringBuilder <: ToString {
         if (capacity <= 0) {
             throw IllegalArgumentException("The capacity should be positive.")
         }
-        this.data = Array<UInt8>(capacity, repeat: 0)
+        this.data = Array<UInt8>(rawArrayAllocate<UInt8>(capacity), 0, capacity)
         this.endIndex = 0
     }
 
@@ -161,7 +152,7 @@ public class StringBuilder <: ToString {
         } else {
             defaultCapacity
         }
-        this.data = Array<UInt8>(newCapacity, repeat: 0)
+        this.data = Array<UInt8>(rawArrayAllocate<UInt8>(newCapacity), 0, newCapacity)
         this.endIndex = 0
     }
 
@@ -171,7 +162,7 @@ public class StringBuilder <: ToString {
         let byte = UInt32(r)
         if (byte <= UTF8_1_MAX) {
             this.grow(1)
-            data[endIndex] = UInt8(byte)
+            arraySetUnchecked(this.data.rawptr, this.data.start + this.endIndex, UInt8(byte))
             this.endIndex++
             return
         }
@@ -378,80 +369,124 @@ public class StringBuilder <: ToString {
     @Frozen
     @OverflowWrapping
     public func append(n: Int64): Unit {
-        if (n == Int64.Min) {
-            this.append("-9223372036854775808") // the Int64.Min cannot be negated, so append the string directly
+        if (n >= 0 && n < 10) {
+            this.grow(1)
+            arraySetUnchecked(this.data.rawptr, this.data.start + this.endIndex, b'0' + UInt8(n))
+            this.endIndex++
             return
         }
-        var numLen: Int64 = 0
-        var unum: UInt64 = if (n < 0) {
-            UInt64(-n)
-        } else {
-            UInt64(n)
-        }
-        numLen += calcNumLen(unum)
-
         if (n < 0) {
-            this.grow(numLen + 1)
-            this.data[this.endIndex] = b'-'
-            this.endIndex++
+            let unum = UInt64(-n)
+            let digits = calcNumLen(unum)
+            let total = digits + 1
+            this.grow(total)
+            let dest = this.data.start + this.endIndex
+            arraySetUnchecked(this.data.rawptr, dest, b'-')
+            writeDigits64(unum, dest + total, this.data.rawptr)
+            this.endIndex += total
         } else {
-            this.grow(numLen)
+            let unum = UInt64(n)
+            let digits = calcNumLen(unum)
+            this.grow(digits)
+            let dest = this.data.start + this.endIndex
+            writeDigits64(unum, dest + digits, this.data.rawptr)
+            this.endIndex += digits
         }
-
-        numberToString(unum, numLen, Array<Byte>(this.data.rawptr, this.endIndex, numLen))
-        this.endIndex += numLen
     }
 
     @Frozen
+    @OverflowWrapping
     public func append(n: Int32): Unit {
-        return this.append(Int64(n))
+        if (n >= 0i32 && n < 10i32) {
+            this.grow(1)
+            arraySetUnchecked(this.data.rawptr, this.data.start + this.endIndex, b'0' + UInt8(n))
+            this.endIndex++
+            return
+        }
+        if (n < 0i32) {
+            let unum = UInt32(-n)
+            let digits = calcNumLen32(unum)
+            let total = digits + 1
+            this.grow(total)
+            let dest = this.data.start + this.endIndex
+            arraySetUnchecked(this.data.rawptr, dest, b'-')
+            writeDigits32(unum, dest + total, this.data.rawptr)
+            this.endIndex += total
+        } else {
+            let unum = UInt32(n)
+            let digits = calcNumLen32(unum)
+            this.grow(digits)
+            let dest = this.data.start + this.endIndex
+            writeDigits32(unum, dest + digits, this.data.rawptr)
+            this.endIndex += digits
+        }
     }
 
     @Frozen
     public func append(n: Int16): Unit {
-        return this.append(Int64(n))
+        return this.append(Int32(n))
     }
 
     @Frozen
     public func append(n: Int8): Unit {
-        return this.append(Int64(n))
+        return this.append(Int32(n))
     }
 
     @OverflowWrapping
     @Frozen
     public func append(n: UInt64): Unit {
+        if (n < 10u64) {
+            this.grow(1)
+            arraySetUnchecked(this.data.rawptr, this.data.start + this.endIndex, b'0' + UInt8(n))
+            this.endIndex++
+            return
+        }
         let numLen = calcNumLen(n)
         this.grow(numLen)
-        numberToString(n, numLen, Array<Byte>(this.data.rawptr, this.endIndex, numLen))
+        let dest = this.data.start + this.endIndex
+        writeDigits64(n, dest + numLen, this.data.rawptr)
         this.endIndex += numLen
     }
 
     @Frozen
+    @OverflowWrapping
     protected func appendDecimal(n: UInt64, minWidth: Int64): Unit {
         let digits = calcNumLen(n)
         let width = if (minWidth > digits) { minWidth } else { digits }
         this.grow(width)
-        let numberStart = this.endIndex + width - digits
-        for (i in this.endIndex..numberStart) {
-            this.data[i] = b'0'
+        let base = this.data.start + this.endIndex
+        let padEnd = base + width - digits
+        for (i in base..padEnd) {
+            arraySetUnchecked(this.data.rawptr, i, b'0')
         }
-        numberToString(n, digits, Array<Byte>(this.data.rawptr, numberStart, digits))
+        writeDigits64(n, base + width, this.data.rawptr)
         this.endIndex += width
     }
 
     @Frozen
+    @OverflowWrapping
     public func append(n: UInt32): Unit {
-        return this.append(UInt64(n))
+        if (n < 10u32) {
+            this.grow(1)
+            arraySetUnchecked(this.data.rawptr, this.data.start + this.endIndex, b'0' + UInt8(n))
+            this.endIndex++
+            return
+        }
+        let numLen = calcNumLen32(n)
+        this.grow(numLen)
+        let dest = this.data.start + this.endIndex
+        writeDigits32(n, dest + numLen, this.data.rawptr)
+        this.endIndex += numLen
     }
 
     @Frozen
     public func append(n: UInt16): Unit {
-        return this.append(UInt64(n))
+        return this.append(UInt32(n))
     }
 
     @Frozen
     public func append(n: UInt8): Unit {
-        return this.append(UInt64(n))
+        return this.append(UInt32(n))
     }
 
     @Frozen
@@ -487,9 +522,11 @@ public class StringBuilder <: ToString {
         if (newCapacity < this.endIndex + additional) {
             newCapacity = this.endIndex + additional
         }
-        var itemData = Array<UInt8>(newCapacity, repeat: 0)
-        this.data.copyTo(itemData, 0, 0, this.endIndex)
-        this.data = itemData
+        let newRaw = rawArrayAllocate<UInt8>(newCapacity)
+        if (this.endIndex > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(this.data.rawptr, newRaw, this.data.start, 0, this.endIndex)
+        }
+        this.data = Array<UInt8>(newRaw, 0, newCapacity)
     }
 
     @OverflowWrapping
@@ -503,9 +540,11 @@ public class StringBuilder <: ToString {
         if (newCapacity < this.endIndex + minCapacity) {
             newCapacity = this.endIndex + minCapacity + (oldCapacity >> 1)
         }
-        var itemData = Array<UInt8>(newCapacity, repeat: 0)
-        this.data.copyTo(itemData, 0, 0, this.endIndex)
-        this.data = itemData
+        let newRaw = rawArrayAllocate<UInt8>(newCapacity)
+        if (this.endIndex > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(this.data.rawptr, newRaw, this.data.start, 0, this.endIndex)
+        }
+        this.data = Array<UInt8>(newRaw, 0, newCapacity)
     }
 
     /**
@@ -529,64 +568,173 @@ public class StringBuilder <: ToString {
     }
 }
 
+@Frozen
 @OverflowWrapping
 func calcNumLen(num: UInt64): Int64 {
-    var p: UInt64 = 10
-    for (i in 1..19) {
-        if (num < p) {
-            return i
+    if (num < 10_000_000_000u64) {
+        if (num < 100_000u64) {
+            if (num < 100u64) {
+                return if (num < 10u64) { 1 } else { 2 }
+            } else if (num < 10_000u64) {
+                return if (num < 1_000u64) { 3 } else { 4 }
+            } else {
+                return 5
+            }
+        } else {
+            if (num < 10_000_000u64) {
+                return if (num < 1_000_000u64) { 6 } else { 7 }
+            } else if (num < 1_000_000_000u64) {
+                return if (num < 100_000_000u64) { 8 } else { 9 }
+            } else {
+                return 10
+            }
         }
-        p = p * UInt64(10)
+    } else {
+        if (num < 1_000_000_000_000_000u64) {
+            if (num < 1_000_000_000_000u64) {
+                return if (num < 100_000_000_000u64) { 11 } else { 12 }
+            } else if (num < 100_000_000_000_000u64) {
+                return if (num < 10_000_000_000_000u64) { 13 } else { 14 }
+            } else {
+                return 15
+            }
+        } else {
+            if (num < 100_000_000_000_000_000u64) {
+                return if (num < 10_000_000_000_000_000u64) { 16 } else { 17 }
+            } else if (num < 10_000_000_000_000_000_000u64) {
+                return if (num < 1_000_000_000_000_000_000u64) { 18 } else { 19 }
+            } else {
+                return 20
+            }
+        }
     }
-    if (num >= 10000000000000000000) {
-        return 20
-    }
-    return 19
 }
 
+@Frozen
+@OverflowWrapping
+func calcNumLen32(num: UInt32): Int64 {
+    if (num < 100_000u32) {
+        if (num < 100u32) {
+            return if (num < 10u32) { 1 } else { 2 }
+        } else if (num < 10_000u32) {
+            return if (num < 1_000u32) { 3 } else { 4 }
+        } else {
+            return 5
+        }
+    } else {
+        if (num < 10_000_000u32) {
+            return if (num < 1_000_000u32) { 6 } else { 7 }
+        } else if (num < 1_000_000_000u32) {
+            return if (num < 100_000_000u32) { 8 } else { 9 }
+        } else {
+            return 10
+        }
+    }
+}
+
+@Frozen
+@OverflowWrapping
+func writeDigits32(number: UInt32, endOffset: Int64, dst: RawArray<UInt8>): Unit {
+    let digits = DIGITS100_STR.myData
+    let dStart = Int64(DIGITS100_STR.start)
+    var next = endOffset - 1
+    var value = number
+    while (value >= 100u32) {
+        let q = value / 100u32
+        let r = Int64((value - q * 100u32) * 2u32) + dStart
+        value = q
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
+        next -= 2
+    }
+    if (value < 10u32) {
+        arraySetUnchecked(dst, next, b'0' + UInt8(value))
+    } else {
+        let r = Int64(value * 2u32) + dStart
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
+    }
+}
+
+@Frozen
+@OverflowWrapping
+func writeDigits64(number: UInt64, endOffset: Int64, dst: RawArray<UInt8>): Unit {
+    if (number <= 0xFFFF_FFFFu64) {
+        writeDigits32(UInt32(number), endOffset, dst)
+        return
+    }
+    let digits = DIGITS100_STR.myData
+    let dStart = Int64(DIGITS100_STR.start)
+    var next = endOffset - 1
+    var value = number
+    while (value > 0xFFFF_FFFFu64) {
+        let q = value / 100u64
+        let r = Int64((value - q * 100u64) * 2u64) + dStart
+        value = q
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
+        next -= 2
+    }
+    writeDigits32(UInt32(value), next + 1, dst)
+}
+
+@Frozen
 @OverflowWrapping
 func numberToString(number: UInt64, endIndex: Int64, buffer: Array<Byte>): Unit {
-    //make sure endindex is smaller then buffer.size
-    var next = endIndex - 1
+    writeDigits64(number, buffer.start + endIndex, buffer.rawptr)
+}
+
+@Frozen
+@OverflowWrapping
+@When[local_mode_api == "on"]
+exclave func writeDigits32Local(number: UInt32, endOffset: Int64, dst: RawArray<UInt8> @local!): Unit {
+    let digits = DIGITS100_STR.myData
+    let dStart = Int64(DIGITS100_STR.start)
+    var next = endOffset - 1
     var value = number
-    var i = 0
-    while (value >= 100) {
-        let remain = value / 100
-        i = Int64((value - 100 * remain) * 2)
-        value = remain
-        buffer[next] = digits100[i + 1]
-        buffer[next - 1] = digits100[i]
-        next = next - 2
+    while (value >= 100u32) {
+        let q = value / 100u32
+        let r = Int64((value - q * 100u32) * 2u32) + dStart
+        value = q
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
+        next -= 2
     }
-    if (value < 10) {
-        buffer[next] = b'0' + UInt8(value)
+    if (value < 10u32) {
+        arraySetUnchecked(dst, next, b'0' + UInt8(value))
     } else {
-        i = Int64(value * 2)
-        buffer[next] = digits100[i + 1]
-        buffer[next - 1] = digits100[i]
+        let r = Int64(value * 2u32) + dStart
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
     }
 }
 
+@Frozen
+@OverflowWrapping
+@When[local_mode_api == "on"]
+exclave func writeDigits64Local(number: UInt64, endOffset: Int64, dst: RawArray<UInt8> @local!): Unit {
+    if (number <= 0xFFFF_FFFFu64) {
+        writeDigits32Local(UInt32(number), endOffset, dst)
+        return
+    }
+    let digits = DIGITS100_STR.myData
+    let dStart = Int64(DIGITS100_STR.start)
+    var next = endOffset - 1
+    var value = number
+    while (value > 0xFFFF_FFFFu64) {
+        let q = value / 100u64
+        let r = Int64((value - q * 100u64) * 2u64) + dStart
+        value = q
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
+        next -= 2
+    }
+    writeDigits32Local(UInt32(value), next + 1, dst)
+}
+
+@Frozen
 @OverflowWrapping
 @When[local_mode_api == "on"]
 exclave func numberToString(number: UInt64, endIndex: Int64, buffer: Array<Byte> @local!): Unit {
-    //make sure endindex is smaller then buffer.size
-    var next = endIndex - 1
-    var value = number
-    var i = 0
-    while (value >= 100) {
-        let remain = value / 100
-        i = Int64((value - 100 * remain) * 2)
-        value = remain
-        buffer[next] = digits100[i + 1]
-        buffer[next - 1] = digits100[i]
-        next = next - 2
-    }
-    if (value < 10) {
-        buffer[next] = b'0' + UInt8(value)
-    } else {
-        i = Int64(value * 2)
-        buffer[next] = digits100[i + 1]
-        buffer[next - 1] = digits100[i]
-    }
+    writeDigits64Local(number, buffer.start + endIndex, buffer.rawptr)
 }

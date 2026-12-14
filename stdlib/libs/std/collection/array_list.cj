@@ -481,27 +481,30 @@ public class ArrayList<T> <: List<T> {
      * @since 0.18.2
      */
     @Frozen
+    @OverflowWrapping
     public func get(index: Int64): ?T {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             return Option<T>.None
         }
-        return myData.get(index)
+        return Some(unsafe { myData.getUnchecked(index) })
     }
     @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func get(this @local!, index: Int64): ?T @local! {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             return Option<T>.None
         }
-        return myData.get(index)
+        return Option<T>.Some(unsafe { myData.getUnchecked(index) })
     }
     @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func get(this @local?, index: Int64): ?T @local? {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             return Option<T>.None
         }
-        myData.get(index)
+        Option<T>.Some(unsafe { myData.getUnchecked(index) })
     }
 
     @Frozen
@@ -558,9 +561,9 @@ public class ArrayList<T> <: List<T> {
         let data = myData
         if (index == data.size) {
             grow(index + 1)
-            myData[index] = element
+            unsafe { myData.setUnchecked(index, element) }
         } else {
-            data[index] = element
+            unsafe { data.setUnchecked(index, element) }
         }
         mySize = index + 1
         myVersion++
@@ -568,11 +571,12 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func add(this @local!, element: T @local!): Unit {
-        if (mySize == myData.size) {
-            grow(mySize + 1)
+        let index = mySize
+        if (index == myData.size) {
+            grow(index + 1)
         }
-        myData[mySize] = element
-        mySize++
+        unsafe { myData.setUnchecked(index, element) }
+        mySize = index + 1
         myVersion++
     }
 
@@ -648,14 +652,18 @@ public class ArrayList<T> <: List<T> {
         if (mySize == myData.size) {
             var newCapacity: Int64 = max(mySize + (mySize >> 1), mySize + 1)
             let newArr: Array<T> = Array<T>(newCapacity, repeat: unsafe { zeroValue<T>() })
-            myData.copyTo(newArr, 0, 0, at)
-            myData.copyTo(newArr, at, at + 1, mySize - at)
+            if (at > 0) {
+                myData.copyTo(newArr, 0, 0, at)
+            }
+            if (at < mySize) {
+                myData.copyTo(newArr, at, at + 1, mySize - at)
+            }
             myData = newArr
-        } else {
+        } else if (at < mySize) {
             myData.copyTo(myData, at, at + 1, mySize - at)
         }
 
-        myData[at] = element
+        unsafe { myData.setUnchecked(at, element) }
         mySize++
         myVersion++
     }
@@ -667,14 +675,18 @@ public class ArrayList<T> <: List<T> {
         if (mySize == myData.size) {
             var newCapacity: Int64 = max(mySize + (mySize >> 1), mySize + 1)
             let newArr: Array<T> @local! = Array<T>(newCapacity, repeat: unsafe { zeroValue2<T>() })
-            myData.copyTo(newArr, 0, 0, at)
-            myData.copyTo(newArr, at, at + 1, mySize - at)
+            if (at > 0) {
+                myData.copyTo(newArr, 0, 0, at)
+            }
+            if (at < mySize) {
+                myData.copyTo(newArr, at, at + 1, mySize - at)
+            }
             myData = newArr
-        } else {
+        } else if (at < mySize) {
             myData.copyTo(myData, at, at + 1, mySize - at)
         }
 
-        myData[at] = element
+        unsafe { myData.setUnchecked(at, element) }
         mySize++
         myVersion++
     }
@@ -761,11 +773,11 @@ public class ArrayList<T> <: List<T> {
         checkRange(at)
         let lastIndex = mySize - 1
         let data = myData
-        let removed = data[at]
+        let removed = unsafe { data.getUnchecked(at) }
         if (at < lastIndex) {
             data.copyTo(data, at + 1, at, lastIndex - at)
         }
-        data[lastIndex] = unsafe { zeroValue<T>() }
+        unsafe { data.setUnchecked(lastIndex, zeroValue<T>()) }
         mySize = lastIndex
         myVersion++
         return removed
@@ -774,11 +786,13 @@ public class ArrayList<T> <: List<T> {
     @When[local_mode_api == "on"]
     public exclave func remove(this @local!, at!: Int64): T @local! {
         checkRange(at)
-        let len: Int64 = mySize - at - 1
-        let removed = myData[at]
-        myData.copyTo(myData, at + 1, at, len)
-        myData[mySize - 1] = unsafe { zeroValue2<T>() }
-        mySize--
+        let lastIndex = mySize - 1
+        let removed = unsafe { myData.getUnchecked(at) }
+        if (at < lastIndex) {
+            myData.copyTo(myData, at + 1, at, lastIndex - at)
+        }
+        unsafe { myData.setUnchecked(lastIndex, zeroValue2<T>()) }
+        mySize = lastIndex
         myVersion++
         removed
     }
@@ -823,11 +837,15 @@ public class ArrayList<T> <: List<T> {
 
         let moveLen = this.mySize - end
         let removeLen = end - start
-        this.myData.copyTo(this.myData, end, start, moveLen)
-        for (i in 0..removeLen) {
-            this.myData[mySize - i - 1] = unsafe { zeroValue<T>() }
+        if (moveLen > 0) {
+            this.myData.copyTo(this.myData, end, start, moveLen)
         }
-        mySize = mySize - removeLen
+        let newSize = mySize - removeLen
+        let zero: T = unsafe { zeroValue<T>() }
+        for (i in newSize..mySize) {
+            unsafe { this.myData.setUnchecked(i, zero) }
+        }
+        mySize = newSize
         myVersion++
     }
 
@@ -863,11 +881,15 @@ public class ArrayList<T> <: List<T> {
 
         let moveLen = this.mySize - end
         let removeLen = end - start
-        this.myData.copyTo(this.myData, end, start, moveLen)
-        for (i in 0..removeLen) {
-            this.myData[mySize - i - 1] = unsafe { zeroValue2<T>() }
+        if (moveLen > 0) {
+            this.myData.copyTo(this.myData, end, start, moveLen)
         }
-        mySize = mySize - removeLen
+        let newSize = mySize - removeLen
+        let zero: T @local! = unsafe { zeroValue2<T>() }
+        for (i in newSize..mySize) {
+            unsafe { this.myData.setUnchecked(i, zero) }
+        }
+        mySize = newSize
         myVersion++
     }
 
@@ -881,8 +903,10 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     public func removeIf(predicate: (T) -> Bool): Unit {
         var i: Int64 = 0
-        for (j in 0..mySize) {
-            var item = myData[j]
+        let size = mySize
+        let data = myData
+        for (j in 0..size) {
+            let item = unsafe { data.getUnchecked(j) }
             let lockVersion = myVersion
             let needDelete = predicate(item)
             if (myVersion != lockVersion) {
@@ -891,15 +915,16 @@ public class ArrayList<T> <: List<T> {
 
             if (!needDelete) {
                 if (i != j) {
-                    myData[i] = item
+                    unsafe { data.setUnchecked(i, item) }
                 }
                 i++
             }
         }
 
-        if (i < mySize) {
-            for (j in i..mySize) {
-                myData[j] = unsafe { zeroValue<T>() }
+        if (i < size) {
+            let zero: T = unsafe { zeroValue<T>() }
+            for (j in i..size) {
+                unsafe { data.setUnchecked(j, zero) }
             }
         }
         mySize = i
@@ -909,9 +934,10 @@ public class ArrayList<T> <: List<T> {
     @When[local_mode_api == "on"]
     public exclave func removeIf(this @local!, predicate: ((T @local!) -> Bool) @local?): Unit {
         var i: Int64 = 0
+        let size = mySize
         let lockVersion = myVersion
-        for (j in 0..mySize) {
-            let itemLocal = myData[j]
+        for (j in 0..size) {
+            let itemLocal = unsafe { myData.getUnchecked(j) }
             let needDelete = predicate(itemLocal)
             if (myVersion != lockVersion) {
                 throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
@@ -919,15 +945,16 @@ public class ArrayList<T> <: List<T> {
 
             if (!needDelete) {
                 if (i != j) {
-                    myData[i] = itemLocal
+                    unsafe { myData.setUnchecked(i, itemLocal) }
                 }
                 i++
             }
         }
 
-        if (i < mySize) {
-            for (j in i..mySize) {
-                myData[j] = unsafe { zeroValue2<T>() }
+        if (i < size) {
+            let zero: T @local! = unsafe { zeroValue2<T>() }
+            for (j in i..size) {
+                unsafe { myData.setUnchecked(j, zero) }
             }
         }
         mySize = i
@@ -942,11 +969,12 @@ public class ArrayList<T> <: List<T> {
      */
     @Frozen
     public func clear(): Unit {
-        if (mySize > 0) {
+        let size = mySize
+        if (size > 0) {
             let zero: T = unsafe { zeroValue<T>() }
-            /* Back-to-front traversal can reduce boundary checks and improve performance */
-            for (i in mySize - 1..=0 : -1) {
-                myData[i] = zero
+            let data = myData
+            for (i in 0..size) {
+                unsafe { data.setUnchecked(i, zero) }
             }
             mySize = 0
         }
@@ -955,11 +983,11 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func clear(this @local!): Unit {
-        if (mySize > 0) {
+        let size = mySize
+        if (size > 0) {
             let zero: T @local! = unsafe { zeroValue2<T>() }
-            /* Back-to-front traversal can reduce boundary checks and improve performance */
-            for (i in mySize - 1..=0 : -1) {
-                myData[i] = zero
+            for (i in 0..size) {
+                unsafe { myData.setUnchecked(i, zero) }
             }
             mySize = 0
         }
@@ -1680,21 +1708,21 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     public operator func [](index: Int64): T {
         checkRange(index)
-        return this.myData[index]
+        return unsafe { this.myData.getUnchecked(index) }
     }
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave operator func [](this @local!, index: Int64): T @local! {
         checkRange(index)
-        return this.myData[index]
+        return unsafe { this.myData.getUnchecked(index) }
     }
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave operator func [](this @local?, index: Int64): T @local? {
         checkRange(index)
-        myData[index]
+        unsafe { myData.getUnchecked(index) }
     }
 
     /**
@@ -1707,8 +1735,9 @@ public class ArrayList<T> <: List<T> {
      * @since 0.18.2
      */
     @Frozen
+    @OverflowWrapping
     public operator func [](index: Int64, value!: T): Unit {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             throw IndexOutOfBoundsException(invalidInsertIndexMessage(index, mySize))
         }
         unsafe { myData.setUnchecked(index, value) }
@@ -1717,7 +1746,7 @@ public class ArrayList<T> <: List<T> {
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave operator func [](this @local!, index: Int64, value!: T @local!): Unit {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             throw IndexOutOfBoundsException(
                 "Invalid index '${index}': expected 0 to '${mySize}'.")
         }
@@ -1794,8 +1823,9 @@ public class ArrayList<T> <: List<T> {
      * @since 0.18.2
      */
     @Frozen
+    @OverflowWrapping
     private func checkRange(index: Int64): Unit {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             throw IndexOutOfBoundsException(invalidIndexMessage(index, mySize))
         }
     }
@@ -1807,9 +1837,10 @@ public class ArrayList<T> <: List<T> {
     }
 
     @Frozen
+    @OverflowWrapping
 @When[local_mode_api == "on"]
     private func checkRange(this @local?, index: Int64): Unit {
-        if (index >= mySize || index < 0) {
+        if (UInt64(index) >= UInt64(mySize)) {
             throw IndexOutOfBoundsException("Invalid index '${index}': size is '${mySize}'.")
         }
     }
@@ -1824,8 +1855,9 @@ public class ArrayList<T> <: List<T> {
      * @since 0.18.2
      */
     @Frozen
+    @OverflowWrapping
     private func checkRangeInsert(index: Int64): Unit {
-        if (index > mySize || index < 0) {
+        if (UInt64(index) > UInt64(mySize)) {
             throw IndexOutOfBoundsException(invalidInsertIndexMessage(index, mySize))
         }
     }

@@ -30,44 +30,61 @@ public interface ToString {
 }
 
 extend Int64 <: ToString {
+    @Frozen
     @OverflowWrapping
     public func toString(): String {
-        let (numLen, unum, buffer) = if (this < 0) {
+        if (this >= 0) {
+            if (this < 100) {
+                if (this < 10) {
+                    return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2 + 1), 1u32)
+                }
+                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2), 2u32)
+            }
+            let unum = UInt64(this)
+            let numLen = calcNumLen(unum)
+            let raw = rawArrayAllocate<UInt8>(numLen)
+            writeDigits64(unum, numLen, raw)
+            return String(raw, 0u32, UInt32(numLen))
+        } else {
+            if (this >= -9) {
+                return String(NEG_DIGITS10_STR.myData, NEG_DIGITS10_STR.start + UInt32((-this) * 2), 2u32)
+            }
             let unum = UInt64(-this)
             let numLen = 1 + calcNumLen(unum)
-            let buffer = Array<Byte>(numLen, repeat: 0)
-            buffer[0] = b'-'
-            (numLen, unum, buffer)
-        } else {
-            let numLen = calcNumLen(UInt64(this))
-            (numLen, UInt64(this), Array<Byte>(numLen, repeat: 0))
+            let raw = rawArrayAllocate<UInt8>(numLen)
+            arraySetUnchecked(raw, 0, b'-')
+            writeDigits64(unum, numLen, raw)
+            return String(raw, 0u32, UInt32(numLen))
         }
-        numberToString(unum, numLen, buffer)
-        return String(buffer)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        let (numLen, unum, buffer) = if (this < 0) {
+        if (this < 0) {
             let unum = UInt64(-this)
             let numLen = 1 + calcNumLen(unum)
-            let buffer = Array<Byte>(numLen, repeat: 0) @local!
-            buffer[0] = b'-'
-            (numLen, unum, buffer)
+            let raw = rawArrayAllocate2<UInt8>(numLen)
+            arraySetUnchecked(raw, 0, b'-')
+            writeDigits64Local(unum, numLen, raw)
+            String(raw, 0u32, UInt32(numLen))
         } else {
-            let numLen = calcNumLen(UInt64(this))
-            (numLen, UInt64(this), Array<Byte>(numLen, repeat: 0) @local!)
+            let unum = UInt64(this)
+            let numLen = calcNumLen(unum)
+            let raw = rawArrayAllocate2<UInt8>(numLen)
+            writeDigits64Local(unum, numLen, raw)
+            String(raw, 0u32, UInt32(numLen))
         }
-        numberToString(unum, numLen, buffer)
-        String(buffer) @local!
     }
 }
 
 extend IntNative <: ToString {
+    @Frozen
     @OverflowWrapping
     public func toString(): String {
         return Int64(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
         Int64(this).toString()
@@ -75,56 +92,111 @@ extend IntNative <: ToString {
 }
 
 extend Int32 <: ToString {
+    @Frozen
+    @OverflowWrapping
     public func toString(): String {
-        return Int64(this).toString()
+        if (this >= 0i32) {
+            if (this < 100i32) {
+                if (this < 10i32) {
+                    return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2i32 + 1i32), 1u32)
+                }
+                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2i32), 2u32)
+            }
+            let unum = UInt32(this)
+            let numLen = calcNumLen32(unum)
+            let raw = rawArrayAllocate<UInt8>(numLen)
+            writeDigits32(unum, numLen, raw)
+            return String(raw, 0u32, UInt32(numLen))
+        } else {
+            if (this >= -9i32) {
+                return String(NEG_DIGITS10_STR.myData, NEG_DIGITS10_STR.start + UInt32((-this) * 2i32), 2u32)
+            }
+            let unum = UInt32(-this)
+            let numLen = 1 + calcNumLen32(unum)
+            let raw = rawArrayAllocate<UInt8>(numLen)
+            arraySetUnchecked(raw, 0, b'-')
+            writeDigits32(unum, numLen, raw)
+            return String(raw, 0u32, UInt32(numLen))
+        }
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        Int64(this).toString()
+        if (this < 0i32) {
+            let unum = UInt32(-this)
+            let numLen = 1 + calcNumLen32(unum)
+            let raw = rawArrayAllocate2<UInt8>(numLen)
+            arraySetUnchecked(raw, 0, b'-')
+            writeDigits32Local(unum, numLen, raw)
+            String(raw, 0u32, UInt32(numLen))
+        } else {
+            let unum = UInt32(this)
+            let numLen = calcNumLen32(unum)
+            let raw = rawArrayAllocate2<UInt8>(numLen)
+            writeDigits32Local(unum, numLen, raw)
+            String(raw, 0u32, UInt32(numLen))
+        }
     }
 }
 
 extend Int16 <: ToString {
+    @Frozen
     public func toString(): String {
-        return Int64(this).toString()
+        return Int32(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        Int64(this).toString()
+        Int32(this).toString()
     }
 }
 
 extend Int8 <: ToString {
+    @Frozen
     public func toString(): String {
-        return Int64(this).toString()
+        return Int32(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        Int64(this).toString()
+        Int32(this).toString()
     }
 }
 
 extend UInt64 <: ToString {
+    @Frozen
+    @OverflowWrapping
     public func toString(): String {
+        if (this < 100u64) {
+            if (this < 10u64) {
+                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u64 + 1u64), 1u32)
+            }
+            return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u64), 2u32)
+        }
         let numLen = calcNumLen(this)
-        let buffer = Array<Byte>(numLen, repeat: 0)
-        numberToString(this, numLen, buffer)
-        return String(buffer)
+        let raw = rawArrayAllocate<UInt8>(numLen)
+        writeDigits64(this, numLen, raw)
+        return String(raw, 0u32, UInt32(numLen))
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
         let numLen = calcNumLen(this)
-        let buffer = Array<Byte>(numLen, repeat: 0) @local!
-        numberToString(this, numLen, buffer)
-        String(buffer) @local!
+        let raw = rawArrayAllocate2<UInt8>(numLen)
+        writeDigits64Local(this, numLen, raw)
+        String(raw, 0u32, UInt32(numLen))
     }
 }
 
 extend UIntNative <: ToString {
+    @Frozen
     @OverflowWrapping
     public func toString(): String {
         return UInt64(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
         UInt64(this).toString()
@@ -132,32 +204,52 @@ extend UIntNative <: ToString {
 }
 
 extend UInt32 <: ToString {
+    @Frozen
+    @OverflowWrapping
     public func toString(): String {
-        return UInt64(this).toString()
+        if (this < 100u32) {
+            if (this < 10u32) {
+                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u32 + 1u32), 1u32)
+            }
+            return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u32), 2u32)
+        }
+        let numLen = calcNumLen32(this)
+        let raw = rawArrayAllocate<UInt8>(numLen)
+        writeDigits32(this, numLen, raw)
+        return String(raw, 0u32, UInt32(numLen))
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        UInt64(this).toString()
+        let numLen = calcNumLen32(this)
+        let raw = rawArrayAllocate2<UInt8>(numLen)
+        writeDigits32Local(this, numLen, raw)
+        String(raw, 0u32, UInt32(numLen))
     }
 }
 
 extend UInt16 <: ToString {
+    @Frozen
     public func toString(): String {
-        return UInt64(this).toString()
+        return UInt32(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        UInt64(this).toString()
+        UInt32(this).toString()
     }
 }
 
 extend UInt8 <: ToString {
+    @Frozen
     public func toString(): String {
-        return UInt64(this).toString()
+        return UInt32(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        UInt64(this).toString()
+        UInt32(this).toString()
     }
 }
 
