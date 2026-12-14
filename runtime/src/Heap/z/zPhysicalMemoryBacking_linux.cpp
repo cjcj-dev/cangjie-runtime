@@ -982,12 +982,18 @@ bool ZPhysicalMemoryBacking::defer_startup_thp(uintptr_t base, bool first) const
   // The ready reserve can push committed bytes past the THP threshold
   // without a single full Eden shard. Use actual shard demand here.
   if (!_anon_thp || _dense_eden.load(std::memory_order_relaxed) || _size < thp_threshold ||
-      !ZHeuristics::use_dynamic_soft_max()) {
+      z_env_flag_true("cjUseTransparentHugePages")) {
     return false;
   }
-  const size_t soft = SoftMaxHeapSize.load(std::memory_order_relaxed);
-  if (soft < thp_threshold || (!first && soft > 64 * MB) || z_env_flag_true("cjUseTransparentHugePages")) {
-    return false;
+  if (!ZHeuristics::use_dynamic_soft_max()) {
+    if (!first) {
+      return false;
+    }
+  } else {
+    const size_t soft = SoftMaxHeapSize.load(std::memory_order_relaxed);
+    if (soft < thp_threshold || (!first && soft > 64 * MB)) {
+      return false;
+    }
   }
   return madvise(reinterpret_cast<void*>(base), ZGranuleSize, MADV_NOHUGEPAGE) == 0;
 }

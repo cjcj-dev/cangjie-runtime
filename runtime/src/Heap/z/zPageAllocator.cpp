@@ -72,6 +72,7 @@ void RegionManager::InitializePartitions(size_t maxCapacity)
 bool ZPartition::prime(size_t size)
 {
     if (size == 0) { return true; }
+    const bool trackZeroed = regionManager.physicalMemory->commits_zeroed_memory() && cache.is_empty();
     ZArray<ZVirtualMemory> vmems;
     const size_t claimedSize = claim_virtual(size, &vmems);
     CHECK(claimedSize == size);
@@ -81,6 +82,9 @@ bool ZPartition::prime(size_t size)
         if (commit_physical(vmem) != vmem.size()) { return false; }
         map_virtual(vmem);
         cache.insert(vmem);
+    }
+    if (trackZeroed && vmems.length() == 1) {
+        primedZeroed = vmems.at(0);
     }
     return true;
 }
@@ -309,6 +313,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
         // Foreground growth, a lower soft limit, or shutdown may have removed
         // admissibility during I/O. Publish only while the completed batch fits.
         if (committed > 0 && !stallClosed && capacity() <= soft_max_capacity()) {
+            selected->invalidate_primed_zeroed();
             selected->cache.insert(vmem.first_part(committed));
             selected->claimed -= committed;
             SatisfyStalledAllocations();
@@ -345,6 +350,7 @@ bool RegionManager::refill_ready_reserve(double allocationRate)
             selected->decrease_capacity(uncommitted, false);
         }
         if (retained > 0) {
+            selected->invalidate_primed_zeroed();
             selected->cache.insert(discarded.last_part(uncommitted));
             selected->claimed -= retained;
         }
@@ -435,6 +441,7 @@ size_t RegionManager::capacity() const
 
 void ZPartition::free_memory(const ZVirtualMemory& vmem)
 {
+    invalidate_primed_zeroed();
     cache.insert(vmem);
     CHECK(used >= vmem.size());
     used -= vmem.size();
@@ -449,6 +456,7 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
     const ZVirtualMemory vmem = cache.remove_contiguous(size);
     if (!vmem.is_null()) {
         allocation->set_satisfied_from_cache_vmem(vmem);
+        allocation->set_satisfied_from_zeroed_cache(consume_primed_zeroed(vmem));
         return;
     }
     // Prefer mapped backing above the soft limit, even when the cache
@@ -460,10 +468,12 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
     // A size-class scan expects some backing to remain until its request is
     // satisfied. A partial harvest must stop at the amount already mapped.
     const size_t harvest = aboveSoft ? std::min(size, cached_bytes()) : 0;
+    if (harvest != 0) { invalidate_primed_zeroed(); }
     size_t harvested = harvest == 0 ? 0 : cache.remove_discontiguous(harvest, allocation->partial_vmems());
     const size_t increased = increase_capacity(size - harvested);
     allocation->set_increased_capacity(increased);
     if (harvested + increased < size) {
+        invalidate_primed_zeroed();
         harvested += cache.remove_discontiguous(size - harvested - increased, allocation->partial_vmems());
     }
     allocation->set_harvested(allocation->partial_vmems()->length(), harvested);
@@ -485,6 +495,7 @@ bool ZPartition::claim_capacity_fast_medium(ZMemoryAllocation* allocation)
     const ZVirtualMemory vmem = cache.remove_contiguous_power_of_2(ZPageSizeMediumMin, allocation->size());
     if (vmem.is_null()) { return false; }
     allocation->set_satisfied_from_cache_vmem_fast_medium(vmem);
+    allocation->set_satisfied_from_zeroed_cache(consume_primed_zeroed(vmem));
     allocation->set_partition(this);
     used += vmem.size();
     return true;
@@ -641,6 +652,7 @@ void ZPartition::free_memory_alloc_failed(ZMemoryAllocation* allocation)
     size_t freed = 0;
     for (const ZVirtualMemory vmem : *allocation->partial_vmems()) {
         freed += vmem.size();
+        invalidate_primed_zeroed();
         cache.insert(vmem);
     }
     CHECK_DETAIL(allocation->harvested() + allocation->committed_capacity() == freed,
@@ -1107,9 +1119,11 @@ ZPage* RegionManager::create_page(ZPageAllocation* allocation, const ZVirtualMem
     ZPage* const page = ZPage::InitRegion(IndexOf(vmem), vmem.size(),
                                         static_cast<ZPageType>(allocation->GetRole()), allocation->Age());
     // A cached or harvested extent can contain old objects. Only a full
-    // private anonymous commit (new mapping or successful DONTNEED) supplies
+    // private anonymous commit (new mapping, successful DONTNEED, or an
+    // untouched startup-primed extent whose metadata lived off-heap) supplies
     // zero bytes by construction. Publish before installing the page table entry.
-    if (allocation->single_partition_allocation()->allocation()->committed_capacity() == vmem.size() &&
+    const ZMemoryAllocation* const memAlloc = allocation->single_partition_allocation()->allocation();
+    if ((memAlloc->committed_capacity() == vmem.size() || memAlloc->satisfied_from_zeroed_cache()) &&
         physicalMemory->commits_zeroed_memory()) {
         page->_zeroed_tail.store(true, std::memory_order_relaxed);
     }

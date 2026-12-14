@@ -397,6 +397,7 @@ void ZStatSampler::Initialize() const
 ZStatSamplerData ZStatSampler::CollectAndReset() const
 {
     ZStatSamplerData result;
+    if (!StorageReady()) return result;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
         auto& data = *CpuLocal<CpuData>(i);
         if (data.nsamples.load(std::memory_order_relaxed) != 0) {
@@ -427,6 +428,7 @@ void ZStatCounter::Initialize() const
 
 void ZStatCounter::SampleAndReset() const
 {
+    if (!StorageReady()) return;
     uint64_t value = 0;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
         value += CpuLocal<CpuData>(i)->value.exchange(0, std::memory_order_relaxed);
@@ -451,6 +453,7 @@ ZStatCounterData* ZStatUnsampledCounter::Get() const
 ZStatCounterData ZStatUnsampledCounter::GetAndReset() const
 {
     ZStatCounterData all;
+    if (!StorageReady()) return all;
     for (uint32_t i = 0; i < ZCPU::count(); ++i) {
         all.counter += CpuLocal<CpuData>(i)->value.exchange(0, std::memory_order_relaxed);
     }
@@ -460,6 +463,7 @@ ZStatCounterData ZStatUnsampledCounter::GetAndReset() const
 // zStat.cpp:892-930
 void ZStatSample(const ZStatSampler& sampler, uint64_t value)
 {
+    if (!ZStatValue::StorageReadyPublic()) return;
     auto* const cpuData = sampler.CpuLocal<ZStatSampler::CpuData>(ZCPU::id());
     cpuData->nsamples.fetch_add(1, std::memory_order_relaxed);
     cpuData->sum.fetch_add(value, std::memory_order_relaxed);

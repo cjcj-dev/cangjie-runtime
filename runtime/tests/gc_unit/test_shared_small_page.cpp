@@ -170,9 +170,12 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, StartupThpFollowsEachShard)
     auto* eden = allocator.allocator(PageAge::eden);
     const size_t primed = manager.GetCachedBytes();
     GC_EXPECT_EQ(primed, 4 * ZGranuleSize);
+    bool firstPrimed = true;
     for (ZPageType type : {ZPageType::large, ZPageType::medium}) {
         ZPage* page = eden->alloc_page(type, 2 * ZGranuleSize, NonBlockingAllocationFlags());
         GC_EXPECT_TRUE(page != nullptr);
+        GC_EXPECT_EQ(page->has_zeroed_tail(), firstPrimed);
+        firstPrimed = false;
         GC_EXPECT_EQ(manager.GetCachedBytes(), primed - page->size());
         GC_EXPECT_FALSE(ZPageTest::StartupPagePending(*page).load());
         GC_EXPECT_TRUE(HasVmFlag(page->GetRegionStart(), "hg"));
@@ -180,16 +183,25 @@ GC_COMPONENT_OTHER_VM_TEST(SharedSmallPage, StartupThpFollowsEachShard)
         Heap::free_page(page);
     }
 
-    // Keep a second shard sparse while Eden crosses the promotion threshold.
+    // Keep a second shard sparse while Eden crosses the 1 MiB promotion threshold.
     auto* survivor = allocator.allocator(PageAge::survivor1);
     ZPage* sparse = survivor->alloc_page(ZPageType::small, ZPageSizeSmall, NonBlockingAllocationFlags());
     GC_EXPECT_TRUE(sparse != nullptr);
+    GC_EXPECT_FALSE(sparse->has_zeroed_tail());
     const uintptr_t base = sparse->GetRegionStart();
     GC_EXPECT_TRUE(HasVmFlag(base, "nh"));
-    constexpr size_t threshold = 32 * KB;
-    const uintptr_t address = allocator.alloc(threshold - 8);
+    constexpr size_t threshold = 1 * MB;
+    const uintptr_t address = allocator.alloc(32 * KB);
     GC_EXPECT_TRUE(address != 0);
     ZPage* dense = Heap::page(to_zaddress_unsafe(address));
+    GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*dense).load());
+    GC_EXPECT_TRUE(HasVmFlag(address, "nh"));
+    size_t allocated = 32 * KB;
+    while (allocated < threshold - 8) {
+        const size_t chunk = std::min(ZObjectSizeLimitSmall, (threshold - 8) - allocated);
+        GC_EXPECT_EQ(allocator.alloc(chunk), address + allocated);
+        allocated += chunk;
+    }
     GC_EXPECT_TRUE(ZPageTest::StartupPagePending(*dense).load());
     GC_EXPECT_TRUE(HasVmFlag(address, "nh"));
     GC_EXPECT_EQ(allocator.alloc(8), address + threshold - 8);

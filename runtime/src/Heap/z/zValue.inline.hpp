@@ -8,6 +8,7 @@
 #pragma once
 #include "Heap/z/zValue.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <new>
 
@@ -37,7 +38,7 @@ uintptr_t ZValueStorage<S>::alloc(size_t size)
         return addr;
     }
 
-    const size_t block_alignment = S::Offset;
+    const size_t block_alignment = std::max(ZCacheLineSize, S::alignment());
     const size_t block_size = S::Offset * S::count();
     _top = ZUtils::alloc_aligned_unfreeable(block_alignment, block_size);
     _end = _top + S::Offset;

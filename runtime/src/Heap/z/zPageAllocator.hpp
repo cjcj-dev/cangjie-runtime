@@ -40,6 +40,7 @@ class ZMemoryAllocation {
     size_t _increased_capacity{0};
     size_t _committed_capacity{0};
     bool _commit_failed{false};
+    bool _satisfied_from_zeroed_cache{false};
 public:
     explicit ZMemoryAllocation(size_t size) : _size(size) {}
     void reset_for_retry()
@@ -52,6 +53,7 @@ public:
         _increased_capacity = 0;
         _committed_capacity = 0;
         _commit_failed = false;
+        _satisfied_from_zeroed_cache = false;
     }
     size_t size() const { return _size; }
     ZPartition& partition() const { CHECK(_partition != nullptr); return *_partition; }
@@ -85,6 +87,8 @@ public:
         _commit_failed = size != _increased_capacity;
     }
     bool commit_failed() const { return _commit_failed; }
+    bool satisfied_from_zeroed_cache() const { return _satisfied_from_zeroed_cache; }
+    void set_satisfied_from_zeroed_cache(bool value) { _satisfied_from_zeroed_cache = value; }
 };
 
 class ZSinglePartitionAllocation {
@@ -183,8 +187,24 @@ public:
     size_t pendingIncrease{0}; // Regular allocation growth under pageAllocatorMutex.
     size_t used{0};
     std::atomic<size_t> currentMaxCapacity{0};
+    ZVirtualMemory primedZeroed;
     ZPartition(uint32_t id, RegionManager& manager)
         : regionManager(manager), numaId(id), uncommitter(*this) {}
+    void invalidate_primed_zeroed() { primedZeroed = ZVirtualMemory(); }
+    bool consume_primed_zeroed(const ZVirtualMemory& vmem)
+    {
+        if (primedZeroed.is_null()) {
+            return false;
+        }
+        if (vmem.start() == primedZeroed.start() && vmem.end() <= primedZeroed.end()) {
+            primedZeroed = (vmem.end() == primedZeroed.end())
+                ? ZVirtualMemory()
+                : primedZeroed.last_part(vmem.size());
+            return true;
+        }
+        primedZeroed = ZVirtualMemory();
+        return false;
+    }
     size_t available() const { return currentMaxCapacity.load() - used - claimed.load(); }
     // Caller holds pageAllocatorMutex.
     size_t cached_bytes() const { return capacity.load() - used - claimed.load(); }

@@ -120,6 +120,7 @@ public:
   ZMappedCache();
   ~ZMappedCache();
 
+  bool is_empty() const { return _size == 0; }
   void insert(const ZVirtualMemory& vmem);
 
   ZVirtualMemory remove_contiguous(size_t size);

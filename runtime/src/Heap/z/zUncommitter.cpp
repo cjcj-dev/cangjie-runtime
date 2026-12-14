@@ -249,6 +249,7 @@ size_t Uncommitter::Uncommit()
         const size_t release = partition.capacity - retain;
         const size_t flush = std::min({release, remaining, ChunkLimit(partition.currentMaxCapacity)});
         // zUncommitter.cpp:395: flush memory from the mapped cache for uncommit.
+        partition.invalidate_primed_zeroed();
         flushed = partition.cache.remove_for_uncommit(flush, &flushedVmems);
         if (flushed == 0) {
             Cancel();
@@ -290,6 +291,7 @@ size_t Uncommitter::ReleaseChunk(size_t keepBytes, size_t budget)
         if (flush == 0) {
             return 0;
         }
+        partition.invalidate_primed_zeroed();
         flushed = partition.cache.remove_for_uncommit(flush, &vmems);
         partition.claimed += flushed;
     }
@@ -331,6 +333,7 @@ size_t Uncommitter::UncommitClaimed(const ZArray<ZVirtualMemory>& flushedVmems, 
         ScopedObjectAccess participation;
         std::lock_guard<std::mutex> guard(regions.pageAllocatorMutex);
         for (const ZVirtualMemory retained : retainedVmems) {
+            partition.invalidate_primed_zeroed();
             partition.cache.insert(retained);
         }
         partition.claimed -= flushed;

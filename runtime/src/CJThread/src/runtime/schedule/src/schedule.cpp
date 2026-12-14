@@ -19,7 +19,6 @@
 #include "Sanitizer/SanitizerInterface.h"
 #endif
 #include "StackManager.h"
-#include "Common/NativeAllocator.h"
 #if defined (MRT_LINUX) || defined (MRT_MACOS)
 #include "schdpoll.h"
 #endif
@@ -224,7 +223,6 @@ int ScheduleRecursiveLockCreate(pthread_mutex_t *mutex)
 int ScheduleProcessorInit(struct Schedule *schedule, unsigned int processorNum)
 {
     int error;
-    size_t mallocSize;
     unsigned int id;
     struct ScheduleProcessor *schdProcessor;
     struct Processor *processorGroup;
@@ -235,8 +233,7 @@ int ScheduleProcessorInit(struct Schedule *schedule, unsigned int processorNum)
     }
     // Allocating processor control blocks
     schdProcessor = &(schedule->schdProcessor);
-    mallocSize = processorNum * sizeof(struct Processor);
-    processorGroup = static_cast<struct Processor *>(MapleRuntime::NativeAllocator::NativeAlloc(mallocSize));
+    processorGroup = static_cast<struct Processor *>(calloc(processorNum, sizeof(struct Processor)));
     if (processorGroup == nullptr) {
         return ERRNO_SCHD_MALLOC_FAILED;
     }
@@ -252,7 +249,7 @@ int ScheduleProcessorInit(struct Schedule *schedule, unsigned int processorNum)
                 QueueDestroy(&processorGroup[done].runq);
                 PthreadSpinDestroy(&processorGroup[done].lock);
             }
-            MapleRuntime::NativeAllocator::NativeFree(processorGroup, mallocSize);
+            free(processorGroup);
             return error;
         }
     }
@@ -435,19 +432,18 @@ struct Schedule *ScheduleAlloc(ScheduleType scheduleType)
 {
     struct Schedule *schedule;
 
-    schedule = (struct Schedule *)MapleRuntime::NativeAllocator::NativeAlloc(sizeof(struct Schedule));
+    schedule = static_cast<struct Schedule *>(calloc(1, sizeof(struct Schedule)));
     if (schedule == nullptr) {
         LOG_ERROR(ERRNO_SCHD_MALLOC_FAILED, "schedule malloc failed");
         return nullptr;
     }
-    (void)memset_s(schedule, sizeof(struct Schedule), 0, sizeof(struct Schedule));
     schedule->scheduleType = scheduleType;
     ScheduleSet(schedule);
     if (scheduleType == SCHEDULE_DEFAULT && g_scheduleManager.defaultSchedule == nullptr) {
         g_scheduleManager.defaultSchedule = schedule;
     } else if (scheduleType == SCHEDULE_DEFAULT && g_scheduleManager.defaultSchedule != nullptr) {
         LOG_ERROR(ERRNO_SCHD_INIT_FAILED, "can't create second default schedule");
-        MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+        free(schedule);
         ScheduleSet(nullptr);
         return nullptr;
     }
@@ -488,7 +484,7 @@ void ScheduleFree(struct Schedule *schedule)
             g_scheduleManager.defaultSchedule = nullptr;
             ScheduleManagerDestroy();
         }
-        MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+        free(schedule);
     }
     ScheduleSet(nullptr);
 }
@@ -606,7 +602,7 @@ ScheduleHandle ScheduleNew(ScheduleType scheduleType, const struct ScheduleAttr 
         if (g_scheduleManager.defaultSchedule == schedule) {
             g_scheduleManager.defaultSchedule = nullptr;
         }
-        MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+        free(schedule);
         ScheduleSet(nullptr);
         return nullptr;
     }
@@ -939,8 +935,7 @@ void ScheduleProcessorFree(struct Schedule *schedule)
     }
 
     // Release processor.
-    MapleRuntime::NativeAllocator::NativeFree(schedule->schdProcessor.processorGroup,
-        schedule->schdProcessor.processorNum * sizeof(struct Processor));
+    free(schedule->schdProcessor.processorGroup);
 }
 
 void ScheduleSchmonExit(void)
@@ -1039,7 +1034,7 @@ void ExclusiveScheduleFree(struct Schedule *schedule)
 {
     ScheduleListRemove(schedule);
     ScheduleProcessorFree(schedule);
-    MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+    free(schedule);
 }
 
 void ScheduleNonDefaultFree(ScheduleHandle scheduleHandle)
@@ -1063,7 +1058,7 @@ void ScheduleNonDefaultFree(ScheduleHandle scheduleHandle)
         free(schedule->thread0);
         schedule->thread0 = nullptr;
     }
-    MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+    free(schedule);
 }
 
 /* Check whether the current processor is in the FFI state. The processor is in ScheduleStop
@@ -1302,7 +1297,7 @@ void ScheduleStop(ScheduleHandle scheduleHandle)
     } else {
         CJThreadMemFree(static_cast<struct CJThread*>(schedule->thread0->cjthread0));
         free(schedule->thread0);
-        MapleRuntime::NativeAllocator::NativeFree(schedule, sizeof(struct Schedule));
+        free(schedule);
     }
 }
 

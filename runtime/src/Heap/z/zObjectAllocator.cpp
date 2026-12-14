@@ -175,9 +175,10 @@ uintptr_t ZObjectAllocator::PerAge::alloc_small_object(size_t size, ZAllocationF
     const uintptr_t addr = alloc_object_in_shared_page(shared_small_page_addr(), ZPageType::small,
                                                        ZPageSizeSmall, size, flags);
 #if defined(__linux__) || defined(hongmeng)
-    // Allow one cold TLAB's worth of allocations per shard (SmallObjectCap).
-    // Each shard can cross this point even after another Eden shard fills.
-    constexpr size_t threshold = 32 * KB;
+    // Keep startup SmallPages on 4 KiB pages until cumulative allocations
+    // cross half of the 2 MiB granule, avoiding 2 MiB THP inflation on small
+    // processes while promoting once the page becomes genuinely dense.
+    constexpr size_t threshold = 1 * MB;
     const size_t offset = addr % ZPageSizeSmall;
     if (UNLIKELY(addr != 0 && offset < threshold && offset + size >= threshold)) {
         ZPage* const page = Heap::page(to_zaddress_unsafe(addr));

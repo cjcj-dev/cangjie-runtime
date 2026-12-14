@@ -9,9 +9,13 @@
 #include "Heap/z/zUtils.hpp"
 
 #include <cassert>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#if defined(_WIN64)
+#include <malloc.h>
+#endif
 
 #include "Base/Copy.h"
 #include "Common/BaseObject.h"
@@ -26,14 +30,36 @@ namespace MapleRuntime {
 // zUtils.inline.hpp:37-50
 inline uintptr_t ZUtils::alloc_aligned_unfreeable(size_t alignment, size_t size)
 {
-    const size_t padded_size = size + (alignment - 1);
-    void* const addr = std::malloc(padded_size);
-    if (addr == nullptr) {
-        LOG(RTLOG_FATAL, "ZGC alloc_aligned_unfreeable malloc failed (%zu bytes)", padded_size);
+    const size_t eff_align = alignment < sizeof(void*) ? sizeof(void*) : alignment;
+    const size_t alloc_size = size == 0 ? 1 : size;
+    void* aligned_addr = nullptr;
+#if defined(_WIN64)
+    aligned_addr = _aligned_malloc(alloc_size, eff_align);
+    if (aligned_addr == nullptr) {
+        LOG(RTLOG_FATAL, "ZGC alloc_aligned_unfreeable _aligned_malloc failed (%zu bytes, align %zu)",
+            alloc_size, eff_align);
     }
-    void* const aligned_addr = AlignUp(addr, alignment);
-    memset(aligned_addr, 0, size);
-    // As in ZGC, the aligned interior pointer is intentionally not freeable.
+    if (size > 0) {
+        memset(aligned_addr, 0, size);
+    }
+#else
+    if (eff_align <= alignof(std::max_align_t)) {
+        aligned_addr = std::calloc(1, alloc_size);
+        if (aligned_addr == nullptr) {
+            LOG(RTLOG_FATAL, "ZGC alloc_aligned_unfreeable calloc failed (%zu bytes)", alloc_size);
+        }
+    } else {
+        const int rc = posix_memalign(&aligned_addr, eff_align, alloc_size);
+        if (rc != 0 || aligned_addr == nullptr) {
+            LOG(RTLOG_FATAL, "ZGC alloc_aligned_unfreeable posix_memalign failed (%zu bytes, align %zu, rc=%d)",
+                alloc_size, eff_align, rc);
+        }
+        if (size > 0) {
+            memset(aligned_addr, 0, size);
+        }
+    }
+#endif
+    // As in ZGC, the returned storage is intentionally not freeable.
     return reinterpret_cast<uintptr_t>(aligned_addr);
 }
 

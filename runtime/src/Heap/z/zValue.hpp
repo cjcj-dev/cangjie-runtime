@@ -35,9 +35,9 @@ public:
 
 class ZPerCPUStorage : public ZValueStorage<ZPerCPUStorage> {
 public:
-    // One cache-line-aligned group of page pointers per CPU, with a new
-    // group allocated when more entries are needed.
-    static constexpr size_t Offset = 128;
+    // One cache-line-aligned group of page pointers per CPU (17 PageAge * 8B = 136B <= 192B),
+    // fitting all startup PerAge slots in a single block with zero false sharing.
+    static constexpr size_t Offset = 192;
     static size_t alignment();
     static uint32_t count();
     static uint32_t id();
@@ -52,6 +52,10 @@ public:
 
 class ZPerWorkerStorage : public ZValueStorage<ZPerWorkerStorage> {
 public:
+    // Cache-line-aligned per-worker slice (TLABStatistics 48B + 2x MarkingSMR::WorkerState 80B +
+    // ReferenceProcessor 104B + 2x ZRelocate 32B = 264B <= 320B), fitting all startup
+    // ZPerWorker values in one block without wasting 4 KiB per worker.
+    static constexpr size_t Offset = 320;
     static size_t alignment();
     static uint32_t count();
     static uint32_t id();

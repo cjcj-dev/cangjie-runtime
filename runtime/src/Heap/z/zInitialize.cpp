@@ -22,7 +22,6 @@ void ZInitialize::initialize(ZBarrierSet* barrier_set)
 {
     ZGlobalsPointers::initialize();
     ZCPU::initialize();
-    ZStatValue::initialize();
     ZThreadLocalAllocBuffer::initialize();
     ZLargePages::initialize();
     ZBarrierSet::set_barrier_set(barrier_set);

@@ -61,7 +61,7 @@ ZCollectedHeap::ZCollectedHeap()
       _driver_minor(new ZDriverMinor()),
       _driver_major(new ZDriverMajor()),
       _director(new ZDirector()),
-      _stat(new ZStat()),
+      _stat(Logger::GetLogger().GetMinimumLogLevel() <= RTLOG_INFO ? new ZStat() : nullptr),
       _runtime_workers()
 {
 }
@@ -81,7 +81,9 @@ bool ZCollectedHeap::initialize()
 
 void ZCollectedHeap::initialize_gc()
 {
-    ZStat::Initialize();
+    if (Logger::GetLogger().GetMinimumLogLevel() <= RTLOG_INFO) {
+        ZStat::Initialize();
+    }
     ZStatMutatorAllocRate::initialize();
     const uint64_t now = TimeUtil::NanoSeconds();
     _heap.young().CycleStats().Initialize(now);
