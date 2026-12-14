@@ -23,8 +23,10 @@ Processor processors[3]{};
 Thread carriers[3]{};
 CJThread tasks[3]{};
 CJThread child{};
+CJThread backlog[16]{};
 unsigned sleeps = 0;
 bool progressing = true;
+bool pushOnSleep = false;
 std::atomic<bool> creating{false};
 std::atomic<bool> sleeping{false};
 bool parkFirst = false;
@@ -173,6 +175,49 @@ void CheckEntryShutdown(ScheduleState state)
     carrier.processor = &processor;
 }
 
+void CheckRunqStealImmediate()
+{
+    auto& searching = schedule.schdThread.searchingNum;
+    progressing = true;
+
+    // A parallel fan-out in runq (15 tasks <= old maxBacklog 32) must steal
+    // half immediately on Round 0 with zero usleep backoff.
+    for (unsigned i = 0; i < 15; ++i) {
+        assert(QueuePushTail(&processors[0].runq, &backlog[i]) == 0);
+    }
+    processors[0].cjthreadNext = &child;
+    Select(1);
+    sleeps = 0;
+    assert(ProcessorSearchingSteal(0) == &backlog[0]);
+    assert(sleeps == 0 && searching == 0 && !carriers[1].isSearching);
+    assert(QueueLength(&processors[0].runq) == 7);
+    assert(QueueLength(&processors[1].runq) == 7);
+    while (QueuePopHead(&processors[0].runq) != nullptr) {}
+    while (QueuePopHead(&processors[1].runq) != nullptr) {}
+
+    // A single-task FIFO item (final steal-tree wave) must also steal
+    // immediately on Round 0 with zero usleep backoff.
+    assert(QueuePushTail(&processors[0].runq, &backlog[0]) == 0);
+    sleeps = 0;
+    assert(ProcessorSearchingSteal(0) == &backlog[0]);
+    assert(sleeps == 0 && searching == 0 && !carriers[1].isSearching);
+    assert(QueueLength(&processors[0].runq) == 0);
+    assert(processors[0].cjthreadNext.exchange(nullptr) == &child);
+
+    // A FIFO burst arriving after an empty Round 0 (deferred == false) must
+    // be stolen on Round 1 instead of being deferred for another scan.
+    searching = PROCESSOR_STEAL_SLEEP_THRESHOLD + 1;
+    carriers[1].isSearching = true;
+    pushOnSleep = true;
+    sleeps = 0;
+    assert(ProcessorSearchingSteal(0) == &backlog[0]);
+    assert(sleeps == 1 && !pushOnSleep);
+    assert(searching == PROCESSOR_STEAL_SLEEP_THRESHOLD && !carriers[1].isSearching);
+    assert(QueueLength(&processors[0].runq) == 1);
+    while (QueuePopHead(&processors[0].runq) != nullptr) {}
+    searching = 0;
+}
+
 void CheckShutdown(ScheduleState state)
 {
     auto& searching = schedule.schdThread.searchingNum;
@@ -260,6 +305,11 @@ extern "C" int usleep(useconds_t delay)
     if (progressing) {
         ++processors[0].localHandoffs;
     }
+    if (pushOnSleep) {
+        pushOnSleep = false;
+        assert(QueuePushTail(&processors[0].runq, &backlog[0]) == 0);
+        assert(QueuePushTail(&processors[0].runq, &backlog[1]) == 0);
+    }
     return 0;
 }
 
@@ -279,6 +329,7 @@ int main()
     pthread_mutex_init(&pool.mutex, nullptr);
     DulinkInit(&pool.threadHead);
     for (unsigned i = 0; i < 3; ++i) {
+        assert(QueueInit(&processors[i].runq, PROCESSOR_QUEUE_CAPACITY) == 0);
         processors[i].state = PROCESSOR_RUNNING;
         processors[i].schedule = &schedule;
         processors[i].thread = &carriers[i];
@@ -345,11 +396,15 @@ int main()
     assert(searching == 1 && carriers[2].isSearching);
     assert(ProcessorCJThreadGet() == &child && searching == 0);
     CheckFailedWake();
+    CheckRunqStealImmediate();
     progressing = true;
     CheckEntryShutdown(SCHEDULE_EXITING);
     CheckEntryShutdown(SCHEDULE_EXITED);
     CheckShutdown(SCHEDULE_EXITING);
     CheckShutdown(SCHEDULE_EXITED);
+    for (unsigned i = 0; i < 3; ++i) {
+        QueueDestroy(&processors[i].runq);
+    }
     SemaphoreDestroy(&carriers[2].sem);
     pthread_mutex_destroy(&pool.mutex);
     std::puts("scheduler searchers passed");

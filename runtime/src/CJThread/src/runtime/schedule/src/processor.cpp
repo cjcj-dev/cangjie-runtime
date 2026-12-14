@@ -378,29 +378,25 @@ MRT_STATIC_INLINE struct CJThread *ProcessorTimerSteal(struct Processor *stealPr
 
 // A short chain can recycle the same two CJThread addresses many times
 // during a backoff. Observe the owner's dispatches, not pointer equality.
-// Only one peer gets this preference, and only while it drains its FIFO.
+// Only one peer gets this preference, and only for a pure 1-to-1 handoff
+// in cjthreadNext (empty runq); any FIFO backlog is stolen immediately.
 struct HandoffProbe {
-    static constexpr unsigned maxBacklog = PROCESSOR_QUEUE_CAPACITY / GLOBAL_ADD_RATIO;
     Processor* owner = nullptr;
     unsigned handoffs = 0;
-    unsigned head = 0;
 
     void Observe(Processor* processor)
     {
         if (processor->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
             owner = processor;
             handoffs = processor->localHandoffs.load(std::memory_order_relaxed);
-            head = processor->runq.head.load(std::memory_order_relaxed);
         }
     }
 
     bool Draining(Processor* processor) const
     {
-        if (owner != processor || owner->localHandoffs.load(std::memory_order_relaxed) == handoffs) {
-            return false;
-        }
-        const auto queued = QueueLength(&owner->runq);
-        return queued == 0 || (queued <= maxBacklog && owner->runq.head.load(std::memory_order_relaxed) != head);
+        return owner == processor &&
+            owner->localHandoffs.load(std::memory_order_relaxed) != handoffs &&
+            QueueLength(&owner->runq) == 0;
     }
 };
 
@@ -421,9 +417,8 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
                 continue;
             }
             if (!finalPass) {
-                const auto queued = QueueLength(&peer->runq);
-                if (queued <= HandoffProbe::maxBacklog) {
-                    if (queued != 0 || peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr) {
+                if (QueueLength(&peer->runq) == 0) {
+                    if (peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr) {
                         probe.Observe(peer);
                         deferred = true;
                     }
@@ -435,24 +430,17 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
                 retry = true;
                 continue;
             }
-            // A short burst arriving after an empty first pass has had
-            // no grace interval. Probe the running owner on the next
-            // scan before stealing from either its FIFO or handoff slot.
-            const bool probeNext = finalPass && !deferred &&
-                peer->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING &&
-                QueueLength(&peer->runq) <= HandoffProbe::maxBacklog;
-            if (!probeNext) {
-                if (auto* task = ProcessorCJThreadSteal(local, peer)) {
-                    return task;
-                }
+            if (auto* task = ProcessorCJThreadSteal(local, peer)) {
+                return task;
             }
             if (finalPass) {
                 if (auto* task = ProcessorTimerSteal(peer, now)) {
                     return task;
                 }
-                if (probeNext) {
-                    retry |= QueueLength(&peer->runq) != 0 ||
-                        peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
+                // A handoff arriving after an empty first pass has had no
+                // grace interval. If it persists, the next scan probes it.
+                if (!deferred && peer->state.load(std::memory_order_relaxed) == PROCESSOR_RUNNING) {
+                    retry |= peer->cjthreadNext.load(std::memory_order_relaxed) != nullptr;
                     continue;
                 }
                 if (auto* task = ProcessorCJhreadNextRead(peer)) {
