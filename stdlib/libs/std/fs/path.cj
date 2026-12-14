@@ -433,7 +433,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
     }
 
     public operator func ==(other: Path): Bool {
-        if (_rawPath == other._rawPath) {
+        if ((!isWindows || !_rawPath.contains("??")) && _rawPath == other._rawPath) {
             return true
         }
         this.normalize()._rawPath == other.normalize()._rawPath

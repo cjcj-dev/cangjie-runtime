@@ -114,6 +114,13 @@ extern FsError* GetDefaultResult(void)
     return &g_fsSuccessResult;
 }
 
+static inline void FreeFsError(FsError* err)
+{
+    if (err != NULL && err != GetDefaultResult()) {
+        free(err);
+    }
+}
+
 extern FsInfo* GetDefaultFsResult(void)
 {
     FsInfo* result = (FsInfo*)malloc(sizeof(FsInfo));

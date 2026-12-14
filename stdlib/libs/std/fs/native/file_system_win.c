@@ -463,9 +463,7 @@ extern int64_t CJ_FS_NormalizePathInto(const char* path, char* realPath, FsError
         out->rtnCode = res->rtnCode;
         out->msg = res->msg;
     }
-    if (res->rtnCode != 0 || res->msg != NULL) {
-        free(res);
-    }
+    FreeFsError(res);
     return code;
 }
 
@@ -811,7 +809,7 @@ static FsError* DeleteTree(wchar_t* wPath)
                 (void)FindClose(hFind);
                 return ret;
             }
-            free(ret);
+            FreeFsError(ret);
         } else {
             if (!DeleteFileW(childPath)) {
                 DWORD err = GetLastError();

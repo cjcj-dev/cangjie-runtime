@@ -980,32 +980,31 @@ private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool):
     }
     let n = data.size
     let xorMask: UInt64 = if (descending) { 0x7FFF_FFFF_FFFF_FFFFu64 } else { 0x8000_0000_0000_0000u64 }
-    let counts = Array<Int32>(2048, repeat: 0i32)
+    let counts = Array<Int64>(2048, repeat: 0)
 
     for (i in 0..n) {
         let k = UInt64(unsafe { data.getUnchecked(i) }) ^ xorMask
         unsafe {
             let b0 = Int64(k & 0xFFu64)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu64)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu64)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu64)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
             let b4 = 1024 + Int64((k >> 32) & 0xFFu64)
-            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1i32)
+            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1)
             let b5 = 1280 + Int64((k >> 40) & 0xFFu64)
-            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1i32)
+            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1)
             let b6 = 1536 + Int64((k >> 48) & 0xFFu64)
-            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1i32)
+            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1)
             let b7 = 1792 + Int64((k >> 56) & 0xFFu64)
-            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1i32)
+            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1)
         }
     }
 
     let firstKey = UInt64(unsafe { data.getUnchecked(0) }) ^ xorMask
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<Int64>> = None
     var src = data
     var dst = data
@@ -1015,7 +1014,7 @@ private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool):
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu64)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1023,7 +1022,7 @@ private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool):
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1032,9 +1031,9 @@ private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool):
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64(((UInt64(v) ^ xorMask) >> shift) & 0xFFu64)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
@@ -1064,32 +1063,31 @@ private func radixSortUInt64(data: Array<UInt64>, descending: Bool, stable: Bool
     }
     let n = data.size
     let xorMask: UInt64 = if (descending) { 0xFFFF_FFFF_FFFF_FFFFu64 } else { 0u64 }
-    let counts = Array<Int32>(2048, repeat: 0i32)
+    let counts = Array<Int64>(2048, repeat: 0)
 
     for (i in 0..n) {
         let k = unsafe { data.getUnchecked(i) } ^ xorMask
         unsafe {
             let b0 = Int64(k & 0xFFu64)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu64)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu64)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu64)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
             let b4 = 1024 + Int64((k >> 32) & 0xFFu64)
-            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1i32)
+            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1)
             let b5 = 1280 + Int64((k >> 40) & 0xFFu64)
-            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1i32)
+            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1)
             let b6 = 1536 + Int64((k >> 48) & 0xFFu64)
-            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1i32)
+            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1)
             let b7 = 1792 + Int64((k >> 56) & 0xFFu64)
-            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1i32)
+            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1)
         }
     }
 
     let firstKey = unsafe { data.getUnchecked(0) } ^ xorMask
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<UInt64>> = None
     var src = data
     var dst = data
@@ -1099,7 +1097,7 @@ private func radixSortUInt64(data: Array<UInt64>, descending: Bool, stable: Bool
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu64)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1107,7 +1105,7 @@ private func radixSortUInt64(data: Array<UInt64>, descending: Bool, stable: Bool
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1116,9 +1114,9 @@ private func radixSortUInt64(data: Array<UInt64>, descending: Bool, stable: Bool
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64(((v ^ xorMask) >> shift) & 0xFFu64)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
@@ -1148,24 +1146,23 @@ private func radixSortInt32(data: Array<Int32>, descending: Bool, stable: Bool):
     }
     let n = data.size
     let xorMask: UInt32 = if (descending) { 0x7FFF_FFFFu32 } else { 0x8000_0000u32 }
-    let counts = Array<Int32>(1024, repeat: 0i32)
+    let counts = Array<Int64>(1024, repeat: 0)
 
     for (i in 0..n) {
         let k = UInt32(unsafe { data.getUnchecked(i) }) ^ xorMask
         unsafe {
             let b0 = Int64(k & 0xFFu32)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu32)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu32)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu32)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
         }
     }
 
     let firstKey = UInt32(unsafe { data.getUnchecked(0) }) ^ xorMask
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<Int32>> = None
     var src = data
     var dst = data
@@ -1175,7 +1172,7 @@ private func radixSortInt32(data: Array<Int32>, descending: Bool, stable: Bool):
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu32)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1183,7 +1180,7 @@ private func radixSortInt32(data: Array<Int32>, descending: Bool, stable: Bool):
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1192,9 +1189,9 @@ private func radixSortInt32(data: Array<Int32>, descending: Bool, stable: Bool):
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64(((UInt32(v) ^ xorMask) >> shift) & 0xFFu32)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
@@ -1224,24 +1221,23 @@ private func radixSortUInt32(data: Array<UInt32>, descending: Bool, stable: Bool
     }
     let n = data.size
     let xorMask: UInt32 = if (descending) { 0xFFFF_FFFFu32 } else { 0u32 }
-    let counts = Array<Int32>(1024, repeat: 0i32)
+    let counts = Array<Int64>(1024, repeat: 0)
 
     for (i in 0..n) {
         let k = unsafe { data.getUnchecked(i) } ^ xorMask
         unsafe {
             let b0 = Int64(k & 0xFFu32)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu32)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu32)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu32)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
         }
     }
 
     let firstKey = unsafe { data.getUnchecked(0) } ^ xorMask
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<UInt32>> = None
     var src = data
     var dst = data
@@ -1251,7 +1247,7 @@ private func radixSortUInt32(data: Array<UInt32>, descending: Bool, stable: Bool
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu32)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1259,7 +1255,7 @@ private func radixSortUInt32(data: Array<UInt32>, descending: Bool, stable: Bool
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1268,9 +1264,9 @@ private func radixSortUInt32(data: Array<UInt32>, descending: Bool, stable: Bool
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64(((v ^ xorMask) >> shift) & 0xFFu32)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
@@ -1338,7 +1334,7 @@ private func hasFloat16NaN(data: Array<Float16>): Bool {
 private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable: Bool): Bool {
     let n = data.size
     let descMask: UInt64 = if (descending) { 0xFFFF_FFFF_FFFF_FFFFu64 } else { 0u64 }
-    let counts = Array<Int32>(2048, repeat: 0i32)
+    let counts = Array<Int64>(2048, repeat: 0)
     var hasPosZero = false
     var hasNegZero = false
 
@@ -1360,21 +1356,21 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
         let k = (bits ^ mask) ^ descMask
         unsafe {
             let b0 = Int64(k & 0xFFu64)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu64)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu64)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu64)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
             let b4 = 1024 + Int64((k >> 32) & 0xFFu64)
-            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1i32)
+            counts.setUnchecked(b4, counts.getUnchecked(b4) + 1)
             let b5 = 1280 + Int64((k >> 40) & 0xFFu64)
-            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1i32)
+            counts.setUnchecked(b5, counts.getUnchecked(b5) + 1)
             let b6 = 1536 + Int64((k >> 48) & 0xFFu64)
-            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1i32)
+            counts.setUnchecked(b6, counts.getUnchecked(b6) + 1)
             let b7 = 1792 + Int64((k >> 56) & 0xFFu64)
-            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1i32)
+            counts.setUnchecked(b7, counts.getUnchecked(b7) + 1)
         }
     }
     if (stable && hasPosZero && hasNegZero) {
@@ -1382,7 +1378,6 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
     }
 
     let firstKey = float64ToRadixKey(unsafe { data.getUnchecked(0) }, descMask)
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<Float64>> = None
     var src = data
     var dst = data
@@ -1392,7 +1387,7 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu64)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1400,7 +1395,7 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1409,9 +1404,9 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64((float64ToRadixKey(v, descMask) >> shift) & 0xFFu64)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
@@ -1433,7 +1428,7 @@ private func tryRadixSortFloat64(data: Array<Float64>, descending: Bool, stable:
 private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable: Bool): Bool {
     let n = data.size
     let descMask: UInt32 = if (descending) { 0xFFFF_FFFFu32 } else { 0u32 }
-    let counts = Array<Int32>(1024, repeat: 0i32)
+    let counts = Array<Int64>(1024, repeat: 0)
     var hasPosZero = false
     var hasNegZero = false
 
@@ -1454,13 +1449,13 @@ private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable:
         let k = (bits ^ mask) ^ descMask
         unsafe {
             let b0 = Int64(k & 0xFFu32)
-            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1i32)
+            counts.setUnchecked(b0, counts.getUnchecked(b0) + 1)
             let b1 = 256 + Int64((k >> 8) & 0xFFu32)
-            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1i32)
+            counts.setUnchecked(b1, counts.getUnchecked(b1) + 1)
             let b2 = 512 + Int64((k >> 16) & 0xFFu32)
-            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1i32)
+            counts.setUnchecked(b2, counts.getUnchecked(b2) + 1)
             let b3 = 768 + Int64((k >> 24) & 0xFFu32)
-            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1i32)
+            counts.setUnchecked(b3, counts.getUnchecked(b3) + 1)
         }
     }
     if (stable && hasPosZero && hasNegZero) {
@@ -1468,7 +1463,6 @@ private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable:
     }
 
     let firstKey = float32ToRadixKey(unsafe { data.getUnchecked(0) }, descMask)
-    let n32 = Int32(n)
     var tmpOpt: Option<Array<Float32>> = None
     var src = data
     var dst = data
@@ -1478,7 +1472,7 @@ private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable:
         let shift = p << 3
         let base = p << 8
         let firstByte = Int64((firstKey >> shift) & 0xFFu32)
-        if (unsafe { counts.getUnchecked(base + firstByte) } == n32) {
+        if (unsafe { counts.getUnchecked(base + firstByte) } == n) {
             continue
         }
         if (passesDone == 0) {
@@ -1486,7 +1480,7 @@ private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable:
             tmpOpt = Some(tmp)
             dst = tmp
         }
-        var sum: Int32 = 0i32
+        var sum: Int64 = 0
         for (b in 0..256) {
             let c = unsafe { counts.getUnchecked(base + b) }
             unsafe { counts.setUnchecked(base + b, sum) }
@@ -1495,9 +1489,9 @@ private func tryRadixSortFloat32(data: Array<Float32>, descending: Bool, stable:
         for (i in 0..n) {
             let v = unsafe { src.getUnchecked(i) }
             let bucket = base + Int64((float32ToRadixKey(v, descMask) >> shift) & 0xFFu32)
-            let pos = Int64(unsafe { counts.getUnchecked(bucket) })
+            let pos = unsafe { counts.getUnchecked(bucket) }
             unsafe {
-                counts.setUnchecked(bucket, Int32(pos + 1))
+                counts.setUnchecked(bucket, pos + 1)
                 dst.setUnchecked(pos, v)
             }
         }
