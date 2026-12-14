@@ -973,14 +973,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     if (modCount != savedMod) {
                         return addReentrant(h, key, value)
                     }
-                    let oldValue: Option<V> = Some(slot.value)
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value)) }
+                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let oldValue: Option<V> = Some(fresh.value)
+                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
                     return oldValue
                 }
                 if (modCount != savedMod) {
                     return addReentrant(h, key, value)
                 }
-                if (idx == home && tryHomeSwapInsert(slotsArr, mask, idx, slot, h, key, value)) {
+                if (idx == home && tryHomeSwapInsert(slotsArr, mask, idx, h, key, value)) {
                     return Option<V>.None
                 }
             }
@@ -992,7 +993,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func tryHomeSwapInsert(slotsArr: Array<HashMapSlot<K, V>>, mask: Int64, idx: Int64,
-                                   slot: HashMapSlot<K, V>, h: Int64, key: K, value: V): Bool {
+                                   h: Int64, key: K, value: V): Bool {
         let nextIdx = (idx + 1) & mask
         let nextSlot = unsafe { slotsArr.getUnchecked(nextIdx) }
         if (nextSlot.hash != 0) {
@@ -1002,8 +1003,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             addGrowAndInsert(h, key, value)
             return true
         }
+        let currentSlot = unsafe { slotsArr.getUnchecked(idx) }
         unsafe {
-            slotsArr.setUnchecked(nextIdx, slot)
+            slotsArr.setUnchecked(nextIdx, currentSlot)
             slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value))
         }
         count++
@@ -1015,8 +1017,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     private func addGrowAndInsert(h: Int64, key: K, value: V): Option<V> {
         let oldCap = slots.size
-        let newCap = if (oldCap >= HASHMAP_MAX_CAPACITY) { HASHMAP_MAX_CAPACITY } else { oldCap << 1 }
-        rehash(newCap)
+        if (oldCap >= HASHMAP_MAX_CAPACITY) {
+            if (count >= HASHMAP_MAX_CAPACITY - 1) {
+                throw IllegalMemoryException("HashMap capacity limit exceeded.")
+            }
+            insertAbsentFresh(h, key, value)
+            return Option<V>.None
+        }
+        rehash(oldCap << 1)
         insertAbsentFresh(h, key, value)
         return Option<V>.None
     }
@@ -1049,8 +1057,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                         if (modCount != savedMod) {
                             break
                         }
-                        let oldValue: Option<V> = Some(slot.value)
-                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value)) }
+                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let oldValue: Option<V> = Some(fresh.value)
+                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
                         return oldValue
                     }
                     if (modCount != savedMod) {
@@ -1083,8 +1092,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             if (slot.hash == 0) {
                 if (count >= threshold) {
                     let oldCap = slotsArr.size
-                    let newCap = if (oldCap >= HASHMAP_MAX_CAPACITY) { HASHMAP_MAX_CAPACITY } else { oldCap << 1 }
-                    rehash(newCap)
+                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                        if (count >= HASHMAP_MAX_CAPACITY - 1) {
+                            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+                        }
+                        insertAbsentFresh(h, key, value)
+                        return Option<V>.None
+                    }
+                    rehash(oldCap << 1)
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
@@ -1132,6 +1147,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             }
             if (slot.hash == h) {
                 if (key == slot.key) {
+                    if (modCount == savedMod) {
+                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        return Some(fresh.value)
+                    }
                     return Some(slot.value)
                 }
                 if (modCount != savedMod) {
@@ -1167,6 +1186,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                 }
                 if (slot.hash == h) {
                     if (key == slot.key) {
+                        if (modCount == savedMod) {
+                            let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                            return Some(fresh.value)
+                        }
                         return Some(slot.value)
                     }
                     if (modCount != savedMod) {
@@ -1205,8 +1228,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     if (modCount != savedMod) {
                         return replaceReentrant(h, key, value)
                     }
-                    let oldValue: Option<V> = Some(slot.value)
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value)) }
+                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let oldValue: Option<V> = Some(fresh.value)
+                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
                     return oldValue
                 }
                 if (modCount != savedMod) {
@@ -1236,8 +1260,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                         if (modCount != savedMod) {
                             break
                         }
-                        let oldValue: Option<V> = Some(slot.value)
-                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value)) }
+                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let oldValue: Option<V> = Some(fresh.value)
+                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
                         return oldValue
                     }
                     if (modCount != savedMod) {
@@ -1254,12 +1279,19 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     protected func putWithoutResize(key: K, value: V): Unit {
         let h = mixHash(key.hashCode())
+        if (slots.size == 0) {
+            allocateInitial(HASHMAP_MIN_CAPACITY)
+        }
         let slotsArr = slots
         let mask = slotsArr.size - 1
         var idx = Int64(UInt64(h) >> (shift & 63u64))
         while (true) {
             let slot = unsafe { slotsArr.getUnchecked(idx) }
             if (slot.hash == 0) {
+                if (count >= threshold) {
+                    addGrowAndInsert(h, key, value)
+                    return
+                }
                 unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
                 count++
                 modCount++
@@ -1279,12 +1311,31 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     protected exclave func putWithoutResize(this @local!, key: K @local!, value: V @local!): Unit {
         let lookupKey: K @local? = key
         let h = mixHash(lookupKey.hashCode())
+        if (slots.size == 0) {
+            let cap = HASHMAP_MIN_CAPACITY
+            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            threshold = maxLoadForCap(cap)
+            shift = shiftForCap(cap)
+        }
         let slotsArr = slots
         let mask = slotsArr.size - 1
         var idx = Int64(UInt64(h) >> (shift & 63u64))
         while (true) {
             let slot = unsafe { slotsArr.getUnchecked(idx) }
             if (slot.hash == 0) {
+                if (count >= threshold) {
+                    let oldCap = slotsArr.size
+                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                        if (count >= HASHMAP_MAX_CAPACITY - 1) {
+                            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+                        }
+                        insertAbsentFresh(h, key, value)
+                        return
+                    }
+                    rehash(oldCap << 1)
+                    insertAbsentFresh(h, key, value)
+                    return
+                }
                 unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value) @local!) }
                 count++
                 modCount++
@@ -1358,10 +1409,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     public func add(all!: Collection<(K, V)>): Unit {
         let need = all.size
-        if (need > 0 && need > threshold) {
-            let newCap = tableSizeForCapacity(need)
-            if (newCap > slots.size) {
-                rehash(newCap)
+        if (need > 0) {
+            let room = threshold - count
+            if (need > room) {
+                let required = if (count >= HASHMAP_MAX_LOAD_LIMIT || need > HASHMAP_MAX_LOAD_LIMIT - count) {
+                    HASHMAP_MAX_LOAD_LIMIT
+                } else {
+                    count + need
+                }
+                let newCap = tableSizeForCapacity(required)
+                if (newCap > slots.size) {
+                    rehash(newCap)
+                }
             }
         }
         for ((k, v) in all) {
@@ -1396,8 +1455,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             if (slot.hash == 0) {
                 if (count >= threshold) {
                     let oldCap = slotsArr.size
-                    let newCap = if (oldCap >= HASHMAP_MAX_CAPACITY) { HASHMAP_MAX_CAPACITY } else { oldCap << 1 }
-                    rehash(newCap)
+                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                        if (count >= HASHMAP_MAX_CAPACITY - 1) {
+                            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+                        }
+                        insertAbsentFresh(h, key, value)
+                        return Option<V>.None
+                    }
+                    rehash(oldCap << 1)
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
@@ -1468,7 +1533,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     if (modCount != savedMod) {
                         return removeReentrant(h, key)
                     }
-                    let removedVal = slot.value
+                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let removedVal = fresh.value
                     removeAtSlot(idx)
                     return Some(removedVal)
                 }
@@ -1499,7 +1565,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                         if (modCount != savedMod) {
                             break
                         }
-                        let removedVal = slot.value
+                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let removedVal = fresh.value
                         removeAtSlot(idx)
                         return Some(removedVal)
                     }
@@ -1693,7 +1760,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (additional <= 0) {
             return
         }
-        let required = if (HASHMAP_MAX_LOAD_LIMIT - count < additional) {
+        let required = if (count >= HASHMAP_MAX_LOAD_LIMIT || HASHMAP_MAX_LOAD_LIMIT - count < additional) {
             HASHMAP_MAX_LOAD_LIMIT
         } else {
             count + additional
@@ -1702,7 +1769,6 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             return
         }
         rehash(tableSizeForCapacity(required))
-        modCount++
     }
     @Frozen
     @When[local_mode_api == "on"]
@@ -1710,7 +1776,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (additional <= 0) {
             return
         }
-        let required = if (HASHMAP_MAX_LOAD_LIMIT - count < additional) {
+        let required = if (count >= HASHMAP_MAX_LOAD_LIMIT || HASHMAP_MAX_LOAD_LIMIT - count < additional) {
             HASHMAP_MAX_LOAD_LIMIT
         } else {
             count + additional
@@ -1719,7 +1785,6 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             return
         }
         rehash(tableSizeForCapacity(required))
-        modCount++
     }
 
     @Frozen
@@ -2473,6 +2538,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         slots = newSlots
         threshold = maxLoadForCap(newCap)
         shift = newShift
+        modCount++
     }
 
     @When[local_mode_api == "on"]
@@ -2506,6 +2572,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         slots = newSlots
         threshold = maxLoadForCap(newCap)
         shift = newShift
+        modCount++
     }
 
     @Frozen
@@ -2550,14 +2617,19 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     func insertAbsentWithHash(h: Int64, key: K, value: V): Int64 {
         if (slots.size == 0) {
-            let cap = HASHMAP_MIN_CAPACITY
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
-            threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
-        } else if (count >= threshold) {
+            allocateInitial(HASHMAP_MIN_CAPACITY)
+            return insertAbsentFresh(h, key, value)
+        }
+        if (count >= threshold) {
             let oldCap = slots.size
-            let newCap = if (oldCap >= HASHMAP_MAX_CAPACITY) { HASHMAP_MAX_CAPACITY } else { oldCap << 1 }
-            rehash(newCap)
+            if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                if (count >= HASHMAP_MAX_CAPACITY - 1) {
+                    throw IllegalMemoryException("HashMap capacity limit exceeded.")
+                }
+                return insertAbsentFresh(h, key, value)
+            }
+            rehash(oldCap << 1)
+            return insertAbsentFresh(h, key, value)
         }
         return insertAbsentFresh(h, key, value)
     }
@@ -3149,6 +3221,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
+            isRemoved = true
+            lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
@@ -3169,6 +3243,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
         }
         offset = cap
         remaining = 0
+        isRemoved = true
+        lastIdx = -1
         return Option<(K, V)>.None
     }
     @Frozen
@@ -3179,6 +3255,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
+            isRemoved = true
+            lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
@@ -3199,6 +3277,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
         }
         offset = cap
         remaining = 0
+        isRemoved = true
+        lastIdx = -1
         return Option<(K, V)>.None
     }
     @Frozen
@@ -3209,6 +3289,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
+            isRemoved = true
+            lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
@@ -3229,6 +3311,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
         }
         offset = cap
         remaining = 0
+        isRemoved = true
+        lastIdx = -1
         return Option<(K, V)>.None
     }
 

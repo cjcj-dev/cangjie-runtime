@@ -415,6 +415,272 @@ func testHashSetComplete(): Unit {
     check(cloned.isEmpty(), "HashSet.clear")
 }
 
+struct CustomHashKey <: Hashable & Equatable<CustomHashKey> {
+    public let id: Int64
+    public let hc: Int64
+    public init(id: Int64, hc: Int64) {
+        this.id = id
+        this.hc = hc
+    }
+    public func hashCode(): Int64 {
+        return hc
+    }
+    public operator func ==(rhs: CustomHashKey): Bool {
+        return this.id == rhs.id
+    }
+    public operator func !=(rhs: CustomHashKey): Bool {
+        return this.id != rhs.id
+    }
+}
+
+class LyingSizeCollection <: Collection<Int64> {
+    private let items: Array<Int64>
+    private let reportedSize: Int64
+    public init(items: Array<Int64>, reportedSize: Int64) {
+        this.items = items
+        this.reportedSize = reportedSize
+    }
+    public prop size: Int64 {
+        get() { reportedSize }
+    }
+    public func isEmpty(): Bool {
+        reportedSize == 0
+    }
+    public func iterator(): Iterator<Int64> {
+        items.iterator()
+    }
+}
+
+class ReentrantMutKey <: Hashable & Equatable<ReentrantMutKey> {
+    public let id: Int64
+    public let hc: Int64
+    public var onEq: ?(() -> Unit)
+    public init(id: Int64, hc: Int64, onEq!: ?(() -> Unit) = None) {
+        this.id = id
+        this.hc = hc
+        this.onEq = onEq
+    }
+    public func hashCode(): Int64 {
+        return hc
+    }
+    public operator func ==(rhs: ReentrantMutKey): Bool {
+        match (onEq) {
+            case Some(cb) =>
+                onEq = None
+                cb()
+            case None => ()
+        }
+        return this.id == rhs.id
+    }
+    public operator func !=(rhs: ReentrantMutKey): Bool {
+        return !(this == rhs)
+    }
+}
+
+func testWrapAroundClusterRemoval(): Unit {
+    // cap=8: hc=3 -> home=6 (cap-2), hc=8 -> home=7 (cap-1), hc=5 -> home=0
+    // Test remove() at every position of a cluster wrapping across slots 6 -> 7 -> 0 -> 1 -> 2 -> 3
+    let keys8 = [
+        CustomHashKey(1, 3), CustomHashKey(2, 3),
+        CustomHashKey(3, 8), CustomHashKey(4, 8),
+        CustomHashKey(5, 5), CustomHashKey(6, 5)
+    ]
+    for (delIdx in 0..keys8.size) {
+        let m = HashMap<CustomHashKey, Int64>(6)
+        check(m.capacity == 8, "wrap8 capacity")
+        for (i in 0..keys8.size) {
+            m.add(keys8[i], (i + 1) * 10)
+        }
+        check(m.remove(keys8[delIdx]) == Some((delIdx + 1) * 10), "wrap8 remove ${delIdx}")
+        check(m.size == keys8.size - 1, "wrap8 size after remove ${delIdx}")
+        check(m.get(keys8[delIdx]).isNone(), "wrap8 deleted key gone ${delIdx}")
+        for (i in 0..keys8.size) {
+            if (i != delIdx) {
+                check(m.get(keys8[i]) == Some((i + 1) * 10), "wrap8 survivor ${i} after del ${delIdx}")
+            }
+        }
+    }
+
+    // cap=16: hc=16 -> home=14 (cap-2), hc=8 -> home=15 (cap-1), hc=13 -> home=0
+    let keys16 = ArrayList<CustomHashKey>()
+    for (i in 0..4) { keys16.add(CustomHashKey(100 + i, 16)) }
+    for (i in 0..4) { keys16.add(CustomHashKey(200 + i, 8)) }
+    for (i in 0..4) { keys16.add(CustomHashKey(300 + i, 13)) }
+    let m16 = HashMap<CustomHashKey, Int64>(12)
+    check(m16.capacity == 16, "wrap16 capacity")
+    for (i in 0..keys16.size) {
+        m16.add(keys16[i], i + 1)
+    }
+    // removeIf removing even indices across the wrapped cluster
+    m16.removeIf { k, _ => k.id % 2 == 0 }
+    check(m16.size == 6, "wrap16 removeIf size")
+    for (i in 0..keys16.size) {
+        if (keys16[i].id % 2 == 0) {
+            check(m16.get(keys16[i]).isNone(), "wrap16 removeIf deleted ${i}")
+        } else {
+            check(m16.get(keys16[i]) == Some(i + 1), "wrap16 removeIf survivor ${i}")
+        }
+    }
+
+    // HashMapIterator.remove() across wrapped cluster (first, last, double remove, remove before next, remove all)
+    let mi = HashMap<CustomHashKey, Int64>(6)
+    for (i in 0..keys8.size) {
+        mi.add(keys8[i], i + 1)
+    }
+    let it = mi.iterator()
+    check(it.remove().isNone(), "wrap iter remove before next")
+    var removedCount = 0
+    let seen = HashSet<Int64>()
+    while (let Some((k, v)) <- it.next()) {
+        check(!seen.contains(k.id), "wrap iter no duplicate ${k.id}")
+        seen.add(k.id)
+        let r1 = it.remove()
+        check(r1.isSome(), "wrap iter remove ${k.id}")
+        check(it.remove().isNone(), "wrap iter double remove ${k.id}")
+        removedCount++
+        check(v > 0, "wrap iter positive val")
+    }
+    check(removedCount == keys8.size && mi.isEmpty(), "wrap iter removed all")
+}
+
+func testAddAllRehashCME(): Unit {
+    // Case A: need > threshold with all-duplicate keys
+    let m = HashMap<Int64, Int64>()
+    m.add(1, 10)
+    m.add(2, 20)
+    m.add(3, 30)
+    let ev = m.entryView(1)
+    let it = m.iterator()
+    m.add(all: [(1, 100), (2, 200), (3, 300), (1, 101), (2, 201), (3, 301), (1, 102)])
+    check(m.size == 3 && m[1] == 102 && m[2] == 201 && m[3] == 301, "addAll dup values")
+    var evCme = false
+    try { let _ = ev.value } catch (_: ConcurrentModificationException) { evCme = true }
+    check(evCme, "P0-1 entryView CME after add(all:) rehash with duplicate keys")
+    var itCme = false
+    try { let _ = it.next() } catch (_: ConcurrentModificationException) { itCme = true }
+    check(itCme, "P0-1 iterator CME after add(all:) rehash with duplicate keys")
+
+    // Case B: count + need > threshold when need <= threshold
+    let m2 = HashMap<Int64, Int64>()
+    for (i in 1..=5) { m2.add(i, i) }
+    check(m2.capacity == 8, "addAll caseB cap=8")
+    let ev2 = m2.entryView(2)
+    let it2 = m2.iterator()
+    m2.add(all: [(1, 11), (2, 22), (3, 33)])
+    check(m2.capacity >= 16, "addAll caseB pre-resized on count+need > threshold")
+    var ev2Cme = false
+    try { let _ = ev2.value } catch (_: ConcurrentModificationException) { ev2Cme = true }
+    check(ev2Cme, "P0-1 caseB entryView CME")
+    var it2Cme = false
+    try { let _ = it2.next() } catch (_: ConcurrentModificationException) { it2Cme = true }
+    check(it2Cme, "P0-1 caseB iterator CME")
+}
+
+func testPutWithoutResizeOverflowAndEmpty(): Unit {
+    // Case A: mapValues callback inserts into `this` without resizing `this`, overflowing newMap's initial capacity
+    let m = HashMap<Int64, Int64>(12)
+    check(m.capacity == 16, "mapValues source cap=16")
+    m.add(1, 10)
+    m.add(2, 20)
+    let injected: Array<Bool> = [false]
+    let mapped = m.mapValues<Int64> { _, v =>
+        if (!injected[0]) {
+            injected[0] = true
+            for (k in 100..109) {
+                m.add(k, k)
+            }
+        }
+        v * 2
+    }
+    check(mapped.size >= 2 && mapped[1] == 20 && mapped[2] == 40, "P0-2 mapValues overflow safe")
+
+    // Case B: filter callback inserts into `this` without resizing `this`, overflowing newMap's initial capacity
+    let m2 = HashMap<Int64, Int64>(12)
+    m2.add(1, 10)
+    m2.add(2, 20)
+    let injected2: Array<Bool> = [false]
+    let filtered = m2.filter { _, _ =>
+        if (!injected2[0]) {
+            injected2[0] = true
+            for (k in 200..209) {
+                m2.add(k, k)
+            }
+        }
+        true
+    }
+    check(filtered.size >= 2 && filtered[1] == 10 && filtered[2] == 20, "P0-2 filter overflow safe")
+
+    // Case C: HashSet(Collection) with under-reporting Collection (size == 0 yielding 20 items)
+    let lying0 = LyingSizeCollection(Array<Int64>(20, { i => i + 1 }), 0)
+    let hs0 = HashSet<Int64>(lying0)
+    check(hs0.size == 20, "P0-2 HashSet(lying size=0) size")
+    for (i in 1..=20) {
+        check(hs0.contains(i), "P0-2 HashSet(lying size=0) contains ${i}")
+    }
+
+    // Case D: HashSet(Collection) with small under-reported size (size == 1 yielding 20 items)
+    let lying1 = LyingSizeCollection(Array<Int64>(20, { i => i + 100 }), 1)
+    let hs1 = HashSet<Int64>(lying1)
+    check(hs1.size == 20, "P0-2 HashSet(lying size=1) size")
+    for (i in 100..120) {
+        check(hs1.contains(i), "P0-2 HashSet(lying size=1) contains ${i}")
+    }
+}
+
+func testReentrantInPlaceUpdateFreshReads(): Unit {
+    // Case A: tryHomeSwapInsert must NOT roll back an in-place replace made during colliding K.==
+    let m = HashMap<ReentrantMutKey, Int64>()
+    let k1 = ReentrantMutKey(1, 77)
+    m.add(k1, 100)
+    let k2 = ReentrantMutKey(2, 77, onEq: Some({ =>
+        let _ = m.replace(ReentrantMutKey(1, 77), 999)
+    }))
+    check(m.add(k2, 200).isNone(), "P0-3 colliding add returns None")
+    check(m.get(ReentrantMutKey(1, 77)) == Some(999), "P0-3 tryHomeSwapInsert preserved in-place replace")
+    check(m.get(ReentrantMutKey(2, 77)) == Some(200), "P0-3 tryHomeSwapInsert inserted k2")
+
+    // Case B: add() hit path returns fresh value after in-place replace in ==
+    let k1Add = ReentrantMutKey(1, 77, onEq: Some({ =>
+        let _ = m.replace(ReentrantMutKey(1, 77), 888)
+    }))
+    check(m.add(k1Add, 300) == Some(888), "P0-3 add hit returns fresh value")
+    check(m.get(ReentrantMutKey(1, 77)) == Some(300), "P0-3 add hit stored new value")
+
+    // Case C: addIfAbsent() hit path returns fresh value after in-place replace in ==
+    let k1Aia = ReentrantMutKey(1, 77, onEq: Some({ =>
+        let _ = m.replace(ReentrantMutKey(1, 77), 777)
+    }))
+    check(m.addIfAbsent(k1Aia, 400) == Some(777), "P0-3 addIfAbsent hit returns fresh value")
+
+    // Case D: replace() hit path returns fresh value after in-place replace in ==
+    let k1Rep = ReentrantMutKey(1, 77, onEq: Some({ =>
+        let _ = m.replace(ReentrantMutKey(1, 77), 666)
+    }))
+    check(m.replace(k1Rep, 500) == Some(666), "P0-3 replace hit returns fresh value")
+    check(m.get(ReentrantMutKey(1, 77)) == Some(500), "P0-3 replace stored new value")
+
+    // Case E: remove() hit path returns fresh value after in-place replace in ==
+    let k1Rem = ReentrantMutKey(1, 77, onEq: Some({ =>
+        let _ = m.replace(ReentrantMutKey(1, 77), 555)
+    }))
+    check(m.remove(k1Rem) == Some(555), "P0-3 remove hit returns fresh value")
+    check(!m.contains(ReentrantMutKey(1, 77)), "P0-3 removed key gone")
+}
+
+func testIteratorRemoveAfterExhaustion(): Unit {
+    let m = HashMap<Int64, Int64>([(1, 10), (2, 20), (3, 30)])
+    let it = m.iterator()
+    check(it.remove().isNone(), "P1-1 remove before first next returns None")
+    var count = 0
+    while (let Some(_) <- it.next()) {
+        count++
+    }
+    check(count == 3, "P1-1 iterated 3 elements")
+    check(it.next().isNone(), "P1-1 extra next is None")
+    check(it.remove().isNone(), "P1-1 remove after exhaustion returns None")
+    check(m.size == 3 && m[1] == 10 && m[2] == 20 && m[3] == 30, "P1-1 map untouched after exhausted remove")
+}
+
 main(): Int64 {
     testBasicAndBoundaryCapacities()
     testCrudEntryViewAndViews()
@@ -424,6 +690,11 @@ main(): Int64 {
     testTombstoneThrashing()
     testStridedKeysAndAnyValues()
     testHashSetComplete()
-    println("TEST_HASHMAP_SWISS PASS all=8")
+    testWrapAroundClusterRemoval()
+    testAddAllRehashCME()
+    testPutWithoutResizeOverflowAndEmpty()
+    testReentrantInPlaceUpdateFreshReads()
+    testIteratorRemoveAfterExhaustion()
+    println("TEST_HASHMAP_SWISS PASS all=13")
     return 0
 }
