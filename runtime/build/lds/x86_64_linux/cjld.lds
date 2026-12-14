@@ -177,8 +177,8 @@ SECTIONS
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJMethodInfo = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.methodinfo))
-      KEEP(*(SORT(.cjmetadata.methodinfo.*)))
+      *(.cjmetadata.methodinfo)
+      *(SORT(.cjmetadata.methodinfo.*))
       PROVIDE_HIDDEN(__CJMethodInfoEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
@@ -189,26 +189,26 @@ SECTIONS
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJStringPoolDict = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.stringpooldict))
-      KEEP(*(SORT(.cjmetadata.stringpooldict.*)))
+      *(.cjmetadata.stringpooldict)
+      *(SORT(.cjmetadata.stringpooldict.*))
       PROVIDE_HIDDEN(__CJStringPoolDictEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJStringPool = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.stringpool))
-      KEEP(*(SORT(.cjmetadata.stringpool.*)))
+      *(.cjmetadata.stringpool)
+      *(SORT(.cjmetadata.stringpool.*))
       PROVIDE_HIDDEN(__CJStringPoolEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJStackMap = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.stackmap))
-      KEEP(*(SORT(.cjmetadata.stackmap.*)))
+      *(.cjmetadata.stackmap)
+      *(SORT(.cjmetadata.stackmap.*))
       PROVIDE_HIDDEN(__CJStackMapEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJGCTib = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.gctib))
-      KEEP(*(SORT(.cjmetadata.gctib.*)))
+      *(.cjmetadata.gctib)
+      *(SORT(.cjmetadata.gctib.*))
       PROVIDE_HIDDEN(__CJGCTibEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
@@ -219,8 +219,8 @@ SECTIONS
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJTypeTemplate = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.typetemplate))
-      KEEP(*(SORT(.cjmetadata.typetemplate.*)))
+      *(.cjmetadata.typetemplate)
+      *(SORT(.cjmetadata.typetemplate.*))
       PROVIDE_HIDDEN(__CJTypeTemplateEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
@@ -231,20 +231,20 @@ SECTIONS
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJTypeFields = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.type.fields))
-      KEEP(*(SORT(.cjmetadata.type.fields.*)))
+      *(.cjmetadata.type.fields)
+      *(SORT(.cjmetadata.type.fields.*))
       PROVIDE_HIDDEN(__CJTypeFieldsEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJMTable = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.mtable))
-      KEEP(*(SORT(.cjmetadata.mtable.*)))
+      *(.cjmetadata.mtable)
+      *(SORT(.cjmetadata.mtable.*))
       PROVIDE_HIDDEN(__CJMTableEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJInnerTypeExtensions = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.innerty.eds))
-      KEEP(*(SORT(.cjmetadata.innerty.eds.*)))
+      *(.cjmetadata.innerty.eds)
+      *(SORT(.cjmetadata.innerty.eds.*))
       PROVIDE_HIDDEN(__CJInnerTypeExtensionsEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
@@ -272,14 +272,14 @@ SECTIONS
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJReflectGV = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.reflect.gv))
-      KEEP(*(SORT(.cjmetadata.reflect.gv.*)))
+      *(.cjmetadata.reflect.gv)
+      *(SORT(.cjmetadata.reflect.gv.*))
       PROVIDE_HIDDEN(__CJReflectGVEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);
       PROVIDE_HIDDEN(__CJReflectGI = . - __CJMetadataStart);
-      KEEP(*(.cjmetadata.reflect.generic.ti))
-      KEEP(*(SORT(.cjmetadata.reflect.generic.ti.*)))
+      *(.cjmetadata.reflect.generic.ti)
+      *(SORT(.cjmetadata.reflect.generic.ti.*))
       PROVIDE_HIDDEN(__CJReflectGIEnd = . - __CJMetadataStart);
 
       . = ALIGN(16);

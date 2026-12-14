@@ -12,7 +12,10 @@
 package std.regex
 
 import std.collection.*
-import std.runtime.blackBox
+
+@When[backend == "cjnative"]
+@Intrinsic
+func blackBox<T>(input: T): T
 
 func release(pcre2md: Pcre2MatchDataPtr) {
     unsafe {
