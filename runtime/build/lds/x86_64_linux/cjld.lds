@@ -59,12 +59,12 @@ SECTIONS
     *(.text .stub .gnu.linkonce.t.*)
     g_runtimeStaticStart = .;
     *(.text_runtime)
-    *(SORT(.text.*MRT*))
-    *(SORT(.text.*MCC*))
-    *(SORT(.text.*MapleRuntime*))
+    *libcangjie-runtime.a:*(SORT(.text.*MRT*))
+    *libcangjie-runtime.a:*(SORT(.text.*MCC*))
+    *libcangjie-runtime.a:*(SORT(.text.*MapleRuntime*))
     /* Keep native Monitor entry points in the runtime address range without
        matching managed .text._CN...Monitor... sections. */
-    *(SORT(.text.Monitor*))
+    *libcangjie-runtime.a:*(SORT(.text.Monitor*))
     *(.text_thread)
     g_runtimeStaticEnd = .;
     *(SORT(.text.*))
