@@ -257,11 +257,14 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
     }
 
     func write(payload: Array<Byte>): Unit {
-        holder.write<Unit> {
-            socket, state =>
-                state.ensureConnected()
-                socket.write(payload, writeTimeout_)
-        } ?? SocketException.throwClosedException()
+        let h = holder
+        let (socket, state) = h.startWriting() ?? SocketException.throwClosedException()
+        try {
+            state.ensureConnected()
+            socket.write(payload, writeTimeout_)
+        } finally {
+            h.leaveWrite()
+        }
     }
 
     func read(buffer: Array<Byte>): Int64 {
@@ -269,11 +272,14 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
             emptyBufferException()
         }
 
-        return holder.read<Int64> {
-            socket, state =>
-                state.ensureConnected()
-                socket.read(buffer, readTimeout_) ?? 0
-        } ?? 0
+        let h = holder
+        let (socket, state) = h.startReading() ?? return 0
+        try {
+            state.ensureConnected()
+            return socket.read(buffer, readTimeout_) ?? 0
+        } finally {
+            h.leaveRead()
+        }
     }
 
     private static func emptyBufferException(): Nothing {
@@ -281,11 +287,14 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
     }
 
     func send(payload: Array<Byte>, destination: SocketAddress): Int64 {
-        return holder.write<Int64> {
-            socket, state =>
-                state.ensureBound()
-                socket.send(payload, writeTimeout_, destination)
-        } ?? SocketException.throwClosedException()
+        let h = holder
+        let (socket, state) = h.startWriting() ?? SocketException.throwClosedException()
+        try {
+            state.ensureBound()
+            return socket.send(payload, writeTimeout_, destination)
+        } finally {
+            h.leaveWrite()
+        }
     }
 
     func receiveFrom(buffer: Array<UInt8>): ?(SocketAddress, Int64) {
@@ -293,11 +302,14 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
             throw IllegalArgumentException("Buffer is empty.")
         }
 
-        return holder.read {
-            socket: NS, state: SocketState =>
-                state.ensureBound()
-                socket.receiveFrom(buffer, readTimeout_)
-        } ?? None
+        let h = holder
+        let (socket, state) = h.startReading() ?? return None
+        try {
+            state.ensureBound()
+            return socket.receiveFrom(buffer, readTimeout_)
+        } finally {
+            h.leaveRead()
+        }
     }
 
     func connect(

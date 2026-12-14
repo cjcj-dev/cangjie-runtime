@@ -1180,6 +1180,19 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
         if (sign == 0) {
             return BigInt(0, EMPTY_ARRAY, false)
         }
+        if (n == 0) {
+            return BigInt(int, intArr.clone(), negSign)
+        }
+        if (n < 32) {
+            if (intArr.size == 0) {
+                if (n <= Int64(leadingZeros(int))) {
+                    return BigInt(int << n, EMPTY_ARRAY, negSign)
+                }
+                return BigInt(int << n, Array<UInt32>(1, repeat: UInt32(int >> (64 - n))), negSign)
+            }
+            let (rInt, rArr) = shiftLeftSmall(int, intArr, n)
+            return BigInt(rInt, rArr, negSign)
+        }
         var leadingZeros = if (intArr.size > 0) {
             Int64(leadingZeros(intArr[intArr.size - 1]))
         } else {
@@ -1865,8 +1878,44 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
             } else {
                 (rInt, rArr, _, _) = knuthDivAndMod(thatInt, needMod: false)
             }
-        // otherwise, use Knuth division algorithm
+        // otherwise, use O(1) exact top-63-bit interval fast path before Knuth division
         } else {
+            let nA = this.intArr.size
+            let nB = thatArr.size
+            if (nA - nB <= 2) {
+                let topFull = nA + 1
+                let a2 = unsafe { UInt64(this.intArr.getUnchecked(nA - 1)) }
+                let a1 = getLimbU64(this.int, this.intArr, topFull - 1)
+                let a0 = getLimbU64(this.int, this.intArr, topFull - 2)
+                let b2 = getLimbU64(thatInt, thatArr, topFull)
+                let b1 = getLimbU64(thatInt, thatArr, topFull - 1)
+                let b0 = getLimbU64(thatInt, thatArr, topFull - 2)
+                let lz = Int64(leadingZeros(UInt32(a2)))
+                let aTop: UInt64
+                let bTop: UInt64
+                if (lz == 0) {
+                    aTop = (a2 << 31) | (a1 >> 1)
+                    bTop = (b2 << 31) | (b1 >> 1)
+                } else if (lz == 1) {
+                    aTop = (a2 << 32) | a1
+                    bTop = (b2 << 32) | b1
+                } else {
+                    let s2 = 31 + lz
+                    let s1 = lz - 1
+                    let s0 = 33 - lz
+                    aTop = (a2 << s2) | (a1 << s1) | (a0 >> s0)
+                    bTop = (b2 << s2) | (b1 << s1) | (b0 >> s0)
+                }
+                // A = aTop * 2^k + aLow, B = bTop * 2^k + bLow with 0 <= aLow, bLow < 2^k and bTop <= aTop < 2^63.
+                // Exact interval bound: aTop / (bTop + 1) <= floor(A / B) <= aTop / bTop.
+                if (bTop > 0) {
+                    let qHigh = aTop / bTop
+                    let qLow = aTop / (bTop + 1)
+                    if (qHigh == qLow) {
+                        return (qHigh, EMPTY_ARRAY, this.negSign != thatNegSign)
+                    }
+                }
+            }
             (rInt, rArr, _, _) = knuthDivAndMod(thatInt, thatArr, needMod: false)
         }
         return (rInt, rArr, this.negSign != thatNegSign)
@@ -2656,6 +2705,7 @@ func isAllZero(intArr: Array<UInt32>): Bool {
 }
 
 // mul between two UInt64s, return one UInt64 and two UInt32 carry
+@OverflowWrapping
 func uInt64Mul(thisInt: UInt64, thatInt: UInt64): (UInt64, UInt32, UInt32) {
     let thisInt0: UInt64 = thisInt & 0xFFFF_FFFF
     let thisInt1: UInt64 = thisInt >> 32
@@ -2725,12 +2775,89 @@ func toBaseString(stringUtf8Arr: Array<Byte>, index: Int64, int: UInt64, base: U
     return i
 }
 
+@OverflowWrapping
 func normalize(value: Array<UInt32>): Array<UInt32> {
-    var preZeroNum = value.size - 1
-    while (preZeroNum >= 0 && value[preZeroNum] == 0) {
-        preZeroNum--
+    let last = value.size - 1
+    var preZeroNum = last
+    unsafe {
+        while (preZeroNum >= 0 && value.getUnchecked(preZeroNum) == 0) {
+            preZeroNum--
+        }
+    }
+    if (preZeroNum == last) {
+        return value
+    }
+    if (preZeroNum < 0) {
+        return EMPTY_ARRAY
     }
     return value[..=preZeroNum]
+}
+
+@OverflowWrapping
+func getLimbU64(int: UInt64, arr: Array<UInt32>, fullIdx: Int64): UInt64 {
+    if (fullIdx >= 2) {
+        let arrIdx = fullIdx - 2
+        if (arrIdx < arr.size) {
+            return unsafe { UInt64(arr.getUnchecked(arrIdx)) }
+        }
+        return 0
+    }
+    if (fullIdx == 1) {
+        return int >> 32
+    }
+    return int & 0xFFFF_FFFF
+}
+
+@OverflowWrapping
+func shiftLeftSmall(int: UInt64, intArr: Array<UInt32>, n: Int64): (UInt64, Array<UInt32>) {
+    let srcLen = intArr.size
+    let rShift = 32 - n
+    let rShift64 = 64 - n
+    let topCarry = unsafe { intArr.getUnchecked(srcLen - 1) >> rShift }
+    let dstLen = if (topCarry != 0) { srcLen + 1 } else { srcLen }
+    let rArr = Array<UInt32>(dstLen, repeat: 0)
+    let rInt = int << n
+    var carry64: UInt64 = int >> rShift64
+    unsafe {
+        var i = 0
+        while (i + 8 <= srcLen) {
+            let v0 = UInt64(intArr.getUnchecked(i)) | (UInt64(intArr.getUnchecked(i + 1)) << 32)
+            let o0 = (v0 << n) | carry64
+            carry64 = v0 >> rShift64
+            rArr.setUnchecked(i, UInt32(o0))
+            rArr.setUnchecked(i + 1, UInt32(o0 >> 32))
+
+            let v1 = UInt64(intArr.getUnchecked(i + 2)) | (UInt64(intArr.getUnchecked(i + 3)) << 32)
+            let o1 = (v1 << n) | carry64
+            carry64 = v1 >> rShift64
+            rArr.setUnchecked(i + 2, UInt32(o1))
+            rArr.setUnchecked(i + 3, UInt32(o1 >> 32))
+
+            let v2 = UInt64(intArr.getUnchecked(i + 4)) | (UInt64(intArr.getUnchecked(i + 5)) << 32)
+            let o2 = (v2 << n) | carry64
+            carry64 = v2 >> rShift64
+            rArr.setUnchecked(i + 4, UInt32(o2))
+            rArr.setUnchecked(i + 5, UInt32(o2 >> 32))
+
+            let v3 = UInt64(intArr.getUnchecked(i + 6)) | (UInt64(intArr.getUnchecked(i + 7)) << 32)
+            let o3 = (v3 << n) | carry64
+            carry64 = v3 >> rShift64
+            rArr.setUnchecked(i + 6, UInt32(o3))
+            rArr.setUnchecked(i + 7, UInt32(o3 >> 32))
+            i += 8
+        }
+        var carry = UInt32(carry64)
+        while (i < srcLen) {
+            let v = intArr.getUnchecked(i)
+            rArr.setUnchecked(i, (v << n) | carry)
+            carry = v >> rShift
+            i++
+        }
+        if (topCarry != 0) {
+            rArr.setUnchecked(srcLen, topCarry)
+        }
+    }
+    return (rInt, rArr)
 }
 
 func parseString(s: String, base: UInt64): (UInt64, Array<UInt32>, Bool) {
@@ -2887,105 +3014,238 @@ func modAddAbsOfDivisor(int: UInt64, intArr: Array<UInt32>, thatBig: BigInt): Bi
 }
 
 // add abs
+@OverflowWrapping
 func addAbs(thisInt: UInt64, thisArr: Array<UInt32>, thatInt: UInt64, thatArr: Array<UInt32>): (UInt64, Array<UInt32>) {
-    let (resultInt, carry) = addUInt64(thisInt, thatInt)
-    if (thisArr.size == 0 && thatArr.size == 0) {
-        if (carry == 1) {
+    let resultInt = thisInt + thatInt
+    var c: UInt64 = if (resultInt < thisInt) { 1 } else { 0 }
+    let n1 = thisArr.size
+    let n2 = thatArr.size
+    if (n1 == 0 && n2 == 0) {
+        if (c == 1) {
             return (resultInt, Array<UInt32>(1, repeat: 1))
         }
         return (resultInt, EMPTY_ARRAY)
     }
-    let (addend1, addend2) = if (thisArr.size > thatArr.size) {
-        (thisArr, thatArr)
+    let (a, aLen, b, bLen) = if (n1 >= n2) {
+        (thisArr, n1, thatArr, n2)
     } else {
-        (thatArr, thisArr)
+        (thatArr, n2, thisArr, n1)
     }
-    let resultArr = Array<UInt32>(addend1.size + 1, repeat: 0)
-    addend1.copyTo(resultArr, 0, 0, addend1.size)
-    addInSitu(resultArr, addend2, carry)
-    return (resultInt, normalize(resultArr))
+    let mayCarryOut = unsafe {
+        if (aLen == bLen) {
+            UInt64(a.getUnchecked(aLen - 1)) + UInt64(b.getUnchecked(bLen - 1)) + 1 >= 0x1_0000_0000
+        } else {
+            a.getUnchecked(aLen - 1) == 0xFFFF_FFFF
+        }
+    }
+    let allocLen = if (mayCarryOut) { aLen + 1 } else { aLen }
+    let resultArr = Array<UInt32>(allocLen, repeat: 0)
+    unsafe {
+        var i = 0
+        while (i + 8 <= bLen) {
+            let a0 = UInt64(a.getUnchecked(i)) | (UInt64(a.getUnchecked(i + 1)) << 32)
+            let b0 = UInt64(b.getUnchecked(i)) | (UInt64(b.getUnchecked(i + 1)) << 32)
+            let s0a = a0 + b0
+            let c0a: UInt64 = if (s0a < a0) { 1 } else { 0 }
+            let s0b = s0a + c
+            c = c0a + if (s0b < s0a) { 1 } else { 0 }
+            resultArr.setUnchecked(i, UInt32(s0b))
+            resultArr.setUnchecked(i + 1, UInt32(s0b >> 32))
+
+            let a1 = UInt64(a.getUnchecked(i + 2)) | (UInt64(a.getUnchecked(i + 3)) << 32)
+            let b1 = UInt64(b.getUnchecked(i + 2)) | (UInt64(b.getUnchecked(i + 3)) << 32)
+            let s1a = a1 + b1
+            let c1a: UInt64 = if (s1a < a1) { 1 } else { 0 }
+            let s1b = s1a + c
+            c = c1a + if (s1b < s1a) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 2, UInt32(s1b))
+            resultArr.setUnchecked(i + 3, UInt32(s1b >> 32))
+
+            let a2 = UInt64(a.getUnchecked(i + 4)) | (UInt64(a.getUnchecked(i + 5)) << 32)
+            let b2 = UInt64(b.getUnchecked(i + 4)) | (UInt64(b.getUnchecked(i + 5)) << 32)
+            let s2a = a2 + b2
+            let c2a: UInt64 = if (s2a < a2) { 1 } else { 0 }
+            let s2b = s2a + c
+            c = c2a + if (s2b < s2a) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 4, UInt32(s2b))
+            resultArr.setUnchecked(i + 5, UInt32(s2b >> 32))
+
+            let a3 = UInt64(a.getUnchecked(i + 6)) | (UInt64(a.getUnchecked(i + 7)) << 32)
+            let b3 = UInt64(b.getUnchecked(i + 6)) | (UInt64(b.getUnchecked(i + 7)) << 32)
+            let s3a = a3 + b3
+            let c3a: UInt64 = if (s3a < a3) { 1 } else { 0 }
+            let s3b = s3a + c
+            c = c3a + if (s3b < s3a) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 6, UInt32(s3b))
+            resultArr.setUnchecked(i + 7, UInt32(s3b >> 32))
+            i += 8
+        }
+        while (i < bLen) {
+            let sum = UInt64(a.getUnchecked(i)) + UInt64(b.getUnchecked(i)) + c
+            resultArr.setUnchecked(i, UInt32(sum))
+            c = sum >> 32
+            i++
+        }
+        while (i < aLen && c != 0) {
+            let sum = UInt64(a.getUnchecked(i)) + c
+            resultArr.setUnchecked(i, UInt32(sum))
+            c = sum >> 32
+            i++
+        }
+        if (i < aLen) {
+            a.copyTo(resultArr, i, i, aLen - i)
+        }
+        if (c != 0) {
+            resultArr.setUnchecked(aLen, UInt32(c))
+            return (resultInt, resultArr)
+        }
+    }
+    if (mayCarryOut) {
+        return (resultInt, resultArr[..aLen])
+    }
+    return (resultInt, resultArr)
 }
 
+@OverflowWrapping
 func addUInt64(thisInt: UInt64, thatInt: UInt64): (UInt64, UInt64) {
-    var resultInt = (thisInt & 0x7FFF_FFFF_FFFF_FFFF) + (thatInt & 0x7FFF_FFFF_FFFF_FFFF)
-    let leftResult = (resultInt >> 63) + (thisInt >> 63) + (thatInt >> 63)
-    let carry: UInt64 = if (leftResult == 3) {
-        resultInt = resultInt | 0x8000_0000_0000_0000
-        1
-    // carry
-    } else if (leftResult == 2) {
-        resultInt = resultInt & 0x7FFF_FFFF_FFFF_FFFF
-        1
-    } else if (leftResult == 1) {
-        resultInt = resultInt | 0x8000_0000_0000_0000
-        0
-    } else {
-        0
-    }
+    let resultInt = thisInt + thatInt
+    let carry: UInt64 = if (resultInt < thisInt) { 1 } else { 0 }
     return (resultInt, carry)
 }
 
 // add in situ
 // summand has the leading 0 to carry the carry, and summand.size >= addend.size
+@OverflowWrapping
 func addInSitu(summand: Array<UInt32>, addend: Array<UInt32>, carry: UInt64): Array<UInt32> {
     var c: UInt64 = carry
-    for (i in 0..addend.size) {
-        let sum = UInt64(summand[i]) + UInt64(addend[i]) + c
-        summand[i] = UInt32(sum & 0xFFFF_FFFF)
-        c = sum >> 32
-    }
-    for (i in addend.size..summand.size) {
-        if (c == 0) {
-            break
+    let addLen = addend.size
+    let sumLen = summand.size
+    unsafe {
+        var i = 0
+        while (i < addLen) {
+            let sum = UInt64(summand.getUnchecked(i)) + UInt64(addend.getUnchecked(i)) + c
+            summand.setUnchecked(i, UInt32(sum))
+            c = sum >> 32
+            i++
         }
-        let sum = UInt64(summand[i]) + c
-        summand[i] = UInt32(sum & 0xFFFF_FFFF)
-        c = sum >> 32
+        while (i < sumLen && c != 0) {
+            let sum = UInt64(summand.getUnchecked(i)) + c
+            summand.setUnchecked(i, UInt32(sum))
+            c = sum >> 32
+            i++
+        }
     }
     return normalize(summand)
 }
 
+@OverflowWrapping
 func subAbs(thisInt: UInt64, thisArr: Array<UInt32>, thatInt: UInt64, thatArr: Array<UInt32>, negSign: Bool): (UInt64, 
     Array<UInt32>, Bool) {
-    let isIntNeg: Bool
-    var resultIntAbs: UInt64
-    if (thisInt >= thatInt) {
-        isIntNeg = false
-        resultIntAbs = thisInt - thatInt
-    } else {
-        isIntNeg = true
-        resultIntAbs = thatInt - thisInt
-    }
     let c = compareAbsArr(thisArr, thatArr, 0)
     if (c == 0) {
-        return (resultIntAbs, EMPTY_ARRAY, isIntNeg != negSign)
+        if (thisInt > thatInt) {
+            return (thisInt - thatInt, EMPTY_ARRAY, negSign)
+        } else if (thisInt < thatInt) {
+            return (thatInt - thisInt, EMPTY_ARRAY, !negSign)
+        }
+        return (0, EMPTY_ARRAY, false)
     }
-    let minuend: Array<UInt32>
-    let subtrahend: Array<UInt32>
-    let isArrNeg: Bool
-    if (c == 1) {
-        minuend = thisArr
-        subtrahend = thatArr
-        isArrNeg = false
+    let (mInt, mArr, sInt, sArr, resNeg) = if (c == 1) {
+        (thisInt, thisArr, thatInt, thatArr, negSign)
     } else {
-        minuend = thatArr
-        subtrahend = thisArr
-        isArrNeg = true
+        (thatInt, thatArr, thisInt, thisArr, !negSign)
     }
-    let resultArr = minuend.clone()
-    if (isIntNeg != isArrNeg && resultIntAbs != 0) {
-        subAndBorrow(resultArr, 0, 1)
-        resultIntAbs = 0xFFFF_FFFF_FFFF_FFFF - resultIntAbs + 1
+    let rInt = mInt - sInt
+    var borrow: UInt64 = if (mInt < sInt) { 1 } else { 0 }
+    let mLen = mArr.size
+    let sLen = sArr.size
+    let resultArr = Array<UInt32>(mLen, repeat: 0)
+    unsafe {
+        var i = 0
+        while (i + 8 <= sLen) {
+            let m0 = UInt64(mArr.getUnchecked(i)) | (UInt64(mArr.getUnchecked(i + 1)) << 32)
+            let s0 = UInt64(sArr.getUnchecked(i)) | (UInt64(sArr.getUnchecked(i + 1)) << 32)
+            let d0a = m0 - s0
+            let b0a: UInt64 = if (m0 < s0) { 1 } else { 0 }
+            let d0b = d0a - borrow
+            borrow = b0a + if (d0a < borrow) { 1 } else { 0 }
+            resultArr.setUnchecked(i, UInt32(d0b))
+            resultArr.setUnchecked(i + 1, UInt32(d0b >> 32))
+
+            let m1 = UInt64(mArr.getUnchecked(i + 2)) | (UInt64(mArr.getUnchecked(i + 3)) << 32)
+            let s1 = UInt64(sArr.getUnchecked(i + 2)) | (UInt64(sArr.getUnchecked(i + 3)) << 32)
+            let d1a = m1 - s1
+            let b1a: UInt64 = if (m1 < s1) { 1 } else { 0 }
+            let d1b = d1a - borrow
+            borrow = b1a + if (d1a < borrow) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 2, UInt32(d1b))
+            resultArr.setUnchecked(i + 3, UInt32(d1b >> 32))
+
+            let m2 = UInt64(mArr.getUnchecked(i + 4)) | (UInt64(mArr.getUnchecked(i + 5)) << 32)
+            let s2 = UInt64(sArr.getUnchecked(i + 4)) | (UInt64(sArr.getUnchecked(i + 5)) << 32)
+            let d2a = m2 - s2
+            let b2a: UInt64 = if (m2 < s2) { 1 } else { 0 }
+            let d2b = d2a - borrow
+            borrow = b2a + if (d2a < borrow) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 4, UInt32(d2b))
+            resultArr.setUnchecked(i + 5, UInt32(d2b >> 32))
+
+            let m3 = UInt64(mArr.getUnchecked(i + 6)) | (UInt64(mArr.getUnchecked(i + 7)) << 32)
+            let s3 = UInt64(sArr.getUnchecked(i + 6)) | (UInt64(sArr.getUnchecked(i + 7)) << 32)
+            let d3a = m3 - s3
+            let b3a: UInt64 = if (m3 < s3) { 1 } else { 0 }
+            let d3b = d3a - borrow
+            borrow = b3a + if (d3a < borrow) { 1 } else { 0 }
+            resultArr.setUnchecked(i + 6, UInt32(d3b))
+            resultArr.setUnchecked(i + 7, UInt32(d3b >> 32))
+            i += 8
+        }
+        while (i < sLen) {
+            let mVal = UInt64(mArr.getUnchecked(i))
+            let sVal = UInt64(sArr.getUnchecked(i)) + borrow
+            let diff = mVal - sVal
+            resultArr.setUnchecked(i, UInt32(diff))
+            borrow = diff >> 63
+            i++
+        }
+        while (i < mLen && borrow != 0) {
+            let mVal = UInt64(mArr.getUnchecked(i))
+            let diff = mVal - borrow
+            resultArr.setUnchecked(i, UInt32(diff))
+            borrow = diff >> 63
+            i++
+        }
+        if (i < mLen) {
+            mArr.copyTo(resultArr, i, i, mLen - i)
+        }
     }
-    subInSitu(resultArr, subtrahend, 0)
-    return (resultIntAbs, normalize(resultArr), isArrNeg != negSign)
+    return (rInt, normalize(resultArr), resNeg)
 }
 
 // sub in situ
 // ensure that the weight of the minuend array is greater than that of the subtrahend array
+@OverflowWrapping
 func subInSitu(minuend: Array<UInt32>, subtrahend: Array<UInt32>, offset: Int64): Array<UInt32> {
-    for (i in 0..subtrahend.size) {
-        subAndBorrow(minuend, i + offset, subtrahend[i])
+    let subLen = subtrahend.size
+    var borrow: UInt64 = 0
+    unsafe {
+        var i = 0
+        while (i < subLen) {
+            let mVal = UInt64(minuend.getUnchecked(i + offset))
+            let sVal = UInt64(subtrahend.getUnchecked(i)) + borrow
+            let diff = mVal - sVal
+            minuend.setUnchecked(i + offset, UInt32(diff))
+            borrow = diff >> 63
+            i++
+        }
+        var j = subLen + offset
+        while (borrow != 0) {
+            let mVal = UInt64(minuend.getUnchecked(j))
+            let diff = mVal - borrow
+            minuend.setUnchecked(j, UInt32(diff))
+            borrow = diff >> 63
+            j++
+        }
     }
     return normalize(minuend)
 }
@@ -3005,25 +3265,56 @@ func subAndBorrow(minuend: Array<UInt32>, index: Int64, subtrahend: UInt32): Uni
     }
 }
 
+@OverflowWrapping
 func knuthNormalize(size: Int64, int: UInt64, intArr: Array<UInt32>, l: Int64): Array<UInt32> {
     let normalized = Array<UInt32>(size, repeat: 0)
-    intArr.copyTo(normalized, 0, 2, intArr.size)
-    normalized[0] = UInt32(int & 0xFFFF_FFFF)
-    normalized[1] = UInt32(int >> 32)
-    shiftLeftInSitu(normalized, l)
+    let arrLen = intArr.size
+    let w0 = UInt32(int)
+    let w1 = UInt32(int >> 32)
+    unsafe {
+        if (l == 0) {
+            normalized.setUnchecked(0, w0)
+            normalized.setUnchecked(1, w1)
+            if (arrLen > 0) {
+                intArr.copyTo(normalized, 0, 2, arrLen)
+            }
+        } else {
+            let rShift = 32 - l
+            normalized.setUnchecked(0, w0 << l)
+            normalized.setUnchecked(1, (w1 << l) | (w0 >> rShift))
+            var carry = w1 >> rShift
+            var i = 0
+            while (i < arrLen) {
+                let v = intArr.getUnchecked(i)
+                normalized.setUnchecked(i + 2, (v << l) | carry)
+                carry = v >> rShift
+                i++
+            }
+            if (arrLen + 2 < size) {
+                normalized.setUnchecked(arrLen + 2, carry)
+            }
+        }
+    }
     return normalized
 }
 
 // << in situ
+@OverflowWrapping
 func shiftLeftInSitu(arr: Array<UInt32>, shift: Int64): Array<UInt32> {
     if (shift == 0) {
         return arr
     }
+    let len = arr.size
+    let rShift = 32 - shift
     var carry: UInt32 = 0
-    for (i in 0..arr.size) {
-        let shiftResult = (arr[i] << shift) | carry
-        carry = arr[i] >> (32 - shift)
-        arr[i] = shiftResult
+    unsafe {
+        var i = 0
+        while (i < len) {
+            let v = arr.getUnchecked(i)
+            arr.setUnchecked(i, (v << shift) | carry)
+            carry = v >> rShift
+            i++
+        }
     }
     return arr
 }
@@ -3078,27 +3369,38 @@ func shiftLeftInSitu(int: UInt64, rArr: Array<UInt32>, shift: Int64, deltaSize: 
 }
 
 // >> in situ
+@OverflowWrapping
 func shiftRightInSitu(arr: Array<UInt32>, shift: Int64): Array<UInt32> {
     if (shift == 0) {
         return arr
     }
+    let lShift = 32 - shift
     var carry: UInt32 = 0
-    for (i in arr.size - 1..=0 : -1) {
-        let rightResult = (arr[i] >> shift) | carry
-        carry = arr[i] << (32 - shift)
-        arr[i] = rightResult
+    unsafe {
+        var i = arr.size - 1
+        while (i >= 0) {
+            let v = arr.getUnchecked(i)
+            arr.setUnchecked(i, (v >> shift) | carry)
+            carry = v << lShift
+            i--
+        }
     }
     return arr
 }
 
 // divded by 2 in situ
 // >> 1
+@OverflowWrapping
 func divBy2Insitu(int: UInt64, arr: Array<UInt32>): (UInt64, Array<UInt32>) {
     var carry: UInt32 = 0
-    for (i in arr.size - 1..=0 : -1) {
-        let rightResult = (arr[i] >> 1) | carry
-        carry = arr[i] << 31
-        arr[i] = rightResult
+    unsafe {
+        var i = arr.size - 1
+        while (i >= 0) {
+            let v = arr.getUnchecked(i)
+            arr.setUnchecked(i, (v >> 1) | carry)
+            carry = v << 31
+            i--
+        }
     }
     let rInt = (int >> 1) | (UInt64(carry) << 32)
     return (rInt, arr)
@@ -3106,23 +3408,34 @@ func divBy2Insitu(int: UInt64, arr: Array<UInt32>): (UInt64, Array<UInt32>) {
 
 // div in situ
 // the bit length of the abs of divisor does not exceed 32 bits
+@OverflowWrapping
 func divByUInt32InSitu(dividend: Array<UInt32>, divisor: UInt64): (Array<UInt32>, UInt64) {
     var rem: UInt64 = 0
-    for (i in dividend.size - 1..=0 : -1) {
-        let dividendN = UInt64(dividend[i]) + (rem << 32)
-        dividend[i] = UInt32(dividendN / divisor)
-        rem = dividendN % divisor
+    unsafe {
+        var i = dividend.size - 1
+        while (i >= 0) {
+            let dividendN = UInt64(dividend.getUnchecked(i)) + (rem << 32)
+            let q = dividendN / divisor
+            dividend.setUnchecked(i, UInt32(q))
+            rem = dividendN - q * divisor
+            i--
+        }
     }
     return (normalize(dividend), rem)
 }
 
 // mod
 // the bit length of the abs of divisor does not exceed 32 bits
+@OverflowWrapping
 func modByUInt32(dividend: Array<UInt32>, divisor: UInt64): UInt64 {
     var rem: UInt64 = 0
-    for (i in dividend.size - 1..=0 : -1) {
-        let dividendN = UInt64(dividend[i]) + (rem << 32)
-        rem = dividendN % divisor
+    unsafe {
+        var i = dividend.size - 1
+        while (i >= 0) {
+            let dividendN = UInt64(dividend.getUnchecked(i)) + (rem << 32)
+            rem = dividendN % divisor
+            i--
+        }
     }
     return rem
 }
@@ -3221,78 +3534,268 @@ func knuthMod(normalizedDividend: Array<UInt32>, normalizedDivisor: UInt64, shif
 // mul in situ
 // multiplicator <= 0xFFFF_FFFF
 // multiplicand has the leading 0 to carry the carry
+@OverflowWrapping
 func mulByUInt32InSitu(multiplicand: Array<UInt32>, multiplicator: UInt64): Array<UInt32> {
     var carry: UInt64 = 0
-    for (i in 0..multiplicand.size) {
-        let product = UInt64(multiplicand[i]) * multiplicator + carry
-        multiplicand[i] = UInt32(product & 0xFFFF_FFFF)
-        carry = product >> 32
+    let len = multiplicand.size
+    unsafe {
+        var i = 0
+        while (i < len) {
+            let product = UInt64(multiplicand.getUnchecked(i)) * multiplicator + carry
+            multiplicand.setUnchecked(i, UInt32(product))
+            carry = product >> 32
+            i++
+        }
     }
     return normalize(multiplicand)
 }
 
 // mul, modify rArr in situ
 // parameters are result array, multiplicand array, multiplicator and the weight of multiplicator
+@OverflowWrapping
 func mulByUInt32InSitu(rArr: Array<UInt32>, multiplicand: Array<UInt32>, multiplicator: UInt64, index: Int64) {
     var carry: UInt64 = 0
-    for (i in 0..multiplicand.size) {
-        // 0xFFFF_FFFF*0xFFFF_FFFF+FFFF_FFFF+FFFF_FFFF = 0xFFFF_FFFF_FFFF_FFFF
-        // never overflow
-        let product = UInt64(multiplicand[i]) * multiplicator + UInt64(rArr[i + index]) + carry
-        rArr[i + index] = UInt32(product & 0xFFFF_FFFF)
-        carry = product >> 32
-    }
-    var i = 0
-    while (carry != 0) {
-        let superCarry = UInt64(rArr[multiplicand.size + index + i]) + carry
-        rArr[multiplicand.size + index + i] = UInt32(superCarry & 0xFFFF_FFFF)
-        carry = superCarry >> 32
-        i++
+    let len = multiplicand.size
+    unsafe {
+        var i = 0
+        while (i + 4 <= len) {
+            let p0 = UInt64(multiplicand.getUnchecked(i)) * multiplicator +
+                UInt64(rArr.getUnchecked(i + index)) + carry
+            rArr.setUnchecked(i + index, UInt32(p0))
+            carry = p0 >> 32
+
+            let p1 = UInt64(multiplicand.getUnchecked(i + 1)) * multiplicator +
+                UInt64(rArr.getUnchecked(i + index + 1)) + carry
+            rArr.setUnchecked(i + index + 1, UInt32(p1))
+            carry = p1 >> 32
+
+            let p2 = UInt64(multiplicand.getUnchecked(i + 2)) * multiplicator +
+                UInt64(rArr.getUnchecked(i + index + 2)) + carry
+            rArr.setUnchecked(i + index + 2, UInt32(p2))
+            carry = p2 >> 32
+
+            let p3 = UInt64(multiplicand.getUnchecked(i + 3)) * multiplicator +
+                UInt64(rArr.getUnchecked(i + index + 3)) + carry
+            rArr.setUnchecked(i + index + 3, UInt32(p3))
+            carry = p3 >> 32
+            i += 4
+        }
+        while (i < len) {
+            // 0xFFFF_FFFF*0xFFFF_FFFF+0xFFFF_FFFF+0xFFFF_FFFF = 0xFFFF_FFFF_FFFF_FFFF
+            // never overflow
+            let product = UInt64(multiplicand.getUnchecked(i)) * multiplicator +
+                UInt64(rArr.getUnchecked(i + index)) + carry
+            rArr.setUnchecked(i + index, UInt32(product))
+            carry = product >> 32
+            i++
+        }
+        var j = len + index
+        while (carry != 0) {
+            let superCarry = UInt64(rArr.getUnchecked(j)) + carry
+            rArr.setUnchecked(j, UInt32(superCarry))
+            carry = superCarry >> 32
+            j++
+        }
     }
 }
 
-// mul
-func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32>): (UInt64, Array<UInt32>) {
-    let (int, rArr0, rArr1) = uInt64Mul(mInt, mulInt)
-    if (mArr.size == 0 && mulArr.size == 0) {
-        if (rArr0 == 0 && rArr1 == 0) {
-            return (int, EMPTY_ARRAY)
+// Fast single-limb (<= 0xFFFF_FFFF) multiply: 64-bit paired 8x-unrolled single pass, exact allocation when no carry out
+@OverflowWrapping
+func mulBigByUInt32(bigInt: UInt64, bigArr: Array<UInt32>, s: UInt64): (UInt64, Array<UInt32>) {
+    let lo = (bigInt & 0xFFFF_FFFF) * s
+    let hi = (bigInt >> 32) * s + (lo >> 32)
+    let rInt = (lo & 0xFFFF_FFFF) | ((hi & 0xFFFF_FFFF) << 32)
+    var carry = hi >> 32
+    let n = bigArr.size
+    let topLimb = unsafe { UInt64(bigArr.getUnchecked(n - 1)) }
+    let mayGrow = (topLimb + 1) * s > 0x1_0000_0000
+    let allocLen = if (mayGrow) { n + 1 } else { n }
+    let rArr = Array<UInt32>(allocLen, repeat: 0)
+    unsafe {
+        var i = 0
+        while (i + 8 <= n) {
+            let p0 = UInt64(bigArr.getUnchecked(i)) * s + carry
+            rArr.setUnchecked(i, UInt32(p0))
+            let p1 = UInt64(bigArr.getUnchecked(i + 1)) * s + (p0 >> 32)
+            rArr.setUnchecked(i + 1, UInt32(p1))
+            let p2 = UInt64(bigArr.getUnchecked(i + 2)) * s + (p1 >> 32)
+            rArr.setUnchecked(i + 2, UInt32(p2))
+            let p3 = UInt64(bigArr.getUnchecked(i + 3)) * s + (p2 >> 32)
+            rArr.setUnchecked(i + 3, UInt32(p3))
+            let p4 = UInt64(bigArr.getUnchecked(i + 4)) * s + (p3 >> 32)
+            rArr.setUnchecked(i + 4, UInt32(p4))
+            let p5 = UInt64(bigArr.getUnchecked(i + 5)) * s + (p4 >> 32)
+            rArr.setUnchecked(i + 5, UInt32(p5))
+            let p6 = UInt64(bigArr.getUnchecked(i + 6)) * s + (p5 >> 32)
+            rArr.setUnchecked(i + 6, UInt32(p6))
+            let p7 = UInt64(bigArr.getUnchecked(i + 7)) * s + (p6 >> 32)
+            rArr.setUnchecked(i + 7, UInt32(p7))
+            carry = p7 >> 32
+            i += 8
         }
-        let arr = Array<UInt32>(2, repeat: rArr0)
-        arr[1] = rArr1
-        return (int, normalize(arr))
+        while (i < n) {
+            let prod = UInt64(bigArr.getUnchecked(i)) * s + carry
+            rArr.setUnchecked(i, UInt32(prod))
+            carry = prod >> 32
+            i++
+        }
+        if (carry != 0) {
+            rArr.setUnchecked(n, UInt32(carry))
+            return (rInt, rArr)
+        }
     }
-    let rArr = Array<UInt32>(mArr.size + mulArr.size + 2, repeat: 0)
-    rArr[0] = rArr0
-    rArr[1] = rArr1
-    mulByUInt32InSitu(rArr, mArr, mulInt & 0xFFFF_FFFF, 0)
-    mulByUInt32InSitu(rArr, mArr, mulInt >> 32, 1)
-    mulByUInt32InSitu(rArr, mulArr, mInt & 0xFFFF_FFFF, 0)
-    mulByUInt32InSitu(rArr, mulArr, mInt >> 32, 1)
-    // mul of array
-    for (i in 0..mArr.size) {
-        mulByUInt32InSitu(rArr, mulArr, UInt64(mArr[i]), i + 2)
+    if (mayGrow) {
+        return (rInt, rArr[..n])
+    }
+    return (rInt, rArr)
+}
+
+// Fast two-limb (UInt64 > 0xFFFF_FFFF) multiply: fused single pass over bigArr
+@OverflowWrapping
+func mulBigByUInt64(bigInt: UInt64, bigArr: Array<UInt32>, s: UInt64): (UInt64, Array<UInt32>) {
+    let (rInt, r0, r1) = uInt64Mul(bigInt, s)
+    let s0 = s & 0xFFFF_FFFF
+    let s1 = s >> 32
+    let n = bigArr.size
+    let rArr = Array<UInt32>(n + 2, repeat: 0)
+    var c0 = UInt64(r0)
+    var c1 = UInt64(r1)
+    unsafe {
+        var i = 0
+        while (i < n) {
+            let a = UInt64(bigArr.getUnchecked(i))
+            let p0 = a * s0
+            let p1 = a * s1
+            let t0 = (p0 & 0xFFFF_FFFF) + c0
+            rArr.setUnchecked(i, UInt32(t0))
+            c0 = c1 + (p0 >> 32) + (p1 & 0xFFFF_FFFF) + (t0 >> 32)
+            c1 = p1 >> 32
+            i++
+        }
+        rArr.setUnchecked(n, UInt32(c0))
+        let top = c1 + (c0 >> 32)
+        if (top != 0) {
+            rArr.setUnchecked(n + 1, UInt32(top))
+            return (rInt, rArr)
+        }
+        if (UInt32(c0) != 0) {
+            return (rInt, rArr[..n + 1])
+        }
+    }
+    return (rInt, normalize(rArr[..n]))
+}
+
+// mul
+@OverflowWrapping
+func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32>): (UInt64, Array<UInt32>) {
+    let mLen = mArr.size
+    let mulLen = mulArr.size
+    if (mLen == 0 && mulLen == 0) {
+        if ((mInt | mulInt) <= 0xFFFF_FFFF) {
+            return (mInt * mulInt, EMPTY_ARRAY)
+        }
+        let (int, rArr0, rArr1) = uInt64Mul(mInt, mulInt)
+        if (rArr1 != 0) {
+            let arr = Array<UInt32>(2, repeat: rArr0)
+            unsafe { arr.setUnchecked(1, rArr1) }
+            return (int, arr)
+        }
+        if (rArr0 != 0) {
+            return (int, Array<UInt32>(1, repeat: rArr0))
+        }
+        return (int, EMPTY_ARRAY)
+    }
+    if (mulLen == 0) {
+        if (mulInt == 1) {
+            return (mInt, mArr.clone())
+        }
+        if (mulInt <= 0xFFFF_FFFF) {
+            return mulBigByUInt32(mInt, mArr, mulInt)
+        }
+        return mulBigByUInt64(mInt, mArr, mulInt)
+    }
+    if (mLen == 0) {
+        if (mInt == 1) {
+            return (mulInt, mulArr.clone())
+        }
+        if (mInt <= 0xFFFF_FFFF) {
+            return mulBigByUInt32(mulInt, mulArr, mInt)
+        }
+        return mulBigByUInt64(mulInt, mulArr, mInt)
+    }
+    let (int, rArr0, rArr1) = uInt64Mul(mInt, mulInt)
+    let rArr = Array<UInt32>(mLen + mulLen + 2, repeat: 0)
+    unsafe {
+        rArr.setUnchecked(0, rArr0)
+        rArr.setUnchecked(1, rArr1)
+    }
+    let mulLo = mulInt & 0xFFFF_FFFF
+    let mulHi = mulInt >> 32
+    if (mulLo != 0) {
+        mulByUInt32InSitu(rArr, mArr, mulLo, 0)
+    }
+    if (mulHi != 0) {
+        mulByUInt32InSitu(rArr, mArr, mulHi, 1)
+    }
+    let mLo = mInt & 0xFFFF_FFFF
+    let mHi = mInt >> 32
+    if (mLo != 0) {
+        mulByUInt32InSitu(rArr, mulArr, mLo, 0)
+    }
+    if (mHi != 0) {
+        mulByUInt32InSitu(rArr, mulArr, mHi, 1)
+    }
+    // mul of array (outer loop on shorter operand)
+    if (mLen <= mulLen) {
+        var i = 0
+        while (i < mLen) {
+            let limb = unsafe { UInt64(mArr.getUnchecked(i)) }
+            if (limb != 0) {
+                mulByUInt32InSitu(rArr, mulArr, limb, i + 2)
+            }
+            i++
+        }
+    } else {
+        var i = 0
+        while (i < mulLen) {
+            let limb = unsafe { UInt64(mulArr.getUnchecked(i)) }
+            if (limb != 0) {
+                mulByUInt32InSitu(rArr, mArr, limb, i + 2)
+            }
+            i++
+        }
     }
     return (int, normalize(rArr))
 }
 
 // compare the intArr
+@OverflowWrapping
 func compareAbsArr(thisArr: Array<UInt32>, thatArr: Array<UInt32>, offset: Int64): Int64 {
-    if (thisArr.size > thatArr.size + offset) {
+    let thisLen = thisArr.size
+    let thatLen = thatArr.size
+    if (thisLen > thatLen + offset) {
         return 1
-    } else if (thisArr.size < thatArr.size + offset) {
+    } else if (thisLen < thatLen + offset) {
         return -1
     }
-    for (i in thatArr.size - 1..=0 : -1) {
-        if (thisArr[i + offset] > thatArr[i]) {
-            return 1
-        } else if (thisArr[i + offset] < thatArr[i]) {
-            return -1
+    unsafe {
+        var i = thatLen - 1
+        while (i >= 0) {
+            let a = thisArr.getUnchecked(i + offset)
+            let b = thatArr.getUnchecked(i)
+            if (a > b) {
+                return 1
+            } else if (a < b) {
+                return -1
+            }
+            i--
         }
-    }
-    for (i in 0..offset) {
-        if (thisArr[i] != 0) {
-            return 1
+        var j = 0
+        while (j < offset) {
+            if (thisArr.getUnchecked(j) != 0) {
+                return 1
+            }
+            j++
         }
     }
     return 0
@@ -3366,69 +3869,137 @@ func exgcdToInverse(thisBig: BigInt, thatBig: BigInt): (BigInt, BigInt) {
     return (y, x - quo * y)
 }
 
+@OverflowWrapping
 func knuthDivGuessQ(normalizedDividend: Array<UInt32>, normalizedDivisor: Array<UInt32>, sizeD: Int64, j: Int64): UInt64 {
-    // guess q
-    let dd = (UInt64(normalizedDividend[sizeD + j]) << 32) + UInt64(normalizedDividend[sizeD + j - 1])
-    let d = UInt64(normalizedDivisor[sizeD - 1])
-    var q = dd / d
+    unsafe {
+        // Knuth Algorithm D Step D3: estimate quotient digit q
+        let dd = (UInt64(normalizedDividend.getUnchecked(sizeD + j)) << 32) |
+            UInt64(normalizedDividend.getUnchecked(sizeD + j - 1))
+        let d = UInt64(normalizedDivisor.getUnchecked(sizeD - 1))
+        var q = dd / d
 
-    // if q == 0, there is no need to go into the following steps.
-    if (q == 0) {
+        if (q == 0) {
+            return 0
+        }
+
+        var r = dd - q * d
+        let vNext = UInt64(normalizedDivisor.getUnchecked(sizeD - 2))
+        let uNext = UInt64(normalizedDividend.getUnchecked(sizeD + j - 2))
+        while (r <= 0xFFFF_FFFF) {
+            if (q > 0xFFFF_FFFF || q * vNext > ((r << 32) | uNext)) {
+                q--
+                r += d
+            } else {
+                break
+            }
+        }
+        if (q == 0) {
+            return 0
+        }
+
+        // Step D4: fused in-place multiply-subtract u[j..j+sizeD] -= q * v[0..sizeD-1] (4x unrolled)
+        var borrow: UInt64 = 0
+        var i = 0
+        while (i + 4 <= sizeD) {
+            let p0 = q * UInt64(normalizedDivisor.getUnchecked(i)) + borrow
+            let u0 = UInt64(normalizedDividend.getUnchecked(j + i))
+            let d0 = u0 - (p0 & 0xFFFF_FFFF)
+            normalizedDividend.setUnchecked(j + i, UInt32(d0))
+            borrow = (p0 >> 32) + (d0 >> 63)
+
+            let p1 = q * UInt64(normalizedDivisor.getUnchecked(i + 1)) + borrow
+            let u1 = UInt64(normalizedDividend.getUnchecked(j + i + 1))
+            let d1 = u1 - (p1 & 0xFFFF_FFFF)
+            normalizedDividend.setUnchecked(j + i + 1, UInt32(d1))
+            borrow = (p1 >> 32) + (d1 >> 63)
+
+            let p2 = q * UInt64(normalizedDivisor.getUnchecked(i + 2)) + borrow
+            let u2 = UInt64(normalizedDividend.getUnchecked(j + i + 2))
+            let d2 = u2 - (p2 & 0xFFFF_FFFF)
+            normalizedDividend.setUnchecked(j + i + 2, UInt32(d2))
+            borrow = (p2 >> 32) + (d2 >> 63)
+
+            let p3 = q * UInt64(normalizedDivisor.getUnchecked(i + 3)) + borrow
+            let u3 = UInt64(normalizedDividend.getUnchecked(j + i + 3))
+            let d3 = u3 - (p3 & 0xFFFF_FFFF)
+            normalizedDividend.setUnchecked(j + i + 3, UInt32(d3))
+            borrow = (p3 >> 32) + (d3 >> 63)
+            i += 4
+        }
+        while (i < sizeD) {
+            let p = q * UInt64(normalizedDivisor.getUnchecked(i)) + borrow
+            let uVal = UInt64(normalizedDividend.getUnchecked(j + i))
+            let diff = uVal - (p & 0xFFFF_FFFF)
+            normalizedDividend.setUnchecked(j + i, UInt32(diff))
+            borrow = (p >> 32) + (diff >> 63)
+            i++
+        }
+
+        // Step D5 & D6: check borrow against top limb u[j + sizeD]; add back v if negative
+        let uTop = UInt64(normalizedDividend.getUnchecked(j + sizeD))
+        if (uTop >= borrow) {
+            normalizedDividend.setUnchecked(j + sizeD, UInt32(uTop - borrow))
+        } else {
+            q--
+            var carry: UInt64 = 0
+            i = 0
+            while (i < sizeD) {
+                let sum = UInt64(normalizedDividend.getUnchecked(j + i)) +
+                    UInt64(normalizedDivisor.getUnchecked(i)) + carry
+                normalizedDividend.setUnchecked(j + i, UInt32(sum))
+                carry = sum >> 32
+                i++
+            }
+            normalizedDividend.setUnchecked(j + sizeD, UInt32(uTop - borrow + carry))
+        }
         return q
     }
-
-    var r = dd % d
-    while (r <= 0xFFFF_FFFF) {
-        if (q > 0xFFFF_FFFF || q * UInt64(normalizedDivisor[sizeD - 2]) > (r << 32) + UInt64(normalizedDividend[sizeD + j -
-                2])) {
-            q--
-            r += d
-        } else {
-            break
-        }
-    }
-    var product = Array<UInt32>(sizeD + 1, repeat: 0)
-    normalizedDivisor.copyTo(product, 0, 0, sizeD)
-    product = mulByUInt32InSitu(product, q)
-    if (compareAbsArr(normalize(normalizedDividend), product, j) == -1) {
-        q--
-        product = subInSitu(product, normalizedDivisor, 0)
-        subInSitu(normalize(normalizedDividend), product, j)
-    } else {
-        subInSitu(normalize(normalizedDividend), product, j)
-    }
-    return q
 }
 
+@OverflowWrapping
 func knuthDivGuessQ(normalizedDividend: Array<UInt32>, normalizedDivisor: UInt64, j: Int64): UInt64 {
-    // guess q
-    // the UInt64 int of the dividend is copyed in normalizedDividend array
-    // the UInt64 int occupys two size
-    let dd = (UInt64(normalizedDividend[j + 2]) << 32) + UInt64(normalizedDividend[j + 1])
-    let d = normalizedDivisor >> 32
-    let d0 = normalizedDivisor & 0xFFFF_FFFF
-    var q = dd / d
+    unsafe {
+        // the UInt64 int of the dividend is copied in normalizedDividend array (occupies two UInt32)
+        let dd = (UInt64(normalizedDividend.getUnchecked(j + 2)) << 32) |
+            UInt64(normalizedDividend.getUnchecked(j + 1))
+        let d = normalizedDivisor >> 32
+        let d0 = normalizedDivisor & 0xFFFF_FFFF
+        var q = dd / d
 
-    // if q == 0, there is no need to go into the following steps. 
-    if (q == 0) {
+        if (q == 0) {
+            return 0
+        }
+
+        var r = dd - q * d
+        let u0 = UInt64(normalizedDividend.getUnchecked(j))
+        while (r <= 0xFFFF_FFFF) {
+            if (q > 0xFFFF_FFFF || q * d0 > ((r << 32) | u0)) {
+                q--
+                r += d
+            } else {
+                break
+            }
+        }
+        if (q == 0) {
+            return 0
+        }
+
+        // Exact 2-limb in-place multiply-subtract (D3 guarantees q * normalizedDivisor <= u[j..j+2])
+        let p0 = q * d0
+        let diff0 = u0 - (p0 & 0xFFFF_FFFF)
+        normalizedDividend.setUnchecked(j, UInt32(diff0))
+        let borrow0 = (p0 >> 32) + (diff0 >> 63)
+
+        let p1 = q * d + borrow0
+        let u1 = UInt64(normalizedDividend.getUnchecked(j + 1))
+        let diff1 = u1 - (p1 & 0xFFFF_FFFF)
+        normalizedDividend.setUnchecked(j + 1, UInt32(diff1))
+        let borrow1 = (p1 >> 32) + (diff1 >> 63)
+
+        let u2 = UInt64(normalizedDividend.getUnchecked(j + 2))
+        normalizedDividend.setUnchecked(j + 2, UInt32(u2 - borrow1))
         return q
     }
-
-    var r = dd % d
-    while (r <= 0xFFFF_FFFF) {
-        if (q > 0xFFFF_FFFF || q * d0 > (r << 32) + UInt64(normalizedDividend[j])) {
-            q--
-            r += d
-        } else {
-            break
-        }
-    }
-    var product = Array<UInt32>(3, repeat: 0)
-    product[0] = UInt32(d0)
-    product[1] = UInt32(d)
-    product = mulByUInt32InSitu(product, q)
-    subInSitu(normalize(normalizedDividend), product, j)
-    return q
 }
 
 // for Miller-Rabin test

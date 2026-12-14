@@ -226,7 +226,7 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
     }
 
     @OverflowWrapping
-    private func startReading(): ?(NS, SocketState) {
+    func startReading(): ?(NS, SocketState) {
         var state: SocketState
 
         do {
@@ -294,7 +294,7 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
     }
 
     @OverflowWrapping
-    private func startWriting(): ?(NS, SocketState) {
+    func startWriting(): ?(NS, SocketState) {
         var state: SocketState
 
         do {
@@ -387,13 +387,13 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
     }
 
     @OverflowWrapping
-    private func leaveRead(): Unit {
+    func leaveRead(): Unit {
         leaveSession(true, false)
     }
 
     // this should be only invoked from WriteSession.close()
     @OverflowWrapping
-    private func leaveWrite(): Unit {
+    func leaveWrite(): Unit {
         leaveSession(false, true)
     }
 
