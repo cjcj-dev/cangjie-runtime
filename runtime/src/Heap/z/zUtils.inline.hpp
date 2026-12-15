@@ -19,6 +19,7 @@
 
 #include "Base/Copy.h"
 #include "Common/BaseObject.h"
+#include "Common/PageAllocator.h"
 #include "Base/Globals.h"
 #include "Base/Log.h"
 #include "Heap/z/zAddress.inline.hpp"
@@ -64,10 +65,16 @@ inline uintptr_t ZUtils::alloc_aligned_unfreeable(size_t alignment, size_t size)
     return reinterpret_cast<uintptr_t>(aligned_addr);
 }
 
-// zUtils.inline.hpp:61-63. GetSize includes the runtime's object padding.
+// zUtils.inline.hpp:61-63. Inline the non-array fast path (BaseObject.inline.h:12-22)
+// without pulling MArray.inline.h into zHeap.hpp's include cycle.
 inline size_t ZUtils::object_size(zaddress address)
 {
-    return to_object(address)->GetSize();
+    const BaseObject* const obj = to_object(address);
+    const TypeInfo* const kls = obj->GetTypeInfo();
+    if (LIKELY(!kls->IsArrayType())) {
+        return AlignUp<size_t>(kls->GetInstanceSize() + TYPEINFO_PTR_SIZE, AllocatorUtils::ALLOC_ALIGNMENT);
+    }
+    return obj->GetSize();
 }
 
 // zUtils.inline.hpp:65-67 (Copy::aligned_disjoint_words)

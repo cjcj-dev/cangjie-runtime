@@ -217,16 +217,6 @@ MAddress Heap::GetStartAddress() const { return _page_allocator.GetSpaceStartAdd
 
 MAddress Heap::GetSpaceEndAddress() const { return _page_allocator.GetSpaceEndAddress(); }
 
-Heap& Heap::GetHeap()
-{
-    return ZCollectedHeap::heap()->collected_heap();
-}
-
-ZRemembered& Heap::remembered()
-{
-    return *ZGeneration::young()->remembered();
-}
-
 #if defined(_WIN64)
 ssize_t Heap::GetHeapPhysicalMemorySize() const
 {
@@ -291,13 +281,6 @@ void Heap::StopGCWork() { ZCollectedHeap::stop(); }
 } // namespace MapleRuntime
 
 namespace MapleRuntime {
-ZPage* Heap::page(zaddress_unsafe addr) { return page_table().get(addr); }
-
-ZPageTable& Heap::page_table() { return GetHeap()._page_table; }
-
-RegionManager& Heap::page_allocator() { return _page_allocator; }
-const RegionManager& Heap::page_allocator() const { return _page_allocator; }
-
 // ZGC zHeap.cpp:148-160; MinTLABSize is in bytes in this runtime.
 size_t Heap::unsafe_max_tlab_alloc() const
 {
@@ -382,26 +365,6 @@ size_t Heap::free_empty_pages(ZGenerationId id, const ZArray<ZPage*>* pages)
     }
     GetHeap().page_allocator().free_pages(id, pages);
     return freed;
-}
-
-bool Heap::is_in(zaddress_unsafe addr)
-{
-    return page_table().is_in(addr);
-}
-
-bool Heap::is_young(zaddress addr)
-{
-    return page(addr)->IsYoungRegion();
-}
-
-bool Heap::is_old(zaddress addr)
-{
-    return !is_young(addr);
-}
-
-bool Heap::is_old(const volatile zpointer* p)
-{
-    return !page(p)->IsYoungRegion();
 }
 
 // heapDumper.cpp:2882-2883: the requesting thread submits a synchronous

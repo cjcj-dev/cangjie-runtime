@@ -227,7 +227,8 @@ zaddress ZRelocate::relocate_object_inner(ZForwarding* forwarding, zaddress from
 {
     // ZGC zRelocate.cpp:354-380: allocation, disjoint copy, insert, undo.
     assert(Heap::GetHeap().IsSurvivedObject(to_object(from)) && "Should be live");
-    const size_t size = ZUtils::object_size(from);
+    const BaseObject* const fromObj = to_object(from);
+    const size_t size = fromObj->GetSize(fromObj->GetTypeInfo());
     const PageAge toAge = forwarding->to_age();
     const zaddress to = to_zaddress(Heap::GetHeap().object_allocator().alloc_for_relocation(size, toAge));
     if (is_null(to)) {
@@ -395,7 +396,8 @@ public:
         ZPage* const fromPage = forwarding->page();
         ZPage* const toPage = Heap::page(to);
         const uintptr_t fromLocal = fromPage->local_offset(from);
-        const size_t size = ZUtils::object_size(to);
+        const BaseObject* const toObj = to_object(to);
+        const size_t size = toObj->GetSize(toObj->GetTypeInfo());
         const bool iterateCurrent = ZGeneration::old()->active_remset_is_current() && !forwarding->in_place();
         auto iter = iterateCurrent
             ? fromPage->remset_iterator_limited_current(fromLocal, size)
@@ -486,7 +488,8 @@ private:
     }
     zaddress try_relocate_object_inner(zaddress from, uint32_t partition)
     {
-        const size_t size = ZUtils::object_size(from);
+        const BaseObject* const fromObj = to_object(from);
+    const size_t size = fromObj->GetSize(fromObj->GetTypeInfo());
         ZPage* target = targets->get(partition, forwarding->to_age());
         ForwardingCursor cursor;
         if (const zaddress hit = forwarding->find(from, &cursor); !is_null(hit)) {

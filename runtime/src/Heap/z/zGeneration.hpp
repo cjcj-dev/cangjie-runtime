@@ -49,12 +49,13 @@ public:
     explicit ZGeneration(ZGenerationId generation);
     ZGeneration(const ZGeneration&) = delete;
     ZGeneration& operator=(const ZGeneration&) = delete;
-    ZGenerationId id() const;
-    ZGenerationIdOptional id_optional() const;
-    bool is_young() const;
-    bool is_old() const;
-    static ZGenerationYoung* young();
-    static ZGenerationOld* old();
+    // ZGC zGeneration.inline.hpp:50-80: hot generation accessors stay inline.
+    ZGenerationId id() const { return _id; }
+    ZGenerationIdOptional id_optional() const { return static_cast<ZGenerationIdOptional>(_id); }
+    bool is_young() const { return _id == ZGenerationId::young; }
+    bool is_old() const { return _id == ZGenerationId::old; }
+    static ZGenerationYoung* young() { return _young; }
+    static ZGenerationOld* old() { return _old; }
     static ZGeneration* generation(ZGenerationId id);
     uint32_t seqnum() const { return _seqnum; }
     ZGenerationPhase phase() const { return _phase; }
@@ -279,6 +280,11 @@ private:
     // zGeneration.hpp:274: discovered references belong to their generation.
     // Foreign ownership discovery is performed only by the old cycle.
 };
+
+inline ZGeneration* ZGeneration::generation(ZGenerationId id)
+{
+    return id == ZGenerationId::young ? static_cast<ZGeneration*>(_young) : static_cast<ZGeneration*>(_old);
+}
 
 #if defined(MRT_TESTABLE_INTERNALS)
 struct ZWave1GenerationTestAccess {

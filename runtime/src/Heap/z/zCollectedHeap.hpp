@@ -29,7 +29,8 @@ class ZStat;
 class ZCollectedHeap : public CollectedHeap {
     friend class ZCollectedHeapTest;
 public:
-    static ZCollectedHeap* heap();
+    // ZGC zCollectedHeap.hpp:61 / zCollectedHeap.inline.hpp
+    static ZCollectedHeap* heap() { return _collected_heap; }
     static void create();
     ZCollectedHeap();
     ~ZCollectedHeap();

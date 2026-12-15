@@ -302,9 +302,16 @@ void ZBarrier::verify_on_weak(volatile zpointer* referent_addr)
 }
 #endif
 
-zpointer ZBarrier::ColorLoadGood(zaddress address, zpointer previous)
+// Cold relocation/remap fallback for make_load_good / make_load_good_no_relocate
+// so callers inline the load-good fast path (ZGC zBarrier.inline.hpp:132-160).
+zaddress ZBarrier::make_load_good_slow_path(zpointer ptr)
 {
-    return ZAddress::load_good(address, previous);
+    return relocate_or_remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
+}
+
+zaddress ZBarrier::make_load_good_no_relocate_slow_path(zpointer ptr)
+{
+    return remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
 }
 
 bool ZBarrier::clean_barrier_on_weak_oop_field(volatile zpointer* p)

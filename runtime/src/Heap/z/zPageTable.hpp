@@ -28,8 +28,8 @@ public:
 
     int count() const;
     ZPage* get(zaddress_unsafe addr) const;
-    ZPage* get(zaddress addr) const { return get(unsafe(addr)); }
-    ZPage* get(const volatile zpointer* p) const { return get(to_zaddress_unsafe(p)); }
+    ZPage* get(zaddress addr) const;
+    ZPage* get(const volatile zpointer* p) const;
     bool is_in(zaddress_unsafe addr) const;
     ZPage* at(size_t index) const { return _map.at(index); }
 

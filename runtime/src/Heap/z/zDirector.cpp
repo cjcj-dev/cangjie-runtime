@@ -80,14 +80,24 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
             live_envelope = std::min(live_envelope, double(live) * 1.15);
         }
         live_envelope = std::max(double(live), live_envelope * 0.8 + live * 0.2);
-        if (gc_cpu_load > 0.12 * cpus) {
+        // On multi-core hosts a single-threaded mutator cannot reach 12% of
+        // all machine cores, so cap the high-GC-CPU threshold at 0.40 cores
+        // (ZGC generational pacing: relieve sustained GC CPU thrashing).
+        const double high_cpu_threshold = std::min(0.12 * cpus, 0.40);
+        if (gc_cpu_load > high_cpu_threshold) {
             ++high_cpu_cycles;
         } else {
             high_cpu_cycles = 0;
         }
     }
     const uint32_t window_cpus = std::min(cpus, 16u);
-    const double cpu_window = std::min(0.06, std::max(0.03, gc_cpu_time / (0.05 * window_cpus)));
+    double cpu_window = std::min(0.06, std::max(0.03, gc_cpu_time / (0.05 * window_cpus)));
+    if (live_envelope > double(64 * MB) && gc_cpu_time > 0.0) {
+        // Substantial live heaps under active allocation need a wider GC cycle
+        // interval (targeting <= ~12% of one core, up to 250ms) so young GC
+        // does not thrash every 30-60ms while keeping small heaps unchanged.
+        cpu_window = std::max(cpu_window, std::min(0.25, gc_cpu_time / 0.12));
+    }
     const double alloc_window = allocation_rate * cpu_window + headroom;
     const double raw_rate = live_envelope + alloc_window;
     // Cushion above the live set: at least 16 MiB, at most the historical 2.4x
@@ -99,7 +109,11 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
     const double target_live = live_envelope + live_cushion;
     // On a small heap with short-lived objects, a transient rate spike can
     // otherwise commit almost the entire heap before the next collection.
-    const double rate_cap = std::max(live_envelope * 2.5, std::min(double(480 * MB), maximum / 3.0));
+    // For larger live heaps (> 64 MiB), allow rate-driven expansion smoothly
+    // toward cjHeapSize (up to 85% of hard max or 4x live) to avoid GC thrash.
+    const double rate_cap = live_envelope > double(64 * MB)
+        ? std::max(live_envelope * 4.0, std::min(double(480 * MB), maximum * 0.85))
+        : std::max(live_envelope * 2.5, std::min(double(480 * MB), maximum / 3.0));
     const double target_rate = std::min(raw_rate, rate_cap);
     const auto aligned = [maximum](double target) {
         if (target >= maximum) {
@@ -124,28 +138,39 @@ size_t ZSoftMaxPolicy::update(size_t soft, size_t maximum, size_t used, size_t l
         return aligned(std::max({double(target), used + 2.0 * headroom, stall_soft}));
     }
     // Give the initial warmup collections a chance to sample a small heap,
-    // while still expanding once active usage exceeds the initial soft limit
-    // so back-to-back minor GCs cannot starve the warmup major cycle.
-    if (!warm && used <= soft) {
+    // while still expanding once active usage plus collection headroom exceeds
+    // the initial soft limit so back-to-back minor GCs cannot starve the warmup
+    // major cycle.
+    if (!warm && used + headroom <= soft) {
         return soft;
     }
+    // Reserve spike-tolerance headroom below hard maximum when not stalling
+    // (ZGC zDirector.cpp:174 ZAllocationSpikeTolerance): a bursty allocator
+    // (e.g. 2+ GB/s) must keep slack below maximum so concurrent GC finishes
+    // without triggering an allocation stall, while moderate-rate workloads
+    // expand smoothly toward cjHeapSize.
+    const double spike_margin = std::min(maximum * 0.30, allocation_rate * 0.06);
+    const size_t ceiling = aligned(std::max(double(32 * MB), maximum - spike_margin));
     if (high_cpu_cycles >= 2) {
         stable_cycles = 0;
         high_cpu_cycles = 0;
-        return aligned(std::max({double(target), raw_rate, soft * 1.25}));
+        const size_t desired = aligned(std::max({double(target), raw_rate, soft * 1.25}));
+        return std::max(soft, std::min(desired, ceiling));
     }
-    if (target > soft) {
+    const size_t bounded_target = std::min(target, ceiling);
+    if (bounded_target > soft) {
         stable_cycles = 0;
         const size_t min_step = std::max<size_t>(8 * MB, soft / 8);
-        if (target >= soft + min_step || target >= aligned(rate_cap) || target == maximum) {
-            return aligned(std::max<double>(target, std::min<double>(rate_cap, soft * 1.25)));
+        if (bounded_target >= soft + min_step || bounded_target >= aligned(rate_cap) || bounded_target == ceiling) {
+            const size_t desired = aligned(std::max<double>(bounded_target, std::min<double>(rate_cap, soft * 1.25)));
+            return std::min(desired, ceiling);
         }
         return soft;
     }
     if (!warm || !completed_cycle) {
         return soft;
     }
-    if (target >= soft * 0.85 || used > target) {
+    if (target >= soft * 0.85 || used > target || gc_cpu_load > 0.15) {
         stable_cycles = 0;
         return soft;
     }
@@ -938,7 +963,7 @@ void ZDirector::run_thread()
             const double interval = young.cycle.avgCycleInterval;
             const double cpu_load = old.cycle.isWarm && new_young && interval > 0 ? cpu_time / interval : 0.0;
             const size_t soft = stats.heap.soft_max_heap_size;
-            const size_t headroom = ZHeuristics::relocation_headroom(soft, stats.heap.largest_medium_page_size);
+            const size_t headroom = ZHeuristics::collection_headroom(soft, stats.heap.largest_medium_page_size);
             const size_t next = sizing.update(soft, regions.current_max_capacity(), stats.heap.used,
                 live, headroom, rate, cpu_time, cpu_load,
                 OS::InitialActiveProcessorCount(), old.cycle.isWarm, regions.IsAllocationStalling(),

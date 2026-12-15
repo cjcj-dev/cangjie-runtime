@@ -140,16 +140,6 @@ bool ZForwarding::in_place_relocation_is_below_top_at_start(zoffset offset) cons
 }
 
 namespace MapleRuntime {
-ZPage* ZForwarding::page() const
-{
-    DCHECK(_ref_count.load(std::memory_order_relaxed) != 0);
-    return _page;
-}
-
-
-}
-
-namespace MapleRuntime {
 bool ZForwarding::relocated_remembered_fields_published_contains(volatile zpointer* field)
     {
         for (volatile zpointer* entry : _relocated_remembered_fields_array) {

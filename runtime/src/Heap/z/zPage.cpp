@@ -163,17 +163,6 @@ void ZPage::ResetPageSequence()
     _seqnum_other = ZGeneration::generation(
         _generation_id == ZGenerationId::young ? ZGenerationId::old : ZGenerationId::young)->seqnum();
 }
-
-// ZGC zPage.cpp:82-88: resolve the page's owning generation.
-ZGeneration* ZPage::generation()
-{
-    return ZGeneration::generation(_generation_id);
-}
-
-const ZGeneration* ZPage::generation() const
-{
-    return ZGeneration::generation(_generation_id);
-}
 } // namespace MapleRuntime
 
 namespace MapleRuntime {

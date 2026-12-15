@@ -70,6 +70,12 @@ namespace MapleRuntime {
 
 namespace MapleRuntime {
 inline zoffset ZForwarding::start() const { return _start; }
+// ZGC zForwarding.inline.hpp:133-136: hot forwarding-to-page accessor stays inline.
+inline ZPage* ZForwarding::page() const
+{
+    DCHECK(_ref_count.load(std::memory_order_relaxed) != 0);
+    return _page;
+}
 }
 
 namespace MapleRuntime {

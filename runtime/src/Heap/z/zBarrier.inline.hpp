@@ -108,6 +108,12 @@ inline zpointer ZBarrier::ColorStoreGood(zaddress address, zpointer)
     return ZAddress::store_good(address);
 }
 
+// ZGC zBarrier.inline.hpp:405-407: hot load-barrier recolor stays inline.
+inline zpointer ZBarrier::ColorLoadGood(zaddress address, zpointer previous)
+{
+    return ZAddress::load_good(address, previous);
+}
+
 inline zpointer ZBarrier::ColorRemsetGood(zaddress address, zpointer previous)
 {
     if (is_null(address) || Heap::page(address)->IsYoungRegion()) {
@@ -315,10 +321,10 @@ inline zaddress ZBarrier::make_load_good(zpointer ptr)
     if (is_null_any(ptr)) {
         return zaddress::null;
     }
-    if (ZPointer::is_load_good_or_null(ptr)) {
+    if (LIKELY(ZPointer::is_load_good_or_null(ptr))) {
         return ZPointer::uncolor(ptr);
     }
-    return relocate_or_remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
+    return make_load_good_slow_path(ptr);
 }
 
 inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
@@ -326,10 +332,10 @@ inline zaddress ZBarrier::make_load_good_no_relocate(zpointer ptr)
     if (is_null_any(ptr)) {
         return zaddress::null;
     }
-    if (ZPointer::is_load_good_or_null(ptr)) {
+    if (LIKELY(ZPointer::is_load_good_or_null(ptr))) {
         return ZPointer::uncolor(ptr);
     }
-    return remap(ZPointer::uncolor_unsafe(ptr), remap_generation(ptr));
+    return make_load_good_no_relocate_slow_path(ptr);
 }
 
 inline void ZBarrier::assert_transition_monotonicity(zpointer oldPtr, zpointer newPtr)

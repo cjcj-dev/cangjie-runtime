@@ -41,11 +41,6 @@
 namespace MapleRuntime {
 ZCollectedHeap* ZCollectedHeap::_collected_heap = nullptr;
 
-ZCollectedHeap* ZCollectedHeap::heap()
-{
-    return _collected_heap;
-}
-
 void ZCollectedHeap::create()
 {
     // Arguments are finalized by the caller before constructing the allocator,

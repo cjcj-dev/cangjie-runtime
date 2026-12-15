@@ -23,7 +23,7 @@
 #include "Heap/z/zVerify.hpp"
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zRelocate.hpp"
-#include "Common/BaseObject.h"
+#include "Common/BaseObject.inline.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Mutator/ThreadLocal.h"
 
@@ -100,7 +100,8 @@ void ZRemembered::oops_do_forwarded_via_containing(const std::vector<ZRemembered
         if (from_addr != containing._addr) {
             from_addr = containing._addr;
             to_addr = ZGeneration::old()->relocate_or_remap_object(from_addr);
-            object_size = ZUtils::object_size(to_addr);
+            const BaseObject* const toObj = to_object(to_addr);
+            object_size = toObj->GetSize(toObj->GetTypeInfo());
         }
         const uintptr_t field_offset = untype(to_zaddress_unsafe(containing._field_addr)) - untype(from_addr);
         if (field_offset < object_size) {

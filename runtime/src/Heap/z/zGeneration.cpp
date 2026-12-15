@@ -125,22 +125,6 @@ ZGenerationOld::ZGenerationOld() : ZGeneration(ZGenerationId::old)
     _old = this;
 }
 
-ZGenerationId ZGeneration::id() const { return _id; }
-
-ZGenerationIdOptional ZGeneration::id_optional() const
-{
-    return static_cast<ZGenerationIdOptional>(id());
-}
-
-bool ZGeneration::is_young() const { return id() == ZGenerationId::young; }
-bool ZGeneration::is_old() const { return id() == ZGenerationId::old; }
-ZGenerationYoung* ZGeneration::young() { return _young; }
-ZGenerationOld* ZGeneration::old() { return _old; }
-ZGeneration* ZGeneration::generation(ZGenerationId id)
-{
-    return id == ZGenerationId::young ? static_cast<ZGeneration*>(_young) : static_cast<ZGeneration*>(_old);
-}
-
 ZGeneration::ZGeneration(ZGenerationId generation)
     : mark(std::make_unique<ZMark>(ZMarkStripesMax,
           generation == ZGenerationId::young ? MarkingStacks::MarkingGeneration::YOUNG

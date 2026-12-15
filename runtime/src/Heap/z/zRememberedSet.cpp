@@ -8,7 +8,7 @@
 #include "Heap/z/zRememberedSet.inline.hpp"
 #include "Heap/z/zPage.hpp"
 #include "Heap/z/zPage.inline.hpp"
-#include "Common/BaseObject.h"
+#include "Common/BaseObject.inline.h"
 
 namespace MapleRuntime {
 
@@ -162,7 +162,7 @@ bool ZRememberedSetContainingInLiveIterator::next(ZRememberedSetContaining* cont
         if (local._addr != _addr) {
             _addr = local._addr;
             BaseObject* obj = to_object(safe(_addr));
-            _addr_size = obj != nullptr ? obj->GetSize() : 0;
+            _addr_size = obj != nullptr ? obj->GetSize(obj->GetTypeInfo()) : 0;
         }
         const size_t field_offset = untype(to_zaddress_unsafe(local._field_addr)) - untype(_addr);
         if (field_offset < _addr_size) {

@@ -6,11 +6,37 @@
 
 #pragma once
 #include "Heap/z/zPageTable.hpp"
+#include "Heap/z/zGranuleMap.inline.hpp"
 #include "Heap/z/zIndexDistributor.inline.hpp"
 #include "Heap/z/zPage.inline.hpp"
 #include <limits>
 
 namespace MapleRuntime {
+// ZGC zPageTable.inline.hpp:43-50: hot page-table lookup stays inline.
+inline ZPage* ZPageTable::get(zaddress_unsafe addr) const
+{
+    if (is_null(addr) || untype(addr) - ZAddressHeapBase >= ZAddressOffsetMax) {
+        return nullptr;
+    }
+    return _map.get(ZAddress::offset(addr));
+}
+
+inline ZPage* ZPageTable::get(zaddress addr) const
+{
+    return get(unsafe(addr));
+}
+
+inline ZPage* ZPageTable::get(const volatile zpointer* p) const
+{
+    return get(to_zaddress_unsafe(p));
+}
+
+inline bool ZPageTable::is_in(zaddress_unsafe addr) const
+{
+    ZPage* const page = get(addr);
+    return page != nullptr && page->is_in(ZAddress::offset(addr));
+}
+
 inline int ZPageTable::count() const
 {
     const size_t size = _map._size;

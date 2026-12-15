@@ -442,6 +442,18 @@ inline uint8_t ZPage::GetYoungAge() const
     }
 
 
+// ZGC zPage.inline.hpp: resolve the page's owning generation inline for
+// IsAllocating() / IsRelocatable() on mark and barrier hot paths.
+inline ZGeneration* ZPage::generation()
+{
+    return ZGeneration::generation(_generation_id);
+}
+
+inline const ZGeneration* ZPage::generation() const
+{
+    return ZGeneration::generation(_generation_id);
+}
+
 // ZPage::is_allocating / is_relocatable (zPage.inline.hpp:180-186).
 inline bool ZPage::IsAllocating() const
 {

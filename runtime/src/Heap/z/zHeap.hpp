@@ -178,5 +178,6 @@ private:
 };
 } // namespace MapleRuntime
 
+#include "Heap/z/zHeap.inline.hpp"
 #include "Heap/z/zRelocationSet.inline.hpp"
 #endif // MRT_HEAP_MANAGER_H
