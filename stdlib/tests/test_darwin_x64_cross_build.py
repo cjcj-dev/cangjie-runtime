@@ -100,7 +100,6 @@ class CrossGraph(unittest.TestCase):
             (src / rel).symlink_to(STDLIB / rel)
         # Supply configure-time inputs only. The nested PCRE project records
         # the real toolchain cache and installs fixtures for the regex rules.
-        write(src / "third_party/boundscheck-v1.1.16/src/sample.c")
         pcre = src / "third_party/pcre2/pcre2"
         write(pcre / "CMakeLists.txt", """cmake_minimum_required(VERSION 3.16)
 project(pcre_fixture C)
@@ -170,7 +169,7 @@ include("{STDLIB}/cmake/{toolchain}_toolchain.cmake")
         self.assertIn("-arch x86_64", pcre["command"])
         self.assertNotIn("-arch arm64", pcre["command"])
         entries = json.loads((self.mac / "compile_commands.json").read_text())
-        for suffix in ("/string_SIMD.c", "/string_strstr.c", "/boundscheck-v1.1.16/src/sample.c"):
+        for suffix in ("/string_SIMD.c", "/string_strstr.c"):
             commands = [e["command"] for e in entries if e["file"].endswith(suffix)]
             self.assertTrue(commands, suffix)
             for command in commands:

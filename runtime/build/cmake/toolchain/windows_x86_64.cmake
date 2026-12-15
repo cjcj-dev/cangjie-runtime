@@ -136,7 +136,7 @@ add_compile_definitions(
 
 set(dynamic_path ${CMAKE_CURRENT_SOURCE_DIR}/../../../output/bin)
 
-set(secure_link "-lboundscheck")
+set(secure_link "")
 set(openssl_link "-lcrypto -lssl")
 
 # link flags

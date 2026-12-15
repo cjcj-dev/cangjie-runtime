@@ -100,7 +100,6 @@ set(CMAKE_SHARED_LINKER_FLAGS
     "-Wl,-Bsymbolic \
     -Wl,--no-undefined \
     -rdynamic \
-    -lboundscheck \
     -Wl,-z,noexecstack \
     -Wl,-z,relro \
     -Wl,-z,now"

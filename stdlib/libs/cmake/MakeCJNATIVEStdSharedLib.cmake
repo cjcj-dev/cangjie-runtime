@@ -202,17 +202,6 @@ function(make_cangjie_lib target_name)
         if(MINGW)
             list(APPEND flags_to_compile "-lclang_rt-builtins")
         endif()
-        set(boundscheck_link_option "boundscheck")
-        to_link_library_option(boundscheck_link_option)
-        # --as-needed is only supported by ELF linkers; MachO/PE keep the
-        # unconditional link.
-        if(DARWIN OR MINGW)
-            list(APPEND flags_to_compile "${boundscheck_link_option}")
-        else()
-            list(APPEND flags_to_compile "${LINKER_OPTION_PREFIX}--as-needed")
-            list(APPEND flags_to_compile "${boundscheck_link_option}")
-            list(APPEND flags_to_compile "${LINKER_OPTION_PREFIX}--no-as-needed")
-        endif()
         if(NOT DARWIN)
             if(TRIPLE STREQUAL "arm-linux-ohos")
                 list(APPEND flags_to_compile "-L${CANGJIE_TARGET_SYSROOT}/usr/lib/arm-linux-ohos")
@@ -419,7 +408,6 @@ function(make_cangjie_lib target_name)
                 ${CANGJIE_LIBRARY_OBJECTS}
                 ${force_link_archives_depends}
                 ${native_entry_depends}
-                boundscheck
             COMMENT "Generating ${target_lib_full_name}")
 
         set(dsym_outputs)

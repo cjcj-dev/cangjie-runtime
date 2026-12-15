@@ -424,7 +424,8 @@ void Logger::FormatLog(RTLogLevel level, bool notInSigHandler, const char* forma
 #else
     if (filePath.IsEmpty()) {
         std::lock_guard<std::recursive_mutex> lock(logMutex);
-        PRINT_FATAL_IF(sprintf_s(buf, LOG_BUFFER_SIZE, "%s\n", buf) == -1, "FormatLog sprintf_s failed.\n");
+        PRINT_FATAL_IF(sprintf_s(buf + index, LOG_BUFFER_SIZE - static_cast<size_t>(index), "\n") == -1,
+            "FormatLog sprintf_s failed.\n");
         if (level >= RTLOG_ERROR) {
             WriteStr(STDERR_FILENO, buf, notInSigHandler);
         } else {
@@ -433,7 +434,8 @@ void Logger::FormatLog(RTLogLevel level, bool notInSigHandler, const char* forma
     } else {
         std::lock_guard<std::recursive_mutex> lock(logMutex);
         int err;
-        PRINT_FATAL_IF(sprintf_s(buf, LOG_BUFFER_SIZE, "%s\n", buf) == -1, "FormatLog sprintf_s failed.\n");
+        PRINT_FATAL_IF(sprintf_s(buf + index, LOG_BUFFER_SIZE - static_cast<size_t>(index), "\n") == -1,
+            "FormatLog sprintf_s failed.\n");
         if (notInSigHandler) {
             err = fprintf(fd, "%s", buf);
         } else {

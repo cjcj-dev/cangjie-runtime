@@ -7,11 +7,7 @@
 # Defining dependencies for all backends, BACKEND_TYPE is defined outside where this file is included
 # Build stdlib only when cross-compiling.
 
-if(CANGJIE_WASM)
-    list(APPEND STD_CORE_DEPENDENCIES boundscheck-static)
-else()
-    list(APPEND STD_CORE_DEPENDENCIES boundscheck)
-endif()
+set(STD_CORE_DEPENDENCIES)
 
 set(BINARY_DEPENDENCIES ${STD_CORE_DEPENDENCIES} cangjie${BACKEND_TYPE}Core)
 

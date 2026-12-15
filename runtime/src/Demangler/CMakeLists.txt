@@ -5,7 +5,7 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 if (COV MATCHES 0)
-    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/third_party_bounds_checking_function/include)
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../Base)
     set(DEMANGLER_SRC
         ${CMAKE_CURRENT_SOURCE_DIR}/../Base/CString.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../Base/FixedCString.cpp
@@ -37,11 +37,11 @@ if (COV MATCHES 0)
     add_executable(demangleTest ${CMAKE_CURRENT_SOURCE_DIR}/Demangler.cpp ${CMAKE_CURRENT_SOURCE_DIR}/DeCompression.cpp ${CMAKE_CURRENT_SOURCE_DIR}/CheckDemangle.cpp)
     add_dependencies(demangleTest demangler cangjie-demangle)
     if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
-        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler boundscheck hilog_ndk.z hitrace_ndk.z)
+        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler hilog_ndk.z hitrace_ndk.z)
     elseif(ANDROID_FLAG IN_LIST ANDROID_FLAG_LIST)
-        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler boundscheck "-landroid -llog")
+        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler "-landroid -llog")
     else ()
-        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler boundscheck)
+        target_link_libraries(demangleTest PRIVATE cangjie-demangle demangler)
     endif ()
     if (WINDOWS_FLAG MATCHES 1)
         target_link_libraries(demangleTest PRIVATE unwind)

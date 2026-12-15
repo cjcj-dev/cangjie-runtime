@@ -28,8 +28,9 @@ def canonical_json(value):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars='@')
-    for name in ['source', 'build', 'staging', 'runtime', 'boundscheck', 'compiler-state']:
+    for name in ['source', 'build', 'staging', 'runtime', 'compiler-state']:
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--boundscheck', default=None, type=Path)
     for name in ['label', 'library-subdir', 'generator', 'make-program']:
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--toolchain', default='')
@@ -99,6 +100,9 @@ def generated_inputs(args):
     cjthread_paths = [Path(line) for line in
                       (args.build / 'runtime-cjthread-inputs.txt').read_text().splitlines() if line]
     cjthread = {str(path.relative_to(args.staging)): sha(path) for path in cjthread_paths}
+    products = {args.runtime.name: sha(args.runtime)}
+    if args.boundscheck is not None:
+        products[args.boundscheck.name] = sha(args.boundscheck)
     return {
         'schema': 6,
         'commands': sorted([json.loads(normalize(canonical_json(entry))) for entry in commands],
@@ -107,13 +111,15 @@ def generated_inputs(args):
         'generated': {path.name: text_input(path) for path in exports},
         'compiler_state': state,
         'cjthread': cjthread,
-        'products': {args.runtime.name: sha(args.runtime), args.boundscheck.name: sha(args.boundscheck)},
+        'products': products,
     }, cjthread_paths
 
 
 def publish(args):
-    for field in ['source', 'build', 'staging', 'runtime', 'boundscheck', 'compiler_state']:
+    for field in ['source', 'build', 'staging', 'runtime', 'compiler_state']:
         setattr(args, field, getattr(args, field).resolve())
+    if args.boundscheck is not None:
+        args.boundscheck = args.boundscheck.resolve()
     if not re.fullmatch(r'[a-z0-9._+-]+', args.label):
         raise RuntimeError('invalid readable configuration label')
     inputs, cjthread_paths = generated_inputs(args)
@@ -129,15 +135,18 @@ def publish(args):
     root = args.source / 'output/temp' / config_id
     relative_lib = Path('lib') / args.library_subdir
     lib = root / relative_lib
-    files = {str(relative_lib / args.runtime.name): args.runtime,
-             str(relative_lib / args.boundscheck.name): args.boundscheck}
+    files = {str(relative_lib / args.runtime.name): args.runtime}
+    if args.boundscheck is not None:
+        files[str(relative_lib / args.boundscheck.name)] = args.boundscheck
     files.update({str(path.relative_to(args.staging)): path for path in cjthread_paths})
     if copy_object is not None:
         files[inputs['internal_test_objects']['copy_disjoint_words']['path']] = copy_object
     hashes = {name: sha(path) for name, path in files.items()}
     manifest = (f'SCHEMA_VERSION=6\nCONFIG_ID={config_id}\n'
                 f'CONFIG_SIGNATURE_SHA256={signature}\nLIB_DIR={lib}\n'
-                f'RUNTIME_SHA256={sha(args.runtime)}\nBOUNDSCHECK_SHA256={sha(args.boundscheck)}\n')
+                f'RUNTIME_SHA256={sha(args.runtime)}\n')
+    if args.boundscheck is not None:
+        manifest += f'BOUNDSCHECK_SHA256={sha(args.boundscheck)}\n'
     metadata = {'runtime-build-config.txt': manifest,
                 'runtime-build-inputs.txt': signature_text,
                 'runtime-product-hashes.json': canonical_json(hashes)}
@@ -179,9 +188,10 @@ def publish(args):
         cache_tmp = cache.with_suffix('.publish.tmp')
         cache_tmp.write_text(cache_text)
         os.replace(cache_tmp, cache)
+    boundscheck_note = (f' boundscheck_sha256={sha(lib / args.boundscheck.name)}'
+                        if args.boundscheck is not None else '')
     print(f'RUNTIME_OUTPUT_PUBLISHED config={config_id} lib_dir={lib} '
-          f'runtime_sha256={sha(lib / args.runtime.name)} '
-          f'boundscheck_sha256={sha(lib / args.boundscheck.name)}', flush=True)
+          f'runtime_sha256={sha(lib / args.runtime.name)}{boundscheck_note}', flush=True)
     if args.gate:
         handoff_dir = Path(tempfile.mkdtemp(prefix='gate-handoff.', dir=args.staging))
         handoff = handoff_dir / 'result.json'
@@ -209,7 +219,8 @@ def publish(args):
             if rc == 0 and invocation['reason'] != 'EXPLICIT_SKIP':
                 if (identity is None or identity['RUNTIME_CONFIG_ID'] != config_id or
                         identity['RUNTIME_SHA256'] != sha(lib / args.runtime.name) or
-                        identity['BOUNDSCHECK_SHA256'] != sha(lib / args.boundscheck.name)):
+                        (args.boundscheck is not None and
+                         identity['BOUNDSCHECK_SHA256'] != sha(lib / args.boundscheck.name))):
                     raise ValueError('gate handoff product identity mismatch')
             for destination in (lib / 'gc_unit_gate.status',
                                 args.runtime.parent / 'gc_unit_gate.status'):

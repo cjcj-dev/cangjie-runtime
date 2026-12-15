@@ -14,6 +14,6 @@ mkdir -p "$out"
     -c "$here/fs_test.c" -o "$out/fs_test.o"
 "$ld" --entry=_initialize "$sysroot/lib/wasm32-wasi/crt1-reactor.o" \
     --export=fs_invalid --export=fs_directory --export=fs_copy --export=fs_pair \
-    "$out/fs_test.o" "$lib/libcangjie-std-fsFFI.a" "$lib/libboundscheck-static.a" \
+    "$out/fs_test.o" "$lib/libcangjie-std-fsFFI.a" \
     -L"$sysroot/lib/wasm32-wasi" -lc -o "$out/fs_test.wasm"
 "${NODE:-node}" "$here/fs_host_test.mjs" "$out/fs_test.wasm"

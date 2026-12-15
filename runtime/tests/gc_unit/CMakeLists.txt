@@ -147,6 +147,7 @@ set(GC_UNIT_SOURCES
     test_wave2_rt_tail_scale.cpp
     test_macho_funcdesc_lookup.cpp
     test_stack_object_typeinfo_membership.cpp
+    test_securec.cpp
 )
 
 add_executable(cj_gc_unit ${GC_UNIT_SOURCES})
@@ -177,9 +178,9 @@ target_compile_definitions(cj_gc_unit PRIVATE
 if (TARGET cangjie-runtime)
     # Link the product SO without inheriting its private implementation archives.
     # HotSpot CompileGtest.gmk:109: internal Copy is an explicit product object.
-    add_dependencies(cj_gc_unit cangjie-runtime boundscheck)
+    add_dependencies(cj_gc_unit cangjie-runtime)
     target_link_libraries(cj_gc_unit PRIVATE
-        "$<TARGET_FILE:cangjie-runtime>" "$<TARGET_FILE:boundscheck>" pthread dl)
+        "$<TARGET_FILE:cangjie-runtime>" pthread dl)
     if(TARGET RuntimeCopy)
         target_sources(cj_gc_unit PRIVATE $<TARGET_OBJECTS:RuntimeCopy>)
     endif()
@@ -204,7 +205,7 @@ elseif (DEFINED GCV2_RUNTIME_LIB_DIR)
         target_sources(cj_gc_unit PRIVATE "${_copy_object}")
     endif()
     target_link_directories(cj_gc_unit PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-    target_link_libraries(cj_gc_unit PRIVATE cangjie-runtime boundscheck)
+    target_link_libraries(cj_gc_unit PRIVATE cangjie-runtime)
     set_target_properties(cj_gc_unit PROPERTIES
         BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}"
         INSTALL_RPATH "${GCV2_RUNTIME_LIB_DIR}")
@@ -253,7 +254,7 @@ if (TARGET cangjie-runtime)
     target_link_libraries(cj_gc_allocation_stall_unit PRIVATE cangjie-runtime)
 elseif (DEFINED GCV2_RUNTIME_LIB_DIR)
     target_link_directories(cj_gc_allocation_stall_unit PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-    target_link_libraries(cj_gc_allocation_stall_unit PRIVATE cangjie-runtime boundscheck)
+    target_link_libraries(cj_gc_allocation_stall_unit PRIVATE cangjie-runtime)
     set_target_properties(cj_gc_allocation_stall_unit PROPERTIES
         BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}"
         INSTALL_RPATH "${GCV2_RUNTIME_LIB_DIR}")
@@ -283,7 +284,7 @@ if (TARGET cangjie-runtime)
     target_link_libraries(cj_gc_cycle_saferegion_unit PRIVATE cangjie-runtime)
 elseif (DEFINED GCV2_RUNTIME_LIB_DIR)
     target_link_directories(cj_gc_cycle_saferegion_unit PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-    target_link_libraries(cj_gc_cycle_saferegion_unit PRIVATE cangjie-runtime boundscheck)
+    target_link_libraries(cj_gc_cycle_saferegion_unit PRIVATE cangjie-runtime)
     set_target_properties(cj_gc_cycle_saferegion_unit PROPERTIES
         BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}"
         INSTALL_RPATH "${GCV2_RUNTIME_LIB_DIR}")
@@ -320,7 +321,7 @@ if (TARGET cangjie-runtime)
     target_link_libraries(cj_gc_clear_entries_unit PRIVATE cangjie-runtime)
 elseif (DEFINED GCV2_RUNTIME_LIB_DIR)
     target_link_directories(cj_gc_clear_entries_unit PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-    target_link_libraries(cj_gc_clear_entries_unit PRIVATE cangjie-runtime boundscheck)
+    target_link_libraries(cj_gc_clear_entries_unit PRIVATE cangjie-runtime)
     set_target_properties(cj_gc_clear_entries_unit PROPERTIES
         BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}"
         INSTALL_RPATH "${GCV2_RUNTIME_LIB_DIR}")
@@ -352,7 +353,7 @@ if (TARGET cangjie-runtime)
     target_link_libraries(cj_gc_uncommit_unit PRIVATE cangjie-runtime)
 elseif (DEFINED GCV2_RUNTIME_LIB_DIR)
     target_link_directories(cj_gc_uncommit_unit PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-    target_link_libraries(cj_gc_uncommit_unit PRIVATE cangjie-runtime boundscheck)
+    target_link_libraries(cj_gc_uncommit_unit PRIVATE cangjie-runtime)
     set_target_properties(cj_gc_uncommit_unit PROPERTIES
         BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}"
         INSTALL_RPATH "${GCV2_RUNTIME_LIB_DIR}")

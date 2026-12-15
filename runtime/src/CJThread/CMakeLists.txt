@@ -139,7 +139,7 @@ elseif (${TARGET} MATCHES "^macos_")
 else()
     include_directories(${PROJECT_SOURCE_DIR}/../../src/Heap/z/os/linux)
 endif()
-include_directories(${PROJECT_SOURCE_DIR}/../../third_party/third_party_bounds_checking_function/include)
+include_directories(${PROJECT_SOURCE_DIR}/../../src/Base)
 
 set(SANITIZER_SUBPATH "")
 if ("${BUILDING_STAGE}" STREQUAL "cjasan")

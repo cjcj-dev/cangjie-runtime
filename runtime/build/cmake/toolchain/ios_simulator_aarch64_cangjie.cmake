@@ -154,8 +154,6 @@ add_compile_definitions(
 set(CMAKE_SHARED_LINKER_FLAGS
     "-m64 \
     -rdynamic \
-    -L${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/hwsecurec/lib/ios \
-    -lsecurec \
     -lpthread"
 )
 

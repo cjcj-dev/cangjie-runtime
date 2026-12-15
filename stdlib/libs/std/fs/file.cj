@@ -19,21 +19,17 @@ import std.io.*
 // buffer and only the bounded copy holds the array raw data. A thread blocked in
 // I/O inside acquireArrayRawData would hold a ZJNICritical region, so a GC pause
 // would wait on it and every later acquirer would wait on the pause.
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
-
-private let NATIVE_COPY_MAX_LEN: Int64 = Int64(Int32.Max)
+@FastNative
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
 
 private unsafe func copyNativeBytes(dest: CPointer<Byte>, src: CPointer<Byte>, count: Int64): Int32 {
-    var offset: Int64 = 0
-    while (offset < count) {
-        let remain = count - offset
-        let n = if (remain < NATIVE_COPY_MAX_LEN) { remain } else { NATIVE_COPY_MAX_LEN }
-        let rc = memcpy_s(dest + offset, UIntNative(n), src + offset, UIntNative(n))
-        if (rc != 0) {
-            return rc
-        }
-        offset += n
+    if (count <= 0) {
+        return 0
     }
+    if (dest.isNull() || src.isNull()) {
+        return 22
+    }
+    memcpy(dest, src, UIntNative(count))
     return 0
 }
 
@@ -767,11 +763,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -784,11 +777,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -801,11 +791,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(_fileDescriptor._fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> @local? = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -849,11 +836,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -865,11 +849,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -881,11 +862,8 @@ public class File <: Resource & IOStream & Seekable {
             let readSize: Int64 = CJ_FS_FileRead(fileHandle, inout stackBuf, UIntNative(bufSize))
             if (readSize > 0) {
                 let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-                let rc = memcpy_s(bufPtr.pointer, UIntNative(readSize), inout stackBuf, UIntNative(readSize))
+                let _ = memcpy(bufPtr.pointer, inout stackBuf, UIntNative(readSize))
                 releaseArrayRawData(bufPtr)
-                if (rc != 0) {
-                    throw FSException("Failed to read from file '${_fileInfo.path}': copy failed with error code '${rc}'.")
-                }
             }
             return readSize
         }
@@ -926,11 +904,10 @@ public class File <: Resource & IOStream & Seekable {
         unsafe {
             var stackBuf: VArray<Byte, $512> = VArray<Byte, $512>(repeat: 0u8)
             let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
-            releaseArrayRawData(bufPtr)
-            if (rc != 0) {
-                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            if (bufSize > 0) {
+                let _ = memcpy(inout stackBuf, bufPtr.pointer, UIntNative(bufSize))
             }
+            releaseArrayRawData(bufPtr)
             if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
                 throw FSException("Failed to write to file '${_fileInfo.path}'.")
             }
@@ -941,11 +918,10 @@ public class File <: Resource & IOStream & Seekable {
         unsafe {
             var stackBuf: VArray<Byte, $2048> = VArray<Byte, $2048>(repeat: 0u8)
             let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
-            releaseArrayRawData(bufPtr)
-            if (rc != 0) {
-                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            if (bufSize > 0) {
+                let _ = memcpy(inout stackBuf, bufPtr.pointer, UIntNative(bufSize))
             }
+            releaseArrayRawData(bufPtr)
             if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
                 throw FSException("Failed to write to file '${_fileInfo.path}'.")
             }
@@ -956,11 +932,10 @@ public class File <: Resource & IOStream & Seekable {
         unsafe {
             var stackBuf: VArray<Byte, $8192> = VArray<Byte, $8192>(repeat: 0u8)
             let bufPtr: CPointerHandle<Byte> = acquireArrayRawData(buffer)
-            let rc = memcpy_s(inout stackBuf, UIntNative(bufSize), bufPtr.pointer, UIntNative(bufSize))
-            releaseArrayRawData(bufPtr)
-            if (rc != 0) {
-                throw FSException("Failed to write to file '${_fileInfo.path}': copy failed with error code '${rc}'.")
+            if (bufSize > 0) {
+                let _ = memcpy(inout stackBuf, bufPtr.pointer, UIntNative(bufSize))
             }
+            releaseArrayRawData(bufPtr)
             if (!CJ_FS_FileWrite(fileHandle, inout stackBuf, UIntNative(bufSize))) {
                 throw FSException("Failed to write to file '${_fileInfo.path}'.")
             }

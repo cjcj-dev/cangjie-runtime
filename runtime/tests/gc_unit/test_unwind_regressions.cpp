@@ -18,6 +18,7 @@
 
 #if defined(__linux__)
 #include <dlfcn.h>
+#include <execinfo.h>
 #endif
 
 #include "CangjieRuntime.h"
@@ -53,11 +54,18 @@ bool FirstStringArgumentOverlapsDestination(char* dest, size_t destMax, const ch
     return sourceAddress >= destAddress && sourceAddress - destAddress < destMax;
 }
 
-bool CalledDirectlyBySignalFramePrint(void* returnAddress)
+bool CalledBySignalFramePrint()
 {
-    Dl_info callerInfo {};
-    return dladdr(returnAddress, &callerInfo) != 0 && callerInfo.dli_sname != nullptr &&
-        std::strcmp(callerInfo.dli_sname, "_ZNK12MapleRuntime19SigHandlerFrameinfo14PrintFrameInfoEj") == 0;
+    void* frames[6] {};
+    int count = backtrace(frames, 6);
+    for (int i = 1; i < count; ++i) {
+        Dl_info callerInfo {};
+        if (dladdr(frames[i], &callerInfo) != 0 && callerInfo.dli_sname != nullptr &&
+            std::strcmp(callerInfo.dli_sname, "_ZNK12MapleRuntime19SigHandlerFrameinfo14PrintFrameInfoEj") == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 #endif
 
@@ -86,25 +94,43 @@ void InitEmptyFuncDesc(FakeFuncDescLayout* blob)
 
 } // namespace
 
-// Interpose the product's dynamically linked sprintf_s without changing its
-// result.  The counter makes the former overlapping dest/first-%s call shape a
-// direct, implementation-independent assertion instead of relying on a
-// particular securec version to reject it.
+// Interpose libc vsnprintf and fortified __vsnprintf_chk (underlying our
+// header-only sprintf_s/vsprintf_s) without changing their result. The counter
+// makes the former overlapping dest/first-%s call shape a direct,
+// implementation-independent assertion in both Debug and Release builds.
 #if defined(__linux__)
-extern "C" int sprintf_s(char* dest, size_t destMax, const char* format, ...)
+namespace {
+void RecordSignalFrameVsnprintf(char* dest, size_t destMax, const char* format, va_list args)
 {
-    va_list args;
-    va_start(args, format);
-    void* returnAddress = __builtin_extract_return_addr(__builtin_return_address(0));
-    if (CalledDirectlyBySignalFramePrint(returnAddress)) {
+    static thread_local bool inInterposer = false;
+    if (inInterposer) {
+        return;
+    }
+    inInterposer = true;
+    if (CalledBySignalFramePrint()) {
         ++signalFrameSprintfCallCount;
         if (FirstStringArgumentOverlapsDestination(dest, destMax, format, args)) {
             ++overlappingSprintfCallCount;
         }
     }
-    int rc = vsprintf_s(dest, destMax, format, args);
-    va_end(args);
-    return rc;
+    inInterposer = false;
+}
+} // namespace
+
+extern "C" int vsnprintf(char* dest, size_t destMax, const char* format, va_list args)
+{
+    using VsnprintfFn = int (*)(char*, size_t, const char*, va_list);
+    static VsnprintfFn realVsnprintf = reinterpret_cast<VsnprintfFn>(dlsym(RTLD_NEXT, "vsnprintf"));
+    RecordSignalFrameVsnprintf(dest, destMax, format, args);
+    return realVsnprintf(dest, destMax, format, args);
+}
+
+extern "C" int __vsnprintf_chk(char* dest, size_t destMax, int flag, size_t slen, const char* format, va_list args)
+{
+    using VsnprintfChkFn = int (*)(char*, size_t, int, size_t, const char*, va_list);
+    static VsnprintfChkFn realVsnprintfChk = reinterpret_cast<VsnprintfChkFn>(dlsym(RTLD_NEXT, "__vsnprintf_chk"));
+    RecordSignalFrameVsnprintf(dest, destMax, format, args);
+    return realVsnprintfChk(dest, destMax, flag, slen, format, args);
 }
 #endif
 
@@ -138,7 +164,7 @@ GC_TEST(UnwindRegress, SignalFrameAppendDoesNotOverlap)
 #endif
     SigHandlerFrameinfo frame;
     frame.mFrame.SetIP(reinterpret_cast<const uint32_t*>(
-        static_cast<int (*)(char*, size_t, const char*, ...)>(&sprintf_s)));
+        static_cast<int (*)(char*, size_t, const char*, va_list)>(&std::vsnprintf)));
     frame.SetFrameType(FrameType::NATIVE);
     frame.PrintFrameInfo(0);
 #if defined(__linux__)
@@ -154,7 +180,7 @@ GC_TEST(UnwindRegress, SignalFramePrintDoesNotAbort)
 {
     SigHandlerFrameinfo frame;
     frame.mFrame.SetIP(reinterpret_cast<const uint32_t*>(
-        static_cast<int (*)(char*, size_t, const char*, ...)>(&sprintf_s)));
+        static_cast<int (*)(char*, size_t, const char*, va_list)>(&std::vsnprintf)));
     frame.SetFrameType(FrameType::NATIVE);
     frame.PrintFrameInfo(0);
 }

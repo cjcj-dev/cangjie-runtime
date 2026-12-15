@@ -283,7 +283,7 @@ string(TOUPPER "${CMAKE_BUILD_TYPE}" uppercase_CMAKE_BUILD_TYPE)
 
 if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
     set(OHOS_INCLUDE
-        "-I${CMAKE_CURRENT_SOURCE_DIR}/third_party/third_party_bounds_checking_function/include"
+        "-I${CMAKE_CURRENT_SOURCE_DIR}/src/Base"
     )
     if (OHOS_PUBLIC_SDK)
         set(OHOS_MUSL_SYSROOT "${OHOS_PUBLIC_SDK}/sysroot")
@@ -426,26 +426,8 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wframe-larger-than=10240")
 
 
 # Set cjthread path.
-# Provide secure functions.
-set(BOUNDSCHECK "${CMAKE_SOURCE_DIR}/third_party/third_party_bounds_checking_function")
-if(NOT EXISTS "${BOUNDSCHECK}")
-    find_package(Git REQUIRED)
-    set(REPOSITORY_PATH https://gitcode.com/openharmony/third_party_bounds_checking_function)
-    message(STATUS "Set boundscheck REPOSITORY_PATH: ${REPOSITORY_PATH}")
-    execute_process(
-        COMMAND "${GIT_EXECUTABLE}" clone --branch OpenHarmony-v6.0-Release ${REPOSITORY_PATH} "${BOUNDSCHECK}"
-        RESULT_VARIABLE _boundscheck_result
-    )
-    if(NOT _boundscheck_result STREQUAL "0")
-        message(FATAL_ERROR "Boundscheck clone failed: ${_boundscheck_result} (${REPOSITORY_PATH})")
-    endif()
-endif()
-if(NOT EXISTS "${BOUNDSCHECK}/include/securec.h")
-    message(FATAL_ERROR "Boundscheck dependency is incomplete: ${BOUNDSCHECK}/include/securec.h is missing")
-endif()
-file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/CMakeLists.txt" DESTINATION "${BOUNDSCHECK}/")
-set(BOUNDSCHECK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/third_party_bounds_checking_function CACHE FILEPATH "" FORCE)
-set(BOUNDSCHECK_INCLUDE ${BOUNDSCHECK_ROOT}/include)
+# Header-only securec.h replacement lives in src/Base (no external libboundscheck).
+set(BOUNDSCHECK_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src/Base)
 set(OHOS_PUBLIC_LINK_DIRS "")
 if (OHOS_PUBLIC_SDK AND OHOS_FLAG MATCHES 1)
     set(_ohos_triple aarch64-linux-ohos)

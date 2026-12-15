@@ -55,7 +55,7 @@ function(cj_runtime_export_directory directory)
 endfunction()
 
 function(cj_runtime_finalize_output_layout)
-    if(NOT TARGET cangjie-runtime OR NOT TARGET boundscheck)
+    if(NOT TARGET cangjie-runtime)
         return()
     endif()
     # Do not let files for targets removed by reconfiguration enter identity.
@@ -91,7 +91,7 @@ function(cj_runtime_finalize_output_layout)
         --source "${CMAKE_SOURCE_DIR}" --build "${CMAKE_BINARY_DIR}"
         --staging "${CJ_RUNTIME_STAGING_ROOT}" --label "${_label}"
         --library-subdir "${CMAKE_SYSTEM_PROCESSOR}_${CMAKE_BUILD_TYPE}"
-        --runtime "$<TARGET_FILE:cangjie-runtime>" --boundscheck "$<TARGET_FILE:boundscheck>"
+        --runtime "$<TARGET_FILE:cangjie-runtime>"
         --compiler-state "${CMAKE_PLATFORM_INFO_DIR}"
         --generator "${CMAKE_GENERATOR}" --make-program "${CMAKE_MAKE_PROGRAM}"
         --testable "$<BOOL:${MRT_TESTABLE_INTERNALS}>" --ohos "$<BOOL:${MRT_GC_UNIT_OHOS_HOST}>"
@@ -102,9 +102,6 @@ function(cj_runtime_finalize_output_layout)
     if(CMAKE_TOOLCHAIN_FILE)
         list(APPEND _publish_args --toolchain "${CMAKE_TOOLCHAIN_FILE}")
     endif()
-    # Real product entry: publish the linked pair before the gate can consume it.
-    # boundscheck is already a link dependency; explicitly retain that ordering.
-    add_dependencies(cangjie-runtime boundscheck)
     set(_args_file "${CMAKE_BINARY_DIR}/runtime-publish-args.txt")
     string(REPLACE ";" "\n" _args_lines "${_publish_args}")
     file(GENERATE OUTPUT "${_args_file}" CONTENT "${_args_lines}\n")
@@ -112,5 +109,5 @@ function(cj_runtime_finalize_output_layout)
     # Also supports a deliberate repeat publication when the link is up to date.
     add_custom_target(publish_runtime_output
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/build/publish_runtime_output.py" "@${_args_file}"
-        DEPENDS cangjie-runtime boundscheck VERBATIM)
+        DEPENDS cangjie-runtime VERBATIM)
 endfunction()

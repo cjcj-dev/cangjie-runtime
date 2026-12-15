@@ -133,17 +133,6 @@ endif()
 if(NOT DEFINED CANGJIE_PCRE2_SOURCE_DIR)
     set(CANGJIE_PCRE2_SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/pcre2)
 endif()
-set(BOUNDSCHECK ${CMAKE_SOURCE_DIR}/third_party/boundscheck-v1.1.16)
-# Provide secure functions.
-if(NOT EXISTS ${BOUNDSCHECK})
-    set(REPOSITORY_PATH https://gitcode.com/openharmony/third_party_bounds_checking_function.git)
-    message(STATUS "Set boundscheck REPOSITORY_PATH: ${REPOSITORY_PATH}")
-    execute_process(
-        COMMAND git clone --branch OpenHarmony-v6.0-Release ${REPOSITORY_PATH} ${BOUNDSCHECK}
-    )
-endif()
-file(COPY ${CMAKE_MODULE_PATH}/BoundsCheck.cmake DESTINATION ${BOUNDSCHECK}/)
-file(RENAME ${BOUNDSCHECK}/BoundsCheck.cmake ${BOUNDSCHECK}/CMakeLists.txt)
 
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -320,19 +309,3 @@ if(NOT CANGJIE_WASM)
 endif()
 
 add_subdirectory(libs)
-
-if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-    add_subdirectory(third_party/boundscheck-v1.1.16)
-    if(NOT CANGJIE_WASM)
-        install(
-            TARGETS boundscheck
-            RUNTIME
-                DESTINATION
-                runtime/lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # RUNTIME includes DLLs. This takes effect on Windows.
-            LIBRARY
-                DESTINATION
-                lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH} # LIBRARY includes shared libraries except DLLs.
-            )
-    endif()
-    install(TARGETS boundscheck-static DESTINATION lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
-endif()

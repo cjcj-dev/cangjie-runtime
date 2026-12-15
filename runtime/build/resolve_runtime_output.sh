@@ -42,13 +42,17 @@ if [[ ! -f "$lib_dir_real/libcangjie-runtime.so" ]]; then
     echo "RUNTIME_OUTPUT_RESOLVE_FAIL: missing libcangjie-runtime.so for '$config_id'" >&2
     exit 4
 fi
-if [[ ! -f "$lib_dir_real/libboundscheck.so" ]]; then
-    echo "RUNTIME_OUTPUT_RESOLVE_FAIL: missing libboundscheck.so for '$config_id'" >&2
-    exit 4
-fi
 
 # The manifest binds the selected path to the published bytes, not just a name.
-for pair in RUNTIME:libcangjie-runtime.so BOUNDSCHECK:libboundscheck.so; do
+pairs=(RUNTIME:libcangjie-runtime.so)
+if /usr/bin/grep -q '^BOUNDSCHECK_SHA256=' "$manifest"; then
+    if [[ ! -f "$lib_dir_real/libboundscheck.so" ]]; then
+        echo "RUNTIME_OUTPUT_RESOLVE_FAIL: missing libboundscheck.so for '$config_id'" >&2
+        exit 4
+    fi
+    pairs+=(BOUNDSCHECK:libboundscheck.so)
+fi
+for pair in "${pairs[@]}"; do
     field=${pair%%:*}
     file=${pair#*:}
     expected=$(/usr/bin/sed -n "s/^${field}_SHA256=//p" "$manifest")

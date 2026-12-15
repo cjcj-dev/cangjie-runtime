@@ -4,7 +4,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/boundscheck-v1.1.16/include)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/src/Base)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
 
@@ -64,7 +64,6 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND AND NOT TRIPLE STREQUAL "arm-linux-ohos" AND
     else()
         set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:lib${pcre2_lib}${CMAKE_SHARED_LIBRARY_SUFFIX})
     endif()
-    target_link_libraries(${libname} boundscheck)
     target_link_libraries(${libname} ${CORE_FFI_OBJECTS_LIST})
     target_link_libraries(${libname} cangjie-std-mathFFI-objs)
     target_link_libraries(${libname} cangjie-std-convertFFI-objs)

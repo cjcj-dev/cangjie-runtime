@@ -53,7 +53,6 @@ set(RUNTIME_COMMON_LIB_DIR "${common}")
 function(cj_resolve_depends output)
   set(\${output} \${ARGN} PARENT_SCOPE)
 endfunction()
-add_custom_target(boundscheck)
 make_cangjie_lib(std-sample IS_SHARED)
 `);
     run(name + '-configure', 'cmake', ['-S', source, '-B', build, '-G', 'Ninja'], source);

@@ -499,7 +499,6 @@ if (MRT_PAIRED_FUSED_LOOKUP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE
 endif()
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src)
-add_subdirectory(third_party/third_party_bounds_checking_function)
 target_sources(cangjie-runtime PRIVATE $<TARGET_OBJECTS:runtime-provenance>)
 if (MRT_GC_UNIT_OHOS_HOST)
     # OHOS normally gets these definitions from platform-only components.
@@ -507,9 +506,6 @@ if (MRT_GC_UNIT_OHOS_HOST)
     # only; the default product source list and link surface remain unchanged.
     target_sources(cangjie-runtime PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/gc_unit/ohos_host/ohos_host_stubs.cpp)
-endif()
-if (MACOS_FLAG MATCHES 1)
-    install(TARGETS boundscheck DESTINATION runtime/lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 endif()
 if (ANDROID_FLAG MATCHES 0 AND OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 0 AND MACOS_FLAG MATCHES 0 AND IOS_FLAG MATCHES 0 AND IOS_SIMULATOR_FLAG MATCHES 0)
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
@@ -567,10 +563,10 @@ endif ()
 # Difference in Windows: remove signal module
 # Signal processing use sigaction() as signal-catching function currently, it`s linux related, which can get context when signal was triggered. In Windows, signal() is the only function we can use, but there is no context.
 if (WINDOWS_FLAG MATCHES 1)
-    list(APPEND LINK_LIBS "boundscheck" "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack"
+    list(APPEND LINK_LIBS "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack"
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "dbghelp" "ws2_32" "shlwapi" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 elseif (WINDOWS_FLAG MATCHES 0)
-    list(APPEND LINK_LIBS "boundscheck" "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack" "Signal"
+    list(APPEND LINK_LIBS "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack" "Signal"
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 endif()
 
@@ -662,11 +658,11 @@ endif ()
 if (DOPRA_FLAG MATCHES 1 AND RUNTIME_TRACE_FLAG MATCHES 1)
     file(WRITE ${CMAKE_BINARY_DIR}/null.c "")
     if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
-        link_libraries("-Wl" "cjthread-trace" "-Wl" "boundscheck")
+        link_libraries("-Wl" "cjthread-trace")
     elseif(WINDOWS_FLAG MATCHES 1)
-        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive" "boundscheck")
+        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive")
     else()
-        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive" "boundscheck" "-Wl,-z,relro -Wl,-z,now")
+        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive" "-Wl,-z,relro -Wl,-z,now")
     endif()
     add_library(cangjie-trace SHARED null.c)
     if (WINDOWS_FLAG MATCHES 1)
@@ -676,9 +672,7 @@ if (DOPRA_FLAG MATCHES 1 AND RUNTIME_TRACE_FLAG MATCHES 1)
     install(TARGETS cangjie-trace DESTINATION runtime/lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 endif()
 
-# The runtime has a dynamic dependency on boundscheck. Install the built pair
-# together so a standalone runtime installation is consumable after relocation.
-install(TARGETS cangjie-runtime boundscheck DESTINATION runtime/lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
+install(TARGETS cangjie-runtime DESTINATION runtime/lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 
 # Compiler copies of the generated ABI header must match these compiled assertions.
 add_custom_target(runtime-layout-check ALL
@@ -835,10 +829,6 @@ if (CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         if (RUNTIME_TRACE_FLAG MATCHES 1)
         install_runtime_postprocess(cangjie-trace "${STRIP_PROGRAM}"
             "runtime/lib/${TARGET_ARCH}/libcangjie-trace.dylib" -x)
-        endif()
-        if (MACOS_FLAG MATCHES 1)
-        install_runtime_postprocess(boundscheck "${STRIP_PROGRAM}"
-            "runtime/lib/${TARGET_ARCH}/libboundscheck.dylib" -x)
         endif()
     else()
         install_runtime_postprocess(cangjie-runtime "${STRIP_PROGRAM}"

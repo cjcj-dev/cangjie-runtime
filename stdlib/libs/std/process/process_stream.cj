@@ -14,21 +14,17 @@ import std.io.*
 // buffer and only the bounded copy holds the array raw data. A thread blocked in
 // I/O inside acquireArrayRawData would hold a ZJNICritical region, so a GC pause
 // would wait on it and every later acquirer would wait on the pause.
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
-
-private let NATIVE_COPY_MAX_LEN: Int64 = Int64(Int32.Max)
+@FastNative
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
 
 private unsafe func copyNativeBytes(dest: CPointer<Byte>, src: CPointer<Byte>, count: Int64): Int32 {
-    var offset: Int64 = 0
-    while (offset < count) {
-        let remain = count - offset
-        let n = if (remain < NATIVE_COPY_MAX_LEN) { remain } else { NATIVE_COPY_MAX_LEN }
-        let rc = memcpy_s(dest + offset, UIntNative(n), src + offset, UIntNative(n))
-        if (rc != 0) {
-            return rc
-        }
-        offset += n
+    if (count <= 0) {
+        return 0
     }
+    if (dest.isNull() || src.isNull()) {
+        return 22
+    }
+    memcpy(dest, src, UIntNative(count))
     return 0
 }
 

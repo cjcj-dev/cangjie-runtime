@@ -23,5 +23,5 @@ target_compile_options(metadata PRIVATE -fno-rtti -fexceptions -fvisibility-inli
 target_compile_definitions(metadata PRIVATE MRT_TESTABLE_INTERNALS=1 MRT_GC_UNIT_TESTS=1
     MRT_PRODUCT_TESTABLE_INTERNALS=1)
 target_link_directories(metadata PRIVATE ${GCV2_RUNTIME_LIB_DIR})
-target_link_libraries(metadata PRIVATE cangjie-runtime boundscheck)
+target_link_libraries(metadata PRIVATE cangjie-runtime)
 set_target_properties(metadata PROPERTIES BUILD_RPATH "${GCV2_RUNTIME_LIB_DIR}")

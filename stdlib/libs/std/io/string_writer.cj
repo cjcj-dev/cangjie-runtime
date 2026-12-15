@@ -15,7 +15,20 @@
 package std.io
 
 @FastNative
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
+
+private unsafe func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32 {
+    if (dest.isNull() || src.isNull()) {
+        return 22
+    }
+    if (count > destMax) {
+        return 34
+    }
+    if (count > 0) {
+        memcpy(dest, src, count)
+    }
+    return 0
+}
 
 @FastNative
 foreign func CJ_BUFFER_Int64ToCPointer(num: Int64, buf: CPointer<UInt8>, destMax: Int64): Int64

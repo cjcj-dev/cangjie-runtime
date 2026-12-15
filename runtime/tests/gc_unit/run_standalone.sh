@@ -28,7 +28,6 @@ fi
 
 run_ohos_host_arm() {
   local so="$RUNTIME_LIB_DIR/libcangjie-runtime.so"
-  local bounds="$RUNTIME_LIB_DIR/libboundscheck.so"
   local host_src="$SRC/ohos_host"
   local host_inc="$host_src/include"
   local elf="${GC_UNIT_OHOS_HOST_TEST_ELF:-$OUT/cj_gc_ohos_host_unit}"
@@ -45,8 +44,8 @@ run_ohos_host_arm() {
   local overall_rc=0
 
   rm -f "$receipt"
-  if [[ ! -f "$bounds" || ! -f "$host_src/ohos_cycle_unit.cpp" ]]; then
-    echo "GC_UNIT_OHOS_HOST_MISSING_INPUT runtime=$so bounds=$bounds source=$host_src/ohos_cycle_unit.cpp" >&2
+  if [[ ! -f "$host_src/ohos_cycle_unit.cpp" ]]; then
+    echo "GC_UNIT_OHOS_HOST_MISSING_INPUT runtime=$so source=$host_src/ohos_cycle_unit.cpp" >&2
     return 20
   fi
 
@@ -86,11 +85,11 @@ run_ohos_host_arm() {
       -I"$ROOT/runtime/src/Heap/z/os/linux" \
       -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
       -I"$ROOT/runtime/include" \
-      -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+      -I"$ROOT/runtime/src/Base" \
       "${runtime_include_flags[@]}" \
       "$SRC/gc_unit_main.cpp" "$SRC/gc_cycle_sequence_fixture.cpp" "$host_src/ohos_cycle_unit.cpp" \
       -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -Wl,--exclude-libs,ALL \
-      -lcangjie-runtime -lboundscheck -o "$elf"
+      -lcangjie-runtime -o "$elf"
   elif [[ ! -x "$elf" ]]; then
     echo "GC_UNIT_OHOS_HOST_REUSED_ELF_MISSING elf=$elf" >&2
     return 27
@@ -136,7 +135,7 @@ run_ohos_host_arm() {
     return 26
   fi
 
-  sha256sum "$elf" "$so" "$bounds" >"$OUT/ohos_host_artifacts.sha256"
+  sha256sum "$elf" "$so" >"$OUT/ohos_host_artifacts.sha256"
   # Git metadata is optional in the build service's tar snapshots. Keep
   # declarations separate from the identity captured in the linked product.
   local git_head="" git_status="" git_state=absent status_rc=0
@@ -230,7 +229,7 @@ run_ohos_host_arm() {
       echo "FILTER_${keys[$i]}_RC=${rcs[$i]}"
     done
     echo "RESULT=$([[ $overall_rc -eq 0 ]] && echo PASS || echo FAIL)"
-    sha256sum "$elf" "$so" "$bounds"
+    sha256sum "$elf" "$so"
   } >"$receipt"
 
   if [[ $overall_rc -ne 0 ]]; then
@@ -275,7 +274,7 @@ if [[ "$SO_TESTABLE" == "1" ]]; then
     --so "$RUNTIME_LIB_DIR/libcangjie-runtime.so"
 fi
 
-BOUNDS_INC="$ROOT/runtime/third_party/third_party_bounds_checking_function/include"
+BOUNDS_INC="$ROOT/runtime/src/Base"
 TESTABLE_FLAGS=()
 if [[ "${MRT_TESTABLE_INTERNALS:-0}" == "1" ]]; then
   TESTABLE_FLAGS+=(-DMRT_TESTABLE_INTERNALS=1 -DMRT_PRODUCT_TESTABLE_INTERNALS=1)
@@ -454,6 +453,7 @@ MAIN_SOURCES=(
   "$SRC/test_wave2_rt_tail_scale.cpp"
   "$SRC/test_macho_funcdesc_lookup.cpp"
   "$SRC/test_stack_object_typeinfo_membership.cpp"
+  "$SRC/test_securec.cpp"
 )
 
 PUBLICATION_COMPILE_FLAGS=(
@@ -522,13 +522,13 @@ set +e
 (
   "${CXX_COMMAND[@]}" "${MAIN_COMPILE_FLAGS[@]}" "${MAIN_OBJECTS[@]}" "${COPY_OBJECTS[@]}" \
     -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -Wl,--exclude-libs,ALL \
-    -lcangjie-runtime -lboundscheck -o "$OUT/cj_gc_unit"
+    -lcangjie-runtime -o "$OUT/cj_gc_unit"
 ) &
 main_link_pid=$!
 (
   "${CXX_COMMAND[@]}" "${PUBLICATION_COMPILE_FLAGS[@]}" "${PUBLICATION_OBJECTS[@]}" \
     -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -Wl,--exclude-libs,ALL \
-    -lcangjie-runtime -lboundscheck -o "$OUT/cj_gc_forwarding_publication_unit"
+    -lcangjie-runtime -o "$OUT/cj_gc_forwarding_publication_unit"
 ) &
 publication_link_pid=$!
 wait "$main_link_pid"
@@ -545,7 +545,7 @@ wait "$PACKAGE_INIT_UNRELATED_PID"
 echo "GC_UNIT_COMPILE_PARALLEL jobs=$BUILD_JOBS tus=$((${#MAIN_SOURCES[@]} + ${#PUBLICATION_SOURCES[@]}))"
 # Capture the just-linked test identity before any case is executed.
 sha256sum "$OUT/cj_gc_unit" "$OUT/cj_gc_forwarding_publication_unit" \
-  "$RUNTIME_LIB_DIR/libcangjie-runtime.so" "$RUNTIME_LIB_DIR/libboundscheck.so" >"$OUT/test-artifacts.sha256"
+  "$RUNTIME_LIB_DIR/libcangjie-runtime.so" >"$OUT/test-artifacts.sha256"
 # Record the actual native recipe for both ordinary and build-only consumers.
 # These are build facts, not a separate SDK admission or installation policy.
 python3 - "$OUT" "$CXX" "$RUNTIME_LIB_DIR" "$COPY_OBJECT" <<'PYRECIPE'

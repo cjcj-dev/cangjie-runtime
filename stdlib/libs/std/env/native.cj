@@ -27,10 +27,20 @@ foreign {
     func CJ_CONSOLE_ClearstdInerr(): Unit
 
     @FastNative
-    func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+    func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
+}
 
-    @FastNative
-    func memset_s(dest: CPointer<Byte>, destMax: UIntNative, c: Int32, count: UIntNative): Int32
+unsafe func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32 {
+    if (dest.isNull() || src.isNull()) {
+        return 22
+    }
+    if (count > destMax) {
+        return 34
+    }
+    if (count > 0) {
+        memcpy(dest, src, count)
+    }
+    return 0
 }
 
 @When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]

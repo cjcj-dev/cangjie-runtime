@@ -380,7 +380,7 @@ def main():
     abi = ABI(machine)
     elf, libdir = str(Path(args.elf).resolve()), str(Path(args.libdir).resolve())
     emit('CONSTRUCTION_DOMAIN', machine=machine, kernel=platform.release(), glibc=os.confstr('CS_GNU_LIBC_VERSION'), live=args.live)
-    for artifact in (elf, libdir + '/libcangjie-runtime.so', libdir + '/libboundscheck.so'):
+    for artifact in (elf, libdir + '/libcangjie-runtime.so'):
         print('TEARDOWN_IDENTITY sha256=%s path=%s' % (hashlib.sha256(Path(artifact).read_bytes()).hexdigest(), artifact), flush=True)
     output_read, output_write = os.pipe()
     pid = os.fork()

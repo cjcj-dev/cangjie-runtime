@@ -606,7 +606,7 @@ public class StringBuilder <: ToString {
             }
             this.grow(len)
             let rawPtr = acquireRawData<UInt8>(this.data.rawptr)
-            let _ = memcpy_s(rawPtr + (this.data.start + this.endIndex), UIntNative(len), inout stackBuf, UIntNative(len))
+            let _ = memcpy(rawPtr + (this.data.start + this.endIndex), inout stackBuf, UIntNative(len))
             releaseRawData<UInt8>(this.data.rawptr, rawPtr)
             this.endIndex += len
         }
@@ -880,7 +880,7 @@ func formatLargeFloat64ToString(num: Float64): String {
         }
         let raw = rawArrayAllocate<UInt8>(len)
         let dst = acquireRawData<UInt8>(raw)
-        let _ = memcpy_s(dst, UIntNative(len), inout stackBuf, UIntNative(len))
+        let _ = memcpy(dst, inout stackBuf, UIntNative(len))
         releaseRawData<UInt8>(raw, dst)
         return String(raw, 0u32, UInt32(len))
     }
@@ -938,7 +938,7 @@ exclave func formatLargeFloat64ToStringLocal(num: Float64): String @local! {
         }
         let raw = rawArrayAllocate2<UInt8>(len)
         let dst = acquireRawData<UInt8>(raw)
-        let _ = memcpy_s(dst, UIntNative(len), inout stackBuf, UIntNative(len))
+        let _ = memcpy(dst, inout stackBuf, UIntNative(len))
         releaseRawData<UInt8>(raw, dst)
         String(raw, 0u32, UInt32(len))
     }
