@@ -886,22 +886,26 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             )
         endif()
     endif()
-    if (IOS_FLAG MATCHES 1)
-        set(RENAME_PLATFORM "ios_cangjie")
-    elseif (IOS_SIMULATOR_FLAG MATCHES 2)
-        set(RENAME_PLATFORM "ios_simulator_x86_64_cangjie")
-    elseif (IOS_SIMULATOR_FLAG MATCHES 1)
-        set(RENAME_PLATFORM "ios_simulator_aarch64_cangjie")
-    elseif (MACOS_FLAG MATCHES 1)
-        set(RENAME_PLATFORM "macos_cangjie")
-    else()
-        set(RENAME_PLATFORM "empty")
-    endif()
     if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2 OR MACOS_FLAG MATCHES 1)
+        set(_MACHO_RENAME_ARGS
+            "${CMAKE_SOURCE_DIR}/build/rename_section.py" macho
+            --compiler "${CMAKE_C_COMPILER}")
+        if (IOS_SIMULATOR_FLAG MATCHES 2)
+            list(APPEND _MACHO_RENAME_ARGS --target "x86_64-apple-ios11-simulator")
+        elseif (IOS_SIMULATOR_FLAG MATCHES 1)
+            list(APPEND _MACHO_RENAME_ARGS --target "arm64-apple-ios11-simulator")
+        elseif (IOS_FLAG MATCHES 1)
+            list(APPEND _MACHO_RENAME_ARGS --target "arm64-apple-ios11")
+        elseif (CMAKE_OSX_DEPLOYMENT_TARGET)
+            list(APPEND _MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        endif()
+        if (CMAKE_IOS_SDK_ROOT)
+            list(APPEND _MACHO_RENAME_ARGS --sysroot "${CMAKE_IOS_SDK_ROOT}")
+        elseif (CMAKE_OSX_SYSROOT)
+            list(APPEND _MACHO_RENAME_ARGS --sysroot "${CMAKE_OSX_SYSROOT}")
+        endif()
         add_custom_command(TARGET cangjie-runtime-static PRE_BUILD
-            COMMAND sh ${CMAKE_SOURCE_DIR}/build/apple_rename_section.sh
-                "${RENAME_PLATFORM}"
-                "${CMAKE_C_COMPILER}"
+            COMMAND "${Python3_EXECUTABLE}" ${_MACHO_RENAME_ARGS}
                 "$<TARGET_OBJECTS:runtime>"
                 "$<TARGET_OBJECTS:Base>"
                 "$<TARGET_OBJECTS:CjFile>"
@@ -931,15 +935,12 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
 
     set(STRIP_PROGRAM strip)
     if (WINDOWS_FLAG MATCHES 1)
-        find_program(WINDOWS_RUNTIME_NODE NAMES node REQUIRED)
-        find_program(WINDOWS_RUNTIME_OBJDUMP NAMES objdump REQUIRED)
-        find_program(WINDOWS_RUNTIME_OBJCOPY NAMES objcopy REQUIRED)
-        install_runtime_postprocess(cangjie-runtime "${WINDOWS_RUNTIME_NODE}"
+        find_program(WINDOWS_RUNTIME_OBJCOPY NAMES objcopy llvm-objcopy REQUIRED)
+        install_runtime_postprocess(cangjie-runtime "${Python3_EXECUTABLE}"
             "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
-            "${CMAKE_SOURCE_DIR}/build/windows_rename_section.mjs"
-            "${WINDOWS_RUNTIME_OBJDUMP}" "${WINDOWS_RUNTIME_OBJCOPY}")
+            "${CMAKE_SOURCE_DIR}/build/rename_section.py" coff
+            --objcopy "${WINDOWS_RUNTIME_OBJCOPY}" --prefix ".text_rt$m")
     elseif (NOT (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2))
-        find_program(ELF_RUNTIME_PYTHON3 NAMES python3 REQUIRED)
         get_filename_component(_CJ_RT_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
         if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
             set(ELF_RUNTIME_OBJCOPY "${CMAKE_OBJCOPY}")
@@ -949,10 +950,10 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
                 HINTS "${_CJ_RT_TOOLCHAIN_BIN_DIR}"
                 REQUIRED)
         endif()
-        install_runtime_postprocess(cangjie-runtime "${ELF_RUNTIME_PYTHON3}"
+        install_runtime_postprocess(cangjie-runtime "${Python3_EXECUTABLE}"
             "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
-            "${CMAKE_SOURCE_DIR}/build/elf_rename_section.py"
-            "${ELF_RUNTIME_OBJCOPY}" "cjrt_text")
+            "${CMAKE_SOURCE_DIR}/build/rename_section.py" elf
+            --objcopy "${ELF_RUNTIME_OBJCOPY}" --target-section "cjrt_text")
     endif()
     if((CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel") AND NOT (WINDOWS_FLAG MATCHES 1))
         if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)

@@ -294,6 +294,11 @@ void SchdfdWakeall(struct SchdfdFd *schdFd)
     struct CJThread *readCJThread;
     struct CJThread *writeCJThread;
 
+    // Synchronously stop and release any pending wait timers before waking waiters
+    // so callers (e.g. SockShutdownGeneral) do not need a blind sleep to reclaim them.
+    CancelSchdfdTimer(schdFd, SHCDPOLL_READ);
+    CancelSchdfdTimer(schdFd, SHCDPOLL_WRITE);
+
     if (atomic_load(&schdFd->netpollState) == NETPOLL_CLOSING) {
         LOG_INFO(ERRNO_SCHDFD_NOT_ADD_NETPOLL, "fd not yet add to netpoll");
         return;
@@ -943,6 +948,19 @@ struct SchdpollDesc *SchdfdPdRemove(int fd)
 
 #endif
 
+void CancelSchdfdTimer(struct SchdfdFd *schdFd, SchdpollEventType type)
+{
+    std::atomic<uintptr_t> *timer = (type == SHCDPOLL_READ) ? &schdFd->readTimer : &schdFd->writeTimer;
+    uintptr_t old = atomic_load(timer);
+    while (old > SCHDFD_TIMER_CANCELLED) {
+        if (atomic_compare_exchange_weak(timer, &old, static_cast<uintptr_t>(SCHDFD_TIMER_CANCELLED))) {
+            (void)TimerTryStop(reinterpret_cast<void *>(old));
+            TimerRelease(reinterpret_cast<void *>(old));
+            return;
+        }
+    }
+}
+
 int FreeSchdfdTimer(struct SchdfdFd *schdFd, SchdpollEventType type)
 {
     int ret = 0;
@@ -954,13 +972,19 @@ int FreeSchdfdTimer(struct SchdfdFd *schdFd, SchdpollEventType type)
     } else {
         timer = &schdFd->writeTimer;
     }
- 
+
     while (1) {
         old = atomic_load(timer);
-        if (old == newState) {
+        if (old == SCHDFD_TIMER_NULL) {
             return -1;
         }
- 
+        if (old == SCHDFD_TIMER_CANCELLED) {
+            if (atomic_compare_exchange_weak(timer, &old, newState)) {
+                return 0;
+            }
+            continue;
+        }
+
         if (atomic_compare_exchange_weak(timer, &old, newState)) {
             ret = TimerTryStop(reinterpret_cast<void *>(old));
             TimerRelease(reinterpret_cast<void *>(old));

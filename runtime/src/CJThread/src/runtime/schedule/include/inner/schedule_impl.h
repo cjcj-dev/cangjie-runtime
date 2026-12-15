@@ -563,6 +563,8 @@ struct CJThread *ScheduleGetTraceReader(void);
  */
 void ScheduleTraceEventOrigin(TraceEvent event, int skip, struct CJThread *cjthread, int argNum, ...);
 
+void ScheduleNotifyExit(void);
+
 #ifdef __cplusplus
 #if __cplusplus
 }

@@ -26,7 +26,6 @@ extern "C" {
 #endif
 
 struct SockCommHooks g_sockCommHooks[NET_TYPE_BUTT];
-const int SHUTDOWN_WAIT_TIME = 1000;
 #ifdef MRT_WINDOWS
 struct LpfnMswsockHooks g_mswsockHooks;
 #endif
@@ -1091,8 +1090,6 @@ int SockShutdownGeneral(SignedSocket fd)
         return ret;
     }
 #endif
-    // sleep to resolve timer memory leak.
-    usleep(SHUTDOWN_WAIT_TIME);
     return 0;
 }
 

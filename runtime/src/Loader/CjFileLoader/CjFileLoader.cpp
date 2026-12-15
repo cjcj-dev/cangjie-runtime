@@ -508,12 +508,7 @@ void CJFileLoader::RemoveLoadedFiles(BaseFile* baseFile)
                 break;
             }
             directAdmission.reset();
-            if (CJThreadGetHandle() != nullptr) {
-                ScopedEnterSaferegion safe(false);
-                TimerSleep(1000000); // Native scheduler timer; no stdlib bootstrap.
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            ElfUnloadQuiescence::WaitForActiveFrameDrain();
         }
     }
 

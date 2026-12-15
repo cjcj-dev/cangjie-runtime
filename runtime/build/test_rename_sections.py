@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-# Unit tests for elf_rename_section.py (multi-arch ELF32/ELF64 archives without
-# external objdump) and windows_rename_section.mjs (preserving COFF .text_rt$a/$z
-# and .text_th$a/$z sentinels while renaming .text and .text$*).
+# Unit tests for unified runtime/build/rename_section.py:
+#   - ELF multi-arch (x86_64, aarch64, arm32) without external objdump
+#   - COFF sentinel preservation (.text_rt$a/$z, .text_th$a/$z) without Node.js or objdump
+#   - Mach-O argument forwarding, semicolon expansion, and stub exclusion
 
+import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 BUILD_DIR = os.path.dirname(os.path.abspath(__file__))
-ELF_SCRIPT = os.path.join(BUILD_DIR, "elf_rename_section.py")
-WIN_SCRIPT = os.path.join(BUILD_DIR, "windows_rename_section.mjs")
+SCRIPT = os.path.join(BUILD_DIR, "rename_section.py")
 
 sys.path.insert(0, BUILD_DIR)
-import elf_rename_section  # noqa: E402
+import rename_section  # noqa: E402
 
 
 def _find_tool(candidates: list[str]) -> str | None:
     for c in candidates:
+        if not c:
+            continue
         p = shutil.which(c)
         if p:
             return p
@@ -65,14 +67,16 @@ def test_elf_multiarch(clang: str, ar: str, llvm_objcopy: str) -> None:
             subprocess.check_call([clang, "-target", triple, "-c", asm_path, "-o", obj_path])
             subprocess.check_call([ar, "rcs", ar_path, obj_path])
 
-            before = elf_rename_section.collect_elf_sections(ar_path)
+            before = rename_section.collect_elf_sections(ar_path)
             assert ".text" in before, f"{triple}: missing .text before rename: {before}"
             assert ".text.hot_helper" in before, f"{triple}: missing .text.hot_helper"
             assert ".text.unlikely.cold_helper" in before, f"{triple}: missing .text.unlikely.cold_helper"
             assert ".rodata.keep_me" in before, f"{triple}: missing .rodata.keep_me"
 
-            subprocess.check_call([sys.executable, ELF_SCRIPT, llvm_objcopy, target_sec, ar_path])
-            after = elf_rename_section.collect_elf_sections(ar_path)
+            subprocess.check_call(
+                [sys.executable, SCRIPT, "elf", "--objcopy", llvm_objcopy, "--target-section", target_sec, ar_path]
+            )
+            after = rename_section.collect_elf_sections(ar_path)
             assert not any(n == ".text" or n.startswith(".text.") for n in after), (
                 f"{triple}: .text* leaked after rename: {after}"
             )
@@ -81,14 +85,16 @@ def test_elf_multiarch(clang: str, ar: str, llvm_objcopy: str) -> None:
             )
             assert ".rodata.keep_me" in after, f"{triple}: .rodata.keep_me lost"
 
-            # Verify idempotency when re-run on an already-renamed archive
-            subprocess.check_call([sys.executable, ELF_SCRIPT, llvm_objcopy, target_sec, ar_path])
-            after2 = elf_rename_section.collect_elf_sections(ar_path)
+            # Idempotency check
+            subprocess.check_call(
+                [sys.executable, SCRIPT, "elf", "--objcopy", llvm_objcopy, "--target-section", target_sec, ar_path]
+            )
+            after2 = rename_section.collect_elf_sections(ar_path)
             assert after2 == after, f"{triple}: rename not idempotent"
             print(f"PASS elf_multiarch triple={triple} target_sec={target_sec} count={after.count(target_sec)}")
 
 
-def test_windows_coff_sentinels(clang: str, ar: str, node: str, coff_objdump: str, coff_objcopy: str) -> None:
+def test_windows_coff_sentinels(clang: str, ar: str, coff_objcopy: str) -> None:
     coff_asm = """
         .text
         .globl fn_default
@@ -125,18 +131,13 @@ def test_windows_coff_sentinels(clang: str, ar: str, node: str, coff_objdump: st
         subprocess.check_call([clang, "-target", "x86_64-w64-mingw32", "-c", asm_path, "-o", obj_path])
         subprocess.check_call([ar, "rcs", ar_path, obj_path])
 
-        # Verify all 4 sentinel symbols are external (global) in COFF symbol table
-        nm_out = subprocess.check_output([coff_objdump, "-t", obj_path], text=True)
-        for sym in ("g_cjrtTextStart", "g_cjrtTextEnd", "g_cjThreadTextStart", "g_cjThreadTextEnd"):
-            assert sym in nm_out, f"missing sentinel symbol {sym} in COFF symbol table"
-            sym_lines = [ln for ln in nm_out.splitlines() if sym in ln]
-            assert any("External" in ln or " g " in ln or "(scl   2)" in ln for ln in sym_lines), (
-                f"sentinel {sym} is not external/global: {sym_lines}"
-            )
+        before_names = [name for name, _, _ in rename_section.collect_coff_sections(ar_path)]
+        assert ".text" in before_names and ".text$foo" in before_names, f"unexpected COFF before: {before_names}"
 
-        subprocess.check_call([node, WIN_SCRIPT, coff_objdump, coff_objcopy, ar_path])
-        hdr_out = subprocess.check_output([coff_objdump, "-h", ar_path], text=True)
-        names = re.findall(r"^\s*\d+\s+(\S+)\s+[0-9a-fA-F]+\s+", hdr_out, re.MULTILINE)
+        subprocess.check_call(
+            [sys.executable, SCRIPT, "coff", "--objcopy", coff_objcopy, "--prefix", ".text_rt$m", ar_path]
+        )
+        names = [name for name, _, _ in rename_section.collect_coff_sections(ar_path)]
 
         assert ".text_rt$m" in names, f"missing .text_rt$m in {names}"
         assert ".text_rt$m$foo" in names, f"missing .text_rt$m$foo in {names}"
@@ -148,8 +149,50 @@ def test_windows_coff_sentinels(clang: str, ar: str, node: str, coff_objdump: st
         )
 
         # Idempotency check
-        subprocess.check_call([node, WIN_SCRIPT, coff_objdump, coff_objcopy, ar_path])
+        subprocess.check_call(
+            [sys.executable, SCRIPT, "coff", "--objcopy", coff_objcopy, "--prefix", ".text_rt$m", ar_path]
+        )
+        names2 = [name for name, _, _ in rename_section.collect_coff_sections(ar_path)]
+        assert names2 == names, f"COFF rename not idempotent: {names2} vs {names}"
         print(f"PASS windows_coff_sentinels sections={names}")
+
+
+def test_macho_command_generation() -> None:
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            SCRIPT,
+            "macho",
+            "--dry-run",
+            "--compiler",
+            "/usr/bin/clang",
+            "--target",
+            "arm64-apple-ios15.0",
+            "--sysroot",
+            "/SDK/iPhoneOS.sdk",
+            "--min-version-flag=-mios-version-min=15.0",
+            "/tmp/a.o;/tmp/C2NStub.S.o;/tmp/b.o",
+            "/tmp/N2CStub.S.o;/tmp/c.o",
+        ],
+        text=True,
+    )
+    cmds = json.loads(out)
+    assert len(cmds) == 3, f"expected 3 objects after skipping C2NStub/N2CStub, got {cmds}"
+    expected_objs = ["/tmp/a.o", "/tmp/b.o", "/tmp/c.o"]
+    for obj, cmd in zip(expected_objs, cmds):
+        assert cmd == [
+            "/usr/bin/clang",
+            "-target",
+            "arm64-apple-ios15.0",
+            "-mios-version-min=15.0",
+            "-isysroot",
+            "/SDK/iPhoneOS.sdk",
+            "-Wl,-r,-rename_section,__TEXT,__text,__TEXT,__cjrt_text",
+            obj,
+            "-o",
+            obj,
+        ], f"unexpected macho command: {cmd}"
+    print(f"PASS macho_command_generation count={len(cmds)}")
 
 
 def main() -> int:
@@ -163,8 +206,6 @@ def main() -> int:
             "llvm-objcopy-14",
         ]
     )
-    node = _find_tool(["node"])
-    coff_objdump = _find_tool(["x86_64-w64-mingw32-objdump", "llvm-objdump", "llvm-objdump-14"])
     coff_objcopy = _find_tool(["x86_64-w64-mingw32-objcopy", llvm_objcopy or ""])
 
     assert clang and ar and llvm_objcopy, (
@@ -172,10 +213,10 @@ def main() -> int:
     )
     test_elf_multiarch(clang, ar, llvm_objcopy)
 
-    assert node and coff_objdump and coff_objcopy, (
-        f"missing required COFF test tools: node={node} objdump={coff_objdump} objcopy={coff_objcopy}"
-    )
-    test_windows_coff_sentinels(clang, ar, node, coff_objdump, coff_objcopy)
+    assert coff_objcopy, f"missing required COFF objcopy tool: {coff_objcopy}"
+    test_windows_coff_sentinels(clang, ar, coff_objcopy)
+
+    test_macho_command_generation()
     print("ALL_RENAME_SECTION_TESTS_PASSED")
     return 0
 

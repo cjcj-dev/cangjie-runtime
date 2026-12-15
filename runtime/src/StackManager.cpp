@@ -12,6 +12,9 @@
 #include "Base/SysCall.h"
 #include "Common/StackType.h"
 #include "ExceptionManager.inline.h"
+#include "Loader/BinaryFile/BaseFile.h"
+#include "Loader/ILoader.h"
+#include "LoaderManager.h"
 #include "Mutator/Mutator.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "ObjectManager.inline.h"
@@ -27,6 +30,7 @@
 #if (defined(__linux__) || defined(__OHOS__) || defined(__ANDROID__)) && !defined(_WIN64)
 #include <dlfcn.h>
 #include <link.h>
+#include <sys/auxv.h>
 #endif
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -400,46 +404,105 @@ static bool GetSoTextAddrScopeFromSymbol(const void* symbol, Uptr& startAddr, Up
 #endif
 
 #if defined(__linux__)
-static bool IsCangjieExecutable()
+extern "C" {
+__attribute__((weak, visibility("hidden"))) extern char __start_cjmeta_header[];
+__attribute__((weak, visibility("hidden"))) extern char __stop_cjmeta_header[];
+}
+
+static bool IsMainExecutableCangjie(const std::vector<std::pair<Uptr, Uptr>>& mainLoadRanges)
 {
-    FILE* file = fopen("/proc/self/exe", "rb");
-    if (file == nullptr) {
-        return false;
-    }
-
-    ElfW(Ehdr) elfHeader;
-    if (fread(&elfHeader, sizeof(elfHeader), 1, file) != 1 ||
-        memcmp(elfHeader.e_ident, ELFMAG, SELFMAG) != 0 || elfHeader.e_shoff == 0 || elfHeader.e_shnum == 0 ||
-        elfHeader.e_shentsize != sizeof(ElfW(Shdr)) || elfHeader.e_shstrndx >= elfHeader.e_shnum) {
-        std::fclose(file);
-        return false;
-    }
-
-    std::vector<ElfW(Shdr)> sectionHeaders(elfHeader.e_shnum);
-    if (fseek(file, static_cast<long>(elfHeader.e_shoff), SEEK_SET) != 0 ||
-        fread(sectionHeaders.data(), sizeof(ElfW(Shdr)), elfHeader.e_shnum, file) != elfHeader.e_shnum) {
-        std::fclose(file);
-        return false;
-    }
-
-    const ElfW(Shdr)& stringSection = sectionHeaders[elfHeader.e_shstrndx];
-    std::vector<char> sectionNames(stringSection.sh_size);
-    if (stringSection.sh_size == 0 || fseek(file, static_cast<long>(stringSection.sh_offset), SEEK_SET) != 0 ||
-        fread(sectionNames.data(), 1, stringSection.sh_size, file) != stringSection.sh_size) {
-        std::fclose(file);
-        return false;
-    }
-    std::fclose(file);
-
-    for (const auto& section : sectionHeaders) {
-        if (section.sh_name < sectionNames.size()) {
-            const char* name = sectionNames.data() + section.sh_name;
-            if (strcmp(name, "cjmeta_header") == 0) {
+    auto inMainImage = [&mainLoadRanges](Uptr addr) {
+        if (addr == 0) {
+            return false;
+        }
+        for (const auto& range : mainLoadRanges) {
+            if (range.first <= addr && addr < range.second) {
                 return true;
             }
         }
+        return false;
+    };
+
+    if (__start_cjmeta_header != nullptr && __stop_cjmeta_header > __start_cjmeta_header &&
+        inMainImage(reinterpret_cast<Uptr>(__start_cjmeta_header))) {
+        return true;
     }
-    return false;
+
+    if (void* metaSym = dlsym(RTLD_DEFAULT, "_CJMetadataStart");
+        metaSym != nullptr && inMainImage(reinterpret_cast<Uptr>(metaSym))) {
+        return true;
+    }
+
+    bool registeredInMain = false;
+    LoaderManager* loaderManager = LoaderManager::GetInstance();
+    if (loaderManager != nullptr && loaderManager->GetLoader() != nullptr) {
+        loaderManager->GetLoader()->VisitBaseFile([&](BaseFile* file) {
+            if (file != nullptr && inMainImage(file->GetFileMetaAddr())) {
+                registeredInMain = true;
+                return true;
+            }
+            return false;
+        });
+    }
+    return registeredInMain;
+}
+
+static void InitCjcHostAddressScopeOnLinux()
+{
+    struct MainImageInfo {
+        const ElfW(Phdr)* mainPhdr;
+        std::vector<std::pair<Uptr, Uptr>> loadRanges;
+        Uptr execStart = STACK_ADDR_MAX;
+        Uptr execEnd = 0;
+        bool found = false;
+    } info { reinterpret_cast<const ElfW(Phdr)*>(getauxval(AT_PHDR)) };
+
+    dl_iterate_phdr([](struct dl_phdr_info* phdrInfo, size_t, void* data) -> int {
+        auto* out = static_cast<MainImageInfo*>(data);
+        const bool isMain = (out->mainPhdr != nullptr)
+            ? (phdrInfo->dlpi_phdr == out->mainPhdr)
+            : (phdrInfo->dlpi_name == nullptr || phdrInfo->dlpi_name[0] == '\0');
+        if (!isMain) {
+            return 0;
+        }
+        out->found = true;
+        for (ElfW(Half) i = 0; i < phdrInfo->dlpi_phnum; ++i) {
+            const ElfW(Phdr)& seg = phdrInfo->dlpi_phdr[i];
+            if (seg.p_type != PT_LOAD || seg.p_memsz == 0) {
+                continue;
+            }
+            const Uptr segStart = static_cast<Uptr>(phdrInfo->dlpi_addr + seg.p_vaddr);
+            const Uptr segEnd = segStart + static_cast<Uptr>(seg.p_memsz);
+            out->loadRanges.emplace_back(segStart, segEnd);
+            if ((seg.p_flags & PF_X) != 0) {
+                if (segStart < out->execStart) {
+                    out->execStart = segStart;
+                }
+                if (segEnd > out->execEnd) {
+                    out->execEnd = segEnd;
+                }
+            }
+        }
+        return 1;
+    }, &info);
+
+    if (!info.found || info.execStart >= info.execEnd) {
+        return;
+    }
+    if (IsMainExecutableCangjie(info.loadRanges)) {
+        return;
+    }
+
+    const char* execPath = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
+    if (execPath == nullptr) {
+        return;
+    }
+    const char* slash = strrchr(execPath, '/');
+    const char* baseName = (slash != nullptr) ? (slash + 1) : execPath;
+    if (strcmp(baseName, "cjc") == 0) {
+        StackManager::cjcSoStartAddr = info.execStart;
+        StackManager::cjcSoEndAddr = info.execEnd;
+    }
 }
 #elif defined(_WIN64)
 static bool IsCangjieExecutable()
@@ -643,12 +706,9 @@ void StackManager::InitAddressScope()
 #endif
 #endif
 
-// Init cjc address info.
+// Init cjc address info (for legacy C++ cjc hosting Cangjie macro DSOs).
 #if defined(__linux__)
-    if (!IsCangjieExecutable()) {
-        std::vector<CString> cjcSoNameVec = {"cjc\n"};
-        GetEachSoAddrScope(cjcSoNameVec);
-    }
+    InitCjcHostAddressScopeOnLinux();
 #elif defined(_WIN64)                         // Windows
     if (!IsCangjieExecutable()) {
         InitAddressInfoOnWindows("cjc.exe", StackManager::cjcSoStartAddr, StackManager::cjcSoEndAddr);

@@ -265,6 +265,7 @@ int ProcessorRelease(void)
     // Set the status of the processor and increases the number of idle processors.
     if (ScheduleIsExiting(schedule->state.load())) {
         atomic_store(&curProcessor->state, PROCESSOR_EXITING);
+        ScheduleNotifyExit();
     } else {
         atomic_store(&curProcessor->state, PROCESSOR_IDLE);
         atomic_fetch_add(&schedule->schdProcessor.freeNum, 1u);

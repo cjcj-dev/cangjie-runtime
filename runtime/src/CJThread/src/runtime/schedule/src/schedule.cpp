@@ -5,7 +5,10 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <unistd.h>
 #include <cstdlib>
 #include "schedule_impl.h"
@@ -27,17 +30,47 @@
 #include "UnwindStack/PrintStackInfo.h"
 #endif
 
+namespace {
+struct ScheduleExitWaiter {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::atomic<uint64_t> epoch { 0 };
+};
+
+ScheduleExitWaiter& GetScheduleExitWaiter()
+{
+    static ScheduleExitWaiter* waiter = new ScheduleExitWaiter();
+    return *waiter;
+}
+
+void WaitForScheduleExitEvent(uint64_t observedEpoch, std::chrono::microseconds maxWait)
+{
+    auto& waiter = GetScheduleExitWaiter();
+    std::unique_lock<std::mutex> lock(waiter.mutex);
+    waiter.cv.wait_for(lock, maxWait, [&]() {
+        return waiter.epoch.load(std::memory_order_acquire) != observedEpoch;
+    });
+}
+} // namespace
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 uintptr_t* MRT_BindUncoloredVisitColor(uintptr_t* slot);
 
-const int SCHEDULE_PROCESSOR_EXIT_WAIT_TIME = 10;   /* wait 10us */
-/* When the non-default scheduler exits, if there are unfinished cjthreads, wait10 us */
-const int SCHEDULE_CJTHREAD_EXIT_WAIT_TIME = 10;
 const unsigned long long NANO_TO_MILLISECONDS = 1000 * 1000; /* Used to convert nanoseconds to milliseconds */
 const unsigned long long MAX_RUN_CJSINGLETHREAD_TIME = 10000000; /* Max run cj single thread time is 10ms */
 const size_t MAX_RUN_CJSINGLETHREAD_COUNT = 5; /* Max run cj single thread count is 5 times */
+
+void ScheduleNotifyExit(void)
+{
+    auto& waiter = GetScheduleExitWaiter();
+    {
+        std::lock_guard<std::mutex> lock(waiter.mutex);
+        waiter.epoch.fetch_add(1, std::memory_order_release);
+    }
+    waiter.cv.notify_all();
+}
 const unsigned int MAX_RETRY_CJSINGLETHREAD_COUNT = 3; /* Max retry cj single thread count is 3 times */
 const size_t KB = 1024;
 
@@ -1139,7 +1172,6 @@ bool ScheduleProcessorExit(struct Schedule *schedule)
     struct Processor *processor;
     struct Processor *curProcessor;
     bool completed = true;
-    const int waitTime = SCHEDULE_PROCESSOR_EXIT_WAIT_TIME; // wait 10us
     ProcessorState pstate = PROCESSOR_IDLE;
 
     // If processor is NULL, the call is made outside the scheduling framework.
@@ -1174,6 +1206,7 @@ bool ScheduleProcessorExit(struct Schedule *schedule)
         }
 
         while (atomic_load(&processor->state) != PROCESSOR_EXITING || processor->thread != nullptr) {
+            const uint64_t epoch = GetScheduleExitWaiter().epoch.load(std::memory_order_acquire);
             pstate = processor->state;
             if (pstate == PROCESSOR_IDLE || pstate == PROCESSOR_SYSCALL) {
                 atomic_compare_exchange_strong(&processor->state, &pstate, PROCESSOR_EXITING);
@@ -1190,7 +1223,10 @@ bool ScheduleProcessorExit(struct Schedule *schedule)
                 completed = false;
                 break;
             }
-            usleep(waitTime);
+            if (atomic_load(&processor->state) == PROCESSOR_EXITING && processor->thread == nullptr) {
+                break;
+            }
+            WaitForScheduleExitEvent(epoch, std::chrono::milliseconds(1));
         }
     }
     return ScheduleAllNonDefaultExit() && completed;
@@ -1285,8 +1321,12 @@ void ScheduleStop(ScheduleHandle scheduleHandle)
     // The non-default scheduler needs to wait for all cjthreads run to finish when shutting down.
     if (schedule->scheduleType != SCHEDULE_DEFAULT) {
         schedule->state = SCHEDULE_WAITING;
-        while (ScheduleAnyCJThreadRunning(schedule)) {
-            usleep(SCHEDULE_CJTHREAD_EXIT_WAIT_TIME);
+        while (true) {
+            const uint64_t epoch = GetScheduleExitWaiter().epoch.load(std::memory_order_acquire);
+            if (!ScheduleAnyCJThreadRunning(schedule)) {
+                break;
+            }
+            WaitForScheduleExitEvent(epoch, std::chrono::milliseconds(1));
         }
     }
     ScheduleExitMode(schedule, false);
@@ -1705,6 +1745,10 @@ void ScheduleAllCJThreadListRemove(struct CJThread *cjthread)
         auto* mutator = cjthread->mutator;
         cjthread->mutator = nullptr;
         hook_func(mutator);
+    }
+    if (cjthread->schedule != nullptr &&
+        atomic_load_explicit(&cjthread->schedule->state, std::memory_order_acquire) == SCHEDULE_WAITING) {
+        ScheduleNotifyExit();
     }
 }
 

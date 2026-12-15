@@ -67,6 +67,11 @@ extern "C" {
 #define SCHDFD_TIMER_NULL 0
 
 /**
+ * @brief 1 Timer synchronously cancelled by shutdown/wakeall.
+ */
+#define SCHDFD_TIMER_CANCELLED 1
+
+/**
  * @brief 0xffffffff The maximum number of fd that
  * can be managed by the scheduling I/O is UINT_MAX.
  */
@@ -300,6 +305,7 @@ int SchdfdPdPut(int fd, struct SchdpollDesc *pd);
 #endif
 
 int FreeSchdfdTimer(struct SchdfdFd *schdFd, SchdpollEventType type);
+void CancelSchdfdTimer(struct SchdfdFd *schdFd, SchdpollEventType type);
 
 #ifdef __cplusplus
 #if __cplusplus

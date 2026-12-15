@@ -6,6 +6,7 @@
 
 #include <array>
 #include <algorithm>
+#include <chrono>
 #include "Base/ImmortalWrapper.h"
 #include <climits>
 #include <cstring>
@@ -754,8 +755,7 @@ ElfUnloadQuiescence::PendingTask::~PendingTask()
         PendingTasks().erase(this);
         pending = false;
     }
-    PendingTaskCondition().notify_all();
-    WakeAdmissionWaiters();
+    NotifyActiveFrameProgress();
 }
 
 ElfUnloadQuiescence::PendingTask::CompletionScope::CompletionScope(PendingTask& task)
@@ -772,8 +772,7 @@ void ElfUnloadQuiescence::PendingTask::MarkCompleted()
         CHECK_DETAIL(erased == 1, "ELF pending task registry lost an entry");
         pending = false;
     }
-    PendingTaskCondition().notify_all();
-    WakeAdmissionWaiters();
+    NotifyActiveFrameProgress();
 }
 
 ElfUnloadQuiescence::TaskAdmissionScope::TaskAdmissionScope()
@@ -784,7 +783,7 @@ ElfUnloadQuiescence::TaskAdmissionScope::TaskAdmissionScope()
 ElfUnloadQuiescence::TaskAdmissionScope::~TaskAdmissionScope()
 {
     admissionLock.unlock();
-    WakeAdmissionWaiters();
+    NotifyActiveFrameProgress();
 }
 
 bool ElfUnloadQuiescence::TaskAdmissionScope::HasPendingForImage(Uptr imageAddress) const
@@ -866,6 +865,42 @@ void ElfUnloadQuiescence::WaitForPendingTasks(Uptr imageAddress)
         const int rc = WaitqueuePark(AdmissionWaiters(), LLONG_MAX, finished, &identity, false);
         CHECK_DETAIL(rc == 0 || rc == ERRNO_CALLBACK_RETURN_TRUE, "ELF pending task park failed: %d", rc);
     }
+}
+
+namespace {
+std::atomic<uint64_t>& ActiveFrameProgressEpoch()
+{
+    static std::atomic<uint64_t> epoch { 0 };
+    return epoch;
+}
+} // namespace
+
+void ElfUnloadQuiescence::NotifyActiveFrameProgress()
+{
+    {
+        std::lock_guard<std::mutex> lock(PendingTaskMutex());
+        ActiveFrameProgressEpoch().fetch_add(1, std::memory_order_release);
+    }
+    PendingTaskCondition().notify_all();
+    WakeAdmissionWaiters();
+}
+
+void ElfUnloadQuiescence::WaitForActiveFrameDrain()
+{
+    const uint64_t observed = ActiveFrameProgressEpoch().load(std::memory_order_acquire);
+    if (CJThreadGetHandle() == nullptr) {
+        std::unique_lock<std::mutex> lock(PendingTaskMutex());
+        PendingTaskCondition().wait_for(lock, std::chrono::milliseconds(1), [&]() {
+            return ActiveFrameProgressEpoch().load(std::memory_order_acquire) != observed;
+        });
+        return;
+    }
+    ScopedEnterSaferegion safe(false);
+    const auto progressed = [](void* arg) {
+        return ActiveFrameProgressEpoch().load(std::memory_order_acquire) != *static_cast<const uint64_t*>(arg);
+    };
+    uint64_t expected = observed;
+    (void)WaitqueuePark(AdmissionWaiters(), 1000000LL, progressed, &expected, false);
 }
 
 ElfUnloadQuiescence::PurgeAuthorizationScope::PurgeAuthorizationScope(Uptr imageAddress)

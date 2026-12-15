@@ -212,6 +212,8 @@ public:
     // Outside exclusive admission: owners must be able to admit dependencies
     // while a direct unload waits. Caller must reacquire and recheck afterwards.
     static void WaitForPendingTasks(Uptr imageAddress);
+    static void WaitForActiveFrameDrain();
+    static void NotifyActiveFrameProgress();
     static bool BeginImageClosing(Uptr imageAddress);
     static void AbortImageClosing(Uptr imageAddress);
     // Native identity captured before platform unload; the metadata mapping
