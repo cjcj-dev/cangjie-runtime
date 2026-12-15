@@ -65,7 +65,8 @@ enum ProcessorState {
  */
 struct ProcessorFreelist {
     struct Dulink freeList;
-    unsigned int cjthreadNum;
+    std::atomic<unsigned int> cjthreadNum;
+    std::atomic<unsigned int> stealCursor;
     std::atomic<struct CJThread*> recent;
     // A short burst can reuse normally retired stacks without taking the
     // freelist lock. Cancellation still goes through the regular freelist.
@@ -75,9 +76,28 @@ struct ProcessorFreelist {
     {
         if (auto* task = recent.exchange(nullptr)) { return task; }
         for (auto& slot : spare) {
-            if (slot.load() != nullptr) {
+            if (slot.load(std::memory_order_relaxed) != nullptr) {
                 if (auto* task = slot.exchange(nullptr)) { return task; }
             }
+        }
+        return nullptr;
+    }
+
+    CJThread* TakeSpare()
+    {
+        // Prefer the coldest spare slot so the owner keeps its hottest entries.
+        for (int i = 2; i >= 0; --i) {
+            if (spare[i].load(std::memory_order_relaxed) != nullptr) {
+                if (auto* task = spare[i].exchange(nullptr)) { return task; }
+            }
+        }
+        return nullptr;
+    }
+
+    CJThread* TakeRecentOnly()
+    {
+        if (recent.load(std::memory_order_relaxed) != nullptr) {
+            return recent.exchange(nullptr);
         }
         return nullptr;
     }

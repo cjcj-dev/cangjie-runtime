@@ -950,11 +950,12 @@ int ProcessorInit(void *schedule, struct Processor *processor, unsigned int proc
     }
 
     // Init local cjthread free list
-    processor->freelist.cjthreadNum = 0;
+    processor->freelist.cjthreadNum.store(0, std::memory_order_relaxed);
     processor->freelist.recent.store(nullptr, std::memory_order_relaxed);
     for (auto& slot : processor->freelist.spare) {
         slot.store(nullptr, std::memory_order_relaxed);
     }
+    processor->freelist.stealCursor.store(processorId + 1, std::memory_order_relaxed);
     DulinkInit(&processor->freelist.freeList);
     error = PthreadSpinInit(&processor->lock);
     if (error != 0) {
@@ -1140,7 +1141,7 @@ MRT_STATIC_INLINE void ProcessorFreelistPush(struct ProcessorFreelist *pfreelist
                                              struct CJThread *cjthread)
 {
     DulinkAdd(&cjthread->schdDulink, &pfreelist->freeList);
-    pfreelist->cjthreadNum++;
+    pfreelist->cjthreadNum.fetch_add(1u, std::memory_order_relaxed);
 }
 
 /* The caller needs to ensure that the pfreelist is not empty */
@@ -1149,7 +1150,7 @@ MRT_STATIC_INLINE struct CJThread *ProcessorFreelistPop(struct ProcessorFreelist
     struct CJThread *cjthread;
     cjthread = DULINK_ENTRY(pfreelist->freeList.next, struct CJThread, schdDulink);
     DulinkRemove(&(cjthread->schdDulink));
-    pfreelist->cjthreadNum--;
+    pfreelist->cjthreadNum.fetch_sub(1u, std::memory_order_relaxed);
     return cjthread;
 }
 
@@ -1170,20 +1171,121 @@ void ProcessorFreelistPut(struct Processor *processor, struct CJThread *freeCJTh
 
     ProcessorFreelistPush(pfreelist, freeCJThread);
 
-    if (pfreelist->cjthreadNum >= PROCESSOR_FREE_LIST_CAPACITY) {
+    if (pfreelist->cjthreadNum.load(std::memory_order_relaxed) >= PROCESSOR_FREE_LIST_CAPACITY) {
         gfreelist = &schedule->schdCJThread.gfreelist;
         pthread_mutex_lock(&gfreelist->gfreeLock);
         unsigned int count = PROCESSOR_FREE_LIST_HALF_CAPACITY;
 
         DulinkMove(&gfreelist->gfreeList, &pfreelist->freeList, static_cast<int>(count));
 
-        gfreelist->freeCJThreadNum += count;
-        pfreelist->cjthreadNum -= count;
+        gfreelist->freeCJThreadNum.fetch_add(count, std::memory_order_relaxed);
+        pfreelist->cjthreadNum.fetch_sub(count, std::memory_order_relaxed);
 
         pthread_mutex_unlock(&gfreelist->gfreeLock);
     }
 
     PthreadSpinUnlock(&processor->lock);
+}
+
+// Reclaim retired default-stack carriers from peer processors when both the
+// local freelist and the global freelist are empty. Acquire at most one
+// processor spinlock at a time to preserve ScheduleLockAll's index lock order.
+static struct CJThread *StealFromPeerFreelist(struct Schedule *schedule, struct Processor *local)
+{
+    auto& processors = schedule->schdProcessor;
+    const unsigned int count = processors.processorNum;
+    if (count <= 1 || processors.processorGroup == nullptr ||
+        schedule->state.load(std::memory_order_acquire) != SCHEDULE_RUNNING) {
+        return nullptr;
+    }
+    const unsigned int start = local->freelist.stealCursor.load(std::memory_order_relaxed) % count;
+
+    // Pass 1: batch-steal from a peer's overflow freelist (coldest carriers first)
+    // so subsequent spawns in a burst hit local->freelist without cross-core locks.
+    for (unsigned int offset = 0; offset < count; ++offset) {
+        const unsigned int idx = (start + offset) % count;
+        struct Processor *peer = &processors.processorGroup[idx];
+        if (peer == local) {
+            continue;
+        }
+        if (peer->freelist.cjthreadNum.load(std::memory_order_relaxed) == 0) {
+            continue;
+        }
+        PthreadSpinLock(&peer->lock);
+        const unsigned int avail = peer->freelist.cjthreadNum.load(std::memory_order_relaxed);
+        if (avail == 0) {
+            PthreadSpinUnlock(&peer->lock);
+            continue;
+        }
+        const bool peerIdle = peer->state.load(std::memory_order_relaxed) == PROCESSOR_IDLE;
+        unsigned int take = peerIdle ? avail : (avail + 1) / 2;
+        if (take > PROCESSOR_FREE_LIST_HALF_CAPACITY) {
+            take = PROCESSOR_FREE_LIST_HALF_CAPACITY;
+        }
+        struct CJThread *stolen = ProcessorFreelistPop(&peer->freelist);
+        const unsigned int extra = take - 1;
+        const unsigned int remaining = avail - 1;
+        struct Dulink batch;
+        DulinkInit(&batch);
+        if (extra > 0) {
+            const unsigned int keep = remaining - extra;
+            if (extra < keep) {
+                DulinkMove(&batch, &peer->freelist.freeList, static_cast<int>(extra));
+            } else {
+                DulinkMove(&batch, &peer->freelist.freeList, -static_cast<int>(keep));
+            }
+            peer->freelist.cjthreadNum.fetch_sub(extra, std::memory_order_relaxed);
+        }
+        PthreadSpinUnlock(&peer->lock);
+        local->freelist.stealCursor.store((idx + 1) % count, std::memory_order_relaxed);
+
+        if (extra > 0) {
+            PthreadSpinLock(&local->lock);
+            // Pair with ScheduleSuspend, which locks every processor before
+            // moving state out of SCHEDULE_RUNNING.
+            if (schedule->state.load(std::memory_order_acquire) == SCHEDULE_RUNNING) {
+                DulinkMove(&local->freelist.freeList, &batch, 0);
+                local->freelist.cjthreadNum.fetch_add(extra, std::memory_order_relaxed);
+                PthreadSpinUnlock(&local->lock);
+            } else {
+                PthreadSpinUnlock(&local->lock);
+                while (!DulinkIsEmpty(&batch)) {
+                    struct CJThread *leftover = DULINK_ENTRY(batch.next, struct CJThread, schdDulink);
+                    DulinkRemove(&leftover->schdDulink);
+                    CJThreadFree(leftover, false);
+                }
+            }
+        }
+        return stolen;
+    }
+
+    // Pass 2: lock-free steal from a peer's spare slots before touching its hottest recent slot.
+    for (unsigned int offset = 0; offset < count; ++offset) {
+        const unsigned int idx = (start + offset) % count;
+        struct Processor *peer = &processors.processorGroup[idx];
+        if (peer == local) {
+            continue;
+        }
+        if (struct CJThread *stolen = peer->freelist.TakeSpare()) {
+            local->freelist.stealCursor.store((idx + 1) % count, std::memory_order_relaxed);
+            return stolen;
+        }
+    }
+
+    // Pass 3: lock-free steal from a peer's recent slot (covers low-concurrency barriers
+    // where each worker retires only 1 task per phase).
+    for (unsigned int offset = 0; offset < count; ++offset) {
+        const unsigned int idx = (start + offset) % count;
+        struct Processor *peer = &processors.processorGroup[idx];
+        if (peer == local) {
+            continue;
+        }
+        if (struct CJThread *stolen = peer->freelist.TakeRecentOnly()) {
+            local->freelist.stealCursor.store((idx + 1) % count, std::memory_order_relaxed);
+            return stolen;
+        }
+    }
+    return nullptr;
 }
 
 struct CJThread *ProcessorFreelistGet(struct Processor *processor)
@@ -1198,39 +1300,38 @@ struct CJThread *ProcessorFreelistGet(struct Processor *processor)
     if (auto* recent = pfreelist->TakeRecent()) {
         return recent;
     }
-    if (pfreelist->cjthreadNum == 0 && gfreelist->freeCJThreadNum == 0) {
-        return nullptr;
-    }
+    if (pfreelist->cjthreadNum.load(std::memory_order_relaxed) != 0 ||
+        gfreelist->freeCJThreadNum.load(std::memory_order_relaxed) != 0) {
+        PthreadSpinLock(&processor->lock);
 
-    PthreadSpinLock(&processor->lock);
-
-    if (pfreelist->cjthreadNum == 0 && gfreelist->freeCJThreadNum != 0) {
-        pthread_mutex_lock(&gfreelist->gfreeLock);
-        count = gfreelist->freeCJThreadNum;
-        // Local/global resource pools are both empty, return directly
-        if (count == 0) {
+        if (pfreelist->cjthreadNum.load(std::memory_order_relaxed) == 0 &&
+            gfreelist->freeCJThreadNum.load(std::memory_order_relaxed) != 0) {
+            pthread_mutex_lock(&gfreelist->gfreeLock);
+            count = gfreelist->freeCJThreadNum.load(std::memory_order_relaxed);
+            if (count != 0) {
+                if (count > PROCESSOR_FREE_LIST_HALF_CAPACITY) {
+                    count = PROCESSOR_FREE_LIST_HALF_CAPACITY;
+                    rest = gfreelist->freeCJThreadNum.load(std::memory_order_relaxed) - count;
+                }
+                if (count < rest) {
+                    DulinkMove(&pfreelist->freeList, &gfreelist->gfreeList, static_cast<int>(count));
+                } else {
+                    DulinkMove(&pfreelist->freeList, &gfreelist->gfreeList, -static_cast<int>(rest));
+                }
+                gfreelist->freeCJThreadNum.fetch_sub(count, std::memory_order_relaxed);
+                pfreelist->cjthreadNum.fetch_add(count, std::memory_order_relaxed);
+            }
             pthread_mutex_unlock(&gfreelist->gfreeLock);
-            PthreadSpinUnlock(&processor->lock);
-            return nullptr;
         }
-        if (count > PROCESSOR_FREE_LIST_HALF_CAPACITY) {
-            count = PROCESSOR_FREE_LIST_HALF_CAPACITY;
-            rest = gfreelist->freeCJThreadNum - count;
+        if (pfreelist->cjthreadNum.load(std::memory_order_relaxed) != 0) {
+            cjthread = ProcessorFreelistPop(pfreelist);
         }
-        if (count < rest) {
-            DulinkMove(&pfreelist->freeList, &gfreelist->gfreeList, static_cast<int>(count));
-        } else {
-            DulinkMove(&pfreelist->freeList, &gfreelist->gfreeList, -static_cast<int>(rest));
+        PthreadSpinUnlock(&processor->lock);
+        if (cjthread != nullptr) {
+            return cjthread;
         }
-        gfreelist->freeCJThreadNum -= count;
-        pthread_mutex_unlock(&gfreelist->gfreeLock);
-        pfreelist->cjthreadNum += count;
     }
-    if (pfreelist->cjthreadNum != 0) {
-        cjthread = ProcessorFreelistPop(pfreelist);
-    }
-    PthreadSpinUnlock(&processor->lock);
-    return cjthread;
+    return StealFromPeerFreelist(schedule, processor);
 }
 
 /* Atomic method to obtain the ID of the processor, using a unified global variable to obtain

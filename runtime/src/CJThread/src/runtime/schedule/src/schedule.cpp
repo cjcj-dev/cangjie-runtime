@@ -319,7 +319,7 @@ int ScheduleGfreelistInit(struct ScheduleCJThread *schdCJThread)
         return error;
     }
     DulinkInit(&schGfreelist->gfreeList);
-    schGfreelist->freeCJThreadNum = 0;
+    schGfreelist->freeCJThreadNum.store(0, std::memory_order_relaxed);
 
     return 0;
 }
@@ -1535,17 +1535,17 @@ int ScheduleTimerHookRegister(TimerControlFunc func, unsigned int key)
 void ScheduleGfreelistPush(struct ScheduleGfreeList *gfreelist, struct CJThread *cjthread)
 {
     DulinkAdd(&cjthread->schdDulink, &(gfreelist->gfreeList));
-    gfreelist->freeCJThreadNum++;
+    gfreelist->freeCJThreadNum.fetch_add(1u, std::memory_order_relaxed);
 }
 
 struct CJThread *ScheduleGfreelistPop(struct ScheduleGfreeList *gfreelist)
 {
     struct CJThread *cjthread;
-    if (gfreelist->freeCJThreadNum != 0) {
+    if (gfreelist->freeCJThreadNum.load(std::memory_order_relaxed) != 0) {
         cjthread = DULINK_ENTRY(gfreelist->gfreeList.next,
                                  struct CJThread, schdDulink);
         DulinkRemove(&(cjthread->schdDulink));
-        gfreelist->freeCJThreadNum--;
+        gfreelist->freeCJThreadNum.fetch_sub(1u, std::memory_order_relaxed);
 
         return cjthread;
     }

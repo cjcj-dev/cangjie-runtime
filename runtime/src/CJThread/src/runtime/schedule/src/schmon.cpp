@@ -294,12 +294,12 @@ void SchmonCJThreadPoolClean(unsigned long long now)
 
         // If the number of cjthreads in the global free list is greater than twice the
         // number of cjthreads to be run, clear the global resource pool.
-        const auto freeCount = gfreelist->freeCJThreadNum;
+        const auto freeCount = gfreelist->freeCJThreadNum.load(std::memory_order_relaxed);
         const auto target = std::max(schdCJThreadNum, retainFloor * schedule->schdProcessor.processorNum);
         if (freeCount / 2 > target) {
             const auto trim = (freeCount - target) / 2;
             DulinkMove(&removeList, &(gfreelist->gfreeList), trim);
-            gfreelist->freeCJThreadNum -= trim;
+            gfreelist->freeCJThreadNum.fetch_sub(trim, std::memory_order_relaxed);
         }
         pthread_mutex_unlock(&gfreelist->gfreeLock);
 
@@ -311,10 +311,11 @@ void SchmonCJThreadPoolClean(unsigned long long now)
             PthreadSpinLock(&processor->lock);
             length = QueueLength(&processor->runq);
             const auto localTarget = std::max(length, retainFloor);
-            if (processor->freelist.cjthreadNum / 2 > localTarget) {
-                const auto trim = (processor->freelist.cjthreadNum - localTarget) / 2;
+            const auto localCount = processor->freelist.cjthreadNum.load(std::memory_order_relaxed);
+            if (localCount / 2 > localTarget) {
+                const auto trim = (localCount - localTarget) / 2;
                 DulinkMove(&removeList, &processor->freelist.freeList, trim);
-                processor->freelist.cjthreadNum -= trim;
+                processor->freelist.cjthreadNum.fetch_sub(trim, std::memory_order_relaxed);
             }
             PthreadSpinUnlock(&processor->lock);
         }

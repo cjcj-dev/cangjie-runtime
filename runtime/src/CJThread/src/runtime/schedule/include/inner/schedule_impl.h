@@ -59,9 +59,9 @@ enum ScheduleState {
  * @brief Schedule global free list
  */
 struct ScheduleGfreeList {
-    pthread_mutex_t gfreeLock;          /* global free list lock */
-    struct Dulink gfreeList;            /* global free list */
-    unsigned int freeCJThreadNum;       /* cjthread num of global free list */
+    pthread_mutex_t gfreeLock;                    /* global free list lock */
+    struct Dulink gfreeList;                      /* global free list */
+    std::atomic<unsigned int> freeCJThreadNum;    /* cjthread num of global free list */
 };
 
 /**
