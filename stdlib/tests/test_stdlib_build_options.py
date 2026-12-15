@@ -326,6 +326,9 @@ make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
                     start = args.index(expected_seq[0])
                     self.assertEqual(args[start:start + len(expected_seq)], expected_seq, args)
                     self.assertEqual("--threads=1" in args, expect_threads_1, args)
+                    self.assertTrue(any(tok.endswith("/cjstart.o") for tok in args), args)
+                    self.assertFalse(any("cjld.shared.lds" in tok for tok in args), args)
+                    self.assertFalse(any(tok.endswith("/section.o") for tok in args), args)
                     # File-level dependency edge on the force-linked archive must exist in Ninja.
                     ext = {"darwin": ".dylib", "mingw": ".dll"}.get(platform, ".so")
                     triple = {

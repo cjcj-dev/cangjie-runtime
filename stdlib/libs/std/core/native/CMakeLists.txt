@@ -68,61 +68,6 @@ set(TYPETEMPLATE_SRC $ENV{CANGJIE_HOME}/include/cangjie/Basic/UGTypeKind.h typet
 add_library(template-objs OBJECT ${TYPETEMPLATE_SRC})
 target_compile_options(template-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 
-if(CANGJIE_WASM)
-    target_compile_definitions(template-objs PRIVATE CJ_WASM_TYPE_SYMBOLS)
-else()
-if(APPLE)
-    set(TARGET_OBJCOPY llvm-objcopy)
-else()
-    if(CMAKE_CROSSCOMPILING)
-        if(${CMAKE_C_COMPILER_ID} STREQUAL "Clang")
-            set(TARGET_OBJCOPY ${CANGJIE_TARGET_TOOLCHAIN}/llvm-objcopy)
-        else()
-            set(TARGET_OBJCOPY ${CANGJIE_TARGET_TOOLCHAIN}/${TRIPLE}-objcopy)
-        endif()
-    else()
-        set(TARGET_OBJCOPY objcopy)
-    endif()
-endif()
-
-if(APPLE)
-    set(SYM_PREFIX _)
-else()
-    set(SYM_PREFIX)
-endif()
-
-add_custom_target(modify_typetemplate_object ALL
-    COMMENT "Modifying symbol names in typetemplate.c.o"
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Int64_ti=${SYM_PREFIX}Int64.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Nothing_ti=${SYM_PREFIX}Nothing.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Bool_ti=${SYM_PREFIX}Bool.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Rune_ti=${SYM_PREFIX}Rune.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}UInt8_ti=${SYM_PREFIX}UInt8.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}UInt16_ti=${SYM_PREFIX}UInt16.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}UInt32_ti=${SYM_PREFIX}UInt32.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}UInt64_ti=${SYM_PREFIX}UInt64.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}UIntNative_ti=${SYM_PREFIX}UIntNative.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Int8_ti=${SYM_PREFIX}Int8.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Int16_ti=${SYM_PREFIX}Int16.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Int32_ti=${SYM_PREFIX}Int32.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}IntNative_ti=${SYM_PREFIX}IntNative.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Float16_ti=${SYM_PREFIX}Float16.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Float32_ti=${SYM_PREFIX}Float32.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Float64_ti=${SYM_PREFIX}Float64.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Unit_ti=${SYM_PREFIX}Unit.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Tuple_tt=${SYM_PREFIX}Tuple.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Box_tt=${SYM_PREFIX}Box.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}VArray_tt=${SYM_PREFIX}VArray.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}RawArray_tt=${SYM_PREFIX}RawArray.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}CPointer_tt=${SYM_PREFIX}CPointer.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}CString_ti=${SYM_PREFIX}CString.ti $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}CFunc_tt=${SYM_PREFIX}CFunc.tt $<TARGET_OBJECTS:template-objs>
-    COMMAND ${TARGET_OBJCOPY} --redefine-sym ${SYM_PREFIX}Closure_tt=${SYM_PREFIX}Closure.tt $<TARGET_OBJECTS:template-objs>
-    VERBATIM
-    DEPENDS template-objs # make sure template-objs build finished
-    )
-endif()
-
 set(CORE_FFI_OBJECTS_LIST
     $<TARGET_OBJECTS:${libcore-other}-objs>
     $<TARGET_OBJECTS:${libmath}-objs>
@@ -136,7 +81,3 @@ set(libname cangjie-std-coreFFI)
 add_library(${libname} STATIC ${CORE_FFI_OBJECTS_LIST})
 target_compile_options(${libname} PRIVATE -fno-builtin-bcmp)
 install_cangjie_library_ffi(${libname})
-# make sure modify_typetemplate_object build finished
-if(NOT CANGJIE_WASM)
-    add_dependencies(${libname} modify_typetemplate_object)
-endif()

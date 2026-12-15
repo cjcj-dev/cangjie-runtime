@@ -91,8 +91,7 @@ add_and_combine_static_lib(
         ${CORE_FFI_OBJECTS_LIST}
         ${output_cj_object_dir}/std/std.core.a
     DEPENDS
-        cangjie${BACKEND_TYPE}Core
-        modify_typetemplate_object)
+        cangjie${BACKEND_TYPE}Core)
 install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-core.a
         DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 

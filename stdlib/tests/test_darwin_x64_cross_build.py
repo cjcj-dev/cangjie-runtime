@@ -252,8 +252,14 @@ include("{STDLIB}/cmake/{toolchain}_toolchain.cmake")
     def test_direct_darwin_linker(self):
         link, = (line for line in self.commands("std-core") if "/ld64.lld " in line)
         self.assertIn("-arch x86_64", link)
+        self.assertIn("/cjstart.o", link)
+        self.assertNotIn("/section.o", link)
+        self.assertNotIn("cjld.shared.lds", link)
         self.assertNotIn(" -B", link)
         self.assertNotIn(" --sysroot", link)
+        self.assertFalse(any("--redefine-sym" in line for line in self.commands("std-core")))
+        targets = run("ninja", "-C", self.mac, "-t", "targets", "all").splitlines()
+        self.assertFalse(any("modify_typetemplate_object" in t for t in targets))
 
     def test_explicit_sdk_settings_reach_linker(self):
         link, = (line for line in self.commands("std-core") if "/ld64.lld " in line)

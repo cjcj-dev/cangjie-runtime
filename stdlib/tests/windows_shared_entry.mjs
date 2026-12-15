@@ -71,7 +71,10 @@ make_cangjie_lib(std-sample IS_SHARED)
             'UNRELATED_SHARED_LINK_MUST_NOT_USE_WINDOWS_ENTRY');
     }
     if (native) check(argv.includes(common + '/cjstart.o'), 'STARTUP_MUST_USE_SELECTED_TARGET');
-    if (windows && native) check(argv.includes(common + '/section.o'), 'WINDOWS_SECTION_CONTROL');
+    if (native) {
+        check(!argv.includes('section.o'), 'LEGACY_SECTION_OBJECT_REMOVED');
+        check(!argv.includes('cjld.shared.lds'), 'LEGACY_SHARED_LDS_REMOVED');
+    }
     check(argv.includes('-shared'), 'SHARED_LINK_CONTROL');
     check(!argv.includes('-nostartfiles'), 'NORMAL_CRT_STARTUP_CONTROL');
     results.push({name, targetAssertionExecuted: true, errors});

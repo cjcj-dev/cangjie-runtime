@@ -11,13 +11,13 @@
 #include "cangjie/Basic/UGTypeKind.h"
 
 #if defined(__linux__)
-#define TYPE_INFO_SECTION ".cjmetadata.typeinfo"
-#define TYPE_TEMPLATE_SECTION ".cjmetadata.typetemplate"
-#define REFLECT_INFO_SECTION ".cjmetadata.reflect.gv"
+#define TYPE_INFO_SECTION "cjmeta_typeinfo"
+#define TYPE_TEMPLATE_SECTION "cjmeta_typetemplate"
+#define REFLECT_INFO_SECTION "cjmeta_reflect_gv"
 #elif defined(_WIN32) && defined(__MINGW64__)
-#define TYPE_INFO_SECTION ".cjti"
-#define TYPE_TEMPLATE_SECTION ".cjtt"
-#define REFLECT_INFO_SECTION ".cjrflv"
+#define TYPE_INFO_SECTION ".cjti$m"
+#define TYPE_TEMPLATE_SECTION ".cjtt$m"
+#define REFLECT_INFO_SECTION ".cjrflv$m"
 #elif defined(__wasm32__)
 // wasm32-wasi: named data segments; nothing scans them (no CJ metadata tables on wasm32).
 #define TYPE_INFO_SECTION ".cjmetadata.typeinfo"
