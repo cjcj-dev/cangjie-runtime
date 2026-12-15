@@ -77,11 +77,38 @@ extern "C" Uptr* g_runtimeDynamicStart;
 extern "C" Uptr* g_runtimeDynamicEnd;
 #endif
 #else
-extern "C" Uptr* g_runtimeStaticStart;
-extern "C" Uptr* g_runtimeStaticEnd;
-#ifdef _WIN64
-extern "C" uintptr_t g_cjThreadStaticStart;
-extern "C" uintptr_t g_cjThreadStaticEnd;
+#if defined(__APPLE__)
+extern "C" {
+extern char g_cjrtTextStart __asm("section$start$__TEXT$__cjrt_text");
+extern char g_cjrtTextEnd __asm("section$end$__TEXT$__cjrt_text");
+}
+#elif defined(_WIN64)
+extern "C" {
+extern char g_cjrtTextStart[];
+extern char g_cjrtTextEnd[];
+extern char g_cjThreadTextStart[];
+extern char g_cjThreadTextEnd[];
+}
+__asm__(
+    ".section .text_rt$a,\"xr\"\n"
+    "g_cjrtTextStart:\n"
+    ".section .text_rt$z,\"xr\"\n"
+    "g_cjrtTextEnd:\n"
+    ".section .text_th$a,\"xr\"\n"
+    "g_cjThreadTextStart:\n"
+    ".section .text_th$z,\"xr\"\n"
+    "g_cjThreadTextEnd:\n"
+    ".text\n"
+);
+#else
+extern "C" {
+__attribute__((weak, visibility("hidden"))) extern char __start_cjrt_text[];
+__attribute__((weak, visibility("hidden"))) extern char __stop_cjrt_text[];
+__attribute__((weak, visibility("hidden"))) extern char __start_cjthread_text[];
+__attribute__((weak, visibility("hidden"))) extern char __stop_cjthread_text[];
+__attribute__((weak)) extern char g_runtimeStaticStart[];
+__attribute__((weak)) extern char g_runtimeStaticEnd[];
+}
 #endif
 #endif
 
@@ -403,8 +430,11 @@ static bool IsCangjieExecutable()
     std::fclose(file);
 
     for (const auto& section : sectionHeaders) {
-        if (section.sh_name < sectionNames.size() && strcmp(sectionNames.data() + section.sh_name, ".cjmetadata") == 0) {
-            return true;
+        if (section.sh_name < sectionNames.size()) {
+            const char* name = sectionNames.data() + section.sh_name;
+            if (strcmp(name, "cjmeta_header") == 0 || strcmp(name, ".cjmetadata") == 0) {
+                return true;
+            }
         }
     }
     return false;
@@ -591,16 +621,26 @@ void StackManager::InitAddressScope()
     StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_runtimeDynamicEnd);
 #endif
 #else                  // !COMPILE_DYNAMIC
-#if defined(__APPLE__) || defined(_WIN64) // MacOS, iOS, Windows
-    StackManager::rtStartAddr = reinterpret_cast<Uptr>(g_runtimeStaticStart);
-    StackManager::rtEndAddr = reinterpret_cast<Uptr>(g_runtimeStaticEnd);
-#ifdef _WIN64
-    StackManager::cjThreadStartAddr = static_cast<Uptr>(g_cjThreadStaticStart);
-    StackManager::cjThreadEndAddr = static_cast<Uptr>(g_cjThreadStaticEnd);
-#endif
-#else
-    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_runtimeStaticStart);
-    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_runtimeStaticEnd);
+#if defined(__APPLE__) // MacOS, iOS
+    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_cjrtTextStart);
+    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_cjrtTextEnd);
+#elif defined(_WIN64)  // Windows
+    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_cjrtTextStart);
+    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_cjrtTextEnd);
+    StackManager::cjThreadStartAddr = reinterpret_cast<Uptr>(&g_cjThreadTextStart);
+    StackManager::cjThreadEndAddr = reinterpret_cast<Uptr>(&g_cjThreadTextEnd);
+#else                  // ELF (Linux / Android / OHOS)
+    if (__start_cjrt_text != nullptr && __stop_cjrt_text > __start_cjrt_text) {
+        StackManager::rtStartAddr = reinterpret_cast<Uptr>(__start_cjrt_text);
+        StackManager::rtEndAddr = reinterpret_cast<Uptr>(__stop_cjrt_text);
+    } else if (g_runtimeStaticStart != nullptr && g_runtimeStaticEnd > g_runtimeStaticStart) {
+        StackManager::rtStartAddr = reinterpret_cast<Uptr>(g_runtimeStaticStart);
+        StackManager::rtEndAddr = reinterpret_cast<Uptr>(g_runtimeStaticEnd);
+    }
+    if (__start_cjthread_text != nullptr && __stop_cjthread_text > __start_cjthread_text) {
+        StackManager::cjThreadStartAddr = reinterpret_cast<Uptr>(__start_cjthread_text);
+        StackManager::cjThreadEndAddr = reinterpret_cast<Uptr>(__stop_cjthread_text);
+    }
 #endif
 #endif
 

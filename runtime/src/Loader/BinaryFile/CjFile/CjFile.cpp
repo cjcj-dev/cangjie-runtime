@@ -17,8 +17,16 @@ namespace MapleRuntime {
 namespace {
 CJGCFlagsTable ReadGCFlags(Uptr address, U32 size)
 {
+    if (address == 0 || size < 3) {
+        return { 0, 0, 0, 0 };
+    }
     const auto* flags = reinterpret_cast<const U8*>(address);
     return { flags[0], flags[1], flags[2], size >= sizeof(CJGCFlagsTable) ? flags[3] : U8 {0} };
+}
+
+U32 RangeSize(const TableRangeV2& range)
+{
+    return (range.begin != 0 && range.end > range.begin) ? static_cast<U32>(range.end - range.begin) : 0u;
 }
 } // namespace
 
@@ -27,13 +35,73 @@ void CJFile::RegisterFile() { LoadCJFileMeta(); }
 void CJFile::UnregisterFile()
 {
     // unregist gcroot
-    LoaderManager::GetInstance()->UnregisterStaticRoots(cJFileMeta.gcRootsAddr, cJFileMeta.gcRootSize);
+    if (cJFileMeta.gcRootsAddr != 0 && cJFileMeta.gcRootSize != 0) {
+        LoaderManager::GetInstance()->UnregisterStaticRoots(cJFileMeta.gcRootsAddr, cJFileMeta.gcRootSize);
+    }
+}
+
+void CJFile::RecordNativeMetaSections(const CJFileHeaderV2* header)
+{
+    metaSectionCount = 0;
+    usesMetaSections = true;
+    metaSections[metaSectionCount++] = { cJFileMetaBegin, cJFileMetaBegin + sizeof(CJFileHeaderV2) };
+    if (header->sdkVersion.begin != 0 && header->sdkVersion.end > header->sdkVersion.begin) {
+        metaSections[metaSectionCount++] = { header->sdkVersion.begin, header->sdkVersion.end };
+    }
+    for (size_t i = 0; i < C_FILE_MAX; ++i) {
+        const Uptr base = header->tables[i].begin;
+        const Uptr end = header->tables[i].end;
+        if (base != 0 && end > base) {
+            metaSections[metaSectionCount++] = { base, end };
+        }
+    }
+}
+
+void CJFile::LoadNativeCJFileMeta()
+{
+    Uptr begin = GetFileMetaAddr();
+    const auto* header = reinterpret_cast<const CJFileHeaderV2*>(begin);
+    cJFileMetaEnd = cJFileMetaBegin + sizeof(CJFileHeaderV2);
+    RecordNativeMetaSections(header);
+    cJFileMeta.stackMapTbl.stackMapBasePtr = reinterpret_cast<void*>(header->tables[STACK_MAP_TABLE].begin);
+    cJFileMeta.stackMapTbl.stackMapTotalSize = RangeSize(header->tables[STACK_MAP_TABLE]);
+    cJFileMeta.typeInfoTbl.typeInfoBasePtr = reinterpret_cast<TypeInfo*>(header->tables[TYPE_INFO_TABLE].begin);
+    cJFileMeta.typeInfoTbl.typeInfoTotalSize = RangeSize(header->tables[TYPE_INFO_TABLE]);
+    cJFileMeta.funcDescTbl.funcDescBasePtr = reinterpret_cast<FuncDescRef>(header->tables[FUNC_DESC_TABLE].begin);
+    cJFileMeta.funcDescTbl.funcDescTotalSize = RangeSize(header->tables[FUNC_DESC_TABLE]);
+    cJFileMeta.globalInitFuncTbl.globalInitFuncBasePtr =
+        reinterpret_cast<Uptr*>(header->tables[GLOBAL_INIT_FUNC_TABLE].begin);
+    cJFileMeta.globalInitFuncTbl.globalInitFuncTotalSize = RangeSize(header->tables[GLOBAL_INIT_FUNC_TABLE]);
+    cJFileMeta.gcTibTbl.gcTibBasePtr = reinterpret_cast<void*>(header->tables[GC_TIB_TABLE].begin);
+    cJFileMeta.gcTibTbl.gcTibTotalSize = RangeSize(header->tables[GC_TIB_TABLE]);
+    cJFileMeta.extensionDataTbl.extensionDataBasePtr =
+        reinterpret_cast<ExtensionData*>(header->tables[EXTENSION_DATA_TABLE].begin);
+    cJFileMeta.extensionDataTbl.extensionDataTotalSize = RangeSize(header->tables[EXTENSION_DATA_TABLE]);
+    cJFileMeta.innerTyExtensionTbl.innerTyExtensionBasePtr =
+        reinterpret_cast<void*>(header->tables[INNER_TYPE_EXTENSIONS_TABLE].begin);
+    cJFileMeta.innerTyExtensionTbl.innerTyExtensionTotalSize = RangeSize(header->tables[INNER_TYPE_EXTENSIONS_TABLE]);
+    cJFileMeta.outerTyExtensionTbl.outerTyExtensionBasePtr =
+        reinterpret_cast<void*>(header->tables[OUTER_TYPE_EXTENSIONS_TABLE].begin);
+    cJFileMeta.outerTyExtensionTbl.outerTyExtensionTotalSize = RangeSize(header->tables[OUTER_TYPE_EXTENSIONS_TABLE]);
+    cJFileMeta.staticGITbl.staticGIBasePtr = reinterpret_cast<void*>(header->tables[STATIC_GI_TABLE].begin);
+    cJFileMeta.staticGITbl.staticGITotalSize = RangeSize(header->tables[STATIC_GI_TABLE]);
+    cJFileMeta.gcFlagsTbl = ReadGCFlags(header->tables[GC_FLAGS_TABLE].begin, RangeSize(header->tables[GC_FLAGS_TABLE]));
+    cJFileMeta.gcRootsAddr = header->tables[GC_ROOT_TABLE].begin;
+    cJFileMeta.gcRootSize = RangeSize(header->tables[GC_ROOT_TABLE]) / sizeof(ArchUInt);
+    cJFileMeta.packageInfoTbl.packageInfoBasePtr = header->tables[PACKINFO_TABLE].begin;
+    cJFileMeta.packageInfoTbl.packageInfoTotalSize = RangeSize(header->tables[PACKINFO_TABLE]);
+    cJFileMeta.typeExtTbl.typeExtBasePtr = reinterpret_cast<TypeExt*>(header->tables[TYPE_EXT_TABLE].begin);
+    cJFileMeta.typeExtTbl.typeExtTotalSize = RangeSize(header->tables[TYPE_EXT_TABLE]);
+    if (cJFileMeta.gcRootsAddr != 0 && cJFileMeta.gcRootSize != 0) {
+        LoaderManager::GetInstance()->RegisterStaticRoots(cJFileMeta.gcRootsAddr, cJFileMeta.gcRootSize);
+    }
 }
 
 #if defined(_WIN64) || defined(__APPLE__)
 void CJFile::RecordMetaSections(const CJFileHeader* header)
 {
     metaSectionCount = 0;
+    usesMetaSections = true;
     metaSections[metaSectionCount++] = { cJFileMetaBegin, cJFileMetaBegin + sizeof(CJFileHeader) };
     for (size_t i = 0; i < C_FILE_MAX; ++i) {
         if (header->tables[i].tableAddr == nullptr || header->tables[i].tableSize == nullptr) {
@@ -173,13 +241,18 @@ void CJFile::LoadLinuxCJFileMeta()
 
 void CJFile::LoadCJFileMeta()
 {
+    const auto* probe = reinterpret_cast<const CJFileHeaderV2*>(GetFileMetaAddr());
+    if (probe->magic == CJ_METADATA_MAGIC && probe->version == CJ_METADATA_VERSION_V2) {
+        LoadNativeCJFileMeta();
+    } else {
 #if defined(_WIN64)
-    LoadWinCJFileMeta();
+        LoadWinCJFileMeta();
 #elif defined(__APPLE__)
-    LoadMacCJFileMeta();
+        LoadMacCJFileMeta();
 #else
-    LoadLinuxCJFileMeta();
+        LoadLinuxCJFileMeta();
 #endif
+    }
     const auto& flags = cJFileMeta.gcFlagsTbl;
     if (flags.withSafepoint != 1 || flags.withBarrier != 1) {
         LOG(RTLOG_FATAL, "no safepoint or barrier defined in file %s \n", GetBaseName().Str());
@@ -223,16 +296,15 @@ const CJFileMeta& CJFile::GetCJFileMeta() const { return cJFileMeta; }
 
 bool CJFile::IsAddrInCJFile(Uptr addr) const
 {
-#if defined(_WIN64) || defined(__APPLE__)
-    for (size_t i = 0; i < metaSectionCount; ++i) {
-        if (metaSections[i].begin <= addr && addr < metaSections[i].end) {
-            return true;
+    if (usesMetaSections) {
+        for (size_t i = 0; i < metaSectionCount; ++i) {
+            if (metaSections[i].begin <= addr && addr < metaSections[i].end) {
+                return true;
+            }
         }
+        return false;
     }
-    return false;
-#else
     return cJFileMetaBegin <= addr && addr < cJFileMetaEnd;
-#endif
 }
 
 void CJFile::GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const
@@ -332,6 +404,14 @@ U32 CJFile::GetTypeExtTotalSize()
 CString CJFile::GetSDKVersion() const
 {
     Uptr begin = GetFileMetaAddr();
+    const auto* v2 = reinterpret_cast<const CJFileHeaderV2*>(begin);
+    if (v2->magic == CJ_METADATA_MAGIC && v2->version == CJ_METADATA_VERSION_V2) {
+        if (v2->sdkVersion.begin == 0 || v2->sdkVersion.end <= v2->sdkVersion.begin) {
+            return CString("");
+        }
+        const char* ver = *reinterpret_cast<const char* const*>(v2->sdkVersion.begin);
+        return ver != nullptr ? CString(ver) : CString("");
+    }
     CJFileHeader* header = reinterpret_cast<CJFileHeader*>(begin);
 #if defined(__APPLE__)
     return CString(reinterpret_cast<char*>(*reinterpret_cast<U64*>(*header->cJSDKVersionPtr)));

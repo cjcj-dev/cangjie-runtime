@@ -34,6 +34,28 @@ enum CFileTable {
     C_FILE_MAX
 };
 
+static constexpr U32 CJ_METADATA_MAGIC = 0x12345678u;
+static constexpr U32 CJ_METADATA_VERSION_V1 = 0x80000000u;
+static constexpr U32 CJ_METADATA_VERSION_V2 = 0x80000001u;
+
+struct TableRangeV2 {
+    Uptr begin;
+    Uptr end;
+};
+
+// Unified native linker-boundary metadata header (ELF __start_/__stop_,
+// Mach-O section$start$/section$end$, COFF grouped $a/$z sentinels).
+struct CJFileHeaderV2 {
+    U32 magic;
+    U32 version;
+    U64 checkSum;
+    TableRangeV2 sdkVersion;
+    TableRangeV2 tables[C_FILE_MAX];
+};
+static_assert(offsetof(CJFileHeaderV2, checkSum) == 8, "CJFileHeaderV2 checkSum offset");
+static_assert(offsetof(CJFileHeaderV2, sdkVersion) == 16, "CJFileHeaderV2 sdkVersion offset");
+static_assert(offsetof(CJFileHeaderV2, tables) == 16 + sizeof(TableRangeV2), "CJFileHeaderV2 tables offset");
+
 #pragma pack(4)
 #ifdef __APPLE__
 using TableDesc = struct {

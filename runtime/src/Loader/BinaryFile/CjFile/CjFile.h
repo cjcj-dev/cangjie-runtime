@@ -41,6 +41,7 @@ public:
     CString GetSDKVersion() const override;
 
     void GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const override;
+    void LoadNativeCJFileMeta();
 #if defined(_WIN64)
     void LoadWinCJFileMeta();
 #elif defined(__APPLE__)
@@ -52,16 +53,18 @@ public:
 private:
     Uptr* GetGlobalInitFuncPtr(const CJFileMeta& cFileMeta) const;
     U32 GetGlobalInitFuncSize(const CJFileMeta& cFileMeta) const;
+    void RecordNativeMetaSections(const CJFileHeaderV2* header);
 #if defined(_WIN64) || defined(__APPLE__)
     void RecordMetaSections(const CJFileHeader* header);
+#endif
     struct MetaSectionRange {
         Uptr begin;
         Uptr end;
     };
-    MetaSectionRange metaSections[C_FILE_MAX + 1] {};
+    MetaSectionRange metaSections[C_FILE_MAX + 2] {};
     size_t metaSectionCount = 0;
-#endif
-    CJFileMeta cJFileMeta;
+    bool usesMetaSections = false;
+    CJFileMeta cJFileMeta {};
     Uptr cJFileMetaBegin;
     Uptr cJFileMetaEnd;
 };

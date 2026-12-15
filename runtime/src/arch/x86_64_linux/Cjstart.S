@@ -65,48 +65,43 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     .p2align  3
     .quad __CJ_Fini_End
 
-    .section  .cjmetadata.rw.header
+.macro CJMETA_RANGE sec
+    .weak   __start_\sec
+    .hidden __start_\sec
+    .weak   __stop_\sec
+    .hidden __stop_\sec
+    .quad   __start_\sec
+    .quad   __stop_\sec
+.endm
+
+    .section  cjmeta_header,"awR",@progbits
     .p2align  4
+    .globl __CJMetadataStart
+    .hidden __CJMetadataStart
+    .globl _CJMetadataStart
+    .protected _CJMetadataStart
+_CJMetadataStart:
+__CJMetadataStart:
     .long 0x12345678
-    .long 0x80000000
-    .long 0
-    .long __CJMetaDataSize
-    .long __CJSDKVersion
-    .long __CJMethodInfo
-    .long __CJMethodInfoSize
-    .long __CJGlobalInitFunc
-    .long __CJGlobalInitFuncSize
-    .long __CJStringPoolDict
-    .long __CJStringPoolDictSize
-    .long __CJStringPool
-    .long __CJStringPoolSize
-    .long __CJStackMap
-    .long __CJStackMapSize
-    .long __CJGCTib
-    .long __CJGCTibSize
-    .long __CJGCRoots
-    .long __CJGCRootsSize
-    .long __CJTypeTemplate
-    .long __CJTypeTemplateSize
-    .long __CJTypeInfo
-    .long __CJTypeInfoSize
-    .long __CJTypeFields
-    .long __CJTypeFieldsSize
-    .long __CJMTable
-    .long __CJMTableSize
-    .long __CJInnerTypeExtensions
-    .long __CJInnerTypeExtensionsSize
-    .long __CJOuterTypeExtensions
-    .long __CJOuterTypeExtensionsSize
-    .long __CJStaticGITable
-    .long __CJStaticGITableSize
-    .long __CJGCFlags
-    .long __CJGCFlagsSize
-    .long __CJReflectPkgInfo
-    .long __CJGCReflectPkgInfoSize
-    .long __CJReflectGV
-    .long __CJReflectGVSize
-    .long __CJReflectGI
-    .long __CJReflectGISize
-    .long __CJTypeExt
-    .long __CJTypeExtSize
+    .long 0x80000001
+    .quad 0
+    CJMETA_RANGE cjmeta_sdk_version
+    CJMETA_RANGE cjmeta_methodinfo
+    CJMETA_RANGE cjmeta_globalinitfunc
+    CJMETA_RANGE cjmeta_stringpooldict
+    CJMETA_RANGE cjmeta_stringpool
+    CJMETA_RANGE cjmeta_stackmap
+    CJMETA_RANGE cjmeta_gctib
+    CJMETA_RANGE cjmeta_gcroots
+    CJMETA_RANGE cjmeta_typetemplate
+    CJMETA_RANGE cjmeta_typeinfo
+    CJMETA_RANGE cjmeta_type_fields
+    CJMETA_RANGE cjmeta_mtable
+    CJMETA_RANGE cjmeta_innerty_eds
+    CJMETA_RANGE cjmeta_outerty_eds
+    CJMETA_RANGE cjmeta_static_generic_ti
+    CJMETA_RANGE cjmeta_gcflags
+    CJMETA_RANGE cjmeta_reflect_pkginfo
+    CJMETA_RANGE cjmeta_reflect_gv
+    CJMETA_RANGE cjmeta_reflect_generic_ti
+    CJMETA_RANGE cjmeta_type_ext

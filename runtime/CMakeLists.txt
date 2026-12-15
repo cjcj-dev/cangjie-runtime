@@ -997,8 +997,12 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             "${CMAKE_SOURCE_DIR}/build/windows_rename_section.mjs"
             "${WINDOWS_RUNTIME_OBJDUMP}" "${WINDOWS_RUNTIME_OBJCOPY}")
     elseif (NOT (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2))
-        install_runtime_postprocess(cangjie-runtime "${OBJCOPY_PROGRAM}"
-            "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a" -D --rename-section .text=.text_runtime)
+        find_program(ELF_RUNTIME_PYTHON3 NAMES python3 REQUIRED)
+        find_program(ELF_RUNTIME_OBJDUMP NAMES objdump REQUIRED)
+        install_runtime_postprocess(cangjie-runtime "${ELF_RUNTIME_PYTHON3}"
+            "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
+            "${CMAKE_SOURCE_DIR}/build/elf_rename_section.py"
+            "${ELF_RUNTIME_OBJDUMP}" "${OBJCOPY_PROGRAM}" "cjrt_text")
     endif()
     if((CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel") AND NOT (WINDOWS_FLAG MATCHES 1))
         if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)

@@ -27,9 +27,13 @@ function sections(objdump, file) {
     return found;
 }
 
-const isRuntimeText = name => name.startsWith('.text_rt');
+const isRuntimeText = name => name.startsWith('.text_rt$m');
 const needsRename = name => name.startsWith('.text') && !isRuntimeText(name);
-const renamed = name => needsRename(name) ? '.text_rt' + name.slice(5) : name;
+const renamed = name => {
+    if (!needsRename(name)) return name;
+    const suffix = name.slice(5);
+    return suffix.startsWith('$') ? '.text_rt$m' + suffix : '.text_rt$m' + (suffix ? '$' + suffix : '');
+};
 // BFD aligns COFF raw section sizes when writing an object. Compare the
 // declared aligned extent and alignment, not the compiler's unpadded size.
 const signature = list => list.map(({name, size, alignment}) =>

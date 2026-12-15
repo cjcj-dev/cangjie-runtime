@@ -11,8 +11,7 @@ __CJ_Init_Start:                        # @__CJ_Init_Start
 # %bb.0:
     pushq %rax
     .cfi_def_cfa_offset 16
-    movq  __CJMetadataStart@GOTPCREL(%rip), %rax
-    movq (%rax), %rdi
+    leaq  L_CJMetadataHeader(%rip), %rdi
     movl  $1, %esi
     callq _MRT_LibraryOnLoad
     popq  %rax
@@ -29,8 +28,7 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
 # %bb.0:
     pushq %rax
     .cfi_def_cfa_offset 16
-    movq  __CJMetadataStart@GOTPCREL(%rip), %rax
-    movq (%rax), %rdi
+    leaq  L_CJMetadataHeader(%rip), %rdi
     callq _MRT_LibraryUnLoad
     popq  %rax
     .cfi_def_cfa_offset 8
@@ -39,51 +37,59 @@ Lfunc_fini_end:
     .cfi_endproc
                                             # -- End function
 
-    .section  __CJMETAHEADER,__cjmetaheader
+    .section  __DATA_CONST,__cjmetaheader
     .p2align  4
+L_CJMetadataHeader:
     .long 0x12345678
-    .long 0x80000000
+    .long 0x80000001
     .quad 0
-    .quad __CJMetaDataSize
-    .quad __CJSDKVersion
-    .quad __CJMethodInfo
-    .quad __CJMethodInfoSize
-    .quad __CJGlobalInitFunc
-    .quad __CJGlobalInitFuncSize
-    .quad __CJStringPoolDict
-    .quad __CJStringPoolDictSize
-    .quad __CJStringPool
-    .quad __CJStringPoolSize
-    .quad __CJStackMap
-    .quad __CJStackMapSize
-    .quad __CJGCTib
-    .quad __CJGCTibSize
-    .quad __CJGCRoots
-    .quad __CJGCRootsSize
-    .quad __CJTypeTemplate
-    .quad __CJTypeTemplateSize
-    .quad __CJTypeInfo
-    .quad __CJTypeInfoSize
-    .quad __CJTypeFields
-    .quad __CJTypeFieldsSize
-    .quad __CJMTable
-    .quad __CJMTableSize
-    .quad __CJInnerTypeExtensions
-    .quad __CJInnerTypeExtensionsSize
-    .quad __CJOuterTypeExtensions
-    .quad __CJOuterTypeExtensionsSize
-    .quad __CJStaticGITable
-    .quad __CJStaticGITableSize
-    .quad __CJGCFlags
-    .quad __CJGCFlagsSize
-    .quad __CJReflectPkgInfo
-    .quad __CJGCReflectPkgInfoSize
-    .quad __CJReflectGV
-    .quad __CJReflectGVSize
-    .quad __CJReflectGI
-    .quad __CJReflectGISize
-    .quad __CJTypeExt
-    .quad __CJTypeExtSize
+    .quad section$start$__DATA_CONST$__cjsdkversion
+    .quad section$end$__DATA_CONST$__cjsdkversion
+    .quad section$start$__DATA_CONST$__cjmethodinfo
+    .quad section$end$__DATA_CONST$__cjmethodinfo
+    .quad section$start$__DATA_CONST$__cjglobalFunc
+    .quad section$end$__DATA_CONST$__cjglobalFunc
+    .quad section$start$__DATA_CONST$__cjstrpooldict
+    .quad section$end$__DATA_CONST$__cjstrpooldict
+    .quad section$start$__DATA_CONST$__cjstrpool
+    .quad section$end$__DATA_CONST$__cjstrpool
+    .quad section$start$__DATA_CONST$__cjstackmap
+    .quad section$end$__DATA_CONST$__cjstackmap
+    .quad section$start$__DATA_CONST$__cjgctib
+    .quad section$end$__DATA_CONST$__cjgctib
+    .quad section$start$__DATA_CONST$__cjgcroots
+    .quad section$end$__DATA_CONST$__cjgcroots
+    .quad section$start$__CJ_METADATA$__cjtemplate
+    .quad section$end$__CJ_METADATA$__cjtemplate
+    .quad section$start$__CJ_METADATA$__cjtypeinfo
+    .quad section$end$__CJ_METADATA$__cjtypeinfo
+    .quad section$start$__DATA_CONST$__cj_fields
+    .quad section$end$__DATA_CONST$__cj_fields
+    .quad section$start$__CJ_METADATA$__cjmtable
+    .quad section$end$__CJ_METADATA$__cjmtable
+    .quad section$start$__DATA_CONST$__cjinnerty_eds
+    .quad section$end$__DATA_CONST$__cjinnerty_eds
+    .quad section$start$__DATA_CONST$__cjouterty_eds
+    .quad section$end$__DATA_CONST$__cjouterty_eds
+    .quad section$start$__DATA_CONST$__cjstatic_gi
+    .quad section$end$__DATA_CONST$__cjstatic_gi
+    .quad section$start$__DATA_CONST$__cjgcflags
+    .quad section$end$__DATA_CONST$__cjgcflags
+    .quad section$start$__DATA_CONST$__cjref_pkginfo
+    .quad section$end$__DATA_CONST$__cjref_pkginfo
+    .quad section$start$__CJ_METADATA$__cjref_gv
+    .quad section$end$__CJ_METADATA$__cjref_gv
+    .quad section$start$__DATA_CONST$__cjref_gi
+    .quad section$end$__DATA_CONST$__cjref_gi
+    .quad section$start$__DATA_CONST$__cjtype_ext
+    .quad section$end$__DATA_CONST$__cjtype_ext
+
+    // Public exact-image witness used by ElfUnloadQuiescence Mach-O retention.
+    .section __DATA_CONST,__const
+    .p2align 3
+    .globl __CJMetadataStart
+__CJMetadataStart:
+    .quad L_CJMetadataHeader
 
     .section __DATA,__mod_init_func,mod_init_funcs
     .p2align 3
