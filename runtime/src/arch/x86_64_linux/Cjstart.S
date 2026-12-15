@@ -65,7 +65,9 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     .p2align  3
     .quad __CJ_Fini_End
 
-.macro CJMETA_RANGE sec
+.macro CJMETA_RANGE sec, flags
+    .pushsection \sec,"\flags",@progbits
+    .popsection
     .weak   __start_\sec
     .hidden __start_\sec
     .weak   __stop_\sec
@@ -85,23 +87,23 @@ __CJMetadataStart:
     .long 0x12345678
     .long 0x80000001
     .quad 0
-    CJMETA_RANGE cjmeta_sdk_version
-    CJMETA_RANGE cjmeta_methodinfo
-    CJMETA_RANGE cjmeta_globalinitfunc
-    CJMETA_RANGE cjmeta_stringpooldict
-    CJMETA_RANGE cjmeta_stringpool
-    CJMETA_RANGE cjmeta_stackmap
-    CJMETA_RANGE cjmeta_gctib
-    CJMETA_RANGE cjmeta_gcroots
-    CJMETA_RANGE cjmeta_typetemplate
-    CJMETA_RANGE cjmeta_typeinfo
-    CJMETA_RANGE cjmeta_type_fields
-    CJMETA_RANGE cjmeta_mtable
-    CJMETA_RANGE cjmeta_innerty_eds
-    CJMETA_RANGE cjmeta_outerty_eds
-    CJMETA_RANGE cjmeta_static_generic_ti
-    CJMETA_RANGE cjmeta_gcflags
-    CJMETA_RANGE cjmeta_reflect_pkginfo
-    CJMETA_RANGE cjmeta_reflect_gv
-    CJMETA_RANGE cjmeta_reflect_generic_ti
-    CJMETA_RANGE cjmeta_type_ext
+    CJMETA_RANGE cjmeta_sdk_version, awR
+    CJMETA_RANGE cjmeta_methodinfo, aR
+    CJMETA_RANGE cjmeta_globalinitfunc, awR
+    CJMETA_RANGE cjmeta_stringpooldict, aR
+    CJMETA_RANGE cjmeta_stringpool, aR
+    CJMETA_RANGE cjmeta_stackmap, aR
+    CJMETA_RANGE cjmeta_gctib, aR
+    CJMETA_RANGE cjmeta_gcroots, awR
+    CJMETA_RANGE cjmeta_typetemplate, awR
+    CJMETA_RANGE cjmeta_typeinfo, awR
+    CJMETA_RANGE cjmeta_type_fields, awR
+    CJMETA_RANGE cjmeta_mtable, awR
+    CJMETA_RANGE cjmeta_innerty_eds, awR
+    CJMETA_RANGE cjmeta_outerty_eds, aR
+    CJMETA_RANGE cjmeta_static_generic_ti, aR
+    CJMETA_RANGE cjmeta_gcflags, aR
+    CJMETA_RANGE cjmeta_reflect_pkginfo, awR
+    CJMETA_RANGE cjmeta_reflect_gv, awR
+    CJMETA_RANGE cjmeta_reflect_generic_ti, awR
+    CJMETA_RANGE cjmeta_type_ext, awR

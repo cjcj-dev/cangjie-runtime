@@ -55,11 +55,14 @@ function(make_cangjie_lib target_name)
         set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
     elseif(NOT MINGW)
         list(APPEND flags_to_compile "-Wl,-z,relro,-z,now,-z,noexecstack")
-        if(ANDROID OR CANGJIE_HWASAN_SUPPORT)
-            # We need use our lld since we have modification to make it link properly,
-            # otherwise it will has false alignment and finally lead to a SEGV when load std-lib.
+        if(ANDROID OR CANGJIE_HWASAN_SUPPORT OR
+           (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND EXISTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld"))
+            # Use the bundled ld.lld on Linux/Android ELF shared links so stdlib
+            # matches cjc's driver linker (consistent __start_/__stop_ resolution
+            # under --no-undefined and required alignment for Android/HWASan).
             list(APPEND flags_to_compile "-fuse-ld=$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
-        endif()    
+            set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
+        endif()
     endif()
 
     if(MINGW)

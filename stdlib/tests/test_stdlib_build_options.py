@@ -341,6 +341,64 @@ make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
                                 f"lib/{triple}_cjnative/libcangjie-std-sample{ext}")
                     self.assertIn(archive.as_posix(), query.split("  outputs:")[0], query)
 
+    def test_linux_bundled_lld_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src"
+            source.mkdir()
+            sdk = root / "sdk"
+            lld = sdk / "third_party/llvm/bin/ld.lld"
+            lld.parent.mkdir(parents=True)
+            lld.write_text("", encoding="utf-8")
+            (source / "CMakeLists.txt").write_text(
+                """cmake_minimum_required(VERSION 3.16.5)
+project(StdlibLinuxLld NONE)
+set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
+set(CJNATIVE_BACKEND cjnative)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SHARED_LIBRARY_SUFFIX .so)
+set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_x86_64)
+set(CMAKE_C_COMPILER clang)
+set(CMAKE_C_COMPILER_ID "${COMPILER_ID}")
+set(TRIPLE x86_64-unknown-linux-gnu)
+set(LINKER_OPTION_PREFIX "-Wl,")
+set(RUNTIME_COMMON_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+function(cj_resolve_depends output)
+    set(${output} ${ARGN} PARENT_SCOPE)
+endfunction()
+list(APPEND CMAKE_MODULE_PATH "@STDLIB@/libs/cmake")
+include(MakeCJNATIVEStdSharedLib)
+make_cangjie_lib(std-sample IS_SHARED)
+""".replace("@STDLIB@", STDLIB.as_posix()),
+                encoding="utf-8",
+            )
+            env_with_sdk = {**os.environ, "CANGJIE_HOME": sdk.as_posix()}
+            env_no_sdk = {k: v for k, v in os.environ.items() if k != "CANGJIE_HOME"}
+            for name, compiler_id, env, expect_lld in [
+                ("clang-with-sdk", "Clang", env_with_sdk, True),
+                ("clang-without-sdk", "Clang", env_no_sdk, False),
+                ("gnu-with-sdk", "GNU", env_with_sdk, False),
+            ]:
+                with self.subTest(case=name):
+                    cmds = ninja_commands(
+                        source, root / name, "std-sample",
+                        f"-DCOMPILER_ID={compiler_id}",
+                        "-DCMAKE_BUILD_TYPE=Release",
+                        env=env,
+                    )
+                    links = [args for args in cmds if "-shared" in args]
+                    self.assertEqual(len(links), 1, cmds)
+                    args = links[0]
+                    expected_flag = f"-fuse-ld={lld.as_posix()}"
+                    self.assertEqual(expected_flag in args, expect_lld, args)
+                    if expect_lld:
+                        self.assertTrue(
+                            any(tok.startswith(f"LD_LIBRARY_PATH={(sdk / 'third_party/llvm/lib').as_posix()}:")
+                                for tok in args),
+                            args,
+                        )
+
     def test_build_cli_reconfigures_both_cache_values(self):
         main = runpy.run_path(str(STDLIB / "build.py"))["main"]
         launchers = {
