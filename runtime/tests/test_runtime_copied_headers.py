@@ -31,7 +31,7 @@ def main():
     library = work / 'relocated/deferred-sodepot'
     library.mkdir(parents=True, exist_ok=True)
     identities = {}
-    for name in ('libcangjie-runtime.so', 'libboundscheck.so'):
+    for name in ('libcangjie-runtime.so',):
         original = Path(fields['LIB_DIR']) / name
         shutil.copy2(original, library / name)
         assert sha(original) == sha(library / name)

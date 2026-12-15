@@ -91,7 +91,7 @@ def exercise(args, source, evidence):
         assert args.profile != 'gcunit', 'baseline reproducer is the reported standalone entry'
         (evidence / 'products.sha256').write_text(''.join(
             hashlib.sha256((library / name).read_bytes()).hexdigest() + '  ' + name + '\n'
-            for name in ('libcangjie-runtime.so', 'libboundscheck.so')))
+            for name in ('libcangjie-runtime.so',)))
         rc = run('standalone', ['bash', source / 'tests/gc_unit/run_standalone.sh'], env)
         log = (evidence / 'standalone.log').read_text()
         assert rc != 0 and 'MRT_CopyDisjointWords' in log and 'undefined reference' in log
@@ -124,7 +124,7 @@ def exercise(args, source, evidence):
     assert run('identity-resolve-relocated', ['python3', helper, source, library, copied, '--resolve-root']) == 0
     detached = evidence / 'detached-pair'
     detached.mkdir()
-    for name in ('libcangjie-runtime.so', 'libboundscheck.so'):
+    for name in ('libcangjie-runtime.so',):
         shutil.copy2(library / name, detached / name)
     assert run('identity-detached-ambiguous', ['python3', helper, source, detached, detached, '--resolve-root']) == 2
     assert run('identity-detached-explicit', ['python3', helper, source, detached, copied,
@@ -154,7 +154,7 @@ def exercise(args, source, evidence):
     recipe.write_bytes(recipe_bytes)
     inventory.write_bytes(inventory_bytes)
     assert run('identity-restored', validate) == 0
-    products = [obj, library / 'libcangjie-runtime.so', library / 'libboundscheck.so']
+    products = [obj, library / 'libcangjie-runtime.so']
     (evidence / 'products.sha256').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + str(p) + '\n' for p in products))
     env.update(GCV2_RUNTIME_LIB_DIR=str(library), GCV2_RUNTIME_OUTPUT_ROOT=str(copied),
                LD_LIBRARY_PATH=str(library), GC_UNIT_OUT=str(evidence / 'standalone'))
@@ -166,7 +166,7 @@ def exercise(args, source, evidence):
             # the explicit Copy object is removed. Preserve the native recipe
             # and full symbol table before testing the corrected boundary.
             inherited = original.replace(
-                '"$<TARGET_FILE:cangjie-runtime>" "$<TARGET_FILE:boundscheck>" pthread dl',
+                '"$<TARGET_FILE:cangjie-runtime>" pthread dl',
                 'cangjie-runtime').replace(
                 'target_sources(cj_gc_unit PRIVATE $<TARGET_OBJECTS:RuntimeCopy>)',
                 '# explicit Copy object removed from old interface control')
@@ -240,7 +240,7 @@ def exercise(args, source, evidence):
                 'project(ExternalGcUnit LANGUAGES C CXX)',
                 f'set(GCV2_RUNTIME_LIB_DIR "{library}")',
                 f'set(GCV2_RUNTIME_OUTPUT_ROOT "{copied}")',
-                'include_directories("${CMAKE_SOURCE_DIR}/third_party/third_party_bounds_checking_function/include")',
+                'include_directories("${CMAKE_SOURCE_DIR}/src/Base")',
                 'include_directories("${CMAKE_SOURCE_DIR}/src/CJThread/src/runtime/schedule/include")',
                 f'include_directories("{copied}/include")',
                 'add_subdirectory(tests/gc_unit)', '']))

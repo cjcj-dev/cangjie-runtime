@@ -117,7 +117,7 @@ def qualify(args):
     cache = (build / 'CMakeCache.txt').read_text()
     root = Path(re.search(r'^OUTPUT_TEMP_PATH:INTERNAL=(.*)$', cache, re.M)[1])
     library = next(root.glob('lib/*/libcangjie-runtime.so')).parent
-    products = [library / 'libcangjie-runtime.so', library / 'libboundscheck.so']
+    products = [library / 'libcangjie-runtime.so']
     identity('product-at-publication', products)
     shutil.copytree(root, evidence / 'publication')
     shutil.copy2(build / 'CMakeCache.txt', evidence / 'CMakeCache.txt')
@@ -175,7 +175,7 @@ def qualify(args):
         if recipe['copy_object']:
             link.append(recipe['copy_object'])
         link += ['-L' + str(library), '-Wl,-rpath,' + str(library), '-Wl,--exclude-libs,ALL',
-                 '-lcangjie-runtime', '-lboundscheck', '-o', str(elf)]
+                 '-lcangjie-runtime', '-o', str(elf)]
         need('cut-test-link', link, env)
         identity('cut-at-link', [elf] + products)
         arm('cut-budget', elf, True)

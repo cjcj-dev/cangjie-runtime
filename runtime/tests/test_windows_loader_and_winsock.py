@@ -163,7 +163,7 @@ class WindowsLoaderAndWinsockTest(unittest.TestCase):
                 "-isystem", str(mingw_cxx),
                 "-isystem", str(mingw_cxx / "x86_64-w64-mingw32"),
                 "-isystem", str(mingw_inc),
-                f"-I{RUNTIME_ROOT / 'third_party/third_party_bounds_checking_function/include'}",
+                f"-I{RUNTIME_ROOT / 'src/Base'}",
                 f"-I{RUNTIME_ROOT / 'include'}",
                 f"-I{RUNTIME_ROOT / 'src'}",
                 f"-I{RUNTIME_ROOT / 'src/os/Windows'}",

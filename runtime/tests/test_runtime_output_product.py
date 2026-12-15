@@ -148,7 +148,7 @@ def main():
         print(f'PRODUCT_COMPILE_INPUT_ASSERT arm={name} value={value} id={config}', flush=True)
         if args.build:
             record['captured_at'] = time.time()
-            for file in ['libcangjie-runtime.so', 'libboundscheck.so']:
+            for file in ['libcangjie-runtime.so']:
                 shutil.copy2(lib / file, arm / file)
                 record[file] = sha(arm / file)
                 assert record[file] == sha(lib / file)
@@ -164,7 +164,7 @@ def main():
             assert record['resolver_rc'] == 0
             selected = Path((arm / 'resolver.log').read_text().strip())
             assert selected == lib.resolve(), 'resolver selected another directory'
-            for file in ['libcangjie-runtime.so', 'libboundscheck.so']:
+            for file in ['libcangjie-runtime.so']:
                 assert sha(selected / file) == record[file], 'resolver selected another product'
         records.append(record)
         (work / 'records.json').write_text(json.dumps(records, indent=2))
@@ -172,12 +172,12 @@ def main():
             print('PRODUCT_ISOLATION_ASSERT off=' + records[0]['id'] + ' on=' + config, flush=True)
             assert records[0]['id'] != config, 'different product configurations share an identity'
             if args.build:
-                for file in ['libcangjie-runtime.so', 'libboundscheck.so']:
+                for file in ['libcangjie-runtime.so']:
                     assert sha(Path(records[0]['lib_dir']) / file) == records[0][file], 'ON overwrote OFF product'
     print('PRODUCT_RESTORATION_ASSERT off=' + records[0]['id'] + ' restored=' + records[2]['id'], flush=True)
     assert records[0]['id'] == records[2]['id'], 'restoring input did not restore identity'
     if args.build:
-        for file in ['libcangjie-runtime.so', 'libboundscheck.so']:
+        for file in ['libcangjie-runtime.so']:
             assert records[0][file] == records[2][file], 'restored product bytes differ'
     print(f'PRODUCT_LAYOUT_OK mode={args.mode} build={args.build} N=3', flush=True)
 

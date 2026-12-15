@@ -12,7 +12,7 @@ run('configure',['cmake','-S',runtime,'-B',build,'-G','Ninja','-DMACOS_FLAG=1','
 run('build',['cmake','--build',build,'--parallel','2']);run('install',['cmake','--install',build]);
 function files(root){return fs.readdirSync(root,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(root,e.name)):[path.join(root,e.name)]);}
 const libraries=files(install).filter(p=>/libcangjie-runtime\.dylib$/.test(p));assert.equal(libraries.length,1);const lib=path.dirname(libraries[0]);
-const headers=[runtime+'/src',runtime+'/src/Loader/BinaryFile',runtime+'/include',runtime+'/src/CJThread/src/runtime/schedule/include',runtime+'/third_party/third_party_bounds_checking_function/include',runtime+'/src/os/Macos',...files(build).filter(p=>p.endsWith(path.sep+'log.h')).map(p=>path.dirname(p))];
+const headers=[runtime+'/src',runtime+'/src/Loader/BinaryFile',runtime+'/include',runtime+'/src/CJThread/src/runtime/schedule/include',runtime+'/src/Base',runtime+'/src/os/Macos',...files(build).filter(p=>p.endsWith(path.sep+'log.h')).map(p=>path.dirname(p))];
 const common=['clang++','-std=gnu++17','-O2',...headers.map(p=>'-I'+p)],dll=path.join(out,'readscope-fixture.dylib'),exe=path.join(out,'readscope-consumer');
 run('fixture-link',[...common,'-dynamiclib',path.join(here,'apple-fixture.cpp'),'-L'+lib,'-lcangjie-runtime','-Wl,-rpath,'+lib,'-o',dll]);
 run('consumer-link',[...common,path.join(here,'apple-consumer.cpp'),'-L'+lib,'-lcangjie-runtime','-Wl,-rpath,'+lib,'-o',exe]);

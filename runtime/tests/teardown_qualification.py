@@ -79,7 +79,7 @@ def qualify(args):
         library = evidence / 'publication/lib' / libraries[0].parent.name
         elf = evidence / 'standalone/cj_gc_unit'
         elf.chmod(0o755)
-        artifacts = [elf, library / 'libcangjie-runtime.so', library / 'libboundscheck.so']
+        artifacts = [elf, library / 'libcangjie-runtime.so']
         (evidence / 'reuse.json').write_text(json.dumps(dict(run=37322917803, source=str(reuse),
             product_source=BASE, retained_candidate='59510a3e459f25b49e8afaf2399406ccf3745a22'), indent=2))
         for name in ('domain.json', 'configure.log', 'product-at-link.sha256', 'elf-at-link.sha256'):
@@ -102,7 +102,7 @@ def qualify(args):
         if len(libraries) != 1:
             raise ValueError('expected one product publication')
         library = libraries[0].parent
-        identity('product-at-link', [library / 'libcangjie-runtime.so', library / 'libboundscheck.so'])
+        identity('product-at-link', [library / 'libcangjie-runtime.so'])
         shutil.copytree(root, evidence / 'publication')
         library = evidence / 'publication' / library.relative_to(root)
         env.update(GCV2_RUNTIME_LIB_DIR=str(library), GCV2_RUNTIME_OUTPUT_ROOT=str(evidence / 'publication'),
@@ -112,7 +112,7 @@ def qualify(args):
         if 'GC_UNIT_BUILD_ONLY_DONE tests_executed=0' not in (evidence / 'standalone-build-only.log').read_text():
             raise ValueError('build-only branch not observed')
         elf = evidence / 'standalone/cj_gc_unit'
-        artifacts = [elf, library / 'libcangjie-runtime.so', library / 'libboundscheck.so']
+        artifacts = [elf, library / 'libcangjie-runtime.so']
         identity('elf-at-link', artifacts)
     need('elf-headers', ['readelf', '-h', '-l', elf])
     need('elf-symbols', ['nm', '--defined-only', '-C', elf])

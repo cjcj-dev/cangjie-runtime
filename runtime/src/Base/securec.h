@@ -359,6 +359,10 @@ static inline CJ_SECUREC_PRINTF_ATTR(4, 0) int cj_securec_vsnprintf_s(
         strDest[0] = '\0';
         return -1;
     }
+    if (count == (size_t)-1) {
+        /* _TRUNCATE: cap at destMax - 1 so truncation preserves the NUL-terminated prefix. */
+        count = destMax - 1;
+    }
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
@@ -444,7 +448,17 @@ static inline int cj_securec_scanf_has_unsuppressed_buf_spec(const char* format)
         while (*p >= '0' && *p <= '9') {
             ++p;
         }
-        while (*p == 'h' || *p == 'l' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'L') {
+        if (*p == '$') {
+            ++p;
+            if (*p == '*') {
+                suppressed = 1;
+                ++p;
+            }
+            while (*p >= '0' && *p <= '9') {
+                ++p;
+            }
+        }
+        while (*p == 'h' || *p == 'l' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'L' || *p == 'm') {
             ++p;
         }
         if (*p == '[') {

@@ -149,10 +149,10 @@ if not matrix_ok: sys.exit(2)
 if CROSS: sys.exit(0)
 green=results[0]; tree=Path(green['tree']); pair=Path(green['library']).parent
 exe=OUT/('registers.exe' if not APPLE else 'registers')
-incs=['src','src/Loader/BinaryFile','src/Heap','src/Heap/z/os/'+('bsd' if APPLE else 'windows'),'src/CJThread/src/runtime/schedule/include','include','third_party/third_party_bounds_checking_function/include','src/os/Windows']
+incs=['src','src/Loader/BinaryFile','src/Heap','src/Heap/z/os/'+('bsd' if APPLE else 'windows'),'src/CJThread/src/runtime/schedule/include','include','src/Base','src/os/Windows']
 cmd=['clang++','-std=gnu++17','-O0','-g','-pthread','-fno-rtti','-fno-omit-frame-pointer']+['-I'+str(tree/p) for p in incs]
 if green['headers']: cmd+=['-I'+green['headers']]
-cmd += [SOURCE/'tests/return_safepoint/registers.cpp',SOURCE/('tests/return_safepoint/registers_'+CPU+'.S'),'-L'+str(pair),'-lcangjie-runtime','-lboundscheck','-o',exe]
+cmd += [SOURCE/'tests/return_safepoint/registers.cpp',SOURCE/('tests/return_safepoint/registers_'+CPU+'.S'),'-L'+str(pair),'-lcangjie-runtime','-o',exe]
 if APPLE: cmd+=['-Wl,-rpath,'+str(pair)]
 rc=run(cmd,OUT/'test-build.log')
 if rc: sys.exit(rc)

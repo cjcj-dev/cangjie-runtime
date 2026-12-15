@@ -65,40 +65,17 @@ def replace(path, old, new):
 bat = TREE / "build/build_cjthread_windows.bat"
 config = TREE / "config.cmake"
 parent = TREE / "CMakeLists.txt"
-dependency = TREE / "third_party/third_party_bounds_checking_function"
-url = "https://gitcode.com/openharmony/third_party_bounds_checking_function"
 if ARM == "baseline":
     # Restore the exact baseline build inputs; all other runtime sources are the
-    # same candidate tree, isolating the two build entry fixes.
+    # same candidate tree, isolating the build entry fixes.
     for path in [bat, config]:
         relative = "runtime/" + path.relative_to(TREE).as_posix()
         path.write_text(subprocess.check_output([GIT, "-C", REPO, "show", BASE + ":" + relative]).decode("utf-8"), encoding="utf-8")
-    # Isolate the path failure from the separately tested acquisition failure.
-    assert run([GIT, "clone", "--depth", "1", "--branch", "OpenHarmony-v6.0-Release",
-                url, dependency], "dependency-seed") == 0
 elif ARM == "cut-path":
     replace(bat, '    cd /d "%BUILD_PATH%"', '    cd /d "%PROJECT_PATH%"')
 elif ARM == "cut-output":
     replace(parent, 'set(OTHER_DEFINITIONS " -DRUNTIME_OUTPUT_ROOT=${CMAKE_OUTPUT_DIRECTORY}")',
             'set(OTHER_DEFINITIONS " -DRUNTIME_OUTPUT_ROOT=${CMAKE_OUTPUT_DIRECTORY}/cut-output")')
-elif ARM in ["incomplete", "cut-dependency-overlay"]:
-    dependency.mkdir(parents=True)
-    if ARM == "cut-dependency-overlay":
-        guard = 'if(NOT EXISTS "${BOUNDSCHECK}/include/securec.h")\n' + \
-                '    message(FATAL_ERROR "Boundscheck dependency is incomplete: ${BOUNDSCHECK}/include/securec.h is missing")\nendif()\n'
-        overlay = 'file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/CMakeLists.txt" DESTINATION "${BOUNDSCHECK}/")\n'
-        replace(config, guard + overlay, overlay + guard)
-elif ARM in ["clone-failure", "cut-clone-result"]:
-    if ARM == "cut-clone-result":
-        replace(config, 'if(NOT _boundscheck_result STREQUAL "0")',
-                'if(_boundscheck_result STREQUAL "0")')
-    # A real git clone of an empty repository lacks the requested release tag.
-    # Redirect only this child's URL via Git's documented per-process config.
-    empty = WORK / "empty.git"
-    assert run([GIT, "init", "--bare", empty], "empty-repository") == 0
-    ENV.update(GIT_CONFIG_COUNT="1",
-               GIT_CONFIG_KEY_0="url." + empty.as_posix() + ".insteadOf",
-               GIT_CONFIG_VALUE_0=url)
 elif ARM not in ["green", "restored"]:
     raise ValueError(ARM)
 
@@ -113,14 +90,7 @@ command = ["cmake", "-S", TREE, "-B", build, "-G", "Ninja",
 rc = run(command, "configure")
 text = (LOG / "configure.log").read_text(errors="replace")
 checks = {}
-if ARM in ["incomplete", "clone-failure", "cut-dependency-overlay", "cut-clone-result"]:
-    marker = "Boundscheck dependency is incomplete:" if ARM in ["incomplete", "cut-dependency-overlay"] else "Boundscheck clone failed:"
-    checks["dependency_diagnostic"] = rc != 0 and marker in text
-    checks["no_child_on_invalid_dependency"] = "build cjthread for windows on windows" not in text
-    checks["no_dependency_overlay_on_failure"] = not (dependency / "CMakeLists.txt").exists()
-    expected_failures = {"cut-dependency-overlay": ["no_dependency_overlay_on_failure"],
-                         "cut-clone-result": ["dependency_diagnostic"]}.get(ARM, [])
-else:
+if True:
     checks["native_configure"] = rc == 0
     caches = [p for p in TREE.rglob("CMakeCache.txt")
               if "CMAKE_PROJECT_NAME:STATIC=cjthread" in p.read_text(errors="replace")]

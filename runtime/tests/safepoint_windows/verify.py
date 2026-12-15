@@ -21,13 +21,13 @@ tree = Path(os.environ["RUNNER_TEMP"]) / "safepoint-product" / "runtime"
 product = out / "candidate/product"
 includes = ["src", "src/Loader/BinaryFile", "src/Heap", "src/Heap/z/os/windows",
             "CMakebuild/runtime-staging/include", "include",
-            "third_party/third_party_bounds_checking_function/include", "src/os/Windows"]
+            "src/Base", "src/os/Windows"]
 exe = out / "sentinel.exe"
 command = ["clang++", "-std=gnu++17", "-O0", "-g", "-pthread", "-fno-rtti",
            "-fno-omit-frame-pointer", "-fvisibility-inlines-hidden"]
 command += ["-I" + str(tree / x) for x in includes]
 command += [here / "sentinel.cpp", here / "bridge.S", "-L" + str(product),
-            "-lcangjie-runtime", "-lboundscheck", "-o", exe]
+            "-lcangjie-runtime", "-o", exe]
 if sys.argv[1:] == ["--link"]:
     with (out / "link.log").open("w") as log:
         rc = subprocess.run([str(x) for x in command], stdout=log, stderr=subprocess.STDOUT).returncode

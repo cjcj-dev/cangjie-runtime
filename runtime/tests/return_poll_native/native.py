@@ -131,12 +131,12 @@ green, cut = arms
 tree = Path(green['tree']); product = Path(green['library']).parent
 incs = ['src', 'src/Loader/BinaryFile', 'src/Heap', 'src/Heap/z/os/'+('bsd' if APPLE else 'windows'),
         'src/CJThread/src/runtime/schedule/include', 'include',
-        'third_party/third_party_bounds_checking_function/include', 'src/os/Windows']
+        'src/Base', 'src/os/Windows']
 common = ['clang++', '-std=gnu++17', '-O0', '-g', '-pthread', '-fno-rtti', '-fno-omit-frame-pointer',
           '-fvisibility-inlines-hidden'] + ['-I'+str(tree/i) for i in incs]
 if green['headers']:
     common += ['-I'+green['headers']]
-common += [HERE/'pair.cpp', HERE/'bridge.S', '-L'+str(product), '-lcangjie-runtime', '-lboundscheck']
+common += [HERE/'pair.cpp', HERE/'bridge.S', '-L'+str(product), '-lcangjie-runtime']
 if APPLE:
     common += ['-Wl,-rpath,'+str(product)]
 executables = {}

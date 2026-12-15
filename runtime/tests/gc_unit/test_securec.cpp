@@ -258,6 +258,15 @@ SEC_TEST(SecureC, SprintfAndSnprintfSemantics)
     SEC_EXPECT_EQ(snprintf_s(buf, 4, 8, "abcdef"), -1);
     SEC_EXPECT_EQ(buf[0], '\0');
 
+    // snprintf_s / vsnprintf_s with _TRUNCATE ((size_t)-1) preserves truncated NUL-terminated prefix.
+    SEC_EXPECT_EQ(snprintf_s(buf, 5, static_cast<size_t>(-1), "abcdef"), -1);
+    SEC_EXPECT_EQ(std::strcmp(buf, "abcd"), 0);
+    SEC_EXPECT_EQ(CallVsnprintfHelper(buf, 4, static_cast<size_t>(-1), "hello"), -1);
+    SEC_EXPECT_EQ(std::strcmp(buf, "hel"), 0);
+    // _TRUNCATE when output fits returns printed char count.
+    SEC_EXPECT_EQ(snprintf_s(buf, sizeof(buf), static_cast<size_t>(-1), "ok"), 2);
+    SEC_EXPECT_EQ(std::strcmp(buf, "ok"), 0);
+
     // vsnprintf_s truncation with destMax > count.
     SEC_EXPECT_EQ(CallVsnprintfHelper(buf, sizeof(buf), 3, "hello"), -1);
     SEC_EXPECT_EQ(std::strcmp(buf, "hel"), 0);
@@ -303,13 +312,16 @@ SEC_TEST(SecureC, StrtokAndSscanf)
     SEC_EXPECT_EQ(stime, 222ULL);
     SEC_EXPECT_EQ(starttime, 333ULL);
 
-    // Fail-closed on unsuppressed buffer specifiers (%s/%c/%[) and NULL inputs.
+    // Fail-closed on unsuppressed buffer specifiers (%s/%c/%[, %ms, %1$s) and NULL inputs.
     char dummy[8] = {};
+    char* allocDummy = nullptr;
     SEC_EXPECT_EQ(sscanf_s(nullptr, "%ld", &bootTime), -1);
     SEC_EXPECT_EQ(sscanf_s("123", nullptr), -1);
     SEC_EXPECT_EQ(sscanf_s("abc", "%s", dummy), -1);
     SEC_EXPECT_EQ(sscanf_s("a", "%c", dummy), -1);
     SEC_EXPECT_EQ(sscanf_s("abc", "%[a-z]", dummy), -1);
+    SEC_EXPECT_EQ(sscanf_s("abc", "%ms", &allocDummy), -1);
+    SEC_EXPECT_EQ(sscanf_s("abc", "%1$s", dummy), -1);
 }
 
 #ifdef SECUREC_TEST_STANDALONE

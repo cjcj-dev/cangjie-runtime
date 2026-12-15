@@ -15,14 +15,6 @@ cxx="$(xcrun --sdk "$sdk_name" --find clang++)"
 target_arch="${BSD_BACKING_ARCH:-$(uname -m)}"
 # When BSD_BACKING_SIM_UDID is set, cases run inside that booted iOS
 # simulator via simctl spawn instead of directly on the host.
-bc="runtime/third_party/third_party_bounds_checking_function"
-if [[ ! -f "$bc/include/securec.h" ]]; then
-  git clone --depth 1 --branch OpenHarmony-v6.0-Release \
-    https://gitcode.com/openharmony/third_party_bounds_checking_function \
-    "$bc"
-fi
-test -f "$bc/include/securec.h"
-
 work="$(mktemp -d)"
 # Optional CI evidence: copy before the temporary build directory is removed.
 cleanup() {
@@ -53,7 +45,7 @@ flags=(
   -I runtime/src/Heap
   -I runtime/src/Heap/z/os/bsd
   -I runtime/src/Mutator
-  -I "$bc/include"
+  -I runtime/src/Base
   -I "$cj/runtime/schedule/include"
   -I "$cj/runtime/schedule/include/inner"
   -I "$cj/runtime/schedule/include/inner/gas/$gas"

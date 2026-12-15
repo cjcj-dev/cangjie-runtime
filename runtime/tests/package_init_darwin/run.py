@@ -51,7 +51,6 @@ object_path = (Path(compile_entry['directory']) / compile_cmd[compile_cmd.index(
 link_cwd = BUILD / 'src'
 link_cmd = shlex.split((link_cwd / 'CMakeFiles/cangjie-runtime.dir/link.txt').read_text())
 product = (link_cwd / link_cmd[link_cmd.index('-o') + 1]).resolve()
-bounds, = list(BUILD.rglob('libboundscheck.dylib'))
 # Retain exact recipes and product sources, not just pass markers.
 (OUT / 'compile-command.json').write_text(json.dumps(compile_entry, indent=2))
 (OUT / 'link-command.txt').write_text(shlex.join(link_cmd) + '\n')
@@ -72,7 +71,7 @@ assert '_CJ_MCC_NewObject' in symbols, 'positive symbol control'
 includes = [ROOT / 'runtime/src', ROOT / 'runtime/src/Heap', ROOT / 'runtime/include',
             ROOT / 'runtime/src/Loader/BinaryFile',
             ROOT / 'runtime/src/CJThread/src/runtime/schedule/include',
-            ROOT / 'runtime/third_party/third_party_bounds_checking_function/include']
+            ROOT / 'runtime/src/Base']
 # Installed/generated public CJThread headers are under output/**/include.
 includes += list((ROOT / 'runtime/output').glob('**/include'))
 # Use the configured platform header paths and product layout definitions.
@@ -82,8 +81,8 @@ caller = OUT / 'caller'
 command = ['clang++', '-std=c++17', '-O0', '-g', '-fno-rtti', '-pthread']
 command += product_defines + ['-I' + str(p) for p in includes]
 command += [str(Path(__file__).with_name('caller.cpp')), str(Path(__file__).with_name('caller.S')),
-            '-L' + str(product.parent), '-L' + str(bounds.parent),
-            '-Wl,-rpath,' + str(product.parent), '-lcangjie-runtime', '-lboundscheck', '-o', str(caller)]
+            '-L' + str(product.parent),
+            '-Wl,-rpath,' + str(product.parent), '-lcangjie-runtime', '-o', str(caller)]
 assert run(command, OUT / 'caller-build.log') == 0
 caller_sha = sha(caller)
 
@@ -96,7 +95,6 @@ def arm(name):
     directory = OUT / name
     directory.mkdir()
     target = directory / product.name
-    shutil.copy2(bounds, directory / bounds.name)
     cmd = link_cmd.copy()
     cmd[cmd.index('-o') + 1] = str(target)
     export_cut = name.removeprefix('export-') if name.startswith('export-') else None
@@ -129,7 +127,7 @@ def arm(name):
                 matched += 1
         assert matched == 1, 'must replace the actual linked product object'
     assert run(cmd, directory / 'link.log', link_cwd) == 0
-    hashes = dict(caller=caller_sha, runtime=sha(target), boundscheck=sha(directory / bounds.name))
+    hashes = dict(caller=caller_sha, runtime=sha(target))
     (directory / 'sha256.json').write_text(json.dumps(hashes, indent=2))
     if export_cut:
         assert run([llvm_nm, '--defined-only', str(target)], directory / 'defined.txt') == 0

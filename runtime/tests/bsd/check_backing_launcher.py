@@ -64,14 +64,6 @@ def main():
     print(metadata, end='')
     assert 'version=3.2.' in metadata, 'regression requires Apple system Bash 3.2'
 
-    # Fetch the unchanged dependency once before arms share the source tree.
-    bc = ROOT / 'runtime/third_party/third_party_bounds_checking_function'
-    if not (bc / 'include/securec.h').exists():
-        subprocess.run(['git', 'clone', '--depth', '1', '--branch',
-                        'OpenHarmony-v6.0-Release',
-                        'https://gitcode.com/openharmony/third_party_bounds_checking_function',
-                        str(bc)], check=True)
-
     def run(arm):
         evidence = OUT / arm
         evidence.mkdir()

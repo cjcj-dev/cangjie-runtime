@@ -110,16 +110,11 @@ class RuntimeProvenanceGeneratorTest(unittest.TestCase):
     def test_repository_free_identity_ignores_declarations_and_tracks_source_content(self):
         non_repo = self.root / "not-a-repository"
         source = non_repo / "runtime"
-        (source / "src").mkdir(parents=True)
+        (source / "src" / "Base").mkdir(parents=True)
         source_file = source / "src" / "source.cpp"
         source_file.write_text("source-a\n", encoding="utf-8")
-        boundscheck = source / "third_party" / "third_party_bounds_checking_function"
-        boundscheck_header = boundscheck / "include" / "input.h"
-        boundscheck_header.parent.mkdir(parents=True)
-        boundscheck_header.write_text("boundscheck-a\n", encoding="utf-8")
-        (boundscheck / "src").mkdir()
-        (boundscheck / "src" / "input.c").write_text("product source\n", encoding="utf-8")
-        (boundscheck / "CMakeLists.txt").write_text("product cmake\n", encoding="utf-8")
+        securec_header = source / "src" / "Base" / "securec.h"
+        securec_header.write_text("securec-a\n", encoding="utf-8")
 
         env_a = self.generate(repository=non_repo, source=source, env_commit="source-a")
         env_a_stamp = self.stamp(env_a)
@@ -129,22 +124,15 @@ class RuntimeProvenanceGeneratorTest(unittest.TestCase):
         generated_build = source / "tests" / "gc_unit" / "build_standalone"
         generated_build.mkdir(parents=True)
         (generated_build / "generated.txt").write_text("build output\n", encoding="utf-8")
-        boundscheck_metadata = boundscheck / ".git"
-        boundscheck_metadata.mkdir()
-        (boundscheck_metadata / "config").write_text("vcs metadata\n", encoding="utf-8")
-        boundscheck_build = boundscheck / "build-release" / "CMakeFiles"
-        boundscheck_build.mkdir(parents=True)
-        (boundscheck_build / "generated.c").write_text("build output\n", encoding="utf-8")
-        (boundscheck / "Makefile").write_text("build output\n", encoding="utf-8")
         env_b = self.generate(repository=non_repo, source=source, env_commit="source-b")
         self.assertEqual(env_a_stamp, self.stamp(env_b))
         self.assertIn("CJRT-DECLARED:source-b", env_b)
 
-        boundscheck_header.write_text("boundscheck-b\n", encoding="utf-8")
-        changed_boundscheck = self.generate(repository=non_repo, source=source, env_commit="source-a")
-        self.assertNotEqual(env_a_stamp, self.stamp(changed_boundscheck))
+        securec_header.write_text("securec-b\n", encoding="utf-8")
+        changed_securec = self.generate(repository=non_repo, source=source, env_commit="source-a")
+        self.assertNotEqual(env_a_stamp, self.stamp(changed_securec))
 
-        boundscheck_header.write_text("boundscheck-a\n", encoding="utf-8")
+        securec_header.write_text("securec-a\n", encoding="utf-8")
         restored = self.generate(repository=non_repo, source=source, env_commit="source-a")
         self.assertEqual(env_a_stamp, self.stamp(restored))
 
@@ -156,7 +144,6 @@ class RuntimeProvenanceGeneratorTest(unittest.TestCase):
         non_repo = self.root / "not-a-repository"
         source = non_repo / "runtime"
         git_files = (
-            source / "third_party" / "third_party_bounds_checking_function" / ".git",
             source / "src" / "nested" / ".git",
             source / "include" / ".git",
         )

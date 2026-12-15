@@ -48,7 +48,6 @@ for name in ('zPhysicalMemoryBacking_bsd.cpp', 'SysCall.cpp'):
 link_cwd = BUILD / 'src'
 link_command = shlex.split((link_cwd / 'CMakeFiles/cangjie-runtime.dir/link.txt').read_text())
 product = (link_cwd / link_command[link_command.index('-o') + 1]).resolve()
-bounds, = list(BUILD.rglob('libboundscheck.dylib'))
 (OUT / 'link-command.txt').write_text(shlex.join(link_command) + '\n')
 reader = shutil.which('llvm-nm')
 assert reader, 'llvm-nm --defined-only required'
@@ -64,8 +63,8 @@ caller = OUT / 'caller'
 command = ['clang++', '-std=c++14', '-pthread']
 command += [token for token in compile_command if token.startswith(('-I', '-D'))]
 command += [str(Path(__file__).with_name('backing_fail_main.cpp')),
-            '-L' + str(product.parent), '-L' + str(bounds.parent),
-            '-Wl,-rpath,' + str(product.parent), '-lcangjie-runtime', '-lboundscheck',
+            '-L' + str(product.parent),
+            '-Wl,-rpath,' + str(product.parent), '-lcangjie-runtime',
             '-o', str(caller)]
 assert run(command, OUT / 'caller-build.log') == 0
 caller_sha = sha(caller)
@@ -98,7 +97,6 @@ def arm(name):
     directory = OUT / name
     directory.mkdir()
     target = directory / product.name
-    shutil.copy2(bounds, directory / bounds.name)
     link = link_command.copy()
     link[link.index('-o') + 1] = str(target)
     if name in CUTS:
@@ -142,7 +140,7 @@ def arm(name):
         assert run(link, directory / 'link.log', link_cwd) == 0
     else:
         shutil.copy2(product, target)
-    hashes = dict(caller=caller_sha, runtime=sha(target), boundscheck=sha(directory / bounds.name))
+    hashes = dict(caller=caller_sha, runtime=sha(target))
     (directory / 'sha256.json').write_text(json.dumps(hashes, indent=2))
     environment = dict(os.environ, DYLD_LIBRARY_PATH=str(directory), DYLD_PRINT_LIBRARIES='1')
     results = {}

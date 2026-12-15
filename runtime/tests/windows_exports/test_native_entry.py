@@ -44,7 +44,6 @@ def main():
     # Capture the actual linker's output and installed/staged products before
     # reporting failure, so a partial build remains diagnosable.
     products = list((entry / '.platform-ci/runtime-install').rglob('libcangjie-runtime.dll'))
-    products += list(build.rglob('libboundscheck.dll'))
     keep = evidence / 'keep'
     keep.mkdir(exist_ok=True)
     record['products'] = {}
@@ -64,7 +63,6 @@ def main():
     print(f'WINDOWS_PRODUCTION_ENTRY_ASSERT rc={rc} wall={record["production_entry"]["wall"]:.3f}', flush=True)
     assert rc == 0, 'complete cjcj production entry failed'
     assert any(p.name == 'libcangjie-runtime.dll' for p in products), 'installed runtime DLL missing'
-    assert any(p.name == 'libboundscheck.dll' for p in products), 'linked boundscheck DLL missing'
     assert raw.is_file(), 'actual linker export definition missing'
 
 
