@@ -310,6 +310,7 @@ static void GetSoAddrScope(const CString& str, Uptr& startAddr, Uptr& endAddr)
     endAddr = end > endAddr ? end : endAddr;
 }
 
+#if defined(__OHOS__) || defined(__ANDROID__) || defined(INTERPRETER_ENABLED)
 static void GetEachSoAddrScope(std::vector<CString>& soNameVec)
 {
     FILE* file = fopen("/proc/self/maps", "r");
@@ -345,6 +346,7 @@ static void GetEachSoAddrScope(std::vector<CString>& soNameVec)
     }
     std::fclose(file);
 }
+#endif
 
 #if defined(COMPILE_DYNAMIC) && (defined(__OHOS__) || defined(__ANDROID__))
 // The runtime does not support static linking on OHOS and Android.
@@ -433,29 +435,28 @@ static bool IsMainExecutableCangjie(const std::vector<std::pair<Uptr, Uptr>>& ma
         return true;
     }
 
-    bool registeredInMain = false;
     LoaderManager* loaderManager = LoaderManager::GetInstance();
-    if (loaderManager != nullptr && loaderManager->GetLoader() != nullptr) {
-        loaderManager->GetLoader()->VisitBaseFile([&](BaseFile* file) {
-            if (file != nullptr && inMainImage(file->GetFileMetaAddr())) {
-                registeredInMain = true;
+    if (loaderManager != nullptr) {
+        for (const auto& range : mainLoadRanges) {
+            if (loaderManager->HasImageMetaInRange(range.first, range.second)) {
                 return true;
             }
-            return false;
-        });
+        }
     }
-    return registeredInMain;
+    return false;
 }
 
 static void InitCjcHostAddressScopeOnLinux()
 {
     struct MainImageInfo {
-        const ElfW(Phdr)* mainPhdr;
+        const ElfW(Phdr)* mainPhdr = nullptr;
         std::vector<std::pair<Uptr, Uptr>> loadRanges;
         Uptr execStart = STACK_ADDR_MAX;
         Uptr execEnd = 0;
         bool found = false;
-    } info { reinterpret_cast<const ElfW(Phdr)*>(getauxval(AT_PHDR)) };
+    };
+    MainImageInfo info {};
+    info.mainPhdr = reinterpret_cast<const ElfW(Phdr)*>(getauxval(AT_PHDR));
 
     dl_iterate_phdr([](struct dl_phdr_info* phdrInfo, size_t, void* data) -> int {
         auto* out = static_cast<MainImageInfo*>(data);

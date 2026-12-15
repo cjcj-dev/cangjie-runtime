@@ -374,8 +374,12 @@ function(add_cangjie_library target_name)
                 set(_cangjie_opt_level "-O2")
             endif()
             list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,${_cangjie_opt_level}>")
+            set(_cangjie_bc_opt_level "${_cangjie_opt_level}")
+            if(_cangjie_bc_opt_level STREQUAL "-Os" OR _cangjie_bc_opt_level STREQUAL "-Oz")
+                set(_cangjie_bc_opt_level "-O2")
+            endif()
             # .bc files is for LTO mode and LTO mode does not support -Os and -Oz.
-            list(APPEND COMPILE_BC_CMD "${_cangjie_opt_level}")
+            list(APPEND COMPILE_BC_CMD "${_cangjie_bc_opt_level}")
         endif()
     endif()
 

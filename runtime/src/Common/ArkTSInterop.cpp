@@ -31,6 +31,7 @@ bool ResolveArkTSCallbacksLocked()
     auto updateStackInfo = reinterpret_cast<UpdateStackInfoFunc>(dlsym(handler, "ARKTS_UpdateStackInfo"));
     auto getContext = reinterpret_cast<unsigned long long (*)(void*)>(dlsym(handler, "ARKTS_GetContext"));
     if (createEngine == nullptr || updateStackInfo == nullptr || getContext == nullptr) {
+        dlclose(handler);
         return false;
     }
     g_arkTSCallbacks.createEngine = createEngine;

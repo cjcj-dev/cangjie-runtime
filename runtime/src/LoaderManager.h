@@ -52,6 +52,7 @@ public:
     void Fini();
     void AddPreLoadedImageMetaAddr(Uptr address);
     void RemovePreLoadedImageMetaAddr(Uptr address);
+    bool HasImageMetaInRange(Uptr start, Uptr end);
     void LoadPreLoadedImages();
 
     void RegisterLoadFile(Uptr address) const;

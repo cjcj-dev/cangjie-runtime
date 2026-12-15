@@ -128,4 +128,33 @@ GC_RUNTIME_OTHER_VM_TEST(GlobalGCRequests, ZeroMissingBarrier) { RejectMetadata(
 GC_RUNTIME_OTHER_VM_TEST(GlobalGCRequests, OneMissingBarrier) { RejectMetadata("1", true); }
 GC_RUNTIME_OTHER_VM_TEST(GlobalGCRequests, ZeroMissingSafepoint) { RejectMetadata("0", false); }
 GC_RUNTIME_OTHER_VM_TEST(GlobalGCRequests, OneMissingSafepoint) { RejectMetadata("1", false); }
+
+GC_RUNTIME_OTHER_VM_TEST(LoaderManagerPreload, HasImageMetaInRangeDetectsPreLoadedBeforeInit)
+{
+    setenv("cjEnableGC", "1", 1);
+    auto* lm = LoaderManager::GetInstance();
+    GC_EXPECT_FALSE(lm->GetInitStatus());
+
+    static uint64_t preloadOnlySentinel = 0;
+    const Uptr preloadOnlyAddr = reinterpret_cast<Uptr>(&preloadOnlySentinel);
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(preloadOnlyAddr, preloadOnlyAddr + sizeof(preloadOnlySentinel)));
+    lm->AddPreLoadedImageMetaAddr(preloadOnlyAddr);
+    GC_EXPECT_TRUE(lm->HasImageMetaInRange(preloadOnlyAddr, preloadOnlyAddr + sizeof(preloadOnlySentinel)));
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(
+        preloadOnlyAddr + sizeof(preloadOnlySentinel), preloadOnlyAddr + 2 * sizeof(preloadOnlySentinel)));
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(preloadOnlyAddr, preloadOnlyAddr));
+    lm->RemovePreLoadedImageMetaAddr(preloadOnlyAddr);
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(preloadOnlyAddr, preloadOnlyAddr + sizeof(preloadOnlySentinel)));
+
+    LoadRequestImage(true, true);
+    GC_EXPECT_FALSE(lm->GetInitStatus());
+    const Uptr addr = reinterpret_cast<Uptr>(&requestMetadata);
+    GC_EXPECT_TRUE(lm->HasImageMetaInRange(addr, addr + sizeof(requestMetadata)));
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(addr + sizeof(requestMetadata), addr + 2 * sizeof(requestMetadata)));
+
+    InitRequests("1", false);
+    GC_EXPECT_TRUE(lm->GetInitStatus());
+    GC_EXPECT_TRUE(lm->HasImageMetaInRange(addr, addr + sizeof(requestMetadata)));
+    GC_EXPECT_FALSE(lm->HasImageMetaInRange(addr + sizeof(requestMetadata), addr + 2 * sizeof(requestMetadata)));
+}
 #endif

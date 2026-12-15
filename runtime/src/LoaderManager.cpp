@@ -394,6 +394,35 @@ void LoaderManager::RemovePreLoadedImageMetaAddr(Uptr address)
     }
 }
 
+bool LoaderManager::HasImageMetaInRange(Uptr start, Uptr end)
+{
+    if (start >= end) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lck(loadedImgsMtx);
+        for (Uptr addr : preLoadedImages) {
+            if (start <= addr && addr < end) {
+                return true;
+            }
+        }
+    }
+    bool found = false;
+    if (loader != nullptr) {
+        loader->VisitBaseFile([&](BaseFile* file) {
+            if (file != nullptr) {
+                const Uptr addr = file->GetFileMetaAddr();
+                if (start <= addr && addr < end) {
+                    found = true;
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+    return found;
+}
+
 bool LoaderManager::CheckPackageCompatibility(Uptr address)
 {
     return loader->CheckPackageCompatibility(loader->CreateFileRefFromAddr(address));

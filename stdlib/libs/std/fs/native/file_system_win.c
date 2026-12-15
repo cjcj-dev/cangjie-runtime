@@ -601,7 +601,7 @@ extern int8_t CJ_FS_SetWritable(const char* path, bool writable)
     } else if (isDir == 1) {
         return 0;
     }
-    struct stat buf;
+    struct _stat64 buf;
 
     if (LocalStat(path, &buf) < 0) {
         return -1;
