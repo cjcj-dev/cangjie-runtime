@@ -36,10 +36,19 @@
 
 #define SANITIZE_ATTR __attribute__((no_sanitize_address))
 
-#if defined(CJ_WASM_TYPE_SYMBOLS)
-#define CJ_TYPE_SYMBOL(name, suffix) __asm__(#name "." #suffix)
+#define CJ_TYPE_SYM_STR_EXPAND(x) #x
+#define CJ_TYPE_SYM_STR(x) CJ_TYPE_SYM_STR_EXPAND(x)
+
+// Emit the linker symbol `<prefix><name>.<suffix>` directly via C asm labels
+// instead of post-processing the object with `objcopy --redefine-sym` or rewriting
+// LLVM IR. `__USER_LABEL_PREFIX__` preserves Mach-O's leading `_` while keeping
+// ELF, COFF (x86_64), and Wasm unprefixed.
+#ifdef __USER_LABEL_PREFIX__
+#define CJ_TYPE_SYMBOL(name, suffix) __asm__(CJ_TYPE_SYM_STR(__USER_LABEL_PREFIX__) #name "." #suffix)
+#elif defined(__APPLE__)
+#define CJ_TYPE_SYMBOL(name, suffix) __asm__("_" #name "." #suffix)
 #else
-#define CJ_TYPE_SYMBOL(name, suffix)
+#define CJ_TYPE_SYMBOL(name, suffix) __asm__(#name "." #suffix)
 #endif
 
 #define DECLARE_TYPE_INFO(name, initializer)                                                                           \
