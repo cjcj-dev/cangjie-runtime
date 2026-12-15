@@ -91,12 +91,16 @@ extern char g_cjThreadTextEnd[];
 }
 __asm__(
     ".section .text_rt$a,\"xr\"\n"
+    ".globl g_cjrtTextStart\n"
     "g_cjrtTextStart:\n"
     ".section .text_rt$z,\"xr\"\n"
+    ".globl g_cjrtTextEnd\n"
     "g_cjrtTextEnd:\n"
     ".section .text_th$a,\"xr\"\n"
+    ".globl g_cjThreadTextStart\n"
     "g_cjThreadTextStart:\n"
     ".section .text_th$z,\"xr\"\n"
+    ".globl g_cjThreadTextEnd\n"
     "g_cjThreadTextEnd:\n"
     ".text\n"
 );

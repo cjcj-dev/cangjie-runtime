@@ -28,7 +28,8 @@ function sections(objdump, file) {
 }
 
 const isRuntimeText = name => name.startsWith('.text_rt$m');
-const needsRename = name => name.startsWith('.text') && !isRuntimeText(name);
+const isGroupedRuntimeText = name => name.startsWith('.text_rt$') || name.startsWith('.text_th$');
+const needsRename = name => name.startsWith('.text') && !isGroupedRuntimeText(name);
 const renamed = name => {
     if (!needsRename(name)) return name;
     const suffix = name.slice(5);

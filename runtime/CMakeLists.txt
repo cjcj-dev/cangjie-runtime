@@ -986,7 +986,6 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
     install(TARGETS cangjie-runtime-static ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
     set_target_properties(cangjie-runtime-static PROPERTIES OUTPUT_NAME "cangjie-runtime")
 
-    set(OBJCOPY_PROGRAM objcopy)
     set(STRIP_PROGRAM strip)
     if (WINDOWS_FLAG MATCHES 1)
         find_program(WINDOWS_RUNTIME_NODE NAMES node REQUIRED)
@@ -998,11 +997,19 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             "${WINDOWS_RUNTIME_OBJDUMP}" "${WINDOWS_RUNTIME_OBJCOPY}")
     elseif (NOT (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2))
         find_program(ELF_RUNTIME_PYTHON3 NAMES python3 REQUIRED)
-        find_program(ELF_RUNTIME_OBJDUMP NAMES objdump REQUIRED)
+        get_filename_component(_CJ_RT_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+        if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
+            set(ELF_RUNTIME_OBJCOPY "${CMAKE_OBJCOPY}")
+        else()
+            find_program(ELF_RUNTIME_OBJCOPY
+                NAMES llvm-objcopy objcopy
+                HINTS "${_CJ_RT_TOOLCHAIN_BIN_DIR}"
+                REQUIRED)
+        endif()
         install_runtime_postprocess(cangjie-runtime "${ELF_RUNTIME_PYTHON3}"
             "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
             "${CMAKE_SOURCE_DIR}/build/elf_rename_section.py"
-            "${ELF_RUNTIME_OBJDUMP}" "${OBJCOPY_PROGRAM}" "cjrt_text")
+            "${ELF_RUNTIME_OBJCOPY}" "cjrt_text")
     endif()
     if((CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel") AND NOT (WINDOWS_FLAG MATCHES 1))
         if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)

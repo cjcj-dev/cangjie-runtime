@@ -103,16 +103,23 @@ if(${PLATFORM_NAME} STREQUAL "linux_aarch64_cangjie" OR ${PLATFORM_NAME} STREQUA
     ${PLATFORM_NAME} STREQUAL "mac_x86_64_cangjie" OR ${PLATFORM_NAME} STREQUAL "mac_aarch64_cangjie" OR
     ${PLATFORM_NAME} STREQUAL "windows_x86_64" OR ${PLATFORM_NAME} STREQUAL "cross_windows_x86_64")
 install(TARGETS cangjie-thread ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
-set(OBJCOPY_PROGRAM objcopy)
 set(STRIP_PROGRAM strip)
 
 if (NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+    get_filename_component(_CJ_THREAD_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+    if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
+        set(CJTHREAD_OBJCOPY "${CMAKE_OBJCOPY}")
+    else()
+        find_program(CJTHREAD_OBJCOPY
+            NAMES llvm-objcopy objcopy
+            HINTS "${_CJ_THREAD_TOOLCHAIN_BIN_DIR}"
+            REQUIRED)
+    endif()
     if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        install_cjthread_postprocess(${OBJCOPY_PROGRAM} -D --rename-section .text=.text_th$m)
+        install_cjthread_postprocess(${CJTHREAD_OBJCOPY} -D --rename-section .text=.text_th$m)
     else()
         find_program(ELF_CJTHREAD_PYTHON3 NAMES python3 REQUIRED)
-        find_program(ELF_CJTHREAD_OBJDUMP NAMES objdump REQUIRED)
-        install_cjthread_postprocess(${ELF_CJTHREAD_PYTHON3} ${CMAKE_SOURCE_DIR}/../../build/elf_rename_section.py ${ELF_CJTHREAD_OBJDUMP} ${OBJCOPY_PROGRAM} cjthread_text)
+        install_cjthread_postprocess(${ELF_CJTHREAD_PYTHON3} ${CMAKE_SOURCE_DIR}/../../build/elf_rename_section.py ${CJTHREAD_OBJCOPY} cjthread_text)
     endif()
 endif()
 if(CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel")

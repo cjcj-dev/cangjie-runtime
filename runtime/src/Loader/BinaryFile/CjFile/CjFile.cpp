@@ -406,7 +406,8 @@ CString CJFile::GetSDKVersion() const
     Uptr begin = GetFileMetaAddr();
     const auto* v2 = reinterpret_cast<const CJFileHeaderV2*>(begin);
     if (v2->magic == CJ_METADATA_MAGIC && v2->version == CJ_METADATA_VERSION_V2) {
-        if (v2->sdkVersion.begin == 0 || v2->sdkVersion.end <= v2->sdkVersion.begin) {
+        if (v2->sdkVersion.begin == 0 || v2->sdkVersion.end <= v2->sdkVersion.begin ||
+            (v2->sdkVersion.end - v2->sdkVersion.begin) < sizeof(const char*)) {
             return CString("");
         }
         const char* ver = *reinterpret_cast<const char* const*>(v2->sdkVersion.begin);
