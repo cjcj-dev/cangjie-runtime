@@ -60,14 +60,6 @@
 typedef int errno_t;
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-#define CJ_SECUREC_PRINTF_ATTR(fmtIdx, argIdx) __attribute__((format(printf, fmtIdx, argIdx)))
-#define CJ_SECUREC_SCANF_ATTR(fmtIdx, argIdx) __attribute__((format(scanf, fmtIdx, argIdx)))
-#else
-#define CJ_SECUREC_PRINTF_ATTR(fmtIdx, argIdx)
-#define CJ_SECUREC_SCANF_ATTR(fmtIdx, argIdx)
-#endif
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -314,7 +306,7 @@ static inline errno_t cj_securec_strncat_s(char* strDest, size_t destMax, const 
     return EOK;
 }
 
-static inline CJ_SECUREC_PRINTF_ATTR(3, 0) int cj_securec_vsprintf_s(
+static inline int cj_securec_vsprintf_s(
     char* strDest, size_t destMax, const char* format, va_list argList)
 {
     if (strDest == NULL || destMax == 0 || destMax > SECUREC_STRING_MAX_LEN) {
@@ -339,7 +331,7 @@ static inline CJ_SECUREC_PRINTF_ATTR(3, 0) int cj_securec_vsprintf_s(
     return ret;
 }
 
-static inline CJ_SECUREC_PRINTF_ATTR(3, 4) int cj_securec_sprintf_s(
+static inline int cj_securec_sprintf_s(
     char* strDest, size_t destMax, const char* format, ...)
 {
     va_list argList;
@@ -349,7 +341,7 @@ static inline CJ_SECUREC_PRINTF_ATTR(3, 4) int cj_securec_sprintf_s(
     return ret;
 }
 
-static inline CJ_SECUREC_PRINTF_ATTR(4, 0) int cj_securec_vsnprintf_s(
+static inline int cj_securec_vsnprintf_s(
     char* strDest, size_t destMax, size_t count, const char* format, va_list argList)
 {
     if (strDest == NULL || destMax == 0 || destMax > SECUREC_STRING_MAX_LEN) {
@@ -391,7 +383,7 @@ static inline CJ_SECUREC_PRINTF_ATTR(4, 0) int cj_securec_vsnprintf_s(
     return ret;
 }
 
-static inline CJ_SECUREC_PRINTF_ATTR(4, 5) int cj_securec_snprintf_s(
+static inline int cj_securec_snprintf_s(
     char* strDest, size_t destMax, size_t count, const char* format, ...)
 {
     va_list argList;
@@ -490,7 +482,7 @@ static inline int cj_securec_scanf_has_unsuppressed_buf_spec(const char* format)
     return 0;
 }
 
-static inline CJ_SECUREC_SCANF_ATTR(2, 3) int cj_securec_sscanf_s(const char* buffer, const char* format, ...)
+static inline int cj_securec_sscanf_s(const char* buffer, const char* format, ...)
 {
     if (buffer == NULL || format == NULL || cj_securec_scanf_has_unsuppressed_buf_spec(format)) {
         return -1;

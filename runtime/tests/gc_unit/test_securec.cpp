@@ -271,6 +271,16 @@ SEC_TEST(SecureC, SprintfAndSnprintfSemantics)
     SEC_EXPECT_EQ(CallVsnprintfHelper(buf, sizeof(buf), 3, "hello"), -1);
     SEC_EXPECT_EQ(std::strcmp(buf, "hel"), 0);
 
+    // Non-literal format strings must compile cleanly under -Wformat=2 -Werror
+    // (matching legacy Huawei libboundscheck, as used by std/convert/native/string.c).
+    char dynFmt[16];
+    SEC_EXPECT_EQ(snprintf_s(dynFmt, sizeof(dynFmt), sizeof(dynFmt) - 1, "%%.%df", 2), 4);
+    SEC_EXPECT_EQ(snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, dynFmt, 3.25), 4);
+    SEC_EXPECT_EQ(std::strcmp(buf, "3.25"), 0);
+    const char* dynSprintfFmt = dynFmt;
+    SEC_EXPECT_EQ(sprintf_s(buf, sizeof(buf), dynSprintfFmt, 1.5), 4);
+    SEC_EXPECT_EQ(std::strcmp(buf, "1.50"), 0);
+
     // Invalid parameters.
     SEC_EXPECT_EQ(sprintf_s(nullptr, 8, "a"), -1);
     SEC_EXPECT_EQ(sprintf_s(buf, 0, "a"), -1);
@@ -295,9 +305,14 @@ SEC_TEST(SecureC, StrtokAndSscanf)
     SEC_EXPECT_TRUE(strtok_s(text, ",", nullptr) == nullptr);
     SEC_EXPECT_TRUE(strtok_s(text, nullptr, &save) == nullptr);
 
-    // sscanf_s numeric parsing (matches process_impl_linux.c usage).
+    // sscanf_s numeric parsing (matches process_impl_linux.c usage), including non-literal format.
     long bootTime = 0;
     SEC_EXPECT_EQ(sscanf_s("btime 1700000000\n", "btime %ld", &bootTime), 1);
+    char dynScanFmt[16];
+    SEC_EXPECT_EQ(strcpy_s(dynScanFmt, sizeof(dynScanFmt), "btime %ld"), EOK);
+    long bootTime2 = 0;
+    SEC_EXPECT_EQ(sscanf_s("btime 1700000001\n", dynScanFmt, &bootTime2), 1);
+    SEC_EXPECT_EQ(bootTime2, 1700000001L);
     SEC_EXPECT_EQ(bootTime, 1700000000L);
 
     unsigned long long utime = 0;
