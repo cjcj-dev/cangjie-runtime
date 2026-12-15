@@ -4,7 +4,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/src/Base)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/src/Base/securec)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
 
