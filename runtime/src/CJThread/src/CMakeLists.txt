@@ -116,17 +116,22 @@ set(STRIP_PROGRAM strip)
 
 if (NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
     get_filename_component(_CJ_THREAD_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
-    if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
-        set(CJTHREAD_OBJCOPY "${CMAKE_OBJCOPY}")
-    else()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        # llvm-objcopy does not support --rename-section on COFF; prefer GNU objcopy.
         find_program(CJTHREAD_OBJCOPY
-            NAMES llvm-objcopy objcopy
+            NAMES objcopy x86_64-w64-mingw32-objcopy llvm-objcopy
             HINTS "${_CJ_THREAD_TOOLCHAIN_BIN_DIR}"
             REQUIRED)
-    endif()
-    if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
         install_cjthread_postprocess(${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../../build/rename_section.py coff --objcopy ${CJTHREAD_OBJCOPY} --prefix .text_th$m)
     else()
+        if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
+            set(CJTHREAD_OBJCOPY "${CMAKE_OBJCOPY}")
+        else()
+            find_program(CJTHREAD_OBJCOPY
+                NAMES llvm-objcopy objcopy
+                HINTS "${_CJ_THREAD_TOOLCHAIN_BIN_DIR}"
+                REQUIRED)
+        endif()
         install_cjthread_postprocess(${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../../build/rename_section.py elf --objcopy ${CJTHREAD_OBJCOPY} --target-section cjthread_text)
     endif()
 endif()
