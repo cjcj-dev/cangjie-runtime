@@ -117,7 +117,12 @@ void RecordSignalFrameVsnprintf(char* dest, size_t destMax, const char* format, 
 }
 } // namespace
 
-extern "C" int vsnprintf(char* dest, size_t destMax, const char* format, va_list args)
+// Emit the dynamic linker symbol `vsnprintf` via an asm label so the interposer
+// compiles cleanly under Release `-O2 -D_FORTIFY_SOURCE=2`, where glibc's
+// `<bits/stdio2.h>` declares `vsnprintf` as `extern __always_inline`.
+extern "C" __attribute__((used, visibility("default"))) int CjTestVsnprintfInterpose(
+    char* dest, size_t destMax, const char* format, va_list args) __asm__("vsnprintf");
+extern "C" int CjTestVsnprintfInterpose(char* dest, size_t destMax, const char* format, va_list args)
 {
     using VsnprintfFn = int (*)(char*, size_t, const char*, va_list);
     static VsnprintfFn realVsnprintf = reinterpret_cast<VsnprintfFn>(dlsym(RTLD_NEXT, "vsnprintf"));

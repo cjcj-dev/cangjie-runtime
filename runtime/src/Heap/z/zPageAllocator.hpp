@@ -197,9 +197,11 @@ public:
             return false;
         }
         if (vmem.start() == primedZeroed.start() && vmem.end() <= primedZeroed.end()) {
-            primedZeroed = (vmem.end() == primedZeroed.end())
-                ? ZVirtualMemory()
-                : primedZeroed.last_part(vmem.size());
+            if (vmem.end() == primedZeroed.end()) {
+                primedZeroed = ZVirtualMemory();
+            } else {
+                primedZeroed = ZVirtualMemory(primedZeroed.last_part(vmem.size()));
+            }
             return true;
         }
         primedZeroed = ZVirtualMemory();

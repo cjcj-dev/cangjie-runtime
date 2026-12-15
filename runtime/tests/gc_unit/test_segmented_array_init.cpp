@@ -345,6 +345,17 @@ void* RunArrayCase(void* argument)
     const MIndex length = plainStruct ? (1024 * 1024 / sizeof(uint64_t)) :
         small ? 16 : kLargeRefLength + ((mode & 32) != 0 ? 1 : 0);
     auto& heap = Heap::GetHeap();
+    if (primitive && !small && (young || full)) {
+        // Fresh primed anonymous medium pages carry _zeroed_tail and legitimately
+        // skip segmented zeroing in ObjArrayAllocator::initialize_precleared().
+        // Dirty and reclaim one medium allocation first so the target array reuses
+        // a recycled non-zeroed page and exercises segmented clearing across GC.
+        MArray* dirty = MCC_NewArray8(GetByteArrayTypeInfos().array, kLargeRefLength);
+        if (dirty != nullptr) {
+            std::memset(dirty->ConvertToCArray(), 0xa5, dirty->GetContentSize());
+            heap.RequestGC(GC_REASON_YOUNG);
+        }
+    }
     const ZGenerationId generation = young ? ZGenerationId::young : ZGenerationId::old;
     const uint64_t before = (*ZGeneration::generation(generation)).seqnum();
     const uint64_t youngBefore = (*ZGeneration::young()).seqnum();
