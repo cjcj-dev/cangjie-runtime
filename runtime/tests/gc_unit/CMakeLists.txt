@@ -130,6 +130,7 @@ set(GC_UNIT_SOURCES
     test_colour_census.cpp
     test_payload_clamp.cpp
     test_write_generic.cpp
+    test_generic_rw.cpp
     test_arraycopy.cpp
     test_arraycopy_local_null_gctib.cpp
     test_cycle_ref_saferegion.cpp

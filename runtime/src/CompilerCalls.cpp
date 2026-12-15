@@ -314,14 +314,74 @@ extern "C" void MCC_WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefF
     }
 }
 
-extern "C" void MCC_WriteStructField(ObjectPtr obj, MAddress dst, size_t dstLen, MAddress src, size_t srcLen,
-                                     GCTib gctib)
+static constexpr size_t kObjHeaderSize = sizeof(BaseObject);
+
+static ALWAYS_INLINE TypeInfo* ReadTypeInfoFast(const ObjectPtr obj)
 {
-    ObjectPtr plainObj = obj;
-    MAddress plainDst = dst;
-    MAddress plainSrc = src;
-    CHECK_DETAIL((plainDst != 0u && plainSrc != 0u), "MCC_WriteStructField wrong parameter, dst: %p src: %p", plainDst,
-                 plainSrc);
+#if !defined(__arm__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    // BaseObject::stateWord sits at offset 0 with TypeInfo* in the low 48 bits.
+    // Reading the 64-bit header directly avoids out-of-line BaseObject::GetTypeInfo().
+    uint64_t header;
+    __builtin_memcpy(&header, obj, sizeof(header));
+    return reinterpret_cast<TypeInfo*>(header & ((uint64_t{1} << StateWord::ADDRESS_BIT_COUNT) - 1));
+#else
+    return obj->GetTypeInfo();
+#endif
+}
+
+static ALWAYS_INLINE bool TryExtractObjectInlineMask(const ObjectPtr layoutObj, TypeInfo* layoutTi,
+                                                     uintptr_t rangeStart, size_t size,
+                                                     uint64_t& outMask, size_t& outLeadBytes)
+{
+    if (!layoutTi->HasRefField()) {
+        outMask = 0;
+        outLeadBytes = 0;
+        return true;
+    }
+    if (LIKELY(!layoutTi->IsRawArray())) {
+        const GCTib tib = layoutTi->GetGCTib();
+        if (UNLIKELY(!tib.IsGCTibWord())) {
+            return false;
+        }
+        outMask = ZValueCopy::ExtractInlineTibMask(
+            tib, reinterpret_cast<uintptr_t>(layoutObj) + kObjHeaderSize, rangeStart, size, outLeadBytes);
+        return true;
+    }
+    TypeInfo* component = layoutTi->GetComponentTypeInfo();
+    if (UNLIKELY(!component->IsStructType())) {
+        return false;
+    }
+    if (!component->HasRefField()) {
+        outMask = 0;
+        outLeadBytes = 0;
+        return true;
+    }
+    const GCTib tib = component->GetGCTib();
+    if (UNLIKELY(!tib.IsGCTibWord())) {
+        return false;
+    }
+    const auto* mArray = reinterpret_cast<const MArray*>(layoutObj);
+    const MIndex arrayLen = mArray->GetLength();
+    const uintptr_t contentAddr = reinterpret_cast<uintptr_t>(layoutObj) + MArray::GetContentOffset();
+    const size_t elemSize = MArray::GetElementSize(component);
+    if (UNLIKELY(elemSize == 0 || rangeStart < contentAddr)) {
+        return false;
+    }
+    const size_t elemIdx = (rangeStart - contentAddr) / elemSize;
+    if (UNLIKELY(elemIdx >= static_cast<size_t>(arrayLen))) {
+        return false;
+    }
+    const uintptr_t elemStart = contentAddr + elemIdx * elemSize;
+    if (UNLIKELY(rangeStart + size > elemStart + elemSize)) {
+        return false;
+    }
+    outMask = ZValueCopy::ExtractInlineTibMask(tib, elemStart, rangeStart, size, outLeadBytes);
+    return true;
+}
+
+static ATTR_NO_INLINE void WriteStructFieldSlow(ObjectPtr plainObj, MAddress plainDst, size_t dstLen,
+                                                MAddress plainSrc, size_t srcLen, GCTib gctib)
+{
     if (Heap::IsHeapAddress(plainDst)) {
         HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(plainSrc), srcLen),
         ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gctib, ValuePayload::Kind::Heap));
@@ -335,6 +395,57 @@ extern "C" void MCC_WriteStructField(ObjectPtr obj, MAddress dst, size_t dstLen,
     CHECK_DETAIL(memmove_s(reinterpret_cast<void*>(plainDst), dstLen,
                            reinterpret_cast<const void*>(plainSrc), srcLen) == EOK,
                  "plain value struct write failed");
+}
+
+extern "C" void MCC_WriteStructField(ObjectPtr obj, MAddress dst, size_t dstLen, MAddress src, size_t srcLen,
+                                     GCTib gctib)
+{
+    ObjectPtr plainObj = obj;
+    MAddress plainDst = dst;
+    MAddress plainSrc = src;
+    CHECK_DETAIL((plainDst != 0u && plainSrc != 0u), "MCC_WriteStructField wrong parameter, dst: %p src: %p", plainDst,
+                 plainSrc);
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        if (LIKELY((plainDst - base) < span)) {
+            if (LIKELY(srcLen <= dstLen && gctib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(gctib, plainDst, plainDst, srcLen, leadBytes);
+                if (LIKELY(!((plainSrc - base) < span))) {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Uncolored, ValuePayload::Kind::Heap>(
+                        reinterpret_cast<std::byte*>(plainDst), reinterpret_cast<std::byte*>(plainSrc),
+                        srcLen, mask, leadBytes);
+                } else {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                        reinterpret_cast<std::byte*>(plainDst), reinterpret_cast<std::byte*>(plainSrc),
+                        srcLen, mask, leadBytes);
+                }
+                return;
+            }
+        } else if (IsGlobalStruct(plainObj, plainDst)) {
+            if (LIKELY(srcLen <= dstLen && gctib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(gctib, plainDst, plainDst, srcLen, leadBytes);
+                if (LIKELY(!((plainSrc - base) < span))) {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Uncolored, ValuePayload::Kind::Native>(
+                        reinterpret_cast<std::byte*>(plainDst), reinterpret_cast<std::byte*>(plainSrc),
+                        srcLen, mask, leadBytes);
+                } else {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Native>(
+                        reinterpret_cast<std::byte*>(plainDst), reinterpret_cast<std::byte*>(plainSrc),
+                        srcLen, mask, leadBytes);
+                }
+                return;
+            }
+        } else {
+            CHECK_DETAIL(srcLen <= dstLen, "plain value struct write failed");
+            ZValueCopy::copy_primitive_fast(reinterpret_cast<std::byte*>(plainDst),
+                                            reinterpret_cast<const std::byte*>(plainSrc), srcLen);
+            return;
+        }
+    }
+    WriteStructFieldSlow(plainObj, plainDst, dstLen, plainSrc, srcLen, gctib);
 }
 
 extern "C" void MCC_WriteStaticRef(const ObjectPtr ref, NativeSlot* field)
@@ -2056,16 +2167,9 @@ extern "C" ObjectPtr CJ_MCC_ReadWeakRef(const ObjectPtr obj, RefField<false>* fi
 {
     return HeapAccess<ON_WEAK_OOP_REF>::oop_load(&(*field));
 }
-extern "C" void CJ_MCC_ReadStructField(MAddress dstPtr, ObjectPtr obj, MAddress srcField, size_t size, GCTib gctib)
+static ATTR_NO_INLINE void ReadStructFieldSlow(MAddress dstPtr, ObjectPtr obj, MAddress srcField,
+                                               size_t size, GCTib gctib)
 {
-#if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
-    if (Heap::IsHeapAddress((void*)dstPtr)) {
-        LOG(RTLOG_FATAL, "dstPtr is in heap");
-    }
-#endif
-    if (size == 0) {
-        return;
-    }
     if (Heap::IsHeapAddress(srcField)) {
         HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcField), size, gctib, ValuePayload::Kind::Heap),
         ValuePayload(reinterpret_cast<std::byte*>(dstPtr), size));
@@ -2079,6 +2183,46 @@ extern "C" void CJ_MCC_ReadStructField(MAddress dstPtr, ObjectPtr obj, MAddress 
     CHECK_DETAIL(memmove_s(reinterpret_cast<void*>(dstPtr), size,
                            reinterpret_cast<const void*>(srcField), size) == EOK,
                  "plain value struct read failed");
+}
+
+extern "C" void CJ_MCC_ReadStructField(MAddress dstPtr, ObjectPtr obj, MAddress srcField, size_t size, GCTib gctib)
+{
+#if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
+    if (Heap::IsHeapAddress((void*)dstPtr)) {
+        LOG(RTLOG_FATAL, "dstPtr is in heap");
+    }
+#endif
+    if (UNLIKELY(size == 0)) {
+        return;
+    }
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        if (LIKELY((srcField - base) < span)) {
+            if (LIKELY(!((dstPtr - base) < span) && gctib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(gctib, srcField, srcField, size, leadBytes);
+                ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Uncolored>(
+                    reinterpret_cast<std::byte*>(dstPtr), reinterpret_cast<std::byte*>(srcField),
+                    size, mask, leadBytes);
+                return;
+            }
+        } else if (IsGlobalStruct(obj, srcField)) {
+            if (LIKELY(!((dstPtr - base) < span) && gctib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(gctib, srcField, srcField, size, leadBytes);
+                ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Native, ValuePayload::Kind::Uncolored>(
+                    reinterpret_cast<std::byte*>(dstPtr), reinterpret_cast<std::byte*>(srcField),
+                    size, mask, leadBytes);
+                return;
+            }
+        } else {
+            ZValueCopy::copy_primitive_fast(reinterpret_cast<std::byte*>(dstPtr),
+                                            reinterpret_cast<const std::byte*>(srcField), size);
+            return;
+        }
+    }
+    ReadStructFieldSlow(dstPtr, obj, srcField, size, gctib);
 }
 extern "C" ObjectPtr CJ_MCC_ReadStaticRef(NativeSlot* field)
 {
@@ -2182,7 +2326,7 @@ extern "C" bool CJ_MCC_IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo
     return IsTupleTypeOf(obj, typeInfo, targetTypeInfo);
 }
 
-static void CopyGenericField(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
+static ATTR_NO_INLINE void CopyGenericFieldSlow(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
 {
     if (src == nullptr || size == 0) {
         return;
@@ -2190,84 +2334,203 @@ static void CopyGenericField(const ObjectPtr obj, void* fieldPtr, const ObjectPt
     ObjectPtr dst = obj;
     void* fp = fieldPtr;
     if ((dst != nullptr && !dst->HasRefField()) || (!Heap::IsHeapAddress(dst) && !Heap::IsHeapAddress(src))) {
-        CHECK_DETAIL(memcpy_s(fp, size,
-                              reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(src) + TYPEINFO_PTR_SIZE),
-                              size) == EOK,
-                     "CopyGenericField memcpy_s failed");
+        ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(fp),
+                                        reinterpret_cast<const std::byte*>(src) + TYPEINFO_PTR_SIZE, size);
         return;
     }
     if (!Heap::IsHeapAddress(dst) && Heap::IsHeapAddress(src)) {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size, src, reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE),
-        ValuePayload(reinterpret_cast<std::byte*>(fp), size));
+        HeapAccess<>::value_copy(
+            ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size, src,
+                         reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE),
+            ValuePayload(reinterpret_cast<std::byte*>(fp), size));
         return;
     }
-    HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size),
+    HeapAccess<>::value_copy(
+        ValuePayload(reinterpret_cast<std::byte*>(src) + TYPEINFO_PTR_SIZE, size),
         ValuePayload(reinterpret_cast<std::byte*>(fp), size, dst, reinterpret_cast<std::byte*>(fp)));
 }
 
 static void CopyMaybeLocalGeneric(ObjectPtr owner, void* field, ObjectPtr src, size_t size);
 
-extern "C" void CJ_MCC_WriteGeneric(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
+static ATTR_NO_INLINE void WriteGenericSlow(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
 {
     if (IsLocalAddress(obj) || IsLocalAddress(src)) {
         CopyMaybeLocalGeneric(obj, fieldPtr, src, size);
         return;
     }
-    CopyGenericField(obj, fieldPtr, src, size);
+    CopyGenericFieldSlow(obj, fieldPtr, src, size);
+}
+
+static ATTR_NO_INLINE void WriteGenericMixed(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
+{
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const uintptr_t dstObjAddr = reinterpret_cast<uintptr_t>(obj);
+        const uintptr_t srcObjAddr = reinterpret_cast<uintptr_t>(src);
+        const uintptr_t fpAddr = reinterpret_cast<uintptr_t>(fieldPtr);
+        const uintptr_t srcPayloadAddr = srcObjAddr + kObjHeaderSize;
+        const bool dstInHeap = (dstObjAddr - base) < span;
+        const bool srcInHeap = (srcObjAddr - base) < span;
+        if (dstInHeap) {
+            TypeInfo* dstTi = ReadTypeInfoFast(obj);
+            if (!dstTi->HasRefField()) {
+                if (LIKELY(srcInHeap || !IsLocalAddress(src))) {
+                    ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(fieldPtr),
+                                                    reinterpret_cast<const std::byte*>(srcPayloadAddr), size);
+                    return;
+                }
+            } else if (LIKELY((fpAddr - base) < span)) {
+                uint64_t mask = 0;
+                size_t leadBytes = 0;
+                if (LIKELY(TryExtractObjectInlineMask(obj, dstTi, fpAddr, size, mask, leadBytes))) {
+                    if (srcInHeap) {
+                        if (LIKELY((srcPayloadAddr - base) < span)) {
+                            ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                                static_cast<std::byte*>(fieldPtr), reinterpret_cast<std::byte*>(srcPayloadAddr),
+                                size, mask, leadBytes);
+                            return;
+                        }
+                    } else if (LIKELY(!IsLocalAddress(src) && !((srcPayloadAddr - base) < span))) {
+                        ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Uncolored, ValuePayload::Kind::Heap>(
+                            static_cast<std::byte*>(fieldPtr), reinterpret_cast<std::byte*>(srcPayloadAddr),
+                            size, mask, leadBytes);
+                        return;
+                    }
+                }
+            }
+        } else if (srcInHeap && !IsLocalAddress(obj)) {
+            if (obj != nullptr && !ReadTypeInfoFast(obj)->HasRefField()) {
+                ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(fieldPtr),
+                                                reinterpret_cast<const std::byte*>(srcPayloadAddr), size);
+                return;
+            }
+            if (LIKELY(!((fpAddr - base) < span) && ((srcPayloadAddr - base) < span))) {
+                uint64_t mask = 0;
+                size_t leadBytes = 0;
+                TypeInfo* srcTi = ReadTypeInfoFast(src);
+                if (LIKELY(TryExtractObjectInlineMask(src, srcTi, srcPayloadAddr, size, mask, leadBytes))) {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Uncolored>(
+                        static_cast<std::byte*>(fieldPtr), reinterpret_cast<std::byte*>(srcPayloadAddr),
+                        size, mask, leadBytes);
+                    return;
+                }
+            }
+        } else if (!srcInHeap && !IsLocalAddress(obj) && !IsLocalAddress(src)) {
+            ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(fieldPtr),
+                                            reinterpret_cast<const std::byte*>(srcPayloadAddr), size);
+            return;
+        }
+    }
+    WriteGenericSlow(obj, fieldPtr, src, size);
+}
+
+extern "C" void CJ_MCC_WriteGeneric(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
+{
+    if (UNLIKELY(src == nullptr || size == 0)) {
+        return;
+    }
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const uintptr_t dstObjAddr = reinterpret_cast<uintptr_t>(obj);
+        const uintptr_t srcObjAddr = reinterpret_cast<uintptr_t>(src);
+        const uintptr_t fpAddr = reinterpret_cast<uintptr_t>(fieldPtr);
+        const uintptr_t srcPayloadAddr = srcObjAddr + kObjHeaderSize;
+        if (LIKELY((dstObjAddr - base) < span && (srcObjAddr - base) < span &&
+                   (fpAddr - base) < span && (srcPayloadAddr - base) < span)) {
+            TypeInfo* dstTi = ReadTypeInfoFast(obj);
+            if (!dstTi->HasRefField()) {
+                ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(fieldPtr),
+                                                reinterpret_cast<const std::byte*>(srcPayloadAddr), size);
+                return;
+            }
+            if (LIKELY(!dstTi->IsRawArray())) {
+                const GCTib tib = dstTi->GetGCTib();
+                if (LIKELY(tib.IsGCTibWord())) {
+                    size_t leadBytes = 0;
+                    const uint64_t mask = ZValueCopy::ExtractInlineTibMask(
+                        tib, dstObjAddr + kObjHeaderSize, fpAddr, size, leadBytes);
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                        static_cast<std::byte*>(fieldPtr), reinterpret_cast<std::byte*>(srcPayloadAddr),
+                        size, mask, leadBytes);
+                    return;
+                }
+            }
+        }
+    }
+    WriteGenericMixed(obj, fieldPtr, src, size);
 }
 
 extern "C" void CJ_MCC_AssignGeneric(ObjectPtr dst, ObjectPtr src, TypeInfo* typeInfo)
 {
-    if (typeInfo == nullptr) {
+    if (UNLIKELY(typeInfo == nullptr || src == nullptr)) {
         return;
     }
-    size_t instanceSize = typeInfo->GetInstanceSize();
-    if (instanceSize == 0) {
+    const size_t instanceSize = typeInfo->GetInstanceSize();
+    if (UNLIKELY(instanceSize == 0 || dst == src)) {
         return;
     }
+    std::byte* const dstPayload = reinterpret_cast<std::byte*>(dst) + kObjHeaderSize;
+    std::byte* const srcPayload = reinterpret_cast<std::byte*>(src) + kObjHeaderSize;
     if (!typeInfo->HasRefField()) {
-        CHECK_DETAIL(memcpy_s(reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(dst) + TYPEINFO_PTR_SIZE),
-                              instanceSize,
-                              reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(src) + TYPEINFO_PTR_SIZE),
-                              instanceSize) == EOK,
-                     "MCC_AssignGeneric memcpy_s failed");
-    } else {
-        MAddress dstAddr = reinterpret_cast<MAddress>(dst) + TYPEINFO_PTR_SIZE;
-        CJ_MCC_WriteGeneric(dst, reinterpret_cast<void*>(dstAddr), src, instanceSize);
+        ZValueCopy::copy_primitive_fast(dstPayload, srcPayload, instanceSize);
+        return;
     }
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dst);
+        const uintptr_t srcAddr = reinterpret_cast<uintptr_t>(src);
+        if (LIKELY((dstAddr - base) < span && (srcAddr - base) < span &&
+                   (((dstAddr | srcAddr) & 7u) == 0))) {
+            TypeInfo* dstTi = ReadTypeInfoFast(dst);
+            if (LIKELY(!dstTi->IsRawArray())) {
+                const GCTib tib = dstTi->GetGCTib();
+                if (LIKELY(tib.IsGCTibWord())) {
+                    uint64_t mask = static_cast<uint64_t>(tib.tag & ~SIGN_BIT);
+                    const size_t endWords = (instanceSize + sizeof(RefField<>) - 1) / sizeof(RefField<>);
+                    if (LIKELY(endWords < 64)) {
+                        mask &= (uint64_t{1} << endWords) - 1;
+                    }
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                        dstPayload, srcPayload, instanceSize, mask, 0);
+                    return;
+                }
+            }
+        }
+    }
+    WriteGenericMixed(dst, dstPayload, src, instanceSize);
 }
 
-static size_t GenericPayloadLimit(ObjectPtr obj)
+static ALWAYS_INLINE size_t GenericPayloadLimit(ObjectPtr obj, TypeInfo* typeInfo)
 {
-    TypeInfo* typeInfo = obj->GetTypeInfo();
-    if (typeInfo->IsArrayType()) {
+    if (UNLIKELY(typeInfo->IsArrayType())) {
         const MArray* array = reinterpret_cast<const MArray*>(obj);
         return array->GetMArraySize() - TYPEINFO_PTR_SIZE;
     }
     return typeInfo->GetInstanceSize();
 }
 
-// Fail-closed size check: CodeGen is the real bound (ZGC arraycopy_in_heap is
-// similarly type-system guaranteed). Size larger than the instance payload
-// aborts with both values; no silent truncate.
-static void CheckGenericPayloadSize(ObjectPtr obj, size_t size)
+static ATTR_NO_INLINE void WriteGenericPayloadSlow(ObjectPtr dst, TypeInfo* typeInfo, MAddress dstAddr,
+                                                   size_t limit, MAddress srcField, size_t srcSize)
 {
-    const size_t limit = GenericPayloadLimit(obj);
-    if (UNLIKELY(size > limit)) {
-        const char* typeName = obj->GetTypeInfo()->GetName();
-        CHECK_DETAIL(false,
-                     "generic payload size %zu exceeds object payload %zu type=%s",
-                     size, limit, typeName != nullptr ? typeName : "(null)");
+    if (IsLocalAddress(dst)) {
+        CopyMaybeLocalStruct(dst, dstAddr, limit, nullptr, srcField, srcSize, typeInfo->GetGCTib());
+        return;
     }
+    HeapAccess<>::value_copy(
+        ValuePayload(reinterpret_cast<std::byte*>(srcField), srcSize),
+        ValuePayload(reinterpret_cast<std::byte*>(dstAddr), srcSize, dst, reinterpret_cast<std::byte*>(dstAddr)));
 }
 
 extern "C" void CJ_MCC_WriteGenericPayload(ObjectPtr dst, MAddress srcField, size_t srcSize)
 {
-    TypeInfo* typeInfo = dst->GetTypeInfo();
-    if (srcSize == 0) {
+    TypeInfo* typeInfo = ReadTypeInfoFast(dst);
+    if (UNLIKELY(srcSize == 0)) {
         return;
     }
-    const size_t limit = GenericPayloadLimit(dst);
+    const size_t limit = GenericPayloadLimit(dst, typeInfo);
     if (UNLIKELY(srcSize > limit)) {
         const char* typeName = typeInfo->GetName();
         CHECK_DETAIL(false,
@@ -2275,19 +2538,42 @@ extern "C" void CJ_MCC_WriteGenericPayload(ObjectPtr dst, MAddress srcField, siz
                      srcSize, limit, typeName != nullptr ? typeName : "(null)");
     }
 
-    const MAddress dstAddr = reinterpret_cast<MAddress>(dst) + TYPEINFO_PTR_SIZE;
-    if (typeInfo->HasRefField() && IsLocalAddress(dst)) {
-        CopyMaybeLocalStruct(dst, dstAddr, limit, nullptr, srcField, srcSize, typeInfo->GetGCTib());
-    } else if (!typeInfo->HasRefField()) {
-        CHECK_DETAIL(memcpy_s(reinterpret_cast<void*>(dstAddr),
-                              limit,
-                              reinterpret_cast<void*>(srcField),
-                              srcSize) == EOK,
-                     "MCC_WriteGenericPayload memcpy_s failed");
-    } else {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcField), srcSize),
-        ValuePayload(reinterpret_cast<std::byte*>(dstAddr), srcSize, dst, reinterpret_cast<std::byte*>(dstAddr)));
+    const MAddress dstAddr = reinterpret_cast<MAddress>(dst) + kObjHeaderSize;
+    if (!typeInfo->HasRefField()) {
+        ZValueCopy::copy_primitive_fast(reinterpret_cast<std::byte*>(dstAddr),
+                                        reinterpret_cast<const std::byte*>(srcField), srcSize);
+        return;
     }
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        if (LIKELY((reinterpret_cast<uintptr_t>(dst) - base) < span && (dstAddr - base) < span &&
+                   !typeInfo->IsRawArray())) {
+            const GCTib tib = typeInfo->GetGCTib();
+            if (LIKELY(tib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(tib, dstAddr, dstAddr, srcSize, leadBytes);
+                if (LIKELY(!((srcField - base) < span))) {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Uncolored, ValuePayload::Kind::Heap>(
+                        reinterpret_cast<std::byte*>(dstAddr), reinterpret_cast<std::byte*>(srcField),
+                        srcSize, mask, leadBytes);
+                } else {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                        reinterpret_cast<std::byte*>(dstAddr), reinterpret_cast<std::byte*>(srcField),
+                        srcSize, mask, leadBytes);
+                }
+                return;
+            }
+        }
+    }
+    WriteGenericPayloadSlow(dst, typeInfo, dstAddr, limit, srcField, srcSize);
+}
+
+static ATTR_NO_INLINE void ReadGenericPayloadSlow(void* dstNative, ObjectPtr obj, MAddress srcPayload, size_t size)
+{
+    HeapAccess<>::value_copy(
+        ValuePayload(reinterpret_cast<std::byte*>(srcPayload), size, obj, reinterpret_cast<std::byte*>(srcPayload)),
+        ValuePayload(reinterpret_cast<std::byte*>(dstNative), size));
 }
 
 extern "C" void CJ_MCC_ReadGenericPayload(void* dstNative, ObjectPtr obj, size_t size)
@@ -2297,19 +2583,40 @@ extern "C" void CJ_MCC_ReadGenericPayload(void* dstNative, ObjectPtr obj, size_t
         LOG(RTLOG_FATAL, "dstNative is in heap");
     }
 #endif
-    if (obj == nullptr || size == 0) {
+    if (UNLIKELY(obj == nullptr || size == 0)) {
         return;
     }
-    CheckGenericPayloadSize(obj, size);
-    MAddress srcPayload = reinterpret_cast<MAddress>(obj) + TYPEINFO_PTR_SIZE;
-    TypeInfo* typeInfo = obj->GetTypeInfo();
-    if (!typeInfo->HasRefField()) {
-        CHECK_DETAIL(memcpy_s(dstNative, size, reinterpret_cast<void*>(srcPayload), size) == EOK,
-                     "CJ_MCC_ReadGenericPayload memcpy_s failed");
-    } else {
-        HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(srcPayload), size, obj, reinterpret_cast<std::byte*>(srcPayload)),
-        ValuePayload(reinterpret_cast<std::byte*>(dstNative), size));
+    TypeInfo* typeInfo = ReadTypeInfoFast(obj);
+    const size_t limit = GenericPayloadLimit(obj, typeInfo);
+    if (UNLIKELY(size > limit)) {
+        const char* typeName = typeInfo->GetName();
+        CHECK_DETAIL(false,
+                     "generic payload size %zu exceeds object payload %zu type=%s",
+                     size, limit, typeName != nullptr ? typeName : "(null)");
     }
+    const MAddress srcPayload = reinterpret_cast<MAddress>(obj) + kObjHeaderSize;
+    if (!typeInfo->HasRefField()) {
+        ZValueCopy::copy_primitive_fast(static_cast<std::byte*>(dstNative),
+                                        reinterpret_cast<const std::byte*>(srcPayload), size);
+        return;
+    }
+    if (LIKELY(g_cjHeapRangeCount == 1)) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        if (LIKELY((srcPayload - base) < span && !((reinterpret_cast<uintptr_t>(dstNative) - base) < span) &&
+                   !typeInfo->IsRawArray())) {
+            const GCTib tib = typeInfo->GetGCTib();
+            if (LIKELY(tib.IsGCTibWord())) {
+                size_t leadBytes = 0;
+                const uint64_t mask = ZValueCopy::ExtractInlineTibMask(tib, srcPayload, srcPayload, size, leadBytes);
+                ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Uncolored>(
+                    static_cast<std::byte*>(dstNative), reinterpret_cast<std::byte*>(srcPayload),
+                    size, mask, leadBytes);
+                return;
+            }
+        }
+    }
+    ReadGenericPayloadSlow(dstNative, obj, srcPayload, size);
 }
 
 static void StoreMaybeLocalRef(ObjectPtr value, ObjectPtr owner, RefField<false>* field)
@@ -2435,49 +2742,45 @@ extern "C" void CJ_MCC_AssignLocalGeneric(ObjectPtr dst, ObjectPtr src, TypeInfo
     }
 }
 
-extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* fieldPtr, size_t size)
+static ATTR_NO_INLINE void ReadGenericSlow(const ObjectPtr dstPtr, ObjectPtr obj, void* fieldPtr, size_t size)
 {
     if (IsLocalAddress(dstPtr) || IsLocalAddress(fieldPtr)) {
         CopyMaybeLocalStruct(dstPtr, reinterpret_cast<MAddress>(dstPtr) + TYPEINFO_PTR_SIZE, size, obj,
                              reinterpret_cast<MAddress>(fieldPtr), size, dstPtr->GetGCTib());
         return;
     }
-    if (size == 0) {
-        return;
-    }
     if (IsGlobalStruct(obj, reinterpret_cast<MAddress>(fieldPtr))) {
-        constexpr size_t stackCache = 256;
-        if (size < stackCache) {
-            char stackMem[stackCache]{ 0 };
-            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<std::byte*>(stackMem), size));
-            CopyGenericField(dstPtr, reinterpret_cast<void*>(
-                reinterpret_cast<uintptr_t>(dstPtr) + TYPEINFO_PTR_SIZE),
-                reinterpret_cast<ObjectPtr>(stackMem - TYPEINFO_PTR_SIZE), size);
-            return;
-        } else {
-            char* nativeHeapMem = (char*)malloc(size);
-            CHECK_DETAIL(nativeHeapMem != nullptr, "malloc failed when read generic %p -> %p(%p) size %zu",
-                         dstPtr, obj, fieldPtr, size);
-            NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, dstPtr->GetGCTib(), ValuePayload::Kind::Native),
-        ValuePayload(reinterpret_cast<std::byte*>(nativeHeapMem), size));
-            CopyGenericField(dstPtr, reinterpret_cast<void*>(
-                reinterpret_cast<uintptr_t>(dstPtr) + TYPEINFO_PTR_SIZE),
-                reinterpret_cast<ObjectPtr>(nativeHeapMem - TYPEINFO_PTR_SIZE), size);
-            free(nativeHeapMem);
+        TypeInfo* dstTi = ReadTypeInfoFast(dstPtr);
+        std::byte* const dstPayload = reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE;
+        if (!dstTi->HasRefField()) {
+            ZValueCopy::copy_primitive_fast(dstPayload, static_cast<const std::byte*>(fieldPtr), size);
             return;
         }
-    }
-    if (!Heap::IsHeapAddress(dstPtr) && !Heap::IsHeapAddress(obj)) {
-        CHECK_DETAIL(memcpy_s(reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(dstPtr) + TYPEINFO_PTR_SIZE),
-                              size, fieldPtr, size) == EOK,
-                     "ReadGeneric memcpy_s failed");
+        const GCTib tib = dstTi->GetGCTib();
+        if (LIKELY(tib.IsGCTibWord())) {
+            size_t leadBytes = 0;
+            const uint64_t mask = ZValueCopy::ExtractInlineTibMask(
+                tib, reinterpret_cast<uintptr_t>(fieldPtr), reinterpret_cast<uintptr_t>(fieldPtr), size, leadBytes);
+            if (Heap::IsHeapAddress(dstPayload)) {
+                ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Native, ValuePayload::Kind::Heap>(
+                    dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, leadBytes);
+            } else {
+                ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Native, ValuePayload::Kind::Uncolored>(
+                    dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, leadBytes);
+            }
+            return;
+        }
+        const auto dstKind = Heap::IsHeapAddress(dstPayload) ? ValuePayload::Kind::Heap : ValuePayload::Kind::Uncolored;
+        NativeAccess<>::value_copy(
+            ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size, tib, ValuePayload::Kind::Native),
+            ValuePayload(dstPayload, size, dstKind));
         return;
     }
-    // Keep the native-to-native memcpy_s contract above. For heap-involving
-    // copies the destination wrapper carries the field's value layout, not
-    // the containing object's layout. Reference-free values need no oop map;
-    // reuse the raw backend's atomic segments and overlap handling directly.
+    if (!Heap::IsHeapAddress(dstPtr) && !Heap::IsHeapAddress(obj)) {
+        ZValueCopy::copy_primitive_fast(reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE,
+                                        static_cast<const std::byte*>(fieldPtr), size);
+        return;
+    }
     if (!dstPtr->HasRefField()) {
         AccessInternal::value_copy_internal(static_cast<std::byte*>(fieldPtr),
             reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE, size);
@@ -2490,6 +2793,100 @@ extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* 
     }
     HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(fieldPtr), size),
         ValuePayload(reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE, size, dstPtr, reinterpret_cast<std::byte*>(dstPtr) + TYPEINFO_PTR_SIZE));
+}
+
+static ATTR_NO_INLINE void ReadGenericMixed(const ObjectPtr dstPtr, ObjectPtr obj, void* fieldPtr, size_t size)
+{
+    if (LIKELY(g_cjHeapRangeCount == 1 && !IsGlobalStruct(obj, reinterpret_cast<MAddress>(fieldPtr)))) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dstPtr);
+        const uintptr_t objAddr = reinterpret_cast<uintptr_t>(obj);
+        const uintptr_t fieldAddr = reinterpret_cast<uintptr_t>(fieldPtr);
+        std::byte* const dstPayload = reinterpret_cast<std::byte*>(dstPtr) + kObjHeaderSize;
+        const uintptr_t dstPayloadAddr = reinterpret_cast<uintptr_t>(dstPayload);
+        const bool dstInHeap = (dstAddr - base) < span;
+        const bool objInHeap = (objAddr - base) < span;
+        const bool fieldInHeap = (fieldAddr - base) < span;
+        if (dstInHeap) {
+            TypeInfo* dstTi = ReadTypeInfoFast(dstPtr);
+            if (!dstTi->HasRefField()) {
+                if (LIKELY(fieldInHeap || !IsLocalAddress(fieldPtr))) {
+                    ZValueCopy::copy_primitive_fast(dstPayload, static_cast<const std::byte*>(fieldPtr), size);
+                    return;
+                }
+            } else if (LIKELY((dstPayloadAddr - base) < span)) {
+                uint64_t mask = 0;
+                size_t leadBytes = 0;
+                if (LIKELY(TryExtractObjectInlineMask(dstPtr, dstTi, dstPayloadAddr, size, mask, leadBytes))) {
+                    if (fieldInHeap) {
+                        ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                            dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, leadBytes);
+                        return;
+                    } else if (LIKELY(!IsLocalAddress(fieldPtr))) {
+                        ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Uncolored, ValuePayload::Kind::Heap>(
+                            dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, leadBytes);
+                        return;
+                    }
+                }
+            }
+        } else if (objInHeap && fieldInHeap && !IsLocalAddress(dstPtr)) {
+            TypeInfo* dstTi = ReadTypeInfoFast(dstPtr);
+            if (!dstTi->HasRefField()) {
+                ZValueCopy::copy_primitive_fast(dstPayload, static_cast<const std::byte*>(fieldPtr), size);
+                return;
+            }
+            if (LIKELY(!((dstPayloadAddr - base) < span))) {
+                uint64_t mask = 0;
+                size_t leadBytes = 0;
+                TypeInfo* objTi = ReadTypeInfoFast(obj);
+                if (LIKELY(TryExtractObjectInlineMask(obj, objTi, fieldAddr, size, mask, leadBytes))) {
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Uncolored>(
+                        dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, leadBytes);
+                    return;
+                }
+            }
+        } else if (!objInHeap && !IsLocalAddress(dstPtr) && !IsLocalAddress(fieldPtr)) {
+            ZValueCopy::copy_primitive_fast(dstPayload, static_cast<const std::byte*>(fieldPtr), size);
+            return;
+        }
+    }
+    ReadGenericSlow(dstPtr, obj, fieldPtr, size);
+}
+
+extern "C" void CJ_MCC_ReadGeneric(const ObjectPtr dstPtr, ObjectPtr obj, void* fieldPtr, size_t size)
+{
+    if (UNLIKELY(size == 0)) {
+        return;
+    }
+    if (LIKELY(g_cjHeapRangeCount == 1 && !IsGlobalStruct(obj, reinterpret_cast<MAddress>(fieldPtr)))) {
+        const uintptr_t base = g_cjHeapRangeStart[0];
+        const uintptr_t span = g_cjHeapRangeEnd[0] - base;
+        const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dstPtr);
+        const uintptr_t fieldAddr = reinterpret_cast<uintptr_t>(fieldPtr);
+        std::byte* const dstPayload = reinterpret_cast<std::byte*>(dstPtr) + kObjHeaderSize;
+        if (LIKELY((dstAddr - base) < span && (fieldAddr - base) < span && ((dstAddr & 7u) == 0))) {
+            TypeInfo* dstTi = ReadTypeInfoFast(dstPtr);
+            if (!dstTi->HasRefField()) {
+                ZValueCopy::copy_primitive_fast(dstPayload, static_cast<const std::byte*>(fieldPtr), size);
+                return;
+            }
+            if (LIKELY(!dstTi->IsRawArray())) {
+                const GCTib tib = dstTi->GetGCTib();
+                if (LIKELY(tib.IsGCTibWord())) {
+                    uint64_t mask = static_cast<uint64_t>(tib.tag & ~SIGN_BIT);
+                    const size_t endWords = (size + sizeof(RefField<>) - 1) / sizeof(RefField<>);
+                    if (LIKELY(endWords < 64)) {
+                        mask &= (uint64_t{1} << endWords) - 1;
+                    }
+                    ZValueCopy::copy_inline_bitmap<ValuePayload::Kind::Heap, ValuePayload::Kind::Heap>(
+                        dstPayload, static_cast<std::byte*>(fieldPtr), size, mask, 0);
+                    return;
+                }
+            }
+        }
+    }
+    ReadGenericMixed(dstPtr, obj, fieldPtr, size);
 }
 
 extern "C" FuncPtr* CJ_MCC_GetMTable(TypeInfo* ti, TypeInfo* itf)

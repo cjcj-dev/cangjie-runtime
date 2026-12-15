@@ -580,6 +580,272 @@ inline void ZBarrierSet::AccessBarrier<decorators>::struct_arraycopy_in_heap_no_
     }
 }
 
+namespace ZValueCopy {
+
+// Extract the bitmask of reference slots within [rangeStart, rangeStart + size)
+// from an inline ShortGCTib rooted at baseAddr. Semantics match
+// GCTib::ForEachBitmapWordInRange (MClass.h:721-740, :884-902) bit-for-bit.
+ALWAYS_INLINE inline uint64_t ExtractInlineTibMask(GCTib tib, uintptr_t baseAddr, uintptr_t rangeStart,
+                                                   size_t size, size_t& leadBytes)
+{
+    const uintptr_t rangeEnd = rangeStart + size;
+#ifdef __arm__
+    constexpr uintptr_t kAlign = 4;
+#else
+    constexpr uintptr_t kAlign = sizeof(zpointer);
+#endif
+    const uintptr_t alignedStart = (rangeStart + (kAlign - 1)) & ~(kAlign - 1);
+    if (UNLIKELY(alignedStart >= rangeEnd)) {
+        leadBytes = 0;
+        return 0;
+    }
+    const size_t startPos = (alignedStart - baseAddr) / sizeof(RefField<>);
+    if (UNLIKELY(startPos >= sizeof(ArchUInt) * CHAR_BIT)) {
+        leadBytes = 0;
+        return 0;
+    }
+    leadBytes = alignedStart - rangeStart;
+    uint64_t mask = static_cast<uint64_t>(tib.tag & ~SIGN_BIT) >> startPos;
+    const size_t spanBytes = rangeEnd - alignedStart;
+    const size_t endWords = (spanBytes + sizeof(RefField<>) - 1) / sizeof(RefField<>);
+    if (endWords < 64) {
+        mask &= (uint64_t{1} << endWords) - 1;
+    }
+    return mask;
+}
+
+// Fast atomic/overlap-safe primitive payload copy matching
+// AccessInternal::value_copy_internal (zAccessBackend.hpp:53-60).
+ALWAYS_INLINE inline void copy_primitive_fast(std::byte* dst, const std::byte* src, size_t size)
+{
+    if (UNLIKELY(size == 0 || dst == src)) {
+        return;
+    }
+    const uintptr_t bits = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst);
+    if (LIKELY((bits & 7u) == 0)) {
+        if (size == 8) {
+            __atomic_store_n(reinterpret_cast<uint64_t*>(dst),
+                             __atomic_load_n(reinterpret_cast<const uint64_t*>(src), __ATOMIC_RELAXED),
+                             __ATOMIC_RELAXED);
+            return;
+        }
+        if (size == 16) {
+            auto* from = reinterpret_cast<const uint64_t*>(src);
+            auto* to = reinterpret_cast<uint64_t*>(dst);
+            if (std::less<>{}(src, dst)) {
+                __atomic_store_n(to + 1, __atomic_load_n(from + 1, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+                __atomic_store_n(to, __atomic_load_n(from, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+            } else {
+                __atomic_store_n(to, __atomic_load_n(from, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+                __atomic_store_n(to + 1, __atomic_load_n(from + 1, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+            }
+            return;
+        }
+    }
+    if (size == 4 && (bits & 3u) == 0) {
+        __atomic_store_n(reinterpret_cast<uint32_t*>(dst),
+                         __atomic_load_n(reinterpret_cast<const uint32_t*>(src), __ATOMIC_RELAXED),
+                         __ATOMIC_RELAXED);
+        return;
+    }
+    if (size == 1) {
+        __atomic_store_n(reinterpret_cast<uint8_t*>(dst),
+                         __atomic_load_n(reinterpret_cast<const uint8_t*>(src), __ATOMIC_RELAXED),
+                         __ATOMIC_RELAXED);
+        return;
+    }
+    if (size == 2 && (bits & 1u) == 0) {
+        __atomic_store_n(reinterpret_cast<uint16_t*>(dst),
+                         __atomic_load_n(reinterpret_cast<const uint16_t*>(src), __ATOMIC_RELAXED),
+                         __ATOMIC_RELAXED);
+        return;
+    }
+    AccessInternal::value_copy_internal(const_cast<std::byte*>(src), dst, size);
+}
+
+// Cold slow path for single oop slot copy when a load/store barrier triggers or
+// ZVerifyOops is enabled. Kept out of line so hot generic RW entries stay leaf-like.
+template<ValuePayload::Kind SrcKind, ValuePayload::Kind DstKind>
+static ATTR_NO_INLINE void copy_oop_slot_slow(std::byte* dst, std::byte* src)
+{
+    using HeapBarrier = ZBarrierSet::AccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+    using Raw = RawAccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+    auto* const dstSlot = reinterpret_cast<volatile zpointer*>(dst);
+    auto* const srcSlot = reinterpret_cast<volatile zpointer*>(src);
+    if constexpr (SrcKind == ValuePayload::Kind::Heap && DstKind == ValuePayload::Kind::Heap) {
+        HeapBarrier::oop_copy_one(dstSlot, srcSlot);
+    } else if constexpr (SrcKind == ValuePayload::Kind::Uncolored && DstKind == ValuePayload::Kind::Heap) {
+        ZBarrier::store_barrier_on_heap_oop_field(dstSlot, false);
+        const zaddress value = safe(RootSlotAt(src).LoadPlain());
+        Raw::store(dstSlot, ZAddress::store_good(value));
+    } else if constexpr (SrcKind == ValuePayload::Kind::Heap && DstKind == ValuePayload::Kind::Uncolored) {
+        const zaddress value = ZBarrier::load_barrier_on_oop_field(srcSlot);
+        StorePlain(RootSlotAt(dst), value);
+    } else if constexpr (SrcKind == ValuePayload::Kind::Uncolored && DstKind == ValuePayload::Kind::Uncolored) {
+        StorePlain(RootSlotAt(dst), safe(RootSlotAt(src).LoadPlain()));
+    } else {
+        if constexpr (DstKind == ValuePayload::Kind::Heap) {
+            ZBarrier::store_barrier_on_heap_oop_field(dstSlot, false);
+        } else if constexpr (DstKind == ValuePayload::Kind::Native) {
+            ZBarrier::store_barrier_on_native_oop_field(dstSlot, false);
+        }
+        const zaddress value = (SrcKind == ValuePayload::Kind::Uncolored) ?
+            safe(RootSlotAt(src).LoadPlain()) :
+            ZBarrier::load_barrier_on_oop_field(srcSlot);
+        if constexpr (DstKind == ValuePayload::Kind::Uncolored) {
+            StorePlain(RootSlotAt(dst), value);
+        } else {
+            Raw::store(dstSlot, ZAddress::store_good(value));
+        }
+    }
+}
+
+// Single reference slot copy across any combination of Heap/Native/Uncolored
+// storage. Fast path checks ZGC load/store bad masks inline (matching
+// zAddress.inline.hpp:528-591 and zBarrierSet.inline.hpp:498-501) and tail-calls
+// copy_oop_slot_slow only when a barrier is required or ZVerifyOops is set.
+template<ValuePayload::Kind SrcKind, ValuePayload::Kind DstKind>
+ALWAYS_INLINE inline void copy_oop_slot(std::byte* dst, std::byte* src)
+{
+    using Raw = RawAccessBarrier<IN_HEAP | ON_STRONG_OOP_REF>;
+    auto* const dstSlot = reinterpret_cast<volatile zpointer*>(dst);
+    auto* const srcSlot = reinterpret_cast<volatile zpointer*>(src);
+    if constexpr (SrcKind == ValuePayload::Kind::Heap && DstKind == ValuePayload::Kind::Heap) {
+        if (LIKELY(!ZVerifyOops)) {
+            const zpointer obs = Raw::load(srcSlot);
+            const zpointer prev = Raw::load(dstSlot);
+            if (LIKELY(((raw(obs) & ZPointerLoadBadMask) | (raw(prev) & ZPointerStoreBadMask)) == 0)) {
+                const zpointer good = to_zpointer(
+                    (raw(obs) & ~(ZPointerAllMetadataMask | ZPointerReservedMask)) | ZPointerStoreGoodMask);
+                Raw::store(dstSlot, good);
+                return;
+            }
+        }
+        copy_oop_slot_slow<SrcKind, DstKind>(dst, src);
+    } else if constexpr (SrcKind == ValuePayload::Kind::Uncolored && DstKind == ValuePayload::Kind::Heap) {
+        if (LIKELY(!ZVerifyOops)) {
+            const zpointer prev = Raw::load(dstSlot);
+            if (LIKELY((raw(prev) & ZPointerStoreBadMask) == 0)) {
+                const zaddress value = safe(RootSlotAt(src).LoadPlain());
+                Raw::store(dstSlot, ZAddress::store_good(value));
+                return;
+            }
+        }
+        copy_oop_slot_slow<SrcKind, DstKind>(dst, src);
+    } else if constexpr (SrcKind == ValuePayload::Kind::Heap && DstKind == ValuePayload::Kind::Uncolored) {
+        if (LIKELY(!ZVerifyOops)) {
+            const zpointer obs = Raw::load(srcSlot);
+            if (LIKELY((raw(obs) & ZPointerLoadBadMask) == 0)) {
+                StorePlain(RootSlotAt(dst), ZPointer::uncolor(obs));
+                return;
+            }
+        }
+        copy_oop_slot_slow<SrcKind, DstKind>(dst, src);
+    } else if constexpr (SrcKind == ValuePayload::Kind::Uncolored && DstKind == ValuePayload::Kind::Uncolored) {
+        StorePlain(RootSlotAt(dst), safe(RootSlotAt(src).LoadPlain()));
+    } else {
+        copy_oop_slot_slow<SrcKind, DstKind>(dst, src);
+    }
+}
+
+// Multi-word and overlap-safe inline bitmap loop kept out-of-line so the 0/1/2-word
+// fast paths stay leaf functions with zero callee-saved register spills.
+template<ValuePayload::Kind SrcKind, ValuePayload::Kind DstKind>
+static ATTR_NO_INLINE void copy_inline_bitmap_loop(std::byte* dst, std::byte* src, size_t size,
+                                                   uint64_t refMask, size_t leadBytes)
+{
+    const uintptr_t srcAddr = reinterpret_cast<uintptr_t>(src);
+    const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dst);
+    const bool overlapRight = srcAddr < dstAddr && (dstAddr - srcAddr) < size;
+    if (LIKELY(!overlapRight)) {
+        size_t copied = 0;
+        uint64_t bits = refMask;
+        while (bits != 0) {
+            const size_t bit = static_cast<size_t>(__builtin_ctzll(bits));
+            bits &= bits - 1;
+            const size_t offset = leadBytes + bit * sizeof(zpointer);
+            CHECK(copied <= offset && offset + sizeof(zpointer) <= size);
+            if (offset > copied) {
+                copy_primitive_fast(dst + copied, src + copied, offset - copied);
+            }
+            copy_oop_slot<SrcKind, DstKind>(dst + offset, src + offset);
+            copied = offset + sizeof(zpointer);
+        }
+        if (copied < size) {
+            copy_primitive_fast(dst + copied, src + copied, size - copied);
+        }
+    } else {
+        size_t cursor = size;
+        uint64_t bits = refMask;
+        while (bits != 0) {
+            const size_t bit = 63u - static_cast<size_t>(__builtin_clzll(bits));
+            bits &= ~(uint64_t{1} << bit);
+            const size_t offset = leadBytes + bit * sizeof(zpointer);
+            CHECK(offset + sizeof(zpointer) <= cursor);
+            if (offset + sizeof(zpointer) < cursor) {
+                copy_primitive_fast(dst + offset + sizeof(zpointer),
+                                    src + offset + sizeof(zpointer),
+                                    cursor - (offset + sizeof(zpointer)));
+            }
+            copy_oop_slot<SrcKind, DstKind>(dst + offset, src + offset);
+            cursor = offset;
+        }
+        if (cursor > 0) {
+            copy_primitive_fast(dst, src, cursor);
+        }
+    }
+}
+
+// Zero-ValuePayload value copy driven directly by an inline 63-bit ref bitmap.
+// Specializes 0-ref, 1-word ref, and 2-word {ref,prim}/{prim,ref}/{ref,ref}
+// payloads inline; larger or overlapping inline structs tail-call copy_inline_bitmap_loop.
+template<ValuePayload::Kind SrcKind, ValuePayload::Kind DstKind>
+ALWAYS_INLINE inline void copy_inline_bitmap(std::byte* dst, std::byte* src, size_t size,
+                                             uint64_t refMask, size_t leadBytes)
+{
+    if (UNLIKELY(size == 0 || dst == src)) {
+        return;
+    }
+    if (refMask == 0) {
+        copy_primitive_fast(dst, src, size);
+        return;
+    }
+    const uintptr_t srcAddr = reinterpret_cast<uintptr_t>(src);
+    const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dst);
+    if (LIKELY(leadBytes == 0)) {
+        if (size == sizeof(zpointer) && refMask == 1u) {
+            copy_oop_slot<SrcKind, DstKind>(dst, src);
+            return;
+        }
+        if (size == 2 * sizeof(zpointer) && ((srcAddr | dstAddr) & (alignof(uint64_t) - 1)) == 0 &&
+            !(srcAddr < dstAddr && (dstAddr - srcAddr) < size)) {
+            if (refMask == 1u) {
+                copy_oop_slot<SrcKind, DstKind>(dst, src);
+                __atomic_store_n(reinterpret_cast<uint64_t*>(dst + sizeof(zpointer)),
+                                 __atomic_load_n(reinterpret_cast<const uint64_t*>(src + sizeof(zpointer)),
+                                                 __ATOMIC_RELAXED),
+                                 __ATOMIC_RELAXED);
+                return;
+            }
+            if (refMask == 2u) {
+                __atomic_store_n(reinterpret_cast<uint64_t*>(dst),
+                                 __atomic_load_n(reinterpret_cast<const uint64_t*>(src), __ATOMIC_RELAXED),
+                                 __ATOMIC_RELAXED);
+                copy_oop_slot<SrcKind, DstKind>(dst + sizeof(zpointer), src + sizeof(zpointer));
+                return;
+            }
+            if (refMask == 3u) {
+                copy_oop_slot<SrcKind, DstKind>(dst, src);
+                copy_oop_slot<SrcKind, DstKind>(dst + sizeof(zpointer), src + sizeof(zpointer));
+                return;
+            }
+        }
+    }
+    copy_inline_bitmap_loop<SrcKind, DstKind>(dst, src, size, refMask, leadBytes);
+}
+
+} // namespace ZValueCopy
+
 // ZGC zBarrierSet.inline.hpp:473-519: primitive gap, oop_copy_one, trailer.
 // Native and Uncolored are Cangjie headerless/global/stack value adaptations.
 template<DecoratorSet decorators>
@@ -587,13 +853,15 @@ inline void ZBarrierSet::AccessBarrier<decorators>::value_copy_in_heap(
     const ValuePayload& src, const ValuePayload& dst)
 {
     CHECK(src.size <= dst.size);
+    if (UNLIKELY(src.size == 0 || src.address == dst.address)) {
+        return;
+    }
     const auto& offsets = src.offsets.empty() ? dst.offsets : src.offsets;
     if (!offsets.empty()) {
-        size_t copied = 0;
-        for (size_t offset : offsets) {
-            if (offset >= src.size) { break; }
-            CHECK(copied <= offset && offset + sizeof(zpointer) <= src.size);
-            copy_primitive_payload(src.address, dst.address, offset - copied, copied);
+        const uintptr_t srcAddr = reinterpret_cast<uintptr_t>(src.address);
+        const uintptr_t dstAddr = reinterpret_cast<uintptr_t>(dst.address);
+        const bool overlapRight = srcAddr < dstAddr && (dstAddr - srcAddr) < src.size;
+        auto copySlot = [&](size_t offset) {
             auto* const srcSlot = reinterpret_cast<volatile zpointer*>(src.address + offset);
             auto* const dstSlot = reinterpret_cast<volatile zpointer*>(dst.address + offset);
             if (src.kind == ValuePayload::Kind::Heap && dst.kind == ValuePayload::Kind::Heap) {
@@ -607,11 +875,42 @@ inline void ZBarrierSet::AccessBarrier<decorators>::value_copy_in_heap(
                 if (dst.kind == ValuePayload::Kind::Uncolored) { StorePlain(RootSlotAt(dst.address + offset), value); }
                 else { Raw::store(dstSlot, ZAddress::store_good(value)); }
             }
-            copied = offset + sizeof(zpointer);
+        };
+        if (LIKELY(!overlapRight)) {
+            size_t copied = 0;
+            for (size_t offset : offsets) {
+                if (offset >= src.size) { break; }
+                CHECK(copied <= offset && offset + sizeof(zpointer) <= src.size);
+                if (offset > copied) {
+                    ZValueCopy::copy_primitive_fast(dst.address + copied, src.address + copied, offset - copied);
+                }
+                copySlot(offset);
+                copied = offset + sizeof(zpointer);
+            }
+            if (copied < src.size) {
+                ZValueCopy::copy_primitive_fast(dst.address + copied, src.address + copied, src.size - copied);
+            }
+        } else {
+            size_t count = offsets.size();
+            while (count > 0 && offsets[count - 1] >= src.size) { --count; }
+            size_t cursor = src.size;
+            for (size_t i = count; i > 0; --i) {
+                const size_t offset = offsets[i - 1];
+                CHECK(offset + sizeof(zpointer) <= cursor);
+                if (offset + sizeof(zpointer) < cursor) {
+                    ZValueCopy::copy_primitive_fast(dst.address + offset + sizeof(zpointer),
+                                                    src.address + offset + sizeof(zpointer),
+                                                    cursor - (offset + sizeof(zpointer)));
+                }
+                copySlot(offset);
+                cursor = offset;
+            }
+            if (cursor > 0) {
+                ZValueCopy::copy_primitive_fast(dst.address, src.address, cursor);
+            }
         }
-        copy_primitive_payload(src.address, dst.address, src.size - copied, copied);
     } else {
-        Raw::value_copy(src, dst);
+        ZValueCopy::copy_primitive_fast(dst.address, src.address, src.size);
     }
 }
 

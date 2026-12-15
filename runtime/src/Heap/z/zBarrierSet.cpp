@@ -2,6 +2,7 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 
 #include "Heap/z/zBarrierSet.hpp"
+#include "Heap/z/zBarrierSet.inline.hpp"
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zBarrier.inline.hpp"
 #include "Heap/z/zHeap.hpp"
@@ -53,7 +54,18 @@ ValuePayload::ValuePayload(std::byte* address, size_t size, Kind kind)
 ValuePayload::ValuePayload(std::byte* address, size_t size, GCTib layout, Kind kind)
     : ValuePayload(address, size, kind)
 {
+    if (size == 0) { return; }
     const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    if (LIKELY(layout.IsGCTibWord())) {
+        size_t leadBytes = 0;
+        uint64_t mask = ZValueCopy::ExtractInlineTibMask(layout, start, start, size, leadBytes);
+        while (mask != 0) {
+            const size_t bit = static_cast<size_t>(__builtin_ctzll(mask));
+            mask &= mask - 1;
+            offsets.push_back(leadBytes + bit * sizeof(zpointer));
+        }
+        return;
+    }
     layout.ForEachBitmapWordInRange(start, [&](RefField<>& slot) {
         offsets.push_back(reinterpret_cast<uintptr_t>(&slot) - start);
     }, start, start + size);
@@ -62,12 +74,27 @@ ValuePayload::ValuePayload(std::byte* address, size_t size, GCTib layout, Kind k
 ValuePayload::ValuePayload(std::byte* address, size_t size, BaseObject* layout, std::byte* layoutStart)
     : ValuePayload(address, size)
 {
-    if (layout != nullptr) {
-        const uintptr_t start = reinterpret_cast<uintptr_t>(layoutStart);
-        layout->ForEachRefInStruct([&](RefField<>& slot) {
-            offsets.push_back(reinterpret_cast<uintptr_t>(&slot) - start);
-        }, start, start + size);
+    if (layout == nullptr || size == 0) { return; }
+    TypeInfo* ti = layout->GetTypeInfo();
+    if (!ti->HasRefField()) { return; }
+    const uintptr_t start = reinterpret_cast<uintptr_t>(layoutStart);
+    if (LIKELY(!ti->IsRawArray())) {
+        const GCTib tib = ti->GetGCTib();
+        if (LIKELY(tib.IsGCTibWord())) {
+            size_t leadBytes = 0;
+            uint64_t mask = ZValueCopy::ExtractInlineTibMask(
+                tib, reinterpret_cast<uintptr_t>(layout) + TYPEINFO_PTR_SIZE, start, size, leadBytes);
+            while (mask != 0) {
+                const size_t bit = static_cast<size_t>(__builtin_ctzll(mask));
+                mask &= mask - 1;
+                offsets.push_back(leadBytes + bit * sizeof(zpointer));
+            }
+            return;
+        }
     }
+    layout->ForEachRefInStruct([&](RefField<>& slot) {
+        offsets.push_back(reinterpret_cast<uintptr_t>(&slot) - start);
+    }, start, start + size);
 }
 
 ValuePayload::ValuePayload(std::byte* address, size_t size, std::vector<size_t> offsets, Kind kind)
