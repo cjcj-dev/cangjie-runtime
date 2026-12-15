@@ -9,8 +9,10 @@
 package std.sort
 
 const PDQ_INSERTION_THRESHOLD: Int64 = 24
+const PDQ_UNGUARDED_INSERTION_THRESHOLD: Int64 = 32
 const PDQ_NINTHER_THRESHOLD: Int64 = 128
 const PDQ_PARTIAL_INSERTION_LIMIT: Int64 = 8
+const PDQ_BLOCK_THRESHOLD: Int64 = 16
 const RADIX_THRESHOLD_32: Int64 = 256
 const RADIX_THRESHOLD_64: Int64 = 512
 
@@ -241,16 +243,44 @@ private func insertionSortAsc<T>(data: Array<T>, begin: Int64, end: Int64): Unit
     while (i <= end) {
         let key = unsafe { data.getUnchecked(i) }
         var j = i - 1
-        while (j >= begin) {
-            let v = unsafe { data.getUnchecked(j) }
-            if (v > key) {
+        var v = unsafe { data.getUnchecked(j) }
+        if (v > key) {
+            unsafe { data.setUnchecked(i, v) }
+            j--
+            while (j >= begin) {
+                v = unsafe { data.getUnchecked(j) }
+                if (v > key) {
+                    unsafe { data.setUnchecked(j + 1, v) }
+                    j--
+                } else {
+                    break
+                }
+            }
+            unsafe { data.setUnchecked(j + 1, key) }
+        }
+        i++
+    }
+}
+
+// Precondition: begin >= 1 and data[begin - 1] <= data[k] for all k in [begin, end].
+@OverflowWrapping
+private func insertionSortUnguardedAsc<T>(data: Array<T>, begin: Int64, end: Int64): Unit where T <: Comparable<T> {
+    var i = begin + 1
+    while (i <= end) {
+        let key = unsafe { data.getUnchecked(i) }
+        var j = i - 1
+        var v = unsafe { data.getUnchecked(j) }
+        if (v > key) {
+            while (true) {
                 unsafe { data.setUnchecked(j + 1, v) }
                 j--
-            } else {
-                break
+                v = unsafe { data.getUnchecked(j) }
+                if (!(v > key)) {
+                    break
+                }
             }
+            unsafe { data.setUnchecked(j + 1, key) }
         }
-        unsafe { data.setUnchecked(j + 1, key) }
         i++
     }
 }
@@ -261,16 +291,44 @@ private func insertionSortDesc<T>(data: Array<T>, begin: Int64, end: Int64): Uni
     while (i <= end) {
         let key = unsafe { data.getUnchecked(i) }
         var j = i - 1
-        while (j >= begin) {
-            let v = unsafe { data.getUnchecked(j) }
-            if (v < key) {
+        var v = unsafe { data.getUnchecked(j) }
+        if (v < key) {
+            unsafe { data.setUnchecked(i, v) }
+            j--
+            while (j >= begin) {
+                v = unsafe { data.getUnchecked(j) }
+                if (v < key) {
+                    unsafe { data.setUnchecked(j + 1, v) }
+                    j--
+                } else {
+                    break
+                }
+            }
+            unsafe { data.setUnchecked(j + 1, key) }
+        }
+        i++
+    }
+}
+
+// Precondition: begin >= 1 and data[begin - 1] >= data[k] for all k in [begin, end].
+@OverflowWrapping
+private func insertionSortUnguardedDesc<T>(data: Array<T>, begin: Int64, end: Int64): Unit where T <: Comparable<T> {
+    var i = begin + 1
+    while (i <= end) {
+        let key = unsafe { data.getUnchecked(i) }
+        var j = i - 1
+        var v = unsafe { data.getUnchecked(j) }
+        if (v < key) {
+            while (true) {
                 unsafe { data.setUnchecked(j + 1, v) }
                 j--
-            } else {
-                break
+                v = unsafe { data.getUnchecked(j) }
+                if (!(v < key)) {
+                    break
+                }
             }
+            unsafe { data.setUnchecked(j + 1, key) }
         }
-        unsafe { data.setUnchecked(j + 1, key) }
         i++
     }
 }
@@ -342,18 +400,105 @@ private func sort2Asc<T>(data: Array<T>, a: Int64, b: Int64): Unit where T <: Co
     unsafe {
         let va = data.getUnchecked(a)
         let vb = data.getUnchecked(b)
-        if (vb < va) {
-            data.setUnchecked(a, vb)
-            data.setUnchecked(b, va)
-        }
+        let lt = vb < va
+        data.setUnchecked(a, if (lt) { vb } else { va })
+        data.setUnchecked(b, if (lt) { va } else { vb })
     }
 }
 
 @OverflowWrapping
 private func sort3Asc<T>(data: Array<T>, a: Int64, b: Int64, c: Int64): Unit where T <: Comparable<T> {
-    sort2Asc(data, a, b)
-    sort2Asc(data, b, c)
-    sort2Asc(data, a, b)
+    unsafe {
+        var v0 = data.getUnchecked(a)
+        var v1 = data.getUnchecked(b)
+        var v2 = data.getUnchecked(c)
+        var lt = v1 < v0
+        var lo = if (lt) { v1 } else { v0 }
+        var hi = if (lt) { v0 } else { v1 }
+        v0 = lo
+        v1 = hi
+        lt = v2 < v1
+        lo = if (lt) { v2 } else { v1 }
+        hi = if (lt) { v1 } else { v2 }
+        v1 = lo
+        v2 = hi
+        lt = v1 < v0
+        lo = if (lt) { v1 } else { v0 }
+        hi = if (lt) { v0 } else { v1 }
+        v0 = lo
+        v1 = hi
+        data.setUnchecked(a, v0)
+        data.setUnchecked(b, v1)
+        data.setUnchecked(c, v2)
+    }
+}
+
+@OverflowWrapping
+private func sort4Asc<T>(data: Array<T>, begin: Int64): Unit where T <: Comparable<T> {
+    unsafe {
+        var v0 = data.getUnchecked(begin)
+        var v1 = data.getUnchecked(begin + 1)
+        var v2 = data.getUnchecked(begin + 2)
+        var v3 = data.getUnchecked(begin + 3)
+        // (0, 2) and (1, 3)
+        var lt = v2 < v0
+        var lo = if (lt) { v2 } else { v0 }
+        var hi = if (lt) { v0 } else { v2 }
+        v0 = lo
+        v2 = hi
+        lt = v3 < v1
+        lo = if (lt) { v3 } else { v1 }
+        hi = if (lt) { v1 } else { v3 }
+        v1 = lo
+        v3 = hi
+        // (0, 1) and (2, 3)
+        lt = v1 < v0
+        lo = if (lt) { v1 } else { v0 }
+        hi = if (lt) { v0 } else { v1 }
+        v0 = lo
+        v1 = hi
+        lt = v3 < v2
+        lo = if (lt) { v3 } else { v2 }
+        hi = if (lt) { v2 } else { v3 }
+        v2 = lo
+        v3 = hi
+        // (1, 2)
+        lt = v2 < v1
+        lo = if (lt) { v2 } else { v1 }
+        hi = if (lt) { v1 } else { v2 }
+        v1 = lo
+        v2 = hi
+        data.setUnchecked(begin, v0)
+        data.setUnchecked(begin + 1, v1)
+        data.setUnchecked(begin + 2, v2)
+        data.setUnchecked(begin + 3, v3)
+    }
+}
+
+@OverflowWrapping
+private func sort5Asc<T>(data: Array<T>, begin: Int64): Unit where T <: Comparable<T> {
+    unsafe {
+        var v0 = data.getUnchecked(begin)
+        var v1 = data.getUnchecked(begin + 1)
+        var v2 = data.getUnchecked(begin + 2)
+        var v3 = data.getUnchecked(begin + 3)
+        var v4 = data.getUnchecked(begin + 4)
+        // (0, 1), (3, 4), (2, 4), (2, 3), (1, 4), (0, 3), (0, 2), (1, 3), (1, 2)
+        var lt = v1 < v0; var lo = if (lt) { v1 } else { v0 }; var hi = if (lt) { v0 } else { v1 }; v0 = lo; v1 = hi
+        lt = v4 < v3; lo = if (lt) { v4 } else { v3 }; hi = if (lt) { v3 } else { v4 }; v3 = lo; v4 = hi
+        lt = v4 < v2; lo = if (lt) { v4 } else { v2 }; hi = if (lt) { v2 } else { v4 }; v2 = lo; v4 = hi
+        lt = v3 < v2; lo = if (lt) { v3 } else { v2 }; hi = if (lt) { v2 } else { v3 }; v2 = lo; v3 = hi
+        lt = v4 < v1; lo = if (lt) { v4 } else { v1 }; hi = if (lt) { v1 } else { v4 }; v1 = lo; v4 = hi
+        lt = v3 < v0; lo = if (lt) { v3 } else { v0 }; hi = if (lt) { v0 } else { v3 }; v0 = lo; v3 = hi
+        lt = v2 < v0; lo = if (lt) { v2 } else { v0 }; hi = if (lt) { v0 } else { v2 }; v0 = lo; v2 = hi
+        lt = v3 < v1; lo = if (lt) { v3 } else { v1 }; hi = if (lt) { v1 } else { v3 }; v1 = lo; v3 = hi
+        lt = v2 < v1; lo = if (lt) { v2 } else { v1 }; hi = if (lt) { v1 } else { v2 }; v1 = lo; v2 = hi
+        data.setUnchecked(begin, v0)
+        data.setUnchecked(begin + 1, v1)
+        data.setUnchecked(begin + 2, v2)
+        data.setUnchecked(begin + 3, v3)
+        data.setUnchecked(begin + 4, v4)
+    }
 }
 
 @OverflowWrapping
@@ -361,18 +506,81 @@ private func sort2Desc<T>(data: Array<T>, a: Int64, b: Int64): Unit where T <: C
     unsafe {
         let va = data.getUnchecked(a)
         let vb = data.getUnchecked(b)
-        if (vb > va) {
-            data.setUnchecked(a, vb)
-            data.setUnchecked(b, va)
-        }
+        let gt = vb > va
+        data.setUnchecked(a, if (gt) { vb } else { va })
+        data.setUnchecked(b, if (gt) { va } else { vb })
     }
 }
 
 @OverflowWrapping
 private func sort3Desc<T>(data: Array<T>, a: Int64, b: Int64, c: Int64): Unit where T <: Comparable<T> {
-    sort2Desc(data, a, b)
-    sort2Desc(data, b, c)
-    sort2Desc(data, a, b)
+    unsafe {
+        var v0 = data.getUnchecked(a)
+        var v1 = data.getUnchecked(b)
+        var v2 = data.getUnchecked(c)
+        var gt = v1 > v0
+        var hi = if (gt) { v1 } else { v0 }
+        var lo = if (gt) { v0 } else { v1 }
+        v0 = hi
+        v1 = lo
+        gt = v2 > v1
+        hi = if (gt) { v2 } else { v1 }
+        lo = if (gt) { v1 } else { v2 }
+        v1 = hi
+        v2 = lo
+        gt = v1 > v0
+        hi = if (gt) { v1 } else { v0 }
+        lo = if (gt) { v0 } else { v1 }
+        v0 = hi
+        v1 = lo
+        data.setUnchecked(a, v0)
+        data.setUnchecked(b, v1)
+        data.setUnchecked(c, v2)
+    }
+}
+
+@OverflowWrapping
+private func sort4Desc<T>(data: Array<T>, begin: Int64): Unit where T <: Comparable<T> {
+    unsafe {
+        var v0 = data.getUnchecked(begin)
+        var v1 = data.getUnchecked(begin + 1)
+        var v2 = data.getUnchecked(begin + 2)
+        var v3 = data.getUnchecked(begin + 3)
+        var gt = v2 > v0; var hi = if (gt) { v2 } else { v0 }; var lo = if (gt) { v0 } else { v2 }; v0 = hi; v2 = lo
+        gt = v3 > v1; hi = if (gt) { v3 } else { v1 }; lo = if (gt) { v1 } else { v3 }; v1 = hi; v3 = lo
+        gt = v1 > v0; hi = if (gt) { v1 } else { v0 }; lo = if (gt) { v0 } else { v1 }; v0 = hi; v1 = lo
+        gt = v3 > v2; hi = if (gt) { v3 } else { v2 }; lo = if (gt) { v2 } else { v3 }; v2 = hi; v3 = lo
+        gt = v2 > v1; hi = if (gt) { v2 } else { v1 }; lo = if (gt) { v1 } else { v2 }; v1 = hi; v2 = lo
+        data.setUnchecked(begin, v0)
+        data.setUnchecked(begin + 1, v1)
+        data.setUnchecked(begin + 2, v2)
+        data.setUnchecked(begin + 3, v3)
+    }
+}
+
+@OverflowWrapping
+private func sort5Desc<T>(data: Array<T>, begin: Int64): Unit where T <: Comparable<T> {
+    unsafe {
+        var v0 = data.getUnchecked(begin)
+        var v1 = data.getUnchecked(begin + 1)
+        var v2 = data.getUnchecked(begin + 2)
+        var v3 = data.getUnchecked(begin + 3)
+        var v4 = data.getUnchecked(begin + 4)
+        var gt = v1 > v0; var hi = if (gt) { v1 } else { v0 }; var lo = if (gt) { v0 } else { v1 }; v0 = hi; v1 = lo
+        gt = v4 > v3; hi = if (gt) { v4 } else { v3 }; lo = if (gt) { v3 } else { v4 }; v3 = hi; v4 = lo
+        gt = v4 > v2; hi = if (gt) { v4 } else { v2 }; lo = if (gt) { v2 } else { v4 }; v2 = hi; v4 = lo
+        gt = v3 > v2; hi = if (gt) { v3 } else { v2 }; lo = if (gt) { v2 } else { v3 }; v2 = hi; v3 = lo
+        gt = v4 > v1; hi = if (gt) { v4 } else { v1 }; lo = if (gt) { v1 } else { v4 }; v1 = hi; v4 = lo
+        gt = v3 > v0; hi = if (gt) { v3 } else { v0 }; lo = if (gt) { v0 } else { v3 }; v0 = hi; v3 = lo
+        gt = v2 > v0; hi = if (gt) { v2 } else { v0 }; lo = if (gt) { v0 } else { v2 }; v0 = hi; v2 = lo
+        gt = v3 > v1; hi = if (gt) { v3 } else { v1 }; lo = if (gt) { v1 } else { v3 }; v1 = hi; v3 = lo
+        gt = v2 > v1; hi = if (gt) { v2 } else { v1 }; lo = if (gt) { v1 } else { v2 }; v1 = hi; v2 = lo
+        data.setUnchecked(begin, v0)
+        data.setUnchecked(begin + 1, v1)
+        data.setUnchecked(begin + 2, v2)
+        data.setUnchecked(begin + 3, v3)
+        data.setUnchecked(begin + 4, v4)
+    }
 }
 
 @OverflowWrapping
@@ -463,6 +671,34 @@ private func partitionLeftAsc<T>(data: Array<T>, begin: Int64, end: Int64): Int6
 }
 
 @OverflowWrapping
+private func cyclicSwapBlock<T>(data: Array<T>, first: Int64, last: Int64, bufLInit: UInt64, bufRInit: UInt64,
+    num: Int64): Unit {
+    var bufL = bufLInit
+    var bufR = bufRInit
+    let firstL = first + Int64(bufL & 0xFu64)
+    let firstR = last - 1 - Int64(bufR & 0xFu64)
+    let tmp = unsafe { data.getUnchecked(firstL) }
+    unsafe { data.setUnchecked(firstL, data.getUnchecked(firstR)) }
+    bufL >>= 4
+    bufR >>= 4
+    var prevR = firstR
+    var k: Int64 = 1
+    while (k < num) {
+        let lIdx = first + Int64(bufL & 0xFu64)
+        let rIdx = last - 1 - Int64(bufR & 0xFu64)
+        unsafe {
+            data.setUnchecked(prevR, data.getUnchecked(lIdx))
+            data.setUnchecked(lIdx, data.getUnchecked(rIdx))
+        }
+        prevR = rIdx
+        bufL >>= 4
+        bufR >>= 4
+        k++
+    }
+    unsafe { data.setUnchecked(prevR, tmp) }
+}
+
+@OverflowWrapping
 private func partitionRightBranchlessAsc<T>(data: Array<T>, begin: Int64, end: Int64): (Int64, Bool) where T <: Comparable<T> {
     let pivot = unsafe { data.getUnchecked(begin) }
     var first = begin + 1
@@ -480,62 +716,157 @@ private func partitionRightBranchlessAsc<T>(data: Array<T>, begin: Int64, end: I
         first++
         last--
 
-        if (last - first >= 64) {
-            var offsetsL = VArray<UInt8, $32>(repeat: 0u8)
-            var offsetsR = VArray<UInt8, $32>(repeat: 0u8)
+        if (last - first >= PDQ_BLOCK_THRESHOLD) {
+            var bufL: UInt64 = 0u64
+            var bufR: UInt64 = 0u64
             var numL: Int64 = 0
             var numR: Int64 = 0
-            var startL: Int64 = 0
-            var startR: Int64 = 0
 
-            while (last - first >= 64) {
+            while (last - first >= 32) {
                 if (numL == 0) {
-                    startL = 0
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
                     var i: Int64 = 0
-                    while (i < 32) {
-                        offsetsL[numL] = UInt8(i)
-                        numL += if (unsafe { data.getUnchecked(first + i) } < pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 1)
-                        numL += if (unsafe { data.getUnchecked(first + i + 1) } < pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 2)
-                        numL += if (unsafe { data.getUnchecked(first + i + 2) } < pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 3)
-                        numL += if (unsafe { data.getUnchecked(first + i + 3) } < pivot) { 0 } else { 1 }
+                    while (i < 16) {
+                        let g0 = if (unsafe { data.getUnchecked(first + i) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g0)) << shiftL
+                        shiftL += g0 << 2
+                        let g1 = if (unsafe { data.getUnchecked(first + i + 1) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 1) & (0u64 - g1)) << shiftL
+                        shiftL += g1 << 2
+                        let g2 = if (unsafe { data.getUnchecked(first + i + 2) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 2) & (0u64 - g2)) << shiftL
+                        shiftL += g2 << 2
+                        let g3 = if (unsafe { data.getUnchecked(first + i + 3) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 3) & (0u64 - g3)) << shiftL
+                        shiftL += g3 << 2
                         i += 4
                     }
+                    numL = Int64(shiftL >> 2)
                 }
                 if (numR == 0) {
-                    startR = 0
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
                     var i: Int64 = 0
-                    while (i < 32) {
-                        offsetsR[numR] = UInt8(i + 1)
-                        numR += if (unsafe { data.getUnchecked(last - 1 - i) } < pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 2)
-                        numR += if (unsafe { data.getUnchecked(last - 2 - i) } < pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 3)
-                        numR += if (unsafe { data.getUnchecked(last - 3 - i) } < pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 4)
-                        numR += if (unsafe { data.getUnchecked(last - 4 - i) } < pivot) { 1 } else { 0 }
+                    while (i < 16) {
+                        let g0 = if (unsafe { data.getUnchecked(last - 1 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g0)) << shiftR
+                        shiftR += g0 << 2
+                        let g1 = if (unsafe { data.getUnchecked(last - 2 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 1) & (0u64 - g1)) << shiftR
+                        shiftR += g1 << 2
+                        let g2 = if (unsafe { data.getUnchecked(last - 3 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 2) & (0u64 - g2)) << shiftR
+                        shiftR += g2 << 2
+                        let g3 = if (unsafe { data.getUnchecked(last - 4 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 3) & (0u64 - g3)) << shiftR
+                        shiftR += g3 << 2
                         i += 4
                     }
+                    numR = Int64(shiftR >> 2)
                 }
                 let num = if (numL < numR) { numL } else { numR }
-                var k: Int64 = 0
-                while (k < num) {
-                    let lIdx = first + Int64(offsetsL[startL + k])
-                    let rIdx = last - Int64(offsetsR[startR + k])
-                    swapUnchecked(data, lIdx, rIdx)
-                    k++
+                if (num > 0) {
+                    cyclicSwapBlock(data, first, last, bufL, bufR, num)
                 }
                 numL -= num
                 numR -= num
-                startL += num
-                startR += num
                 if (numL == 0) {
-                    first += 32
+                    first += 16
+                } else {
+                    bufL >>= UInt64(num << 2)
                 }
                 if (numR == 0) {
-                    last -= 32
+                    last -= 16
+                } else {
+                    bufR >>= UInt64(num << 2)
+                }
+            }
+
+            // Branchless tail pass for remaining span (< 32 elements)
+            if (numL > 0) {
+                let rBlock = last - (first + 16)
+                if (rBlock > 0) {
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < rBlock) {
+                        let g = if (unsafe { data.getUnchecked(last - 1 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g)) << shiftR
+                        shiftR += g << 2
+                        i++
+                    }
+                    numR = Int64(shiftR >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += 16
+                    }
+                    if (numR == num) {
+                        last -= rBlock
+                    }
+                }
+            } else if (numR > 0) {
+                let lBlock = (last - 16) - first
+                if (lBlock > 0) {
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < lBlock) {
+                        let g = if (unsafe { data.getUnchecked(first + i) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g)) << shiftL
+                        shiftL += g << 2
+                        i++
+                    }
+                    numL = Int64(shiftL >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += lBlock
+                    }
+                    if (numR == num) {
+                        last -= 16
+                    }
+                }
+            } else {
+                let rem = last - first
+                if (rem >= 8) {
+                    let lBlock = rem >> 1
+                    let rBlock = rem - lBlock
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < lBlock) {
+                        let g = if (unsafe { data.getUnchecked(first + i) } < pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g)) << shiftL
+                        shiftL += g << 2
+                        i++
+                    }
+                    numL = Int64(shiftL >> 2)
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
+                    i = 0
+                    while (i < rBlock) {
+                        let g = if (unsafe { data.getUnchecked(last - 1 - i) } < pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g)) << shiftR
+                        shiftR += g << 2
+                        i++
+                    }
+                    numR = Int64(shiftR >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += lBlock
+                    }
+                    if (numR == num) {
+                        last -= rBlock
+                    }
                 }
             }
         }
@@ -574,13 +905,22 @@ private func pdqSortLoopAsc<T>(data: Array<T>, beginInit: Int64, endInit: Int64,
 
     while (true) {
         let size = end - begin + 1
-        if (size <= PDQ_INSERTION_THRESHOLD) {
+        let insLimit = if (leftmost) { PDQ_INSERTION_THRESHOLD } else { PDQ_UNGUARDED_INSERTION_THRESHOLD }
+        if (size <= insLimit) {
             if (size == 2) {
                 sort2Asc(data, begin, end)
             } else if (size == 3) {
                 sort3Asc(data, begin, begin + 1, end)
-            } else if (size > 3) {
-                insertionSortAsc(data, begin, end)
+            } else if (size == 4) {
+                sort4Asc(data, begin)
+            } else if (size == 5) {
+                sort5Asc(data, begin)
+            } else if (size > 5) {
+                if (leftmost) {
+                    insertionSortAsc(data, begin, end)
+                } else {
+                    insertionSortUnguardedAsc(data, begin, end)
+                }
             }
             return
         }
@@ -704,62 +1044,157 @@ private func partitionRightBranchlessDesc<T>(data: Array<T>, begin: Int64, end: 
         first++
         last--
 
-        if (last - first >= 64) {
-            var offsetsL = VArray<UInt8, $32>(repeat: 0u8)
-            var offsetsR = VArray<UInt8, $32>(repeat: 0u8)
+        if (last - first >= PDQ_BLOCK_THRESHOLD) {
+            var bufL: UInt64 = 0u64
+            var bufR: UInt64 = 0u64
             var numL: Int64 = 0
             var numR: Int64 = 0
-            var startL: Int64 = 0
-            var startR: Int64 = 0
 
-            while (last - first >= 64) {
+            while (last - first >= 32) {
                 if (numL == 0) {
-                    startL = 0
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
                     var i: Int64 = 0
-                    while (i < 32) {
-                        offsetsL[numL] = UInt8(i)
-                        numL += if (unsafe { data.getUnchecked(first + i) } > pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 1)
-                        numL += if (unsafe { data.getUnchecked(first + i + 1) } > pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 2)
-                        numL += if (unsafe { data.getUnchecked(first + i + 2) } > pivot) { 0 } else { 1 }
-                        offsetsL[numL] = UInt8(i + 3)
-                        numL += if (unsafe { data.getUnchecked(first + i + 3) } > pivot) { 0 } else { 1 }
+                    while (i < 16) {
+                        let g0 = if (unsafe { data.getUnchecked(first + i) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g0)) << shiftL
+                        shiftL += g0 << 2
+                        let g1 = if (unsafe { data.getUnchecked(first + i + 1) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 1) & (0u64 - g1)) << shiftL
+                        shiftL += g1 << 2
+                        let g2 = if (unsafe { data.getUnchecked(first + i + 2) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 2) & (0u64 - g2)) << shiftL
+                        shiftL += g2 << 2
+                        let g3 = if (unsafe { data.getUnchecked(first + i + 3) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i + 3) & (0u64 - g3)) << shiftL
+                        shiftL += g3 << 2
                         i += 4
                     }
+                    numL = Int64(shiftL >> 2)
                 }
                 if (numR == 0) {
-                    startR = 0
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
                     var i: Int64 = 0
-                    while (i < 32) {
-                        offsetsR[numR] = UInt8(i + 1)
-                        numR += if (unsafe { data.getUnchecked(last - 1 - i) } > pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 2)
-                        numR += if (unsafe { data.getUnchecked(last - 2 - i) } > pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 3)
-                        numR += if (unsafe { data.getUnchecked(last - 3 - i) } > pivot) { 1 } else { 0 }
-                        offsetsR[numR] = UInt8(i + 4)
-                        numR += if (unsafe { data.getUnchecked(last - 4 - i) } > pivot) { 1 } else { 0 }
+                    while (i < 16) {
+                        let g0 = if (unsafe { data.getUnchecked(last - 1 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g0)) << shiftR
+                        shiftR += g0 << 2
+                        let g1 = if (unsafe { data.getUnchecked(last - 2 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 1) & (0u64 - g1)) << shiftR
+                        shiftR += g1 << 2
+                        let g2 = if (unsafe { data.getUnchecked(last - 3 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 2) & (0u64 - g2)) << shiftR
+                        shiftR += g2 << 2
+                        let g3 = if (unsafe { data.getUnchecked(last - 4 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i + 3) & (0u64 - g3)) << shiftR
+                        shiftR += g3 << 2
                         i += 4
                     }
+                    numR = Int64(shiftR >> 2)
                 }
                 let num = if (numL < numR) { numL } else { numR }
-                var k: Int64 = 0
-                while (k < num) {
-                    let lIdx = first + Int64(offsetsL[startL + k])
-                    let rIdx = last - Int64(offsetsR[startR + k])
-                    swapUnchecked(data, lIdx, rIdx)
-                    k++
+                if (num > 0) {
+                    cyclicSwapBlock(data, first, last, bufL, bufR, num)
                 }
                 numL -= num
                 numR -= num
-                startL += num
-                startR += num
                 if (numL == 0) {
-                    first += 32
+                    first += 16
+                } else {
+                    bufL >>= UInt64(num << 2)
                 }
                 if (numR == 0) {
-                    last -= 32
+                    last -= 16
+                } else {
+                    bufR >>= UInt64(num << 2)
+                }
+            }
+
+            // Branchless tail pass for remaining span (< 32 elements)
+            if (numL > 0) {
+                let rBlock = last - (first + 16)
+                if (rBlock > 0) {
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < rBlock) {
+                        let g = if (unsafe { data.getUnchecked(last - 1 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g)) << shiftR
+                        shiftR += g << 2
+                        i++
+                    }
+                    numR = Int64(shiftR >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += 16
+                    }
+                    if (numR == num) {
+                        last -= rBlock
+                    }
+                }
+            } else if (numR > 0) {
+                let lBlock = (last - 16) - first
+                if (lBlock > 0) {
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < lBlock) {
+                        let g = if (unsafe { data.getUnchecked(first + i) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g)) << shiftL
+                        shiftL += g << 2
+                        i++
+                    }
+                    numL = Int64(shiftL >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += lBlock
+                    }
+                    if (numR == num) {
+                        last -= 16
+                    }
+                }
+            } else {
+                let rem = last - first
+                if (rem >= 8) {
+                    let lBlock = rem >> 1
+                    let rBlock = rem - lBlock
+                    bufL = 0u64
+                    var shiftL: UInt64 = 0u64
+                    var i: Int64 = 0
+                    while (i < lBlock) {
+                        let g = if (unsafe { data.getUnchecked(first + i) } > pivot) { 0u64 } else { 1u64 }
+                        bufL |= (UInt64(i) & (0u64 - g)) << shiftL
+                        shiftL += g << 2
+                        i++
+                    }
+                    numL = Int64(shiftL >> 2)
+                    bufR = 0u64
+                    var shiftR: UInt64 = 0u64
+                    i = 0
+                    while (i < rBlock) {
+                        let g = if (unsafe { data.getUnchecked(last - 1 - i) } > pivot) { 1u64 } else { 0u64 }
+                        bufR |= (UInt64(i) & (0u64 - g)) << shiftR
+                        shiftR += g << 2
+                        i++
+                    }
+                    numR = Int64(shiftR >> 2)
+                    let num = if (numL < numR) { numL } else { numR }
+                    if (num > 0) {
+                        cyclicSwapBlock(data, first, last, bufL, bufR, num)
+                    }
+                    if (numL == num) {
+                        first += lBlock
+                    }
+                    if (numR == num) {
+                        last -= rBlock
+                    }
                 }
             }
         }
@@ -798,13 +1233,22 @@ private func pdqSortLoopDesc<T>(data: Array<T>, beginInit: Int64, endInit: Int64
 
     while (true) {
         let size = end - begin + 1
-        if (size <= PDQ_INSERTION_THRESHOLD) {
+        let insLimit = if (leftmost) { PDQ_INSERTION_THRESHOLD } else { PDQ_UNGUARDED_INSERTION_THRESHOLD }
+        if (size <= insLimit) {
             if (size == 2) {
                 sort2Desc(data, begin, end)
             } else if (size == 3) {
                 sort3Desc(data, begin, begin + 1, end)
-            } else if (size > 3) {
-                insertionSortDesc(data, begin, end)
+            } else if (size == 4) {
+                sort4Desc(data, begin)
+            } else if (size == 5) {
+                sort5Desc(data, begin)
+            } else if (size > 5) {
+                if (leftmost) {
+                    insertionSortDesc(data, begin, end)
+                } else {
+                    insertionSortUnguardedDesc(data, begin, end)
+                }
             }
             return
         }

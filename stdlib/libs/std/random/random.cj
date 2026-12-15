@@ -43,16 +43,14 @@ public class Random {
     private static const MATRIX: UInt64 = 0xB5026F5AA96619E9
     private static const UPPER_MASK: UInt64 = 0xffffffff80000000
     private static const LOWER_MASK: UInt64 = 0x7fffffff
-    private static const MAX_MASK: UInt64 = 0xffffffffffffffff
 
     /* Tempering parameters */
     private static const TEMPERING_MASK_A: UInt64 = 0x5555555555555555
     private static const TEMPERING_MASK_B: UInt64 = 0x71D67FFFEDA60000
     private static const TEMPERING_MASK_C: UInt64 = 0xFFF7EEE000000000
 
-    private static const magNum: (UInt64, UInt64) = (0x0, MATRIX)
-
-    private var mt: Array<UInt64>
+    // [0..N-1]: pre-tempered output cache; [N..2N-1]: raw MT19937 state.
+    private let mt: Array<UInt64>
     private var mti: Int64
     private var nextGaussian: Option<Float64>
     private var _seed: UInt64
@@ -78,9 +76,9 @@ public class Random {
     public init(seed: UInt64) {
         this._seed = seed
         nextGaussian = Option<Float64>.None
-        mt = Array<UInt64>(N, repeat: 0)
-        mt[0] = this._seed
-        initialMtArray(mt)
+        mt = Array<UInt64>(N * 2, repeat: 0)
+        unsafe { mt.setUnchecked(N, this._seed) }
+        initialMtArray(mt, N, N)
         mti = N
     }
 
@@ -110,6 +108,48 @@ public class Random {
         nextBits(bits)
     }
 
+    @OverflowWrapping
+    private func twist(): Unit {
+        let mt = this.mt
+        let nMinusM = N - M
+        var kk: Int64 = 0
+        unsafe {
+            while (kk < nMinusM) {
+                let s = N + kk
+                let y = (mt.getUnchecked(s) & UPPER_MASK) | (mt.getUnchecked(s + 1) & LOWER_MASK)
+                var w = mt.getUnchecked(s + M) ^ (y >> 1) ^ ((0u64 - (y & 1u64)) & MATRIX)
+                mt.setUnchecked(s, w)
+                w ^= (w >> 29) & TEMPERING_MASK_A
+                w ^= (w << 17) & TEMPERING_MASK_B
+                w ^= (w << 37) & TEMPERING_MASK_C
+                w ^= (w >> 43)
+                mt.setUnchecked(kk, w)
+                kk++
+            }
+            while (kk < N - 1) {
+                let s = N + kk
+                let y = (mt.getUnchecked(s) & UPPER_MASK) | (mt.getUnchecked(s + 1) & LOWER_MASK)
+                var w = mt.getUnchecked(s - nMinusM) ^ (y >> 1) ^ ((0u64 - (y & 1u64)) & MATRIX)
+                mt.setUnchecked(s, w)
+                w ^= (w >> 29) & TEMPERING_MASK_A
+                w ^= (w << 17) & TEMPERING_MASK_B
+                w ^= (w << 37) & TEMPERING_MASK_C
+                w ^= (w >> 43)
+                mt.setUnchecked(kk, w)
+                kk++
+            }
+            let y = (mt.getUnchecked(2 * N - 1) & UPPER_MASK) | (mt.getUnchecked(N) & LOWER_MASK)
+            var w = mt.getUnchecked(N + M - 1) ^ (y >> 1) ^ ((0u64 - (y & 1u64)) & MATRIX)
+            mt.setUnchecked(2 * N - 1, w)
+            w ^= (w >> 29) & TEMPERING_MASK_A
+            w ^= (w << 17) & TEMPERING_MASK_B
+            w ^= (w << 37) & TEMPERING_MASK_C
+            w ^= (w >> 43)
+            mt.setUnchecked(N - 1, w)
+        }
+        mti = 0
+    }
+
     /**
      * Get random of UInt64.
      *
@@ -118,6 +158,8 @@ public class Random {
      *
      * @throws IllegalArgumentException if bits greater than 64 or equal to 0.
      */
+    @Frozen
+    @OverflowWrapping
     public func nextBits(bits: UInt64): UInt64 {
         if (bits > 64) {
             throw IllegalArgumentException("Invalid argument 'bits': must be less than or equal to 64, got '${bits}'.")
@@ -125,22 +167,7 @@ public class Random {
         if (bits == 0) {
             throw IllegalArgumentException("Invalid argument 'bits': value cannot be 0.")
         }
-        var y: UInt64 = 0
-        if (mti >= N) {
-            var mt = mt
-            var kk: Int64 = 0
-            while (kk < N) {
-                y = (mt[kk] & UPPER_MASK) | (mt[(kk + 1) % N] & LOWER_MASK)
-                if (y % 2 == 0) {
-                    mt[kk] = mt[(kk + M) % N] ^ (y >> 1) ^ magNum[0]
-                } else {
-                    mt[kk] = mt[(kk + M) % N] ^ (y >> 1) ^ magNum[1]
-                }
-                kk++
-            }
-            mti = 0
-        }
-        return returnNext(bits)
+        return nextUInt64() & (0xffffffffffffffffu64 >> (64 - bits))
     }
 
     /**
@@ -150,8 +177,9 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     public func nextBool(): Bool {
-        return nextBits(1) != 0
+        return (nextUInt64() & 1u64) != 0u64
     }
 
     /**
@@ -161,9 +189,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextUInt8(): UInt8 {
-        return UInt8(nextBits(8))
+        return UInt8(nextUInt64())
     }
 
     /**
@@ -173,9 +202,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextUInt16(): UInt16 {
-        return UInt16(nextBits(16))
+        return UInt16(nextUInt64())
     }
 
     /**
@@ -185,9 +215,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextUInt32(): UInt32 {
-        return UInt32(nextBits(32))
+        return UInt32(nextUInt64())
     }
 
     /**
@@ -197,8 +228,15 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
+    @OverflowWrapping
     public func nextUInt64(): UInt64 {
-        return nextBits(64)
+        if (mti >= 0x138) {
+            twist()
+        }
+        let idx = mti
+        mti = idx + 1
+        return mt[idx]
     }
 
     /**
@@ -208,9 +246,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextInt8(): Int8 {
-        return Int8(nextBits(8))
+        return Int8(nextUInt64())
     }
 
     /**
@@ -220,9 +259,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextInt16(): Int16 {
-        return Int16(nextBits(16))
+        return Int16(nextUInt64())
     }
 
     /**
@@ -232,9 +272,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextInt32(): Int32 {
-        return Int32(nextBits(32))
+        return Int32(nextUInt64())
     }
 
     /**
@@ -244,9 +285,10 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     @OverflowWrapping
     public func nextInt64(): Int64 {
-        return Int64(nextBits(64))
+        return Int64(nextUInt64())
     }
 
     /**
@@ -474,8 +516,9 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     public func nextFloat16(): Float16 {
-        return Float16(Float64(nextBits(11)) / Float64(1 << 11))
+        return Float16(Float64(nextUInt64() & 0x7FFu64) / Float64(1 << 11))
     }
 
     /**
@@ -485,8 +528,9 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     public func nextFloat32(): Float32 {
-        return Float32(Float64(nextBits(24)) / Float64(1 << 24))
+        return Float32(Float64(nextUInt64() & 0xFFFFFFu64) / Float64(1 << 24))
     }
 
     /**
@@ -496,18 +540,9 @@ public class Random {
      *
      * @since 0.16.5
      */
+    @Frozen
     public func nextFloat64(): Float64 {
-        return Float64(nextBits(53)) / Float64(1 << 53)
-    }
-
-    private func returnNext(bits: UInt64): UInt64 {
-        var yy = mt[mti]
-        mti++
-        yy ^= (yy >> 29) & TEMPERING_MASK_A
-        yy ^= (yy << 17) & TEMPERING_MASK_B
-        yy ^= (yy << 37) & TEMPERING_MASK_C
-        yy ^= (yy >> 43)
-        return yy & (MAX_MASK >> (64 - bits))
+        return Float64(nextUInt64() & 0x1F_FFFF_FFFF_FFFFu64) / Float64(1 << 53)
     }
 
     /**
@@ -572,12 +607,18 @@ public class Random {
 }
 
 @OverflowWrapping
-func initialMtArray(mt: Array<UInt64>): Array<UInt64> {
-    var mti = 1 /* The value of the mt array index is cyclically assigned from 1. */
-    while (mti < mt.size) {
-        // 6364136223846793005 is a key number used in Mersenne Twister algorithm. 
-        mt[mti] = (UInt64(6364136223846793005) * (mt[mti - 1] ^ (mt[mti - 1] >> 62)) + UInt64(mti))
-        mti++
+func initialMtArray(mt: Array<UInt64>, offset: Int64, count: Int64): Array<UInt64> {
+    if (count > 1) {
+        var mti: Int64 = 1 /* The value of the mt array index is cyclically assigned from 1. */
+        unsafe {
+            var prev = mt.getUnchecked(offset)
+            while (mti < count) {
+                // 6364136223846793005 is a key number used in Mersenne Twister algorithm.
+                prev = UInt64(6364136223846793005) * (prev ^ (prev >> 62)) + UInt64(mti)
+                mt.setUnchecked(offset + mti, prev)
+                mti++
+            }
+        }
     }
     mt
 }
