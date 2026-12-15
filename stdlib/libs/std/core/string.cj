@@ -525,40 +525,138 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return length == 0
     }
 
+    @Frozen
+    @OverflowWrapping
+    private static func readWord4LE(data: RawArray<UInt8>, offset: Int64): UInt32 {
+        return UInt32(arrayGetUnchecked<UInt8>(data, offset)) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 1)) << 8) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 2)) << 16) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 3)) << 24)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private static func readWord8LE(data: RawArray<UInt8>, offset: Int64): UInt64 {
+        return UInt64(arrayGetUnchecked<UInt8>(data, offset)) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 1)) << 8) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 2)) << 16) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 3)) << 24) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 4)) << 32) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 5)) << 40) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 6)) << 48) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 7)) << 56)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private static func readWord4LE(data: RawArray<UInt8> @local?, offset: Int64): UInt32 {
+        return UInt32(arrayGetUnchecked<UInt8>(data, offset)) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 1)) << 8) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 2)) << 16) |
+            (UInt32(arrayGetUnchecked<UInt8>(data, offset + 3)) << 24)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private static func readWord8LE(data: RawArray<UInt8> @local?, offset: Int64): UInt64 {
+        return UInt64(arrayGetUnchecked<UInt8>(data, offset)) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 1)) << 8) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 2)) << 16) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 3)) << 24) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 4)) << 32) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 5)) << 40) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 6)) << 48) |
+            (UInt64(arrayGetUnchecked<UInt8>(data, offset + 7)) << 56)
+    }
+
     /**
      * Determine if the string is an Ascii string,
      * return true if there are no characters other than Ascii in the string,
      * return true if the string is empty.
      */
     @Frozen
+    @OverflowWrapping
     public func isAscii(): Bool {
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
+        let len = Int64(length)
         let base = Int64(start)
-        let end = base + size
-        for (i in end - 1..=base : -1) {
-            let b = arrayGetUnchecked(this.myData, i)
-            // ascii rune's most significant bit (MSB) is zero
-            if ((b >> 7) == 1) {
-                return false
+        let end = base + len
+        let data = this.myData
+        if (len >= 8) {
+            var i = base
+            let end32 = end - 32
+            while (i <= end32) {
+                if ((readWord8LE(data, i) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 8) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 16) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 24) & 0x8080808080808080u64) != 0) {
+                    return false
+                }
+                i += 32
             }
+            let end8 = end - 8
+            while (i < end8) {
+                if ((readWord8LE(data, i) & 0x8080808080808080u64) != 0) {
+                    return false
+                }
+                i += 8
+            }
+            return (readWord8LE(data, end8) & 0x8080808080808080u64) == 0
         }
-        return true
+        if (len >= 4) {
+            return (readWord4LE(data, base) & 0x80808080u32) == 0 &&
+                (readWord4LE(data, end - 4) & 0x80808080u32) == 0
+        }
+        if (len == 0) {
+            return true
+        }
+        let b = arrayGetUnchecked<UInt8>(data, base) |
+            arrayGetUnchecked<UInt8>(data, base + (len >> 1)) |
+            arrayGetUnchecked<UInt8>(data, end - 1)
+        return (b & 0x80u8) == 0
     }
 
     @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func isAscii(this @local?): Bool {
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
+        let len = Int64(length)
         let base = Int64(start)
-        let end = base + size
-        for (i in end - 1..=base : -1) {
-            let b = arrayGetUnchecked<UInt8>(this.myData, i)
-            // ascii rune's most significant bit (MSB) is zero
-            if ((b >> 7) == 1) {
-                return false
+        let end = base + len
+        let data = this.myData
+        if (len >= 8) {
+            var i = base
+            let end32 = end - 32
+            while (i <= end32) {
+                if ((readWord8LE(data, i) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 8) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 16) & 0x8080808080808080u64) != 0 ||
+                    (readWord8LE(data, i + 24) & 0x8080808080808080u64) != 0) {
+                    return false
+                }
+                i += 32
             }
+            let end8 = end - 8
+            while (i < end8) {
+                if ((readWord8LE(data, i) & 0x8080808080808080u64) != 0) {
+                    return false
+                }
+                i += 8
+            }
+            return (readWord8LE(data, end8) & 0x8080808080808080u64) == 0
         }
-        return true
+        if (len >= 4) {
+            return (readWord4LE(data, base) & 0x80808080u32) == 0 &&
+                (readWord4LE(data, end - 4) & 0x80808080u32) == 0
+        }
+        if (len == 0) {
+            return true
+        }
+        let b = arrayGetUnchecked<UInt8>(data, base) |
+            arrayGetUnchecked<UInt8>(data, base + (len >> 1)) |
+            arrayGetUnchecked<UInt8>(data, end - 1)
+        return (b & 0x80u8) == 0
     }
 
     @Frozen
@@ -846,19 +944,57 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     // byte-by-byte loop was O(n*m) on inputs sharing a long prefix (measured: 14.40 ms plain vs
     // 1106.91 ms for the identical heap string bound as `@local?`).
     @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func indexOf(this @local?, str: String @local?): Option<Int64> {
-        if (str.size == 0) {
+        let strSize = str.size
+        if (strSize == 0) {
             return Some<Int64>(0)
         }
-        if (this.size < str.size) {
+        if (this.size < strSize) {
+            return None<Int64>
+        }
+        let orgBase = Int64(this.start)
+        let patBase = Int64(str.start)
+        if (strSize == 1) {
+            let b = arrayGetUnchecked<UInt8>(str.myData, patBase)
+            var i = 0
+            while (i < this.size) {
+                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == b) {
+                    return Some<Int64>(i)
+                }
+                i++
+            }
+            return None<Int64>
+        }
+        if (this.size <= 64) {
+            let first = arrayGetUnchecked<UInt8>(str.myData, patBase)
+            let lastOff = strSize - 1
+            let last = arrayGetUnchecked<UInt8>(str.myData, patBase + lastOff)
+            let limit = this.size - strSize
+            var i = 0
+            while (i <= limit) {
+                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
+                    arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
+                    var j = 1
+                    while (j < lastOff &&
+                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
+                        arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
+                        j++
+                    }
+                    if (j == lastOff) {
+                        return Some<Int64>(i)
+                    }
+                }
+                i++
+            }
             return None<Int64>
         }
         var index: Int64 = -1
         unsafe {
             let org: CPointer<UInt8> = this.acquireRaw()
             let pat: CPointer<UInt8> = str.acquireRaw()
-            index = CJ_CORE_IndexOfString(org, pat, this.size, str.size, 0)
+            index = CJ_CORE_IndexOfString(org, pat, this.size, strSize, 0)
             this.releaseRaw(org)
             str.releaseRaw(pat)
         }
@@ -3023,21 +3159,80 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     private func indexOfString(str: String, startIndex!: Int64 = 0, fromLast!: Bool = false): Int64 {
-        var index: Int64 = -1
         let strSize: Int64 = str.size
-        if (strSize == 0 || strSize > this.size) {
-            return index
+        if (strSize == 0 || strSize > this.size || startIndex < 0 || startIndex > this.size - strSize) {
+            return -1
         }
+        let orgBase = Int64(this.start)
+        let patBase = Int64(str.start)
+        if (strSize == 1) {
+            let b = arrayGetUnchecked<UInt8>(str.myData, patBase)
+            if (!fromLast) {
+                return indexOfImpl(b, startIndex)
+            }
+            var i = this.size - 1
+            while (i >= startIndex) {
+                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == b) {
+                    return i
+                }
+                i--
+            }
+            return -1
+        }
+        if (this.size - startIndex <= 64) {
+            let first = arrayGetUnchecked<UInt8>(str.myData, patBase)
+            let lastOff = strSize - 1
+            let last = arrayGetUnchecked<UInt8>(str.myData, patBase + lastOff)
+            let limit = this.size - strSize
+            if (!fromLast) {
+                var i = startIndex
+                while (i <= limit) {
+                    if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
+                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
+                        var j = 1
+                        while (j < lastOff &&
+                            arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
+                            arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
+                            j++
+                        }
+                        if (j == lastOff) {
+                            return i
+                        }
+                    }
+                    i++
+                }
+                return -1
+            } else {
+                var i = limit
+                while (i >= startIndex) {
+                    if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
+                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
+                        var j = 1
+                        while (j < lastOff &&
+                            arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
+                            arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
+                            j++
+                        }
+                        if (j == lastOff) {
+                            return i
+                        }
+                    }
+                    i--
+                }
+                return -1
+            }
+        }
+        var index: Int64 = -1
         unsafe {
-            var org: CPointer<UInt8> = acquireRawData<UInt8>(this.myData) + Int64(this.start)
-            var pat: CPointer<UInt8> = acquireRawData<UInt8>(str.myData) + Int64(str.start)
+            var org: CPointer<UInt8> = acquireRawData<UInt8>(this.myData) + orgBase
+            var pat: CPointer<UInt8> = acquireRawData<UInt8>(str.myData) + patBase
             if (fromLast) {
                 index = CJ_CORE_LastIndexOfString(org, pat, size, strSize, startIndex)
             } else {
                 index = CJ_CORE_IndexOfString(org, pat, size, strSize, startIndex)
             }
-            releaseRawData<UInt8>(this.myData, org - Int64(this.start))
-            releaseRawData<UInt8>(str.myData, pat - Int64(str.start))
+            releaseRawData<UInt8>(this.myData, org - orgBase)
+            releaseRawData<UInt8>(str.myData, pat - patBase)
         }
         return index
     }

@@ -983,6 +983,9 @@ public struct DefaultHasher <: Hasher {
  */
 const SECRET0 = 0xa0761d6478bd642fu64
 const SECRET1 = 0xe7037ed1a0b428dbu64
+const SECRET2 = 0x8ebc6af09c88c6e3u64
+const SECRET3 = 0x589965cc75374cc3u64
+const WYHASH_SEED0 = 0x1ff5c2923a788d2cu64 // mix(SECRET0, SECRET1)
 
 @OverflowWrapping
 func wyrand(seed: Int64) {
@@ -990,45 +993,155 @@ func wyrand(seed: Int64) {
     return Int64(mix(v, v ^ SECRET1))
 }
 
+@Frozen
 @OverflowWrapping
-func wyhash(arr: RawArray<UInt8>, start: Int64, size: Int64, see: UInt64) {
-    let seed = see ^ mix(see ^ SECRET0, SECRET1)
-    if (size == 0) {
-        return seed
+func wyread4(arr: RawArray<UInt8>, offset: Int64): UInt64 {
+    let w: UInt32 = (UInt32(arrayGetUnchecked<UInt8>(arr, offset)) << 24) |
+        (UInt32(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 16) |
+        (UInt32(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 8) |
+        UInt32(arrayGetUnchecked<UInt8>(arr, offset + 3))
+    return UInt64(w)
+}
+
+@Frozen
+@OverflowWrapping
+func wyread8(arr: RawArray<UInt8>, offset: Int64): UInt64 {
+    return (UInt64(arrayGetUnchecked<UInt8>(arr, offset)) << 56) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 48) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 40) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 3)) << 32) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 4)) << 24) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 5)) << 16) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 6)) << 8) |
+        UInt64(arrayGetUnchecked<UInt8>(arr, offset + 7))
+}
+
+@Frozen
+@OverflowWrapping
+@When[local_mode_api == "on"]
+func wyread4(arr: RawArray<UInt8> @local?, offset: Int64): UInt64 {
+    let w: UInt32 = (UInt32(arrayGetUnchecked<UInt8>(arr, offset)) << 24) |
+        (UInt32(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 16) |
+        (UInt32(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 8) |
+        UInt32(arrayGetUnchecked<UInt8>(arr, offset + 3))
+    return UInt64(w)
+}
+
+@Frozen
+@OverflowWrapping
+@When[local_mode_api == "on"]
+func wyread8(arr: RawArray<UInt8> @local?, offset: Int64): UInt64 {
+    return (UInt64(arrayGetUnchecked<UInt8>(arr, offset)) << 56) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 48) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 40) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 3)) << 32) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 4)) << 24) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 5)) << 16) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 6)) << 8) |
+        UInt64(arrayGetUnchecked<UInt8>(arr, offset + 7))
+}
+
+@OverflowWrapping
+func wyhash(arr: RawArray<UInt8>, start: Int64, size: Int64, see: UInt64): UInt64 {
+    var seed = if (see == 0u64) {
+        WYHASH_SEED0
+    } else {
+        see ^ mix(see ^ SECRET0, SECRET1)
     }
-    if (size < 4) {
+    if (size <= 16) {
+        if (size >= 8) {
+            let a = wyread8(arr, start)
+            let b = wyread8(arr, start + size - 8)
+            return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
+        }
+        if (size >= 4) {
+            let a = wyread4(arr, start)
+            let b = if (size == 4) { a } else { wyread4(arr, start + size - 4) }
+            return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
+        }
+        if (size == 0) {
+            return seed
+        }
         let a = (UInt64(arrayGetUnchecked<UInt8>(arr, start)) << 16) |
             (UInt64(arrayGetUnchecked<UInt8>(arr, start + (size >> 1))) << 8) |
             UInt64(arrayGetUnchecked<UInt8>(arr, start + size - 1))
         return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), seed ^ SECRET1)
     }
-    unsafe {
-        let data = acquireRawData(arr)
-        let hash = CJ_CORE_Wyhash(data + start, size, seed, SECRET0, SECRET1)
-        releaseRawData(arr, data)
-        hash
+    let end = start + size
+    var offset = start
+    var remaining = size
+    if (remaining > 48) {
+        var seed1 = seed
+        var seed2 = seed
+        do {
+            seed = mix(wyread8(arr, offset) ^ SECRET1, wyread8(arr, offset + 8) ^ seed)
+            seed1 = mix(wyread8(arr, offset + 16) ^ SECRET2, wyread8(arr, offset + 24) ^ seed1)
+            seed2 = mix(wyread8(arr, offset + 32) ^ SECRET3, wyread8(arr, offset + 40) ^ seed2)
+            offset += 48
+            remaining -= 48
+        } while (remaining > 48)
+        seed = seed ^ seed1 ^ seed2
     }
+    while (remaining > 16) {
+        seed = mix(wyread8(arr, offset) ^ SECRET1, wyread8(arr, offset + 8) ^ seed)
+        offset += 16
+        remaining -= 16
+    }
+    let a = wyread8(arr, end - 16)
+    let b = wyread8(arr, end - 8)
+    return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
 }
 
 @OverflowWrapping
 @When[local_mode_api == "on"]
-func wyhash(arr: RawArray<UInt8> @local?, start: Int64, size: Int64, see: UInt64) {
-    let seed = see ^ mix(see ^ SECRET0, SECRET1)
-    if (size == 0) {
-        return seed
+func wyhash(arr: RawArray<UInt8> @local?, start: Int64, size: Int64, see: UInt64): UInt64 {
+    var seed = if (see == 0u64) {
+        WYHASH_SEED0
+    } else {
+        see ^ mix(see ^ SECRET0, SECRET1)
     }
-    if (size < 4) {
+    if (size <= 16) {
+        if (size >= 8) {
+            let a = wyread8(arr, start)
+            let b = wyread8(arr, start + size - 8)
+            return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
+        }
+        if (size >= 4) {
+            let a = wyread4(arr, start)
+            let b = if (size == 4) { a } else { wyread4(arr, start + size - 4) }
+            return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
+        }
+        if (size == 0) {
+            return seed
+        }
         let a = (UInt64(arrayGetUnchecked<UInt8>(arr, start)) << 16) |
             (UInt64(arrayGetUnchecked<UInt8>(arr, start + (size >> 1))) << 8) |
             UInt64(arrayGetUnchecked<UInt8>(arr, start + size - 1))
         return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), seed ^ SECRET1)
     }
-    unsafe {
-        let data = acquireRawData(arr)
-        let hash = CJ_CORE_Wyhash(data + start, size, seed, SECRET0, SECRET1)
-        releaseRawData(arr, data)
-        hash
+    let end = start + size
+    var offset = start
+    var remaining = size
+    if (remaining > 48) {
+        var seed1 = seed
+        var seed2 = seed
+        do {
+            seed = mix(wyread8(arr, offset) ^ SECRET1, wyread8(arr, offset + 8) ^ seed)
+            seed1 = mix(wyread8(arr, offset + 16) ^ SECRET2, wyread8(arr, offset + 24) ^ seed1)
+            seed2 = mix(wyread8(arr, offset + 32) ^ SECRET3, wyread8(arr, offset + 40) ^ seed2)
+            offset += 48
+            remaining -= 48
+        } while (remaining > 48)
+        seed = seed ^ seed1 ^ seed2
     }
+    while (remaining > 16) {
+        seed = mix(wyread8(arr, offset) ^ SECRET1, wyread8(arr, offset + 8) ^ seed)
+        offset += 16
+        remaining -= 16
+    }
+    let a = wyread8(arr, end - 16)
+    let b = wyread8(arr, end - 8)
+    return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
 }
 
 @OverflowWrapping

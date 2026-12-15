@@ -659,6 +659,8 @@ class StringLazySplitIterator <: Iterator<String> {
             } else {
                 this.resLen = orgStrSize
             }
+        } else if (this.orgData.size > 0 && (this.separatorLen == 1 && this.orgData.size <= 4096 || this.orgData.size <= 64)) {
+            initShortOrSingleByte(str.myData, Int64(str.start), maxSplits, removeEmpty)
         } else {
             unsafe {
                 let org: CPointerHandle<UInt8> = acquireArrayRawData<UInt8>(this.orgData)
@@ -696,6 +698,8 @@ class StringLazySplitIterator <: Iterator<String> {
             } else {
                 this.resLen = orgStrSize
             }
+        } else if (this.orgData.size > 0 && (this.separatorLen == 1 && this.orgData.size <= 4096 || this.orgData.size <= 64)) {
+            initShortOrSingleByteLocal(str.myData, Int64(str.start), maxSplits, removeEmpty)
         } else {
             unsafe {
                 let org: CPointerHandle<UInt8> @local? = acquireArrayRawData<UInt8>(this.orgData)
@@ -718,6 +722,229 @@ class StringLazySplitIterator <: Iterator<String> {
                 }
             }
         }
+    }
+
+    @OverflowWrapping
+    private func initShortOrSingleByte(patRaw: RawArray<UInt8>, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
+        let orgRaw = this.orgData.rawptr
+        let orgBase = this.orgData.start
+        let orgLen = this.orgData.size
+        let sepLen = this.separatorLen
+        if (sepLen > orgLen) {
+            this.resLen = 1
+            return
+        }
+        var total: Int64 = 0
+        var scanStart: Int64 = 0
+        var i: Int64 = 0
+        if (sepLen == 1) {
+            let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
+            while (i < orgLen) {
+                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                    total++
+                    if (!removeEmpty || scanStart != i) {
+                        this.itemTotal++
+                    }
+                    scanStart = i + 1
+                }
+                i++
+            }
+            if (total == 0) {
+                this.resLen = 1
+                return
+            }
+            let resArr = Array<Int64>(total, repeat: 0)
+            var outIdx: Int64 = 0
+            i = 0
+            while (i < orgLen) {
+                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                    resArr[outIdx] = i
+                    outIdx++
+                }
+                i++
+            }
+            if (removeEmpty) {
+                if (scanStart != orgLen) {
+                    this.itemTotal++
+                }
+            } else {
+                this.itemTotal = total + 1
+            }
+            this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
+            this.itemArr = resArr
+            return
+        }
+        let first = arrayGetUnchecked<UInt8>(patRaw, patBase)
+        let lastOff = sepLen - 1
+        let last = arrayGetUnchecked<UInt8>(patRaw, patBase + lastOff)
+        let limit = orgLen - sepLen
+        while (i <= limit) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
+                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
+                var j = 1
+                while (j < lastOff &&
+                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
+                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
+                    j++
+                }
+                if (j == lastOff) {
+                    total++
+                    if (!removeEmpty || scanStart != i) {
+                        this.itemTotal++
+                    }
+                    scanStart = i + sepLen
+                    i += sepLen
+                    continue
+                }
+            }
+            i++
+        }
+        if (total == 0) {
+            this.resLen = 1
+            return
+        }
+        let resArr = Array<Int64>(total, repeat: 0)
+        var outIdx: Int64 = 0
+        i = 0
+        while (i <= limit) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
+                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
+                var j = 1
+                while (j < lastOff &&
+                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
+                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
+                    j++
+                }
+                if (j == lastOff) {
+                    resArr[outIdx] = i
+                    outIdx++
+                    i += sepLen
+                    continue
+                }
+            }
+            i++
+        }
+        if (removeEmpty) {
+            if (scanStart != orgLen) {
+                this.itemTotal++
+            }
+        } else {
+            this.itemTotal = total + 1
+        }
+        this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
+        this.itemArr = resArr
+    }
+
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private func initShortOrSingleByteLocal(patRaw: RawArray<UInt8> @local?, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
+        let orgRaw = this.orgData.rawptr
+        let orgBase = this.orgData.start
+        let orgLen = this.orgData.size
+        let sepLen = this.separatorLen
+        if (sepLen > orgLen) {
+            this.resLen = 1
+            return
+        }
+        var total: Int64 = 0
+        var scanStart: Int64 = 0
+        var i: Int64 = 0
+        if (sepLen == 1) {
+            let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
+            while (i < orgLen) {
+                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                    total++
+                    if (!removeEmpty || scanStart != i) {
+                        this.itemTotal++
+                    }
+                    scanStart = i + 1
+                }
+                i++
+            }
+            if (total == 0) {
+                this.resLen = 1
+                return
+            }
+            let resArr = Array<Int64>(total, repeat: 0)
+            var outIdx: Int64 = 0
+            i = 0
+            while (i < orgLen) {
+                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                    resArr[outIdx] = i
+                    outIdx++
+                }
+                i++
+            }
+            if (removeEmpty) {
+                if (scanStart != orgLen) {
+                    this.itemTotal++
+                }
+            } else {
+                this.itemTotal = total + 1
+            }
+            this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
+            this.itemArr = resArr
+            return
+        }
+        let first = arrayGetUnchecked<UInt8>(patRaw, patBase)
+        let lastOff = sepLen - 1
+        let last = arrayGetUnchecked<UInt8>(patRaw, patBase + lastOff)
+        let limit = orgLen - sepLen
+        while (i <= limit) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
+                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
+                var j = 1
+                while (j < lastOff &&
+                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
+                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
+                    j++
+                }
+                if (j == lastOff) {
+                    total++
+                    if (!removeEmpty || scanStart != i) {
+                        this.itemTotal++
+                    }
+                    scanStart = i + sepLen
+                    i += sepLen
+                    continue
+                }
+            }
+            i++
+        }
+        if (total == 0) {
+            this.resLen = 1
+            return
+        }
+        let resArr = Array<Int64>(total, repeat: 0)
+        var outIdx: Int64 = 0
+        i = 0
+        while (i <= limit) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
+                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
+                var j = 1
+                while (j < lastOff &&
+                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
+                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
+                    j++
+                }
+                if (j == lastOff) {
+                    resArr[outIdx] = i
+                    outIdx++
+                    i += sepLen
+                    continue
+                }
+            }
+            i++
+        }
+        if (removeEmpty) {
+            if (scanStart != orgLen) {
+                this.itemTotal++
+            }
+        } else {
+            this.itemTotal = total + 1
+        }
+        this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
+        this.itemArr = resArr
     }
 
     @OverflowWrapping
