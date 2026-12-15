@@ -6,7 +6,6 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 include(AddAndCombineStaticLib)
-include(ExtractArchive)
 
 set(BACKEND_TYPE CJNATIVE)
 

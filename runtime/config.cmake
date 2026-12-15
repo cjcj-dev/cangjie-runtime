@@ -9,7 +9,6 @@
 #	__AARCH64_LINUX_GNU__ : Using Aarch64 Linux GNU tool chain.
 #	MRT_DEBUG : Indicates whether to use the debug mode.
 #	MRT_USE_CJTHREAD_RENAME ：Indicates whether to use CJThread Rename.
-#	MRT_USE_COPYGC ： Indicates whether to use copyGC.
 #	MRT_DUMP_ADDRESS ：Indicates whether the runtime dumps the address in the log.
 #	COV_SIGNALHANDLE : Indicates whether to perform a coverage test.
 
@@ -427,7 +426,6 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wframe-larger-than=10240")
 
 # Set cjthread path.
 # Header-only securec.h replacement lives in src/Base (no external libboundscheck).
-set(BOUNDSCHECK_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src/Base)
 set(OHOS_PUBLIC_LINK_DIRS "")
 if (OHOS_PUBLIC_SDK AND OHOS_FLAG MATCHES 1)
     set(_ohos_triple aarch64-linux-ohos)
@@ -449,7 +447,7 @@ elseif (OHOS_FLAG MATCHES 2)
 elseif (OHOS_FLAG MATCHES 3)
     set(OHOS_LIB ${OHOS_ROOT}/prebuilts/ohos-sdk/linux/11/native/sysroot/usr/lib/arm-linux-ohos)
 endif ()
-include_directories(${BOUNDSCHECK_INCLUDE})
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src/Base)
 
 # Set coverage compilation flags.
 set(CMAKE_COV_FLAGS "-fprofile-arcs -ftest-coverage -O0 -fno-inline")

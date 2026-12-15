@@ -61,7 +61,7 @@ fi
     -I"$ROOT/runtime/src" -I"$ROOT/runtime/include" \
     "$SRC/elf_unload_quiescence_harness.cpp" \
     -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -Wl,--export-dynamic \
-    -lcangjie-runtime -lboundscheck -ldl -o "$OUT/elf_unload_quiescence"
+    -lcangjie-runtime -ldl -o "$OUT/elf_unload_quiescence"
 
 echo "PRODUCT_RUNTIME=$RUNTIME_LIB_DIR/libcangjie-runtime.so"
 echo "PLUGIN=$OUT/libelfunloadprobe.so"

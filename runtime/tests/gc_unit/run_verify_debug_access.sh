@@ -14,9 +14,9 @@ if [[ -z "${VERIFY_DEBUG_ELF:-}" ]]; then
     -I"$ROOT/runtime/src" -I"$ROOT/runtime/include" -I"$ROOT/runtime/src/Heap" \
     -I"$ROOT/runtime/src/Heap/z/os/linux" \
     -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
-    -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+    -I"$ROOT/runtime/src/Base" \
     -I"$LIB/../../include" "$SRC/verify_debug_access.cpp" -L"$LIB" \
-    -Wl,-rpath,"$LIB" -lcangjie-runtime -lboundscheck -ldl -o "$ELF" > "$OUT/build.log" 2>&1
+    -Wl,-rpath,"$LIB" -lcangjie-runtime -ldl -o "$ELF" > "$OUT/build.log" 2>&1
 fi
 sha256sum "$ELF" "$LIB/"*.so > "$OUT/identity.sha256"
 nm --defined-only "$LIB/libcangjie-runtime.so" > "$OUT/product-defined.txt"

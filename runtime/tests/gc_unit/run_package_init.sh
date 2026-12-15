@@ -10,8 +10,8 @@ mkdir -p "$GC_UNIT_OUT"
 OUT="$GC_UNIT_OUT"
 LIB="$GCV2_RUNTIME_LIB_DIR"
 # A missing fault product must not silently fall back to the ELF's green RPATH.
-if [[ ! -r "$LIB/libcangjie-runtime.so" || ! -r "$LIB/libboundscheck.so" ]]; then
-    echo "PACKAGE_INIT_PRODUCT_INPUT_MISSING runtime=$LIB/libcangjie-runtime.so bounds=$LIB/libboundscheck.so" >&2
+if [[ ! -r "$LIB/libcangjie-runtime.so" ]]; then
+    echo "PACKAGE_INIT_PRODUCT_INPUT_MISSING runtime=$LIB/libcangjie-runtime.so" >&2
     echo 74 > "$OUT/run.rc"
     exit 74
 fi
@@ -29,13 +29,13 @@ if [[ -z "${PACKAGE_INIT_ELF:-}" ]]; then
     clang++ -std=gnu++17 -O0 -g -pthread -fno-rtti -fPIC -shared \
         -I"$ROOT/runtime/src" -I"$ROOT/runtime/src/Heap" -I"$ROOT/runtime/include" \
         -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
-        -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" -I"$HEADERS" \
+        -I"$ROOT/runtime/src/Base" -I"$HEADERS" \
         "$SRC/package_init_image.cpp" -o "$OUT/libcj_package_init_fixture.so" > "$OUT/plugin.build.log" 2>&1 &
     pids+=("$!")
     clang++ -std=gnu++17 -O0 -g -pthread -fno-rtti -fPIC -shared \
         -I"$ROOT/runtime/src" -I"$ROOT/runtime/src/Heap" -I"$ROOT/runtime/include" \
         -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
-        -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" -I"$HEADERS" \
+        -I"$ROOT/runtime/src/Base" -I"$HEADERS" \
         "$SRC/package_init_image.cpp" -o "$OUT/libcj_package_init_unrelated.so" > "$OUT/plugin-unrelated.build.log" 2>&1 &
     pids+=("$!")
     for source in gc_unit_main.cpp gc_cycle_sequence_fixture.cpp test_package_init.cpp; do
@@ -44,7 +44,7 @@ if [[ -z "${PACKAGE_INIT_ELF:-}" ]]; then
         clang++ -std=gnu++17 -O0 -g -pthread -fno-rtti -fexceptions -fvisibility-inlines-hidden \
             -I"$SRC" -I"$ROOT/runtime/src/Loader/BinaryFile" -I"$ROOT/runtime/src" -I"$ROOT/runtime/src/Heap" -I"$ROOT/runtime/include" \
             -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
-            -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" -I"$HEADERS" \
+            -I"$ROOT/runtime/src/Base" -I"$HEADERS" \
             "${flags[@]}" -c "$SRC/$source" -o "$object" > "$OUT/$source.build.log" 2>&1 &
         pids+=("$!")
     done
@@ -52,7 +52,7 @@ if [[ -z "${PACKAGE_INIT_ELF:-}" ]]; then
     for pid in "${pids[@]}"; do wait "$pid" || build_rc=$?; done
     if [[ $build_rc -eq 0 ]]; then
         clang++ -pthread "${objects[@]}" -L"$LIB" -Wl,-rpath,"$LIB" -Wl,--exclude-libs,ALL \
-            -lcangjie-runtime -lboundscheck -ldl -o "$ELF" > "$OUT/link.log" 2>&1
+            -lcangjie-runtime -ldl -o "$ELF" > "$OUT/link.log" 2>&1
         build_rc=$?
     fi
     echo "$build_rc" > "$OUT/build.rc"
@@ -62,7 +62,7 @@ if [[ -z "${PACKAGE_INIT_ELF:-}" ]]; then
         exit "$build_rc"
     fi
 fi
-sha256sum "$(dirname "$ELF")/libcj_package_init_fixture.so" "$ELF" "$LIB/libcangjie-runtime.so" "$LIB/libboundscheck.so" > "$OUT/lineage.sha256"
+sha256sum "$(dirname "$ELF")/libcj_package_init_fixture.so" "$ELF" "$LIB/libcangjie-runtime.so" > "$OUT/lineage.sha256"
 nm --defined-only "$LIB/libcangjie-runtime.so" > "$OUT/product.defined.txt"
 nm --defined-only "$ELF" > "$OUT/fixture.defined.txt"
 start=$SECONDS

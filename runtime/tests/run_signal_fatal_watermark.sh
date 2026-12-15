@@ -12,9 +12,9 @@ clang++ -std=c++17 -O0 -g -pthread -fno-rtti \
     -I"$repo/runtime/src" -I"$repo/runtime/src/Heap" -I"$repo/runtime/include" \
     -I"$repo/runtime/src/Heap/z/os/linux" \
     -I"$output_root/include" \
-    -I"$repo/runtime/third_party/third_party_bounds_checking_function/include" \
+    -I"$repo/runtime/src/Base" \
     "$repo/runtime/tests/signal_fatal_watermark.cpp" \
-    -L"$GCV2_RUNTIME_LIB_DIR" -lcangjie-runtime -lboundscheck -ldl \
+    -L"$GCV2_RUNTIME_LIB_DIR" -lcangjie-runtime -ldl \
     -o "$SIGNAL_TEST_OUTPUT/signal-fatal-watermark"
 sha256sum "$SIGNAL_TEST_OUTPUT/signal-fatal-watermark" > "$SIGNAL_TEST_OUTPUT/elf.sha256"
 git -C "$repo" rev-parse HEAD > "$SIGNAL_TEST_OUTPUT/elf.head" 2>/dev/null || echo no-git > "$SIGNAL_TEST_OUTPUT/elf.head"

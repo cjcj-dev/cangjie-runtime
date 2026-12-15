@@ -12,11 +12,11 @@ extern "C" void PackageInitImagePackage() {}
 extern "C" void PackageInitImageUnit() {}
 namespace {
 struct ImageMetadata {
-    CJFileHeader header {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags { 1, 1, 0 };
     Uptr entries[1] { reinterpret_cast<Uptr>(&PackageInitImagePackage) };
     // A static root published by the library image itself. The product
-    // registration entry (CjFileLoader.cpp:44 -> CJFile::LoadLinuxCJFileMeta)
+    // registration entry (CjFileLoader.cpp:44 -> CJFile::LoadNativeCJFileMeta)
     // must hand this table to the root enumeration. The GC root table holds
     // slot addresses, as LoaderManager.h:25-27 declares.
     NativeSlot root { MAddress { 0 } };
@@ -49,10 +49,17 @@ extern "C" void PackageInitImageSetRoot(uintptr_t value)
 extern "C" void* PackageInitImageMetadata()
 {
     metadata.roots[0] = &metadata.root;
-    metadata.header.cJFileSize = sizeof(metadata);
-    metadata.header.tables[GC_FLAGS_TABLE] = { offsetof(ImageMetadata, flags), sizeof(metadata.flags) };
-    metadata.header.tables[GLOBAL_INIT_FUNC_TABLE] = { offsetof(ImageMetadata, entries), sizeof(metadata.entries) };
-    metadata.header.tables[GC_ROOT_TABLE] = { offsetof(ImageMetadata, roots), sizeof(metadata.roots) };
+    metadata.header.magic = CJ_METADATA_MAGIC;
+    metadata.header.version = CJ_METADATA_VERSION_V2;
+    metadata.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&metadata.flags), reinterpret_cast<Uptr>(&metadata.flags) + sizeof(metadata.flags) };
+    metadata.header.tables[GLOBAL_INIT_FUNC_TABLE] = {
+        reinterpret_cast<Uptr>(metadata.entries), reinterpret_cast<Uptr>(metadata.entries) + sizeof(metadata.entries) };
+    metadata.header.tables[GC_ROOT_TABLE] = {
+        reinterpret_cast<Uptr>(metadata.roots), reinterpret_cast<Uptr>(metadata.roots) + sizeof(metadata.roots) };
+    metadata.header.tables[EXTENSION_DATA_TABLE] = {
+        reinterpret_cast<Uptr>(&metadata.extension),
+        reinterpret_cast<Uptr>(&metadata.extension) + sizeof(metadata.extension) };
     return &metadata;
 }
 
@@ -61,7 +68,9 @@ extern "C" void* PackageInitImageMetadata()
 extern "C" DYN_TypeInfo* PackageInitImageNamedType()
 {
     metadata.namedType.typeInfoName = "gc.lock:UnloadedPublication";
-    metadata.header.tables[TYPE_INFO_TABLE] = { offsetof(ImageMetadata, namedType), sizeof(metadata.namedType) };
+    metadata.header.tables[TYPE_INFO_TABLE] = {
+        reinterpret_cast<Uptr>(&metadata.namedType),
+        reinterpret_cast<Uptr>(&metadata.namedType) + sizeof(metadata.namedType) };
     return &metadata.namedType;
 }
 extern "C" DYN_ExtensionData* PackageInitImageExtension() { return &metadata.extension; }

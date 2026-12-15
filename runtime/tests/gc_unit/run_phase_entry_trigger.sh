@@ -56,7 +56,7 @@ fi
 gc_unit_language_environment
 CXX_BIN="${CXX:-c++}"
 
-for library in libcangjie-runtime.so libboundscheck.so; do
+for library in libcangjie-runtime.so; do
   if [[ ! -f "$RUNTIME_LIB_DIR/$library" ]]; then
     echo "PHASE_ENTRY_TRIGGER_FAIL: missing $RUNTIME_LIB_DIR/$library" >&2 || :
     exit 2
@@ -97,9 +97,9 @@ if [[ "${PHASE_ENTRY_REUSE_ELFS:-0}" != 1 ]]; then
     -I"$ROOT/runtime/src/Heap/z/os/linux" \
     -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
     -I"$RUNTIME_LIB_DIR/../../include" \
-    -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+    -I"$ROOT/runtime/src/Base" \
     "$UNIT_SRC/phase_entry_request.cpp" \
-    -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -lcangjie-runtime -lboundscheck \
+    -L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -lcangjie-runtime \
     -o "$REQUEST_LIB" >"$BUILD_LOG" 2>&1
   LD_LIBRARY_PATH="${GC_UNIT_CJC_RUNTIME_LIB_DIR:?set GC_UNIT_CJC_RUNTIME_LIB_DIR to the compiler host runtime}:$SDK_TOOLS:$SDK_LLVM${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     gc_unit_language_compile "$MINOR_SRC" -O0 --static-std -L"$RUNTIME_LIB_DIR" -L"$OUT" -lphase_entry_request \
@@ -120,7 +120,7 @@ else
   echo "reused existing ELF files" >"$BUILD_LOG"
 fi
 
-sha256sum "$RUNTIME_LIB_DIR/libcangjie-runtime.so" "$RUNTIME_LIB_DIR/libboundscheck.so" \
+sha256sum "$RUNTIME_LIB_DIR/libcangjie-runtime.so" \
   "$MINOR_BIN" "$MAJOR_BIN" "$REQUEST_LIB" >"$OUT/product-and-two-elf.sha256"
 for binary in "$MINOR_BIN" "$MAJOR_BIN"; do
   LD_LIBRARY_PATH="$OUT:$RUNTIME_LIB_DIR:$SDK_RUNTIME${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \

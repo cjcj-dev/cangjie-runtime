@@ -27,15 +27,15 @@ INC_FLAGS=(
     -I"$ROOT/runtime/src"
     -I"$ROOT/runtime/src/Heap"
     -I"$ROOT/runtime/include"
-    -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include"
+    -I"$ROOT/runtime/src/Base"
 )
 RUNTIME_OUTPUT_ROOT="${TYPEINFO_RUNTIME_OUTPUT_ROOT:-$(realpath -m "$RUNTIME_LIB_DIR/../..")}"
 if [[ -d "$RUNTIME_OUTPUT_ROOT/include" ]]; then
     INC_FLAGS+=(-I"$RUNTIME_OUTPUT_ROOT/include")
 fi
 COMMON_FLAGS=(-std=gnu++17 -O2 -g -Wall -Wextra -pthread -fno-rtti "${INC_FLAGS[@]}")
-POSITIVE_LINK_FLAGS=(-L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -lcangjie-runtime -lboundscheck -ldl)
-NEGATIVE_LINK_FLAGS=(-L"$NEGATIVE_RUNTIME_LIB_DIR" -Wl,-rpath,"$NEGATIVE_RUNTIME_LIB_DIR" -lcangjie-runtime -lboundscheck -ldl)
+POSITIVE_LINK_FLAGS=(-L"$RUNTIME_LIB_DIR" -Wl,-rpath,"$RUNTIME_LIB_DIR" -lcangjie-runtime -ldl)
+NEGATIVE_LINK_FLAGS=(-L"$NEGATIVE_RUNTIME_LIB_DIR" -Wl,-rpath,"$NEGATIVE_RUNTIME_LIB_DIR" -lcangjie-runtime -ldl)
 
 "$CXX" -std=gnu++17 -O2 -fPIC -shared "$SRC/typeinfo_reuse_plugin.cpp" -o "$OUT/libtypeinfo_a.so"
 "$CXX" -std=gnu++17 -O2 -fPIC -shared -DABASTRESS_PLUGIN_B=1 \

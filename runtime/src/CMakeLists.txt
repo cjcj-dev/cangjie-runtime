@@ -5,7 +5,7 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-include_directories(${BOUNDSCHECK_INCLUDE})
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Base)
 # ZGC OS_HEADER(gc/z/zPhysicalMemoryBacking): CMake picks os/<os> include dir.
 if (WINDOWS_FLAG MATCHES 1)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Heap/z/os/windows)

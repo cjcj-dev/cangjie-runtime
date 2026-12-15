@@ -13,7 +13,7 @@ target_include_directories(metadata PRIVATE .. ${RUNTIME}/src ${RUNTIME}/include
     ${RUNTIME}/src/Loader/BinaryFile ${RUNTIME}/src/Heap
     ${PRODUCT_BUILD}/src/Heap ${PRODUCT_BUILD}/src/Heap/Allocator
     ${PRODUCT_BUILD}/runtime-staging/include
-    ${RUNTIME}/third_party/third_party_bounds_checking_function/include)
+    ${RUNTIME}/src/Base)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(metadata PRIVATE ${RUNTIME}/src/Heap/z/os/linux)
     target_link_options(metadata PRIVATE -Wl,--exclude-libs,ALL)

@@ -11,12 +11,12 @@ headers=$(python3 "$root/runtime/build/resolve_runtime_headers.py" "$root/runtim
   -I"$src" -I"$root/runtime/src" -I"$root/runtime/src/Heap" \
   -I"$root/runtime/src/Heap/z/os/linux" -I"$root/runtime/include" -I"$headers/include" \
   -I"$root/runtime/src/CJThread/src/runtime/schedule/include" \
-  -I"$root/runtime/third_party/third_party_bounds_checking_function/include" \
+  -I"$root/runtime/src/Base" \
   "$src/pinned_allocation_reclaim.cpp" -L"$GCV2_RUNTIME_LIB_DIR" \
-  -Wl,-rpath,"$GCV2_RUNTIME_LIB_DIR" -Wl,--exclude-libs,ALL -lcangjie-runtime -lboundscheck \
+  -Wl,-rpath,"$GCV2_RUNTIME_LIB_DIR" -Wl,--exclude-libs,ALL -lcangjie-runtime \
   -o "$GC_UNIT_OUT/pinned_allocation_reclaim"
 sha256sum "$GC_UNIT_OUT/pinned_allocation_reclaim" "$GCV2_RUNTIME_LIB_DIR/libcangjie-runtime.so" \
-  "$GCV2_RUNTIME_LIB_DIR/libboundscheck.so" > "$GC_UNIT_OUT/identity.sha256"
+  > "$GC_UNIT_OUT/identity.sha256"
 for mode in origin sparse empty; do
   (
     uptime > "$GC_UNIT_OUT/$mode-uptime-before.txt"

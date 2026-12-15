@@ -24,11 +24,7 @@ namespace {
 void Package() {}
 void Unit() {}
 struct Metadata {
-    CJFileHeader header {};
-    U32 size { sizeof(Metadata) };
-    U64 sdk {};
-    U64 addresses[C_FILE_MAX] {};
-    U32 sizes[C_FILE_MAX] {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags { 1, 1, 0 };
     Uptr entry { reinterpret_cast<Uptr>(&Package) };
 } metadata;
@@ -44,15 +40,12 @@ void Init()
     param.coParam.processorNum = 1;
     param.heapParam.heapSize = 32 * 1024;
     Check("runtime-init", InitCJRuntime(&param) == E_OK);
-    metadata.header.cJFileSize = &metadata.size;
-    metadata.header.cJSDKVersionPtr = &metadata.sdk;
-    for (unsigned i = 0; i < C_FILE_MAX; ++i) {
-        metadata.header.tables[i] = { &metadata.addresses[i], &metadata.sizes[i] };
-    }
-    metadata.addresses[GC_FLAGS_TABLE] = reinterpret_cast<Uptr>(&metadata.flags);
-    metadata.sizes[GC_FLAGS_TABLE] = sizeof(metadata.flags);
-    metadata.addresses[GLOBAL_INIT_FUNC_TABLE] = reinterpret_cast<Uptr>(&metadata.entry);
-    metadata.sizes[GLOBAL_INIT_FUNC_TABLE] = sizeof(metadata.entry);
+    metadata.header.magic = CJ_METADATA_MAGIC;
+    metadata.header.version = CJ_METADATA_VERSION_V2;
+    metadata.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&metadata.flags), reinterpret_cast<Uptr>(&metadata.flags) + sizeof(metadata.flags) };
+    metadata.header.tables[GLOBAL_INIT_FUNC_TABLE] = {
+        reinterpret_cast<Uptr>(&metadata.entry), reinterpret_cast<Uptr>(&metadata.entry) + sizeof(metadata.entry) };
     auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
     loader->AddLoadedFiles(new CJFile(CString("darwin-package-init-caller"), reinterpret_cast<Uptr>(&metadata)));
     loader->RegisterLoadFile(reinterpret_cast<Uptr>(&metadata));

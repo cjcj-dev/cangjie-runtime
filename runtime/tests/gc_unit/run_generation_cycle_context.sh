@@ -56,10 +56,10 @@ if [[ "${GC_CYCLE_REUSE_ELFS:-0}" != 1 ]]; then
   -I"$SRC" -I"$ROOT/runtime/src" -I"$ROOT/runtime/src/Heap" \
   -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
   -I"$ROOT/runtime/include" -I"$HEADERS/include" \
-  -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+  -I"$ROOT/runtime/src/Base" \
   "$SRC/test_generation_cycle_context.cpp" \
   -L"$LIB" -Wl,-rpath,"$LIB" -Wl,--exclude-libs,ALL \
-  -lcangjie-runtime -lboundscheck -ldl -o "$OUT/libcycle_observer.so"
+  -lcangjie-runtime -ldl -o "$OUT/libcycle_observer.so"
 if [[ "$SATB_ENABLED" == 1 ]]; then
 # Same entry point as cj_gc_unit (gc_unit_main.cpp): it owns the
 # --gtest_filter=/--gtest_list_tests parsing that GC_OTHER_VM_TEST children
@@ -69,11 +69,11 @@ if [[ "$SATB_ENABLED" == 1 ]]; then
   -I"$SRC" -I"$ROOT/runtime/src" -I"$ROOT/runtime/src/Heap" \
   -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
   -I"$ROOT/runtime/include" -I"$HEADERS/include" \
-  -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+  -I"$ROOT/runtime/src/Base" \
   "$SRC/gc_unit_main.cpp" "$SRC/gc_cycle_sequence_fixture.cpp" "$SRC/gc_worker_fixture.cpp" \
   "$SRC/test_generation_satb_obligations.cpp" \
   -L"$LIB" -Wl,-rpath,"$LIB" -Wl,--exclude-libs,ALL \
-  -lcangjie-runtime -lboundscheck -ldl -o "$OUT/generation_satb_obligations"
+  -lcangjie-runtime -ldl -o "$OUT/generation_satb_obligations"
 fi
 cat > "$OUT/cycle.cj" <<'CJ'
 foreign {
@@ -91,7 +91,7 @@ fi
 if [[ "$SATB_ENABLED" == 1 ]]; then
   sha256sum "$OUT/generation_satb_obligations"
 fi
-sha256sum "$OUT/generation_cycle_context" "$OUT/libcycle_observer.so" "$LIB/libcangjie-runtime.so" "$LIB/libboundscheck.so"
+sha256sum "$OUT/generation_cycle_context" "$OUT/libcycle_observer.so" "$LIB/libcangjie-runtime.so"
 set +e
 LD_LIBRARY_PATH="$OUT:$LIB:$SDK/runtime/lib/linux_x86_64_cjnative${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   cjGCInterval=3600s timeout 60s "$OUT/generation_cycle_context"

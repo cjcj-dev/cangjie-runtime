@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <unistd.h>
+#include <sched.h>
 #include "log.h"
 #include "mid.h"
 #include "macro_def.h"
@@ -96,6 +96,26 @@ MRT_INLINE static unsigned int QueueCapacity(struct Queue *queue)
     return queue->capacity;
 }
 
+MRT_INLINE static void QueueCpuPause(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+}
+
+MRT_INLINE static void QueueContentionBackoff(unsigned int *spins)
+{
+    const unsigned int spinLimit = 64;
+    if (*spins < spinLimit) {
+        ++(*spins);
+        QueueCpuPause();
+    } else {
+        (void)sched_yield();
+    }
+}
+
 /**
  * @ingroup queue
  * @brief Obtains the element from the head of the queue.
@@ -108,6 +128,7 @@ MRT_INLINE static void *QueuePopHead(struct Queue *queue)
 {
     unsigned int head;
     unsigned int tail;
+    unsigned int spins = 0;
     void *res;
 
     while (1) {
@@ -120,8 +141,8 @@ MRT_INLINE static void *QueuePopHead(struct Queue *queue)
         if (atomic_compare_exchange_weak(&queue->head, &head, head + 1)) {
             return res;
         }
-        // If the operation fails, contention exists. Wait for a while and perform the operation again.
-        usleep(1);
+        // If the operation fails, contention exists. Spin briefly before yielding.
+        QueueContentionBackoff(&spins);
     }
 }
 
@@ -141,6 +162,7 @@ MRT_INLINE static unsigned int QueuePopHeadBatch(struct Queue *queue, void *buf[
     unsigned int tail;
     unsigned int popLen;
     unsigned int i;
+    unsigned int spins = 0;
 
     if (bufLen == 0) {
         return 0;
@@ -159,8 +181,8 @@ MRT_INLINE static unsigned int QueuePopHeadBatch(struct Queue *queue, void *buf[
         if (atomic_compare_exchange_weak(&queue->head, &head, head + popLen)) {
             return popLen;
         }
-        // If the operation fails, contention exists. Wait for a while and perform the operation again.
-        usleep(1);
+        // If the operation fails, contention exists. Spin briefly before yielding.
+        QueueContentionBackoff(&spins);
     }
 }
 

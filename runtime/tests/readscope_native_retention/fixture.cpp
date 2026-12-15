@@ -11,7 +11,7 @@ extern "C" void* MRT_LibraryOnLoadPendingV1(uint64_t, bool, void**);
 extern "C" void MRT_LibraryNativeDetachV1(void*);
 extern "C" { void* __CJ_NativeRegistrationV1 = nullptr; }
 namespace {
-CJFileHeader header {};
+CJFileHeaderV2 header {};
 // Serialized empty package emitted through the real PACKINFO table. Its ABI
 // is checked against PackageInfo; public reflection queries must discover the
 // successful image and must never discover the failed native instance.
@@ -23,25 +23,19 @@ struct alignas(16) EmptyPackage {
     void* slots[2] {};
 } package;
 static_assert(sizeof(package) == ((sizeof(PackageInfo) + 15) & ~size_t(15)), "package metadata layout");
-U32 packageSize = sizeof(package);
-U64 packageAddress = reinterpret_cast<U64>(&package);
-U32 bytes = sizeof(header), zeroSize = 0, flagsSize = sizeof(CJGCFlagsTable);
-U64 zeroAddress = 0, sdkVersionPointer = 0, sdkVersionAddress = 0, flagsAddress = 0;
+const char* sdkVersion = "0.0.1";
 CJGCFlagsTable flags { 1, 1, 0 };
 unsigned initializations = 0, finalizations = 0;
 struct NativeLifecycle {
     NativeLifecycle()
     {
         const char* version = "0.0.1";
-        sdkVersionAddress = reinterpret_cast<U64>(version);
-        sdkVersionPointer = reinterpret_cast<U64>(&sdkVersionAddress);
-        flagsAddress = reinterpret_cast<U64>(&flags);
-        header.magic = 0x12345678;
-        header.version = 0x80000000;
-        header.cJFileSize = &bytes;
-        header.cJSDKVersionPtr = &sdkVersionPointer;
-        for (auto& table : header.tables) { table = { &zeroAddress, &zeroSize }; }
-        header.tables[GC_FLAGS_TABLE] = { &flagsAddress, &flagsSize };
+        header.magic = CJ_METADATA_MAGIC;
+        header.version = CJ_METADATA_VERSION_V2;
+        header.sdkVersion = {
+            reinterpret_cast<Uptr>(&sdkVersion), reinterpret_cast<Uptr>(&sdkVersion) + sizeof(sdkVersion) };
+        header.tables[GC_FLAGS_TABLE] = {
+            reinterpret_cast<Uptr>(&flags), reinterpret_cast<Uptr>(&flags) + sizeof(flags) };
         char modulePath[MAX_PATH] {};
         HMODULE module = nullptr;
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -51,7 +45,8 @@ struct NativeLifecycle {
         package.name.refOffset = reinterpret_cast<Sptr>(name) - reinterpret_cast<Sptr>(&package.name);
         package.module.refOffset = reinterpret_cast<Sptr>(name) - reinterpret_cast<Sptr>(&package.module);
         package.version.refOffset = reinterpret_cast<Sptr>(version) - reinterpret_cast<Sptr>(&package.version);
-        header.tables[PACKINFO_TABLE] = { &packageAddress, &packageSize };
+        header.tables[PACKINFO_TABLE] = {
+            reinterpret_cast<Uptr>(&package), reinterpret_cast<Uptr>(&package) + sizeof(package) };
         using Observe = void (*)(uintptr_t);
         auto observe = reinterpret_cast<Observe>(GetProcAddress(GetModuleHandleA(nullptr), "ReadScopeObserve"));
         if (observe != nullptr) { observe(reinterpret_cast<uintptr_t>(&header)); }

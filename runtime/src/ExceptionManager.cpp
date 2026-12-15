@@ -3,9 +3,11 @@
 // with Runtime Library Exception.
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
+#include <cerrno>
 #include <cinttypes>
 #include "RuntimeConfig.h"
 #ifndef _WIN64
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 #include "Base/Log.h"
@@ -91,8 +93,10 @@ void ExceptionManager::OutOfMemory()
                 if (childPid < 0) {
                     LOG(RTLOG_ERROR, "Failed to start child process for OOM heap dump");
                 } else {
-                    LOG(RTLOG_INFO, "start sleep 5s to wait child process finishing OOM heapdump");
-                    std::this_thread::sleep_for(std::chrono::seconds(5)); // wait 5s for child process to dump heap
+                    LOG(RTLOG_INFO, "waiting for child process %d to finish OOM heapdump", childPid);
+                    int status = 0;
+                    while (waitpid(childPid, &status, 0) < 0 && errno == EINTR) {
+                    }
                 }
             }
 #else

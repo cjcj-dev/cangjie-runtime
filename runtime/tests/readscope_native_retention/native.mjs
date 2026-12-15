@@ -27,7 +27,7 @@ if(process.env.READSCOPE_TARGET_INPUTS_ONLY==='true'){
   // archive; earlier uploads retained only DLLs and cannot supply startup.
   const installed=files(install),imports=files(build).filter(p=>/cangjie-runtime\.dll\.a$/i.test(p));
   assert.equal(imports.length,1);
-  for(const name of ['cjstart.o','cjstartdllentry.o','section.o','libcangjie-runtime.a']){
+  for(const name of ['cjstart.o','cjstartdllentry.o','libcangjie-runtime.a']){
     assert.equal(installed.filter(p=>path.basename(p)===name).length,1,name);
   }
   const target=path.join(out,'target-inputs');fs.mkdirSync(target);

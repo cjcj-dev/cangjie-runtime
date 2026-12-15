@@ -31,17 +31,17 @@ else
       -I"$repo/runtime/src" -I"$repo/runtime/src/Heap" -I"$repo/runtime/include" \
       -I"$repo/runtime/src/Loader/BinaryFile" -I"$repo/runtime/src/Heap/z/os/linux" \
       -I"$repo/runtime/src/CJThread/src/runtime/schedule/include" -I"$runtime_output_root/include" \
-      -I"$repo/runtime/third_party/third_party_bounds_checking_function/include" \
+      -I"$repo/runtime/src/Base" \
       "$repo/runtime/tests/gc_unit/so_reentry_probe.cpp" \
       -L"$GCV2_RUNTIME_LIB_DIR" \
-      -lcangjie-runtime -lboundscheck -ldl -o "$SIGNAL_TEST_OUTPUT/so-reentry-bounded"
+      -lcangjie-runtime -ldl -o "$SIGNAL_TEST_OUTPUT/so-reentry-bounded"
 fi
 # The library search path is the arm's, set per run from the environment, so the same
 # executable can be linked at run time against a base, candidate or cut product SO.
 export LD_LIBRARY_PATH="$GCV2_RUNTIME_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Hashes captured where they are produced, before any run.
 sha256sum "$SIGNAL_TEST_OUTPUT/so-reentry-bounded" \
-    "$GCV2_RUNTIME_LIB_DIR/libcangjie-runtime.so" "$GCV2_RUNTIME_LIB_DIR/libboundscheck.so" \
+    "$GCV2_RUNTIME_LIB_DIR/libcangjie-runtime.so" \
     >"$SIGNAL_TEST_OUTPUT/sha256.txt"
 
 # One process per case: each case owns one target assertion, so a red arm can neither be

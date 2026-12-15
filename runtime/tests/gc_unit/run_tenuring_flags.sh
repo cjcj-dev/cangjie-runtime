@@ -5,8 +5,7 @@ ulimit -c 0
 : "${TENURING_TEST_ELF:?}" "${TENURING_LIB_DIR:?}" "${TENURING_OUT:?}" "${TENURING_CPUSET:?}"
 mkdir -p "$TENURING_OUT"
 uptime > "$TENURING_OUT/uptime-before.txt"
-sha256sum "$TENURING_TEST_ELF" "$TENURING_LIB_DIR/libcangjie-runtime.so" \
-    "$TENURING_LIB_DIR/libboundscheck.so" > "$TENURING_OUT/identity.sha256"
+sha256sum "$TENURING_TEST_ELF" "$TENURING_LIB_DIR/libcangjie-runtime.so" > "$TENURING_OUT/identity.sha256"
 nm --defined-only "$TENURING_LIB_DIR/libcangjie-runtime.so" > "$TENURING_OUT/product.full-nm.txt"
 printf 'cpuset=%s\n' "$TENURING_CPUSET" > "$TENURING_OUT/recipe.txt"
 cases=(DefaultSmallHeap DefaultLargeHeap DefaultCeiling DefaultManyWorkers ExplicitAutomatic

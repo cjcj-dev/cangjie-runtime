@@ -11,9 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#ifdef __ios__
 #include <time.h>
-#else
+#ifndef __ios__
 #include <libproc.h>
 #endif
 #include <sys/types.h>
@@ -258,7 +257,7 @@ char** GetCommandline(char* argv, size_t len, size_t argc, char** envStartAddr)
 #define SYSCTL_ARGNUM_ARGMAX 2
 #define SYSCTL_ARGNUM_PROCARGS2 3
 #define MAX_RETRY 3
-#define BASE_RETRY_DELAY 200
+#define BASE_RETRY_DELAY_NS 200000L
 
 char* GetProcessArgs(pid_t pid, size_t* length)
 {
@@ -292,12 +291,13 @@ char* GetProcessArgs(pid_t pid, size_t* length)
         }
 
         switch (errno) {
-            case EIO:
             case EBUSY:
-            case EAGAIN:
+            case EAGAIN: {
                 retry++;
-                usleep(BASE_RETRY_DELAY * retry);
+                struct timespec delay = {0, BASE_RETRY_DELAY_NS * retry};
+                (void)nanosleep(&delay, NULL);
                 break;
+            }
             default:
                 retry = MAX_RETRY;
                 break;

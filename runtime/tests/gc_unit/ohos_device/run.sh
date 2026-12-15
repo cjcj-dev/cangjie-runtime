@@ -14,7 +14,7 @@ out=$(cd "$OHOS_DEVICE_OUT" && pwd)
 # cp -L materializes input aliases. Never share writable symlinks with an SDK.
 cp -L "$OHOS_LOADER" "$out/root/lib/ld-musl-aarch64.so.1"
 cp -L "$OHOS_LOADER" "$out/root/lib/libc.so"
-cp -L "$OHOS_RUNTIME_LIB/libcangjie-runtime.so" "$OHOS_RUNTIME_LIB/libboundscheck.so" "$out/root/lib/"
+cp -L "$OHOS_RUNTIME_LIB/libcangjie-runtime.so" "$out/root/lib/"
 cp -L "$OHOS_PUBLIC_SDK/llvm/lib/aarch64-linux-ohos/libc++_shared.so" "$out/root/lib/"
 for lib in libhilog_ndk.z.so libhitrace_ndk.z.so; do
     cp -L "$OHOS_PUBLIC_SDK/sysroot/usr/lib/aarch64-linux-ohos/$lib" "$out/root/lib/"
@@ -27,9 +27,9 @@ if [[ -z ${OHOS_DEVICE_ELF:-} ]]; then
         -I"$src/src" -I"$src/src/Heap" -I"$src/src/Heap/z/os/linux" \
         -I"$src/src/CJThread/src/runtime/schedule/include" \
         -I"$src/include" -I"$OHOS_RUNTIME_LIB/../../include" \
-        -I"$src/third_party/third_party_bounds_checking_function/include" \
+        -I"$src/src/Base" \
         "$src/tests/gc_unit/ohos_device/cycle_probe.cpp" \
-        -L"$OHOS_RUNTIME_LIB" -lcangjie-runtime -lboundscheck \
+        -L"$OHOS_RUNTIME_LIB" -lcangjie-runtime \
         -Wl,--allow-shlib-undefined -o "$elf"
 fi
 sha256sum "$elf" "$out/root/lib/"* > "$out/artifacts.sha256"

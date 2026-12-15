@@ -8,7 +8,7 @@ mkdir -p "$out"
 export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 c++ -std=c++17 -I"$here/../../src" "$here/diagnostics.cpp" -L"$lib" -lcangjie-runtime -ldl -o "$out/diagnostics"
 ldd "$out/diagnostics" >"$out/linked.log"
-sha256sum "$out/diagnostics" "$lib/libcangjie-runtime.so" "$lib/libboundscheck.so" >"$out/sha256"
+sha256sum "$out/diagnostics" "$lib/libcangjie-runtime.so" >"$out/sha256"
 c++ -std=c++17 -I"$here/../../src" "$here/named_writer.cpp" -L"$lib" -lcangjie-runtime -ldl -pthread -o "$out/named_writer"
 sha256sum "$out/named_writer" >>"$out/sha256"
 result=0

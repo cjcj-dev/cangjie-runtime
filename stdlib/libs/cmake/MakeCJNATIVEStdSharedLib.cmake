@@ -177,7 +177,14 @@ function(make_cangjie_lib target_name)
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
             if(OHOS)
                 if(TRIPLE STREQUAL "arm-linux-ohos")
-                    list(APPEND flags_to_compile "-L${CANGJIE_TARGET_TOOLCHAIN}/../lib/clang/15.0.4/lib/arm-linux-ohos")
+                    execute_process(
+                        COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir
+                        OUTPUT_VARIABLE _clang_resource_dir
+                        RESULT_VARIABLE _clang_resource_rc
+                        OUTPUT_STRIP_TRAILING_WHITESPACE)
+                    if(_clang_resource_rc EQUAL 0 AND _clang_resource_dir)
+                        list(APPEND flags_to_compile "-L${_clang_resource_dir}/lib/arm-linux-ohos")
+                    endif()
                 endif()
                 list(APPEND flags_to_compile "-lclang_rt.builtins")
                 list(APPEND flags_to_compile "--exclude-libs=libclang_rt.builtins.a")
@@ -203,11 +210,14 @@ function(make_cangjie_lib target_name)
             if(TRIPLE STREQUAL "arm-linux-ohos")
                 list(APPEND flags_to_compile "-L${CANGJIE_TARGET_SYSROOT}/usr/lib/arm-linux-ohos")
             elseif(TRIPLE STREQUAL "arm-linux-android23")
-                set(NDK_PREBUILT_ARCH "linux-x86_64")
-                if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-                    set(NDK_PREBUILT_ARCH "darwin-x86_64")
+                execute_process(
+                    COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir
+                    OUTPUT_VARIABLE _clang_resource_dir
+                    RESULT_VARIABLE _clang_resource_rc
+                    OUTPUT_STRIP_TRAILING_WHITESPACE)
+                if(_clang_resource_rc EQUAL 0 AND _clang_resource_dir)
+                    list(APPEND flags_to_compile "-L${_clang_resource_dir}/lib/linux/arm")
                 endif()
-                list(APPEND flags_to_compile "-L${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${NDK_PREBUILT_ARCH}/lib/clang/18/lib/linux/arm")
             endif()
             list(APPEND flags_to_compile "-lm")
         endif()
@@ -299,10 +309,7 @@ function(make_cangjie_lib target_name)
         # All shared libraries of standard library are placed in the same location. Adding $ORIGIN into RPATH so
         # standard libraries can find each other.
         if(NOT CMAKE_SKIP_RPATH AND ${CMAKE_SYSTEM_NAME} MATCHES "Linux")
-            if(DARWIN)
-            install(DIRECTORY ${target_lib_full_name}.dSYM DESTINATION runtime/lib/${output_cj_lib_dir})
-        endif()
-        if(target_name STREQUAL "std-regex" AND NOT OHOS)
+            if(target_name STREQUAL "std-regex" AND NOT OHOS)
                 # pcre2 is shipped under the pcre2/ subdirectory (issue 2932/3519):
                 # the shipped libpcre2-8.so.0 no longer sits in runtime/lib/<triple>/,
                 # so std-regex needs its own RPATH entry to locate the subdirectory.

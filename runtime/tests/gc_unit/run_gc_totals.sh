@@ -21,7 +21,7 @@ if [[ ${GC_TOTALS_REUSE_ELF:-0} != 1 ]]; then
     echo "$rc" > "$out/build.rc"
     [[ $rc == 0 ]] || exit "$rc"
 fi
-sha256sum "$out/gc_totals" "$rt/libcangjie-runtime.so" "$rt/libboundscheck.so" > "$out/artifacts.sha256"
+sha256sum "$out/gc_totals" "$rt/libcangjie-runtime.so" > "$out/artifacts.sha256"
 LD_LIBRARY_PATH="$rt:$sdk/runtime/lib/linux_x86_64_cjnative" ldd "$out/gc_totals" > "$out/ldd.txt"
 set +e
 LD_LIBRARY_PATH="$rt:$sdk/runtime/lib/linux_x86_64_cjnative" \

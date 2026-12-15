@@ -35,7 +35,6 @@ enum CFileTable {
 };
 
 static constexpr U32 CJ_METADATA_MAGIC = 0x12345678u;
-static constexpr U32 CJ_METADATA_VERSION_V1 = 0x80000000u;
 static constexpr U32 CJ_METADATA_VERSION_V2 = 0x80000001u;
 
 struct TableRangeV2 {
@@ -55,54 +54,6 @@ struct CJFileHeaderV2 {
 static_assert(offsetof(CJFileHeaderV2, checkSum) == 8, "CJFileHeaderV2 checkSum offset");
 static_assert(offsetof(CJFileHeaderV2, sdkVersion) == 16, "CJFileHeaderV2 sdkVersion offset");
 static_assert(offsetof(CJFileHeaderV2, tables) == 16 + sizeof(TableRangeV2), "CJFileHeaderV2 tables offset");
-
-#pragma pack(4)
-#ifdef __APPLE__
-using TableDesc = struct {
-    U64 *tableAddr;
-    U32 *tableSize;
-};
-#else
-using TableDesc = struct {
-#if defined(_WIN64)
-    U64 *tableAddr;
-    U32 *tableSize;
-#else
-    U32 tableOffset;
-    U32 tableSize;
-#endif
-};
-#endif
-#pragma pack()
-
-#ifdef __APPLE__
-using CJFileHeader = struct {
-    U32 magic;
-    U32 version;
-    U64 checkSum;
-    U32 *cJFileSize;
-    U64 *cJSDKVersionPtr;
-    TableDesc tables[C_FILE_MAX];
-};
-#elif defined(_WIN64)
-using CJFileHeader = struct {
-    U32 magic;
-    U32 version;
-    U64 checkSum;
-    U32 *cJFileSize;
-    U64 *cJSDKVersionPtr;
-    TableDesc tables[C_FILE_MAX];
-};
-#else
-using CJFileHeader = struct {
-    U32 magic;
-    U32 version;
-    U32 checkSum;
-    U32 cJFileSize;
-    U32 cJSDKVersionOffset;
-    TableDesc tables[C_FILE_MAX];
-};
-#endif
 
 using CJStackMapTable = struct {
     U32 stackMapTotalSize;

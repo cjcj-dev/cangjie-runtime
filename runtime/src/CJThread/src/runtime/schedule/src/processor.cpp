@@ -450,7 +450,10 @@ static CJThread* TrySteal(unsigned long long now, bool& retry)
         }
         if (!finalPass && (deferred ||
             schedule->schdThread.searchingNum.load(std::memory_order_relaxed) > PROCESSOR_STEAL_SLEEP_THRESHOLD)) {
-            usleep(1);
+            for (unsigned spin = 0; spin < 32; ++spin) {
+                QueueCpuPause();
+            }
+            (void)sched_yield();
         }
     }
     return nullptr;

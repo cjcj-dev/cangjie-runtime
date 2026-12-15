@@ -9,24 +9,19 @@ extern "C" void MRT_LibraryUnLoad(uint64_t);
 // and its native owner are both checked by product retention, not a pathname.
 extern "C" { __attribute__((visibility("default"))) uintptr_t _CJMetadataStart = 0; }
 namespace {
-CJFileHeader header {};
-U32 bytes = sizeof(header), zeroSize = 0, flagsSize = sizeof(CJGCFlagsTable);
-U64 zeroAddress = 0, sdkVersionPointer = 0, sdkVersionAddress = 0, flagsAddress = 0;
+CJFileHeaderV2 header {};
+const char* sdkVersion = "0.0.1";
 CJGCFlagsTable flags { 1, 1, 0 };
 unsigned initializations = 0, finalizations = 0;
 struct NativeLifecycle {
     NativeLifecycle()
     {
-        const char* version = "0.0.1";
-        sdkVersionAddress = reinterpret_cast<U64>(version);
-        sdkVersionPointer = reinterpret_cast<U64>(&sdkVersionAddress);
-        flagsAddress = reinterpret_cast<U64>(&flags);
-        header.magic = 0x12345678;
-        header.version = 0x80000000;
-        header.cJFileSize = &bytes;
-        header.cJSDKVersionPtr = &sdkVersionPointer;
-        for (auto& table : header.tables) { table = { &zeroAddress, &zeroSize }; }
-        header.tables[GC_FLAGS_TABLE] = { &flagsAddress, &flagsSize };
+        header.magic = CJ_METADATA_MAGIC;
+        header.version = CJ_METADATA_VERSION_V2;
+        header.sdkVersion = {
+            reinterpret_cast<Uptr>(&sdkVersion), reinterpret_cast<Uptr>(&sdkVersion) + sizeof(sdkVersion) };
+        header.tables[GC_FLAGS_TABLE] = {
+            reinterpret_cast<Uptr>(&flags), reinterpret_cast<Uptr>(&flags) + sizeof(flags) };
         _CJMetadataStart = reinterpret_cast<uintptr_t>(&header);
         MRT_LibraryOnLoad(_CJMetadataStart, true);
         ++initializations;

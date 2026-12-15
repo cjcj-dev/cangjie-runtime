@@ -16,14 +16,9 @@ using namespace MapleRuntime;
 
 namespace {
 struct Image {
-    CJFileHeader header {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags;
     alignas(Uptr) U8 map[32] {};
-#if defined(__APPLE__)
-    U32 fileSize = sizeof(Image);
-    U32 tableSizes[C_FILE_MAX] {};
-    U64 tableAddresses[C_FILE_MAX] {};
-#endif
 
     Image(CJGCFlagsTable flags, bool wide = false, U32 flagSize = sizeof(CJGCFlagsTable)) : flags(flags)
     {
@@ -46,20 +41,12 @@ struct Image {
         } else {
             std::memcpy(map, legacyMap, sizeof(legacyMap));
         }
-#if defined(__APPLE__)
-        header.cJFileSize = &fileSize;
-        for (size_t i = 0; i < C_FILE_MAX; ++i) {
-            header.tables[i] = { &tableAddresses[i], &tableSizes[i] };
-        }
-        tableSizes[GC_FLAGS_TABLE] = flagSize;
-        tableAddresses[GC_FLAGS_TABLE] = reinterpret_cast<Uptr>(&this->flags);
-        tableAddresses[STACK_MAP_TABLE] = reinterpret_cast<Uptr>(map);
-        tableAddresses[GC_ROOT_TABLE] = reinterpret_cast<Uptr>(&header);
-#else
-        header.cJFileSize = sizeof(*this);
-        header.tables[GC_FLAGS_TABLE] = { offsetof(Image, flags), flagSize };
-        header.tables[STACK_MAP_TABLE] = { offsetof(Image, map), sizeof(map) };
-#endif
+        header.magic = CJ_METADATA_MAGIC;
+        header.version = CJ_METADATA_VERSION_V2;
+        header.tables[GC_FLAGS_TABLE] = {
+            reinterpret_cast<Uptr>(&this->flags), reinterpret_cast<Uptr>(&this->flags) + flagSize };
+        header.tables[STACK_MAP_TABLE] = {
+            reinterpret_cast<Uptr>(map), reinterpret_cast<Uptr>(map) + sizeof(map) };
     }
 };
 

@@ -299,7 +299,7 @@ GC_COMPONENT_OTHER_VM_TEST(ExtensionDataUpdate, OuterSuperInterfaceOverridesAppe
     struct Image {
         Image(TestType& target, TestType& itf) : extension(target, itf, 0x80) {}
 
-        CJFileHeader header{};
+        CJFileHeaderV2 header{};
         CJGCFlagsTable flags{1, 1, 0};
 #if defined(__APPLE__)
         I32 ref = offsetof(Image, ref) - offsetof(Image, extension);
@@ -309,9 +309,14 @@ GC_COMPONENT_OTHER_VM_TEST(ExtensionDataUpdate, OuterSuperInterfaceOverridesAppe
         TestExtension extension;
     };
     static Image image(foo, f.mid);
-    image.header.cJFileSize = sizeof(image);
-    image.header.tables[GC_FLAGS_TABLE] = {offsetof(Image, flags), sizeof(image.flags)};
-    image.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {offsetof(Image, ref), sizeof(image.ref)};
+    image.header.magic = CJ_METADATA_MAGIC;
+    image.header.version = CJ_METADATA_VERSION_V2;
+    image.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&image.flags), reinterpret_cast<Uptr>(&image.flags) + sizeof(image.flags)};
+    image.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {
+        reinterpret_cast<Uptr>(&image.ref), reinterpret_cast<Uptr>(&image.ref) + sizeof(image.ref)};
+    image.header.tables[EXTENSION_DATA_TABLE] = {
+        reinterpret_cast<Uptr>(&image.extension), reinterpret_cast<Uptr>(&image.extension) + sizeof(image.extension)};
     image.extension.metadata.argNum = 1;
     image.extension.metadata.tt = fooTemplate;
     auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());

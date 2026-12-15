@@ -17,7 +17,7 @@ extern "C" void CJ_MRT_ForceFullGC();
 
 namespace {
 struct RequestMetadata {
-    CJFileHeader header {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags {1, 1, 0};
     const char* version = nullptr;
 };
@@ -26,10 +26,14 @@ RequestMetadata requestMetadata;
 void LoadRequestImage(bool enable, bool early)
 {
     requestMetadata.version = CjSemanticVersion().GetRuntimeSDKVersion();
-    requestMetadata.header.cJFileSize = sizeof(requestMetadata);
-    requestMetadata.header.cJSDKVersionOffset = offsetof(RequestMetadata, version);
+    requestMetadata.header.magic = CJ_METADATA_MAGIC;
+    requestMetadata.header.version = CJ_METADATA_VERSION_V2;
+    requestMetadata.header.sdkVersion = {
+        reinterpret_cast<Uptr>(&requestMetadata.version),
+        reinterpret_cast<Uptr>(&requestMetadata.version) + sizeof(requestMetadata.version)};
     requestMetadata.header.tables[GC_FLAGS_TABLE] = {
-        offsetof(RequestMetadata, flags), sizeof(requestMetadata.flags)};
+        reinterpret_cast<Uptr>(&requestMetadata.flags),
+        reinterpret_cast<Uptr>(&requestMetadata.flags) + sizeof(requestMetadata.flags)};
     std::fprintf(stderr, "GLOBAL_GC_LOAD early=%d enable=%d\n", early, enable);
     MRT_LibraryOnLoad(reinterpret_cast<uint64_t>(&requestMetadata), enable);
 }

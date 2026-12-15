@@ -28,7 +28,7 @@ if(IOS)
     get_directory_property(SRC_COMPILE_OPTIONS COMPILE_OPTIONS)
     list(REMOVE_ITEM SRC_COMPILE_OPTIONS "--target=${TRIPLE}")
     set_directory_properties(PROPERTIES COMPILE_OPTIONS "${SRC_COMPILE_OPTIONS}")
-    add_compile_options(--target=${CXX_COMPATIABLE_TRIPLE})
+    add_compile_options(--target=${CXX_COMPATIBLE_TRIPLE})
 endif()
 
 # Generate cpp code for ast using flatc with cpp backend.

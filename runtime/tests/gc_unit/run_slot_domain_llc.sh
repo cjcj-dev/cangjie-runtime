@@ -16,12 +16,12 @@ clang++ -std=gnu++17 -O0 -g -fno-rtti \
   -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" \
   -I"$ROOT/runtime/src/CJThread/src/base/log/include" \
   -I"$ROOT/runtime/src/CJThread/src/runtime/log/include" \
-  -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
+  -I"$ROOT/runtime/src/Base" \
   "$SRC/slot_domain_driver.cpp" "$OUT/slot_domain_consumer.o" \
-  -L"$SO" -Wl,-rpath,"$SO" -lcangjie-runtime -lboundscheck -ldl -lpthread \
+  -L"$SO" -Wl,-rpath,"$SO" -lcangjie-runtime -ldl -lpthread \
   -L"$STD" -Wl,--no-as-needed -lcangjie-std-core -Wl,--as-needed \
   -o "$OUT/slot_domain_driver"
-sha256sum "$LLC" "$SO/libcangjie-runtime.so" "$SO/libboundscheck.so" \
+sha256sum "$LLC" "$SO/libcangjie-runtime.so" \
   "$STD/libcangjie-std-core.so" "$OUT/slot_domain_driver" "$OUT/slot_domain_consumer.o" >"$OUT/ident.sha256"
 nm --defined-only "$SO/libcangjie-runtime.so" | \
   /usr/bin/grep -E 'MCC_(ReadRefField|WriteRefField)|PublishCompilerHeapRanges|TryMapMemory|RegisterStaticRoots' \

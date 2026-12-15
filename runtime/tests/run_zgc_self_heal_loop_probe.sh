@@ -29,7 +29,7 @@ compiler=${CXX:-c++}
 "${compiler}" -std=gnu++14 -fno-strict-aliasing -fno-exceptions -fno-rtti -Wall -Wextra \
     -DMRT_USE_CJTHREAD_RENAME -DMRT_USE_COPYGC -DDISABLE_VERSION_CHECK \
     -I"${runtime_dir}/src" -I"${runtime_dir}/include" -I"${runtime_output_root}/include" \
-    -I"${runtime_dir}/third_party/third_party_bounds_checking_function/include" \
+    -I"${runtime_dir}/src/Base" \
     "${script_dir}/zgc_self_heal_loop_unit.cpp" \
     -L"${rtlib}" -lcangjie-runtime -Wl,-rpath,"${rtlib}" \
     -o "${build_dir}/zgc_self_heal_loop_unit"

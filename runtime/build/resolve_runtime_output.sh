@@ -44,24 +44,12 @@ if [[ ! -f "$lib_dir_real/libcangjie-runtime.so" ]]; then
 fi
 
 # The manifest binds the selected path to the published bytes, not just a name.
-pairs=(RUNTIME:libcangjie-runtime.so)
-if /usr/bin/grep -q '^BOUNDSCHECK_SHA256=' "$manifest"; then
-    if [[ ! -f "$lib_dir_real/libboundscheck.so" ]]; then
-        echo "RUNTIME_OUTPUT_RESOLVE_FAIL: missing libboundscheck.so for '$config_id'" >&2
-        exit 4
-    fi
-    pairs+=(BOUNDSCHECK:libboundscheck.so)
+expected=$(/usr/bin/sed -n 's/^RUNTIME_SHA256=//p' "$manifest")
+actual=$(sha256sum "$lib_dir_real/libcangjie-runtime.so")
+actual=${actual%% *}
+if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+    echo "RUNTIME_OUTPUT_RESOLVE_FAIL: libcangjie-runtime.so hash differs from published manifest" >&2
+    exit 5
 fi
-for pair in "${pairs[@]}"; do
-    field=${pair%%:*}
-    file=${pair#*:}
-    expected=$(/usr/bin/sed -n "s/^${field}_SHA256=//p" "$manifest")
-    actual=$(sha256sum "$lib_dir_real/$file")
-    actual=${actual%% *}
-    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
-        echo "RUNTIME_OUTPUT_RESOLVE_FAIL: $file hash differs from published manifest" >&2
-        exit 5
-    fi
-done
 
 printf '%s\n' "$lib_dir_real"

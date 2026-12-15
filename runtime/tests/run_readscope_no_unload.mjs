@@ -54,7 +54,7 @@ run('compile-ordinary',sdk+'/bin/cjc',[out+'/ordinary.cj','-o',out+'/ordinary'],
 run('ordinary-default',out+'/ordinary',[],environment,{output:'readscope-default-normal-entry'});
 const flags=['-std=c++17','-O2','-pthread','-I'+source+'/../src','-I'+source+'/../include'];
 for(const [name,file,linked] of [['harness','readscope_no_unload_harness.cpp',true],['first','readscope_first_load_harness.cpp',true],['reopen','readscope_public_reopen_harness.cpp',true],['pinned','readscope_pinned_image_harness.cpp',false]]){
-  run('compile-'+name,process.env.CXX??'clang++',[...flags,source+'/'+file,...(linked?['-L'+runtime,'-Wl,-rpath,'+runtime,'-lcangjie-runtime','-lboundscheck']:[]),'-ldl','-o',out+'/'+name]);
+  run('compile-'+name,process.env.CXX??'clang++',[...flags,source+'/'+file,...(linked?['-L'+runtime,'-Wl,-rpath,'+runtime,'-lcangjie-runtime']:[]),'-ldl','-o',out+'/'+name]);
 }
 run('compile-pin-failure',process.env.CXX??'clang++',['-shared','-fPIC',source+'/readscope_pin_failure.cpp','-ldl','-o',out+'/pin-failure.so']);
 fs.mkdirSync(out+'/distinct');fs.copyFileSync(plugin,out+'/distinct/libreadscopeprobe.so');
@@ -96,7 +96,7 @@ run('compile-namespace-provider',cxx,['-shared','-fPIC',out+'/namespace-provider
 run('compile-namespace-unbound',cxx,['-shared','-fPIC',out+'/namespace-dependent.cpp','-o',out+'/namespace-unbound.so']);
 run('compile-namespace-needed',cxx,['-shared','-fPIC',out+'/namespace-dependent.cpp','-L'+out,'-l:namespace-provider.so','-Wl,-rpath,$ORIGIN','-o',out+'/namespace-needed.so']);
 run('compile-namespace-harness',cxx,[...flags,source+'/readscope_loader_namespace_harness.cpp','-ldl','-o',out+'/namespace-loader']);
-run('compile-detection-harness',cxx,[...flags,source+'/readscope_loader_detection_harness.cpp','-L'+runtime,'-Wl,-rpath,'+runtime,'-lcangjie-runtime','-lboundscheck','-ldl','-o',out+'/namespace-detection']);
+run('compile-detection-harness',cxx,[...flags,source+'/readscope_loader_detection_harness.cpp','-L'+runtime,'-Wl,-rpath,'+runtime,'-lcangjie-runtime','-ldl','-o',out+'/namespace-detection']);
 for(const cut of ['lmid','identity'])run('compile-detection-'+cut,cxx,['-shared','-fPIC',...(cut==='identity'?['-DREADSCOPE_NAMESPACE_IDENTITY_CUT']:[]),source+'/readscope_loader_detection_failure.cpp','-ldl','-o',out+'/detection-'+cut+'.so']);
 collectFailures=true;
 for(const ns of ['base','namespace'])run('public-loader-'+ns,out+'/namespace-loader',[runtime+'/libcangjie-runtime.so',out+'/namespace-probe.so',out+'/namespace-provider.so',out+'/namespace-unbound.so',out+'/namespace-needed.so',ns]);

@@ -52,7 +52,7 @@ try:
     recipe = json.loads((out / 'main-build-recipe.json').read_text())
 except (OSError, ValueError) as error:
     reject('FACTS_MISSING', str(error))
-for path in (elf, library / 'libcangjie-runtime.so', library / 'libboundscheck.so'):
+for path in (elf, library / 'libcangjie-runtime.so'):
     try:
         expected = hashes[path.resolve()]
         actual = hashlib.sha256(path.read_bytes()).hexdigest()

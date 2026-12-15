@@ -51,8 +51,8 @@ if [[ ! -f "${build_dir}/runtime-staging/include/schedule.h" ]]; then
     echo "${prefix}_FAIL: no configured build dir (set RUNTIME_BUILD_DIR; need <build>/runtime-staging/include/schedule.h)" >&2
     exit 2
 fi
-if [[ ! -f "${runtime_dir}/third_party/third_party_bounds_checking_function/include/securec.h" ]]; then
-    echo "${prefix}_FAIL: third_party_bounds_checking_function is not cloned (configure the runtime first)" >&2
+if [[ ! -f "${runtime_dir}/src/Base/securec.h" ]]; then
+    echo "${prefix}_FAIL: src/Base/securec.h is missing" >&2
     exit 2
 fi
 out_dir="${UNCOMMITTER_ODR_PROBE_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/uncommitter-constexpr-odr.XXXXXX")}"
@@ -67,7 +67,7 @@ cxx_flags=(
     -std=gnu++14 -O0 -fPIC -fno-exceptions -fno-rtti -w
     -DCANGJIE_GWPASAN_SUPPORT -DCJ_SDK_VERSION='"0.0.1"' -DDISABLE_VERSION_CHECK
     -DMRT_USE_CJTHREAD_RENAME -DMRT_USE_COPYGC -DMRT_DEBUG=1
-    -I"${runtime_dir}/third_party/third_party_bounds_checking_function/include"
+    -I"${runtime_dir}/src/Base"
     -I"${build_dir}/runtime-staging/include"
     -I"${runtime_dir}/include"
     -I"${runtime_dir}/src"

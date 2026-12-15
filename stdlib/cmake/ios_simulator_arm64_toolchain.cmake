@@ -10,7 +10,7 @@ include("${CMAKE_DIR}/darwin_toolchain.cmake")
 set(CMAKE_SYSTEM_NAME "ios")
 set(CMAKE_SYSTEM_PROCESSOR "aarch64")
 set(TRIPLE arm64-apple-ios11-simulator)
-set(CXX_COMPATIABLE_TRIPLE arm64-apple-ios12-simulator)
+set(CXX_COMPATIBLE_TRIPLE arm64-apple-ios12-simulator)
 set(TARGET_TRIPLE_DIRECTORY_PREFIX ios_simulator_aarch64)
  
 add_compile_options(--target=${TRIPLE})

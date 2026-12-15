@@ -33,7 +33,7 @@ pid_state() { # prints R/S/t/Z... or empty when gone
 
 # Identity actually used by this arm: the copied single ELF, the selected SOs,
 # and the loader resolution with this arm's LD_LIBRARY_PATH.
-sha256sum "$bin" "$ARM_LIB_DIR"/libcangjie-runtime.so "$ARM_LIB_DIR"/libboundscheck.so \
+sha256sum "$bin" "$ARM_LIB_DIR"/libcangjie-runtime.so \
     "$ARM_LIB_DIR"/libcangjie-trace.so > "$arm_dir/identity.sha256"
 LD_LIBRARY_PATH="$ARM_LIB_DIR" ldd "$bin" | /usr/bin/grep -E 'cangjie|boundscheck' > "$arm_dir/ldd.txt"
 cat "$arm_dir/identity.sha256" "$arm_dir/ldd.txt"

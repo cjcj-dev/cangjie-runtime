@@ -1243,15 +1243,20 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, OuterExtensionResolutionDoesNotHol
 
     // Register the compiler's relative outer-extension record through the real loader.
     struct Image {
-        CJFileHeader header {};
+        CJFileHeaderV2 header {};
         CJGCFlagsTable flags {1, 1, 0};
         I32 ref = offsetof(Image, extension) - offsetof(Image, ref);
         DYN_ExtensionData extension {};
     };
     static Image image;
-    image.header.cJFileSize = sizeof(image);
-    image.header.tables[GC_FLAGS_TABLE] = {offsetof(Image, flags), sizeof(image.flags)};
-    image.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {offsetof(Image, ref), sizeof(image.ref)};
+    image.header.magic = CJ_METADATA_MAGIC;
+    image.header.version = CJ_METADATA_VERSION_V2;
+    image.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&image.flags), reinterpret_cast<Uptr>(&image.flags) + sizeof(image.flags)};
+    image.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {
+        reinterpret_cast<Uptr>(&image.ref), reinterpret_cast<Uptr>(&image.ref) + sizeof(image.ref)};
+    image.header.tables[EXTENSION_DATA_TABLE] = {
+        reinterpret_cast<Uptr>(&image.extension), reinterpret_cast<Uptr>(&image.extension) + sizeof(image.extension)};
     image.extension.argNum = 1;
     image.extension.tt = &targetTemplate;
     image.extension.interfaceFn = reinterpret_cast<void*>(&SelectOuterInterface);
@@ -1389,16 +1394,21 @@ CreationRace* CreationRace::current = nullptr;
 // makes FillRemainingField visit these callbacks inside the product AddMTable.
 template<size_t N>
 struct ExtensionImage {
-    CJFileHeader header {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags {1, 1, 0};
     I32 offsets[N] {};
     DYN_ExtensionData extensions[N] {};
 
     void Register()
     {
-        header.cJFileSize = sizeof(*this);
-        header.tables[GC_FLAGS_TABLE] = {offsetof(ExtensionImage, flags), sizeof(flags)};
-        header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {offsetof(ExtensionImage, offsets), sizeof(offsets)};
+        header.magic = CJ_METADATA_MAGIC;
+        header.version = CJ_METADATA_VERSION_V2;
+        header.tables[GC_FLAGS_TABLE] = {
+            reinterpret_cast<Uptr>(&flags), reinterpret_cast<Uptr>(&flags) + sizeof(flags)};
+        header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {
+            reinterpret_cast<Uptr>(offsets), reinterpret_cast<Uptr>(offsets) + sizeof(offsets)};
+        header.tables[EXTENSION_DATA_TABLE] = {
+            reinterpret_cast<Uptr>(extensions), reinterpret_cast<Uptr>(extensions) + sizeof(extensions)};
         for (size_t i = 0; i < N; ++i) {
             offsets[i] = reinterpret_cast<Uptr>(&extensions[i]) - reinterpret_cast<Uptr>(&offsets[i]);
             extensions[i].argNum = 1;

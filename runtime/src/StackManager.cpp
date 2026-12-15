@@ -110,8 +110,6 @@ __attribute__((weak, visibility("hidden"))) extern char __start_cjrt_text[];
 __attribute__((weak, visibility("hidden"))) extern char __stop_cjrt_text[];
 __attribute__((weak, visibility("hidden"))) extern char __start_cjthread_text[];
 __attribute__((weak, visibility("hidden"))) extern char __stop_cjthread_text[];
-__attribute__((weak)) extern char g_runtimeStaticStart[];
-__attribute__((weak)) extern char g_runtimeStaticEnd[];
 }
 #endif
 #endif
@@ -436,7 +434,7 @@ static bool IsCangjieExecutable()
     for (const auto& section : sectionHeaders) {
         if (section.sh_name < sectionNames.size()) {
             const char* name = sectionNames.data() + section.sh_name;
-            if (strcmp(name, "cjmeta_header") == 0 || strcmp(name, ".cjmetadata") == 0) {
+            if (strcmp(name, "cjmeta_header") == 0) {
                 return true;
             }
         }
@@ -637,9 +635,6 @@ void StackManager::InitAddressScope()
     if (__start_cjrt_text != nullptr && __stop_cjrt_text > __start_cjrt_text) {
         StackManager::rtStartAddr = reinterpret_cast<Uptr>(__start_cjrt_text);
         StackManager::rtEndAddr = reinterpret_cast<Uptr>(__stop_cjrt_text);
-    } else if (g_runtimeStaticStart != nullptr && g_runtimeStaticEnd > g_runtimeStaticStart) {
-        StackManager::rtStartAddr = reinterpret_cast<Uptr>(g_runtimeStaticStart);
-        StackManager::rtEndAddr = reinterpret_cast<Uptr>(g_runtimeStaticEnd);
     }
     if (__start_cjthread_text != nullptr && __stop_cjthread_text > __start_cjthread_text) {
         StackManager::cjThreadStartAddr = reinterpret_cast<Uptr>(__start_cjthread_text);

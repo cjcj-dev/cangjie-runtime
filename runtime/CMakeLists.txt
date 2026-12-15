@@ -344,28 +344,12 @@ if (BUILD_RUNTIME)
 include_directories(${DOPRA_INCLUDE})
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-if (DOPRA_FLAG MATCHES 1)
-    add_definitions(-DMRT_USE_CJTHREAD_RENAME)
-endif ()
+add_definitions(-DMRT_USE_CJTHREAD_RENAME)
 if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
     add_definitions(-D_XOPEN_SOURCE=600)
     add_definitions(-D_DARWIN_C_SOURCE)
     # add_definitions(-D__USE_GNU)
 endif()
-
-# Build the runtime for ARM-based Euler operating system
-# the -outline-atomics option is enabled by default, which can cause symbol not found.
-# To resolve the issue, disable the option by default.
-if (EULER_FLAG MATCHES 1 AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" AND WINDOWS_FLAG MATCHES 1)
-    message("disable option -mno-outline-atomics")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mno-outline-atomics")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mno-outline-atomics")
-    set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -mno-outline-atomics")
-endif ()
-
-if (COPYGC_FLAG MATCHES 1)
-    add_definitions(-DMRT_USE_COPYGC)
-endif ()
 
 if (DUMPADDRESS_FLAG MATCHES 1)
     add_definitions(-DMRT_DUMP_ADDRESS)
@@ -480,7 +464,6 @@ elseif (IOS_FLAG MATCHES 1)
 endif()
 
 link_directories(${OHOS_LIB} ${OHOS_PUBLIC_LINK_DIRS})
-include_directories(${BOUNDSCHECK_INCLUDE})
 # Only set this for a Release build paired with an approved Linux x86-64/glibc
 # metadata producer. Native image retention on its own does not qualify C5.
 # Use config.cmake's sanitizer flag: build.py passes the string None when unset.
@@ -545,11 +528,7 @@ if (COV MATCHES 1)
     target_compile_options(Sync PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(CjSemanticVersion PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(CpuProfiler PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
-    if (DOPRA_FLAG MATCHES 1)
-        target_compile_options(cjthreadmodel PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
-    elseif (DOPRA_FLAG MATCHES 0)
-        target_compile_options(threadmodel PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
-    endif ()
+    target_compile_options(cjthreadmodel PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
 else ()
     target_compile_definitions(cangjie-runtime PUBLIC COMPILE_DYNAMIC)
     if (WINDOWS_FLAG MATCHES 1)
@@ -570,15 +549,11 @@ elseif (WINDOWS_FLAG MATCHES 0)
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 endif()
 
-if (DOPRA_FLAG MATCHES 1)
-    if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
-        list(APPEND LINK_LIBS "cjthreadmodel" "cangjie-thread")
-    else()
-        list(APPEND LINK_LIBS "cjthreadmodel" "-Wl,--whole-archive" "cangjie-thread" "-Wl,--no-whole-archive")
-    endif()
-elseif (DOPRA_FLAG MATCHES 0)
-    list(APPEND LINK_LIBS "threadmodel")
-endif ()
+if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
+    list(APPEND LINK_LIBS "cjthreadmodel" "cangjie-thread")
+else()
+    list(APPEND LINK_LIBS "cjthreadmodel" "-Wl,--whole-archive" "cangjie-thread" "-Wl,--no-whole-archive")
+endif()
 
 if (ASAN_FLAG MATCHES 1)
     list(APPEND LINK_LIBS "-fsanitize=address")
@@ -598,7 +573,7 @@ if (ANDROID_FLAG MATCHES 3)
     list(APPEND LINK_LIBS "clang_rt.builtins-arm-android")
 endif()
 
-if (DOPRA_FLAG MATCHES 1 AND OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 0) # linux
+if (OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 0) # linux
     if (COV MATCHES 1) # linux - cov
         target_link_libraries(cangjie-runtime "-Wl,--start-group -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/local_export.map"
             "-lstdc++ -lpthread -ldl" ${LINK_LIBS} "cjNativeStartAndEnd" "-Wl,--end-group")
@@ -620,10 +595,10 @@ if (DOPRA_FLAG MATCHES 1 AND OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 0) # l
                 ${LINK_LIBS} "cjNativeStartAndEnd" "-Wl,--end-group -nodefaultlibs -Wl,-Bdynamic -lstdc++ -lm -lc -lgcc_s -lpthread -ldl")
         endif()
     endif ()
-elseif (DOPRA_FLAG MATCHES 1 AND OHOS_FLAG IN_LIST OHOS_FLAG_LIST AND WINDOWS_FLAG MATCHES 0) # OHOS
+elseif (OHOS_FLAG IN_LIST OHOS_FLAG_LIST AND WINDOWS_FLAG MATCHES 0) # OHOS
     target_link_libraries(cangjie-runtime "-Wl,--start-group -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/${EXPORT_MAP}"
         "-lc++" ${LINK_LIBS} "-Wl,--end-group -lunwind -lclang_rt.builtins -lhilog_ndk.z -lhitrace_ndk.z")
-elseif (DOPRA_FLAG MATCHES 1 AND OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 1) # Windows
+elseif (OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 1) # Windows
     set(WINDOWS_EXPORT_DEFINITION "${CMAKE_CURRENT_SOURCE_DIR}/src/windows_x86_64_exports.def")
     set(WINDOWS_EXPORT_DEFINITION_RAW "${CMAKE_CURRENT_BINARY_DIR}/windows_x86_64_exports.raw.def")
     set(WINDOWS_EXPORT_GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/build/generate_windows_exports.py")
@@ -645,29 +620,24 @@ elseif (DOPRA_FLAG MATCHES 1 AND OHOS_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 1)
         "${WINDOWS_EXPORT_DEFINITION}" "${WINDOWS_EXPORT_GENERATOR}" "${WINDOWS_EXPORT_RETIRED}"
         "${WINDOWS_EXPORT_LINK_DEFINITION}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/windows_export_references.json")
-elseif (DOPRA_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 0) # thread module
-    target_link_libraries(cangjie-runtime "-Wl,--start-group -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/${EXPORT_MAP}"
-        ${LINK_LIBS} "-Wl,--end-group -nodefaultlibs -Wl,-Bdynamic -lstdc++ -lm -lc -lgcc_s -lpthread -ldl")
-elseif (DOPRA_FLAG MATCHES 0 AND WINDOWS_FLAG MATCHES 1) # thread module on windows
-    target_link_libraries(cangjie-runtime "-Wl,--start-group -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/local_export.map"
-        ${LINK_LIBS} "-Wl,--end-group -nodefaultlibs -Wl,-Bdynamic -lstdc++ -lc -lgcc_s -Wl,--no-insert-timestamp")
 endif ()
 
 
 # setting for cjthread trace
-if (DOPRA_FLAG MATCHES 1 AND RUNTIME_TRACE_FLAG MATCHES 1)
-    file(WRITE ${CMAKE_BINARY_DIR}/null.c "")
-    if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
-        link_libraries("-Wl" "cjthread-trace")
-    elseif(WINDOWS_FLAG MATCHES 1)
-        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive")
-    else()
-        link_libraries("-Wl,--whole-archive" "cjthread-trace" "-Wl,--no-whole-archive" "-Wl,-z,relro -Wl,-z,now")
+if (RUNTIME_TRACE_FLAG MATCHES 1)
+    set(CANGJIE_TRACE_STUB "${CMAKE_CURRENT_BINARY_DIR}/generated/cangjie_trace_stub.c")
+    if (NOT EXISTS "${CANGJIE_TRACE_STUB}")
+        file(WRITE "${CANGJIE_TRACE_STUB}" "")
     endif()
-    add_library(cangjie-trace SHARED null.c)
-    if (WINDOWS_FLAG MATCHES 1)
-        target_link_libraries(cangjie-trace cangjie-runtime)
+    add_library(cangjie-trace SHARED "${CANGJIE_TRACE_STUB}")
+    if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
+        target_link_libraries(cangjie-trace PRIVATE "-Wl,-force_load" "${DOPRA_LIBS}/libcjthread-trace.a")
+    elseif(WINDOWS_FLAG MATCHES 1)
+        target_link_libraries(cangjie-trace PRIVATE "-Wl,--whole-archive" cjthread-trace "-Wl,--no-whole-archive" cangjie-runtime)
         target_link_options(cangjie-trace PRIVATE "-Wl,--no-insert-timestamp")
+    else()
+        target_link_libraries(cangjie-trace PRIVATE "-Wl,--whole-archive" cjthread-trace "-Wl,--no-whole-archive")
+        target_link_options(cangjie-trace PRIVATE "-Wl,-z,relro" "-Wl,-z,now")
     endif()
     install(TARGETS cangjie-trace DESTINATION runtime/lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 endif()
@@ -698,16 +668,13 @@ if (WINDOWS_FLAG MATCHES 1)
     add_library(cjstartdllentry OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/x86_64_windows/CjDllEntry.S)
     install(PROGRAMS $<TARGET_OBJECTS:cjstartdllentry>
             RENAME cjstartdllentry.o DESTINATION lib/${TARGET_ARCH})
-    add_library(section OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/os/Windows/Section.cpp)
 elseif (MACOS_FLAG MATCHES 1)
-    add_library(section OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/os/Macos/Section.cpp)
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
         add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/x86_64_macos/Cjstart.S)
     else()
         add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/aarch64_macos/Cjstart.S)
     endif()
 elseif (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
-    add_library(section OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/os/Macos/Section.cpp)
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
         add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/x86_64_ios/Cjstart.S)
     else()
@@ -719,10 +686,7 @@ elseif (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG
     endif()
 elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
     add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/aarch64_linux/Cjstart.S)
-    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/aarch64_linux/cjld.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/aarch64_linux/discard_eh_frame.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/aarch64_linux/cld.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/aarch64_linux/cjld.shared.lds
+    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/aarch64_linux/discard_eh_frame.lds
             DESTINATION lib/${TARGET_ARCH})
     if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
     add_library(cjpgo OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/aarch64_linux/Cjpgo.S)
@@ -732,17 +696,11 @@ elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
     endif()
 elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "arm")
     add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/arm_linux/Cjstart.S)
-    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/arm_linux/cjld.lds
-        ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/arm_linux/discard_eh_frame.lds
-        ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/arm_linux/cld.lds
-        ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/arm_linux/cjld.shared.lds
+    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/arm_linux/discard_eh_frame.lds
         DESTINATION lib/${TARGET_ARCH})
 else()
     add_library(cjstart OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/x86_64_linux/Cjstart.S)
-    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/x86_64_linux/cjld.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/x86_64_linux/discard_eh_frame.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/x86_64_linux/cld.lds
-            ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/x86_64_linux/cjld.shared.lds
+    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/build/lds/x86_64_linux/discard_eh_frame.lds
             DESTINATION lib/${TARGET_ARCH})
     if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
     add_library(cjpgo OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/src/arch/x86_64_linux/Cjpgo.S)
@@ -754,11 +712,6 @@ endif()
 install(PROGRAMS $<TARGET_OBJECTS:cjstart>
         RENAME cjstart.o
         DESTINATION lib/${TARGET_ARCH})
-if (MACOS_FLAG MATCHES 1 OR WINDOWS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
-    install(PROGRAMS $<TARGET_OBJECTS:section>
-        RENAME section.o
-        DESTINATION lib/${TARGET_ARCH})
-endif()
 
 # Resolve the installation prefix when cmake --install executes: build.py may
 # override the configured prefix, and packaging may prepend DESTDIR. Keep tool

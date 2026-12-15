@@ -12,14 +12,14 @@ uptime > "$OUT/uptime-before.txt"
 start=$SECONDS
 ${CXX:-clang++} -std=c++17 -shared -fPIC -O0 -I"$ROOT/runtime/src" -I"$ROOT/runtime/include" \
   -I"$ROOT/runtime/src/CJThread/src/runtime/schedule/include" -I"$RT/../../include" \
-  -I"$ROOT/runtime/third_party/third_party_bounds_checking_function/include" \
-  "$ROOT/runtime/tests/gc_unit/tlab_inline_observe.cpp" -L"$RT" -lcangjie-runtime -lboundscheck \
+  -I"$ROOT/runtime/src/Base" \
+  "$ROOT/runtime/tests/gc_unit/tlab_inline_observe.cpp" -L"$RT" -lcangjie-runtime \
   -o "$OUT/libtlab_inline_observe.so" > "$OUT/native-build.log" 2>&1
 LD_LIBRARY_PATH="$HOST:$SDK/third_party/llvm/lib:$SDK/tools/lib" \
   "$CJC" "$ROOT/runtime/tests/gc_unit/tlab_inline_managed.cj" -O0 --static-std --save-temps "$OUT/temps" \
   -L"$OUT" -ltlab_inline_observe -o "$OUT/tlab_inline_managed" > "$OUT/managed-build.log" 2>&1
 sha256sum "$OUT/tlab_inline_managed" "$OUT/libtlab_inline_observe.so" \
-  "$RT/libcangjie-runtime.so" "$RT/libboundscheck.so" "$SDK/third_party/llvm/bin/llc" \
+  "$RT/libcangjie-runtime.so" "$SDK/third_party/llvm/bin/llc" \
   "$SDK/third_party/llvm/bin/opt" > "$OUT/inputs.sha256"
 for mode in fast refill; do
   (

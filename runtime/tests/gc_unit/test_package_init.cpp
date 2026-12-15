@@ -110,7 +110,7 @@ static_assert(sizeof(ExtensionTemplateRecord) == sizeof(TypeTemplate));
 // Real CJFile metadata in the executable image, loaded through the product
 // catalog. These are native ABI consumers; compiler-generated consumers are #48.
 struct Metadata {
-    CJFileHeader header {};
+    CJFileHeaderV2 header {};
     CJGCFlagsTable flags { 1, 1, 0 };
     Uptr entries[2] { reinterpret_cast<Uptr>(&PackageA), reinterpret_cast<Uptr>(&PackageB) };
     alignas(16) DYN_TypeInfo namedType {};
@@ -140,22 +140,34 @@ void Target(const char* name, bool passed)
 }
 CJFile* RegisterMetadata(Metadata& value, const char* name)
 {
-    value.header.cJFileSize = sizeof(value);
-    value.header.tables[GC_FLAGS_TABLE] = { offsetof(Metadata, flags), sizeof(value.flags) };
-    value.header.tables[GLOBAL_INIT_FUNC_TABLE] = { offsetof(Metadata, entries), sizeof(value.entries) };
+    value.header.magic = CJ_METADATA_MAGIC;
+    value.header.version = CJ_METADATA_VERSION_V2;
+    value.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&value.flags), reinterpret_cast<Uptr>(&value.flags) + sizeof(value.flags) };
+    value.header.tables[GLOBAL_INIT_FUNC_TABLE] = {
+        reinterpret_cast<Uptr>(value.entries), reinterpret_cast<Uptr>(value.entries) + sizeof(value.entries) };
     if (value.namedType.typeInfoName != nullptr) {
-        value.header.tables[TYPE_INFO_TABLE] = { offsetof(Metadata, namedType), sizeof(value.namedType) };
+        value.header.tables[TYPE_INFO_TABLE] = {
+            reinterpret_cast<Uptr>(&value.namedType),
+            reinterpret_cast<Uptr>(&value.namedType) + sizeof(value.namedType) };
     }
     if (value.genericTemplate.name != nullptr) {
         value.header.tables[TYPE_TEMPLATE_TABLE] = {
-            offsetof(Metadata, genericTemplate), sizeof(value.genericTemplate) };
+            reinterpret_cast<Uptr>(&value.genericTemplate),
+            reinterpret_cast<Uptr>(&value.genericTemplate) + sizeof(value.genericTemplate) };
     }
     if (value.outerExtensionRef != 0) {
         value.header.tables[OUTER_TYPE_EXTENSIONS_TABLE] = {
-            offsetof(Metadata, outerExtensionRef), sizeof(value.outerExtensionRef) };
+            reinterpret_cast<Uptr>(&value.outerExtensionRef),
+            reinterpret_cast<Uptr>(&value.outerExtensionRef) + sizeof(value.outerExtensionRef) };
+        value.header.tables[EXTENSION_DATA_TABLE] = {
+            reinterpret_cast<Uptr>(&value.outerExtension),
+            reinterpret_cast<Uptr>(&value.outerExtension) + sizeof(value.outerExtension) };
     }
     if (reinterpret_cast<TypeExt*>(value.typeExtension)->size != 0) {
-        value.header.tables[TYPE_EXT_TABLE] = { offsetof(Metadata, typeExtension), sizeof(value.typeExtension) };
+        value.header.tables[TYPE_EXT_TABLE] = {
+            reinterpret_cast<Uptr>(value.typeExtension),
+            reinterpret_cast<Uptr>(value.typeExtension) + sizeof(value.typeExtension) };
     }
     auto* file = new CJFile(CString(name), reinterpret_cast<Uptr>(&value));
     auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
@@ -1738,8 +1750,10 @@ GC_RUNTIME_OTHER_VM_TEST(PackageInit, RegistrationAllowsConcurrentTypePublicatio
         std::atomic<bool>& published;
     };
     static Metadata local {};
-    local.header.cJFileSize = sizeof(local);
-    local.header.tables[GC_FLAGS_TABLE] = { offsetof(Metadata, flags), sizeof(local.flags) };
+    local.header.magic = CJ_METADATA_MAGIC;
+    local.header.version = CJ_METADATA_VERSION_V2;
+    local.header.tables[GC_FLAGS_TABLE] = {
+        reinterpret_cast<Uptr>(&local.flags), reinterpret_cast<Uptr>(&local.flags) + sizeof(local.flags) };
     auto* file = new RegisterFile(reinterpret_cast<Uptr>(&local), requested, published);
     loader->AddLoadedFiles(file);
     loader->RegisterLoadFile(file->GetFileMetaAddr());
