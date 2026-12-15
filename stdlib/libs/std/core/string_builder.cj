@@ -339,6 +339,9 @@ public class StringBuilder <: ToString {
             case u32: UInt32 => this.append(u32)
             case u16: UInt16 => this.append(u16)
             case u8: UInt8 => this.append(u8)
+            case f64: Float64 => this.append(f64)
+            case f32: Float32 => this.append(f32)
+            case f16: Float16 => this.append(f16)
             case r: Rune => this.append(r)
             case b: Bool => this.append(b)
             case _ => this.append(v.toString())
@@ -490,14 +493,122 @@ public class StringBuilder <: ToString {
     }
 
     @Frozen
+    @OverflowWrapping
     public func append(n: Float64): Unit {
+        let bits = bitCast<Float64, UInt64>(n)
+        let sign = (bits >> 63) != 0u64
+        let exp = Int64((bits >> 52) & 0x7FFu64)
+        if (exp >= 1006 && exp <= 1066) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            let rshift = 1069 - exp
+            var q = (pHi << (64 - rshift)) | (pLo >> rshift)
+            let half = 1u64 << (rshift - 1)
+            let rem = pLo & ((1u64 << rshift) - 1u64)
+            if (rem > half || (rem == half && (q & 1u64) != 0u64)) {
+                q += 1u64
+            }
+            let intPart = q / 1_000_000u64
+            let fracPart = UInt32(q - intPart * 1_000_000u64)
+            let intLen = if (intPart < 10u64) { 1 } else { calcNumLen(intPart) }
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            this.grow(totalLen)
+            writeFloat64Fixed6(sign, intPart, fracPart, this.data.rawptr, this.data.start + this.endIndex, intLen)
+            this.endIndex += totalLen
+            return
+        }
+        if (exp < 1002) {
+            if (sign) {
+                this.append("-0.000000")
+            } else {
+                this.append("0.000000")
+            }
+            return
+        }
+        if (exp < 1006) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            var q: UInt64
+            if (exp == 1005) {
+                q = pHi
+                if (pLo > 0x8000_0000_0000_0000u64 || (pLo == 0x8000_0000_0000_0000u64 && (q & 1u64) != 0u64)) {
+                    q += 1u64
+                }
+            } else {
+                let k = 1005 - exp
+                q = pHi >> k
+                let halfHi = 1u64 << (k - 1)
+                let remHi = pHi & ((1u64 << k) - 1u64)
+                if (remHi > halfHi || (remHi == halfHi && (pLo != 0u64 || (q & 1u64) != 0u64))) {
+                    q += 1u64
+                }
+            }
+            let totalLen = (if (sign) { 1 } else { 0 }) + 8
+            this.grow(totalLen)
+            writeFloat64Fixed6(sign, 0u64, UInt32(q), this.data.rawptr, this.data.start + this.endIndex, 1)
+            this.endIndex += totalLen
+            return
+        }
+        if (exp <= 1086) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let intPart: UInt64
+            var fracPart: UInt32 = 0u32
+            if (exp <= 1074) {
+                let fracShift = 1075 - exp
+                intPart = m >> fracShift
+                let fracBits = UInt32(m & ((1u64 << fracShift) - 1u64))
+                let fracScaled = fracBits * 1_000_000u32
+                fracPart = fracScaled >> fracShift
+                let rem = fracScaled & ((1u32 << fracShift) - 1u32)
+                let half = 1u32 << (fracShift - 1)
+                if (rem > half || (rem == half && (fracPart & 1u32) != 0u32)) {
+                    fracPart += 1u32
+                }
+            } else {
+                intPart = m << (exp - 1075)
+            }
+            let intLen = calcNumLen(intPart)
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            this.grow(totalLen)
+            writeFloat64Fixed6(sign, intPart, fracPart, this.data.rawptr, this.data.start + this.endIndex, intLen)
+            this.endIndex += totalLen
+            return
+        }
+        if (exp == 0x7FF) {
+            if ((bits & 0x000F_FFFF_FFFF_FFFFu64) != 0u64) {
+                this.append("nan")
+            } else if (sign) {
+                this.append("-inf")
+            } else {
+                this.append("inf")
+            }
+            return
+        }
+        this.appendLargeFloat64(n)
+    }
+
+    private func appendLargeFloat64(n: Float64): Unit {
         unsafe {
-            let p: CPointer<UInt8> = CJ_CORE_Float64ToCPointer(n)
-            if (p.isNull()) {
+            var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
+            let len = CJ_BUFFER_Float64ToCPointer(n, inout stackBuf, 512)
+            if (len <= 0) {
                 return
             }
-            append(p)
-            LibC.free(p)
+            this.grow(len)
+            let rawPtr = acquireRawData<UInt8>(this.data.rawptr)
+            let _ = memcpy_s(rawPtr + (this.data.start + this.endIndex), UIntNative(len), inout stackBuf, UIntNative(len))
+            releaseRawData<UInt8>(this.data.rawptr, rawPtr)
+            this.endIndex += len
         }
     }
 
@@ -545,26 +656,6 @@ public class StringBuilder <: ToString {
             intrinsicBuiltInCopyTo<UInt8>(this.data.rawptr, newRaw, this.data.start, 0, this.endIndex)
         }
         this.data = Array<UInt8>(newRaw, 0, newCapacity)
-    }
-
-    /**
-     * To use this method, ensure that the input complies with the UTF-8 code.
-     * Otherwise, an error occurs.
-     */
-    @Frozen
-    private unsafe func append(cp: CPointer<UInt8>): Unit {
-        let cpSize = Int64(strlen(cp))
-        if (cpSize <= 0) {
-            return
-        }
-        this.grow(cpSize)
-        var index = 0
-        while (index < cpSize) {
-            let c = UInt8(cp.read(index))
-            this.data[index + this.endIndex] = c
-            index++
-        }
-        this.endIndex += cpSize
     }
 }
 
@@ -737,4 +828,118 @@ exclave func writeDigits64Local(number: UInt64, endOffset: Int64, dst: RawArray<
 @When[local_mode_api == "on"]
 exclave func numberToString(number: UInt64, endIndex: Int64, buffer: Array<Byte> @local!): Unit {
     writeDigits64Local(number, buffer.start + endIndex, buffer.rawptr)
+}
+
+@Frozen
+@OverflowWrapping
+func writeFloat64Fixed6(sign: Bool, intPart: UInt64, fracPart: UInt32, dst: RawArray<UInt8>, startOffset: Int64, intLen: Int64): Unit {
+    var pos = startOffset
+    if (sign) {
+        arraySetUnchecked(dst, pos, b'-')
+        pos += 1
+    }
+    if (intPart < 10u64) {
+        arraySetUnchecked(dst, pos, b'0' + UInt8(intPart))
+    } else {
+        writeDigits64(intPart, pos + intLen, dst)
+    }
+    pos += intLen
+    arraySetUnchecked(dst, pos, b'.')
+    if (fracPart == 0u32) {
+        arraySetUnchecked(dst, pos + 1, b'0')
+        arraySetUnchecked(dst, pos + 2, b'0')
+        arraySetUnchecked(dst, pos + 3, b'0')
+        arraySetUnchecked(dst, pos + 4, b'0')
+        arraySetUnchecked(dst, pos + 5, b'0')
+        arraySetUnchecked(dst, pos + 6, b'0')
+    } else {
+        let digits = DIGITS100_STR.myData
+        let dStart = Int64(DIGITS100_STR.start)
+        let hi2 = fracPart / 10000u32
+        let rem4 = fracPart - hi2 * 10000u32
+        let mid2 = rem4 / 100u32
+        let lo2 = rem4 - mid2 * 100u32
+        let r0 = Int64(hi2 * 2u32) + dStart
+        let r1 = Int64(mid2 * 2u32) + dStart
+        let r2 = Int64(lo2 * 2u32) + dStart
+        arraySetUnchecked(dst, pos + 1, arrayGetUnchecked(digits, r0))
+        arraySetUnchecked(dst, pos + 2, arrayGetUnchecked(digits, r0 + 1))
+        arraySetUnchecked(dst, pos + 3, arrayGetUnchecked(digits, r1))
+        arraySetUnchecked(dst, pos + 4, arrayGetUnchecked(digits, r1 + 1))
+        arraySetUnchecked(dst, pos + 5, arrayGetUnchecked(digits, r2))
+        arraySetUnchecked(dst, pos + 6, arrayGetUnchecked(digits, r2 + 1))
+    }
+}
+
+func formatLargeFloat64ToString(num: Float64): String {
+    unsafe {
+        var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
+        let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
+        if (len <= 0) {
+            return String()
+        }
+        let raw = rawArrayAllocate<UInt8>(len)
+        let dst = acquireRawData<UInt8>(raw)
+        let _ = memcpy_s(dst, UIntNative(len), inout stackBuf, UIntNative(len))
+        releaseRawData<UInt8>(raw, dst)
+        return String(raw, 0u32, UInt32(len))
+    }
+}
+
+@Frozen
+@OverflowWrapping
+@When[local_mode_api == "on"]
+exclave func writeFloat64Fixed6Local(sign: Bool, intPart: UInt64, fracPart: UInt32, dst: RawArray<UInt8> @local!, startOffset: Int64, intLen: Int64): Unit {
+    var pos = startOffset
+    if (sign) {
+        arraySetUnchecked(dst, pos, b'-')
+        pos += 1
+    }
+    if (intPart < 10u64) {
+        arraySetUnchecked(dst, pos, b'0' + UInt8(intPart))
+    } else {
+        writeDigits64Local(intPart, pos + intLen, dst)
+    }
+    pos += intLen
+    arraySetUnchecked(dst, pos, b'.')
+    if (fracPart == 0u32) {
+        arraySetUnchecked(dst, pos + 1, b'0')
+        arraySetUnchecked(dst, pos + 2, b'0')
+        arraySetUnchecked(dst, pos + 3, b'0')
+        arraySetUnchecked(dst, pos + 4, b'0')
+        arraySetUnchecked(dst, pos + 5, b'0')
+        arraySetUnchecked(dst, pos + 6, b'0')
+    } else {
+        let digits = DIGITS100_STR.myData
+        let dStart = Int64(DIGITS100_STR.start)
+        let hi2 = fracPart / 10000u32
+        let rem4 = fracPart - hi2 * 10000u32
+        let mid2 = rem4 / 100u32
+        let lo2 = rem4 - mid2 * 100u32
+        let r0 = Int64(hi2 * 2u32) + dStart
+        let r1 = Int64(mid2 * 2u32) + dStart
+        let r2 = Int64(lo2 * 2u32) + dStart
+        arraySetUnchecked(dst, pos + 1, arrayGetUnchecked(digits, r0))
+        arraySetUnchecked(dst, pos + 2, arrayGetUnchecked(digits, r0 + 1))
+        arraySetUnchecked(dst, pos + 3, arrayGetUnchecked(digits, r1))
+        arraySetUnchecked(dst, pos + 4, arrayGetUnchecked(digits, r1 + 1))
+        arraySetUnchecked(dst, pos + 5, arrayGetUnchecked(digits, r2))
+        arraySetUnchecked(dst, pos + 6, arrayGetUnchecked(digits, r2 + 1))
+    }
+}
+
+@When[local_mode_api == "on"]
+exclave func formatLargeFloat64ToStringLocal(num: Float64): String @local! {
+    unsafe {
+        var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
+        let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
+        if (len <= 0) {
+            return String()
+        }
+        let raw = rawArrayAllocate2<UInt8>(len)
+        let dst = acquireRawData<UInt8>(raw)
+        let _ = memcpy_s(dst, UIntNative(len), inout stackBuf, UIntNative(len))
+        releaseRawData<UInt8>(raw, dst)
+        String(raw, 0u32, UInt32(len))
+    }
 }

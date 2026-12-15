@@ -61,6 +61,9 @@ foreign func CJ_CORE_StringSize(str: CPointer<UInt8>, len: Int64): Int64
 foreign func CJ_CORE_Float64ToCPointer(num: Float64): CPointer<UInt8>
 
 @FastNative
+foreign func CJ_BUFFER_Float64ToCPointer(num: Float64, buf: CPointer<UInt8>, destMax: Int64): Int64
+
+@FastNative
 foreign func CJ_CORE_IndexOfString(orgStr: CPointer<UInt8>, subStr: CPointer<UInt8>, orgSize: Int64, subSize: Int64,
     start: Int64): Int64
 

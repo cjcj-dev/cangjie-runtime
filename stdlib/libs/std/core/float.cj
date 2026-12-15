@@ -20,6 +20,7 @@ extend Float64 {
      * @return Float64 value
      *
      */
+    @Frozen
     public static func fromBits(bits: UInt64): Float64 {
         bitCast(bits)
     }
@@ -29,6 +30,7 @@ extend Float64 {
      * @return UInt64 The value represented by the IEEE 754 binary bit representation
      *
      */
+    @Frozen
     public func toBits(): UInt64 {
         bitCast(this)
     }
@@ -41,6 +43,7 @@ extend Float32 {
      * @return Float32 value
      *
      */
+    @Frozen
     public static func fromBits(bits: UInt32): Float32 {
         bitCast(bits)
     }
@@ -50,6 +53,7 @@ extend Float32 {
      * @return UInt64 The value represented by the IEEE 754 binary bit representation
      *
      */
+    @Frozen
     public func toBits(): UInt32 {
         bitCast(this)
     }
@@ -62,6 +66,7 @@ extend Float16 {
      * @return Float16 value
      *
      */
+    @Frozen
     public static func fromBits(bits: UInt16): Float16 {
         bitCast(bits)
     }
@@ -71,6 +76,7 @@ extend Float16 {
      * @return UInt64 The value represented by the IEEE 754 binary bit representation
      *
      */
+    @Frozen
     public func toBits(): UInt16 {
         bitCast(this)
     }

@@ -254,31 +254,206 @@ extend UInt8 <: ToString {
 }
 
 extend Float64 <: ToString {
+    @Frozen
+    @OverflowWrapping
     public func toString(): String {
-        let p: CPointer<UInt8> = unsafe { CJ_CORE_Float64ToCPointer(this) }
-        if (p.isNull()) {
-            return String()
+        let bits = bitCast<Float64, UInt64>(this)
+        let sign = (bits >> 63) != 0u64
+        let exp = Int64((bits >> 52) & 0x7FFu64)
+        if (exp >= 1006 && exp <= 1066) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            let rshift = 1069 - exp
+            var q = (pHi << (64 - rshift)) | (pLo >> rshift)
+            let half = 1u64 << (rshift - 1)
+            let rem = pLo & ((1u64 << rshift) - 1u64)
+            if (rem > half || (rem == half && (q & 1u64) != 0u64)) {
+                q += 1u64
+            }
+            let intPart = q / 1_000_000u64
+            let fracPart = UInt32(q - intPart * 1_000_000u64)
+            let intLen = if (intPart < 10u64) { 1 } else { calcNumLen(intPart) }
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            let raw = rawArrayAllocate<UInt8>(totalLen)
+            writeFloat64Fixed6(sign, intPart, fracPart, raw, 0, intLen)
+            return String(raw, 0u32, UInt32(totalLen))
         }
-        let s: String = unsafe { createStrFromCPointer(p) }
-        unsafe { LibC.free(p) }
-        return s
+        if (exp < 1002) {
+            return if (sign) { "-0.000000" } else { "0.000000" }
+        }
+        if (exp < 1006) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            var q: UInt64
+            if (exp == 1005) {
+                q = pHi
+                if (pLo > 0x8000_0000_0000_0000u64 || (pLo == 0x8000_0000_0000_0000u64 && (q & 1u64) != 0u64)) {
+                    q += 1u64
+                }
+            } else {
+                let k = 1005 - exp
+                q = pHi >> k
+                let halfHi = 1u64 << (k - 1)
+                let remHi = pHi & ((1u64 << k) - 1u64)
+                if (remHi > halfHi || (remHi == halfHi && (pLo != 0u64 || (q & 1u64) != 0u64))) {
+                    q += 1u64
+                }
+            }
+            if (q == 0u64) {
+                return if (sign) { "-0.000000" } else { "0.000000" }
+            }
+            let totalLen = (if (sign) { 1 } else { 0 }) + 8
+            let raw = rawArrayAllocate<UInt8>(totalLen)
+            writeFloat64Fixed6(sign, 0u64, UInt32(q), raw, 0, 1)
+            return String(raw, 0u32, UInt32(totalLen))
+        }
+        if (exp <= 1086) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let intPart: UInt64
+            var fracPart: UInt32 = 0u32
+            if (exp <= 1074) {
+                let fracShift = 1075 - exp
+                intPart = m >> fracShift
+                let fracBits = UInt32(m & ((1u64 << fracShift) - 1u64))
+                let fracScaled = fracBits * 1_000_000u32
+                fracPart = fracScaled >> fracShift
+                let rem = fracScaled & ((1u32 << fracShift) - 1u32)
+                let half = 1u32 << (fracShift - 1)
+                if (rem > half || (rem == half && (fracPart & 1u32) != 0u32)) {
+                    fracPart += 1u32
+                }
+            } else {
+                intPart = m << (exp - 1075)
+            }
+            let intLen = calcNumLen(intPart)
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            let raw = rawArrayAllocate<UInt8>(totalLen)
+            writeFloat64Fixed6(sign, intPart, fracPart, raw, 0, intLen)
+            return String(raw, 0u32, UInt32(totalLen))
+        }
+        if (exp == 0x7FF) {
+            if ((bits & 0x000F_FFFF_FFFF_FFFFu64) != 0u64) {
+                return "nan"
+            }
+            return if (sign) { "-inf" } else { "inf" }
+        }
+        return formatLargeFloat64ToString(this)
     }
+
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        let p: CPointer<UInt8> = unsafe { CJ_CORE_Float64ToCPointer(this) }
-        if (p.isNull()) {
-            return String()
+        let bits = bitCast<Float64, UInt64>(this)
+        let sign = (bits >> 63) != 0u64
+        let exp = Int64((bits >> 52) & 0x7FFu64)
+        if (exp >= 1006 && exp <= 1066) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            let rshift = 1069 - exp
+            var q = (pHi << (64 - rshift)) | (pLo >> rshift)
+            let half = 1u64 << (rshift - 1)
+            let rem = pLo & ((1u64 << rshift) - 1u64)
+            if (rem > half || (rem == half && (q & 1u64) != 0u64)) {
+                q += 1u64
+            }
+            let intPart = q / 1_000_000u64
+            let fracPart = UInt32(q - intPart * 1_000_000u64)
+            let intLen = if (intPart < 10u64) { 1 } else { calcNumLen(intPart) }
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            let raw = rawArrayAllocate2<UInt8>(totalLen)
+            writeFloat64Fixed6Local(sign, intPart, fracPart, raw, 0, intLen)
+            return String(raw, 0u32, UInt32(totalLen))
         }
-        let s: String @local! = unsafe { createStrLocalFromCPointer(p) }
-        unsafe { LibC.free(p) }
-        return s
+        if (exp < 1002) {
+            return if (sign) { "-0.000000" } else { "0.000000" }
+        }
+        if (exp < 1006) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let mLo = m & 0xFFFF_FFFFu64
+            let mHi = m >> 32
+            let tLo = mLo * 15625u64
+            let tHi = mHi * 15625u64 + (tLo >> 32)
+            let pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+            let pHi = tHi >> 32
+            var q: UInt64
+            if (exp == 1005) {
+                q = pHi
+                if (pLo > 0x8000_0000_0000_0000u64 || (pLo == 0x8000_0000_0000_0000u64 && (q & 1u64) != 0u64)) {
+                    q += 1u64
+                }
+            } else {
+                let k = 1005 - exp
+                q = pHi >> k
+                let halfHi = 1u64 << (k - 1)
+                let remHi = pHi & ((1u64 << k) - 1u64)
+                if (remHi > halfHi || (remHi == halfHi && (pLo != 0u64 || (q & 1u64) != 0u64))) {
+                    q += 1u64
+                }
+            }
+            if (q == 0u64) {
+                return if (sign) { "-0.000000" } else { "0.000000" }
+            }
+            let totalLen = (if (sign) { 1 } else { 0 }) + 8
+            let raw = rawArrayAllocate2<UInt8>(totalLen)
+            writeFloat64Fixed6Local(sign, 0u64, UInt32(q), raw, 0, 1)
+            return String(raw, 0u32, UInt32(totalLen))
+        }
+        if (exp <= 1086) {
+            let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+            let intPart: UInt64
+            var fracPart: UInt32 = 0u32
+            if (exp <= 1074) {
+                let fracShift = 1075 - exp
+                intPart = m >> fracShift
+                let fracBits = UInt32(m & ((1u64 << fracShift) - 1u64))
+                let fracScaled = fracBits * 1_000_000u32
+                fracPart = fracScaled >> fracShift
+                let rem = fracScaled & ((1u32 << fracShift) - 1u32)
+                let half = 1u32 << (fracShift - 1)
+                if (rem > half || (rem == half && (fracPart & 1u32) != 0u32)) {
+                    fracPart += 1u32
+                }
+            } else {
+                intPart = m << (exp - 1075)
+            }
+            let intLen = calcNumLen(intPart)
+            let totalLen = (if (sign) { 1 } else { 0 }) + intLen + 7
+            let raw = rawArrayAllocate2<UInt8>(totalLen)
+            writeFloat64Fixed6Local(sign, intPart, fracPart, raw, 0, intLen)
+            return String(raw, 0u32, UInt32(totalLen))
+        }
+        if (exp == 0x7FF) {
+            if ((bits & 0x000F_FFFF_FFFF_FFFFu64) != 0u64) {
+                return "nan"
+            }
+            return if (sign) { "-inf" } else { "inf" }
+        }
+        return formatLargeFloat64ToStringLocal(this)
     }
 }
 
 extend Float32 <: ToString {
+    @Frozen
     public func toString(): String {
         return Float64(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
         Float64(this).toString()
@@ -286,9 +461,11 @@ extend Float32 <: ToString {
 }
 
 extend Float16 <: ToString {
+    @Frozen
     public func toString(): String {
         return Float64(this).toString()
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
         Float64(this).toString()

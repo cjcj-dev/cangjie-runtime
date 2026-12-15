@@ -17,6 +17,9 @@ package std.convert
 @FastNative
 foreign func CJ_FORMAT_Float64Formatter(a: Float64, format: CString): CString
 
+@FastNative
+foreign func CJ_FORMAT_Float64ToBuf(a: Float64, spec: UInt8, prec: Int32, buf: CPointer<UInt8>, bufSize: Int64): Int64
+
 public interface Formattable {
     func format(fmt: String): String
 }
@@ -226,12 +229,81 @@ extend Float64 <: Formattable {
      * @throws IllegalArgumentException if the `fmt` does not match the expected float format pattern
      */
     public func format(fmt: String): String {
-        var format = escapeControlCharacters(fmt)
-        if (!(Verify(fmt).verifyFloatFormatArg())) {
-            throw IllegalArgumentException("Wrong format string '" + format + "' for 'float' type.")
+        let raw = unsafe { fmt.rawData() }
+        let n = raw.size
+        var idx = 0
+        var flagByte: UInt8 = 0u8
+        var width: Int64 = -1
+        var precision: Int64 = -1
+        var specByte: UInt8 = b'f'
+        var valid = true
+        if (n > 0) {
+            let c0 = raw[0]
+            if (c0 == b'-' || c0 == b'+' || c0 == b'#' || c0 == b'0') {
+                flagByte = c0
+                idx = 1
+            }
+            if (idx < n && raw[idx] >= b'1' && raw[idx] <= b'9') {
+                var w: Int64 = 0
+                while (idx < n && raw[idx] >= b'0' && raw[idx] <= b'9') {
+                    if (w > 1_000_000_000_000_000_000) {
+                        valid = false
+                        break
+                    }
+                    w = w * 10 + Int64(raw[idx] - b'0')
+                    idx += 1
+                }
+                width = w
+            }
+            if (valid && idx < n && raw[idx] == b'.') {
+                idx += 1
+                if (idx >= n || raw[idx] < b'0' || raw[idx] > b'9') {
+                    valid = false
+                } else {
+                    var p: Int64 = 0
+                    while (idx < n && raw[idx] >= b'0' && raw[idx] <= b'9') {
+                        if (p > 1_000_000_000_000_000_000) {
+                            valid = false
+                            break
+                        }
+                        p = p * 10 + Int64(raw[idx] - b'0')
+                        idx += 1
+                    }
+                    precision = p
+                }
+            }
+            if (valid && idx < n) {
+                let cs = raw[idx]
+                if (cs == b'e' || cs == b'E' || cs == b'g' || cs == b'G') {
+                    specByte = cs
+                    idx += 1
+                }
+            }
+            if (idx != n) {
+                valid = false
+            }
         }
-        var fs = parser(format)
-        return fs.fmtFloat(this)
+        if (!valid) {
+            var format = escapeControlCharacters(fmt)
+            if (!(Verify(fmt).verifyFloatFormatArg())) {
+                throw IllegalArgumentException("Wrong format string '" + format + "' for 'float' type.")
+            }
+            var fs = parser(format)
+            return fs.fmtFloat(this)
+        }
+        if (width > MAX_FORMAT_WIDTH) {
+            throw IllegalArgumentException("Format width ${width} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+        }
+        if (precision > MAX_FLOAT_PRECISION) {
+            throw IllegalArgumentException(
+                "Format precision ${precision} exceeds maximum allowed value ${MAX_FLOAT_PRECISION}.")
+        }
+        let prec = if (precision == -1) { 6 } else { precision }
+        let isNaN = this.isNaN()
+        if (specByte == b'f' && prec == 6 && !isNaN && width <= 0 && flagByte != b'+') {
+            return this.toString()
+        }
+        return formatFloat64Fast(this, flagByte, width, prec, specByte, isNaN)
     }
 }
 
@@ -983,4 +1055,93 @@ class FormatSpecifier {
             unsafe { LibC.free(res) }
         }
     }
+}
+
+func finishFloatFormatFromBytes(
+    valRaw: Array<UInt8>, valLen: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
+    }
+    let signLen = if (signByte != 0u8) { 1 } else { 0 }
+    var zeroCount = 0
+    if (flagByte == b'0') {
+        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        if (sp > 0) {
+            zeroCount = sp
+        }
+    }
+    let bodyLen = signLen + zeroCount + valLen
+    let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+    let totalLen = bodyLen + padSpaces
+    let arr = Array<UInt8>(totalLen, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+    if (signByte != 0u8) {
+        arr[pos] = signByte
+        pos += 1
+    }
+    for (i in 0..zeroCount) {
+        arr[pos + i] = b'0'
+    }
+    pos += zeroCount
+    valRaw.copyTo(arr, 0, pos, valLen)
+    return unsafe { String.fromUtf8Unchecked(arr) }
+}
+
+func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64, specByte: UInt8, isNaN: Bool): String {
+    let bits = arg.toBits()
+    var negative = ((bits >> 63) != 0u64) && !isNaN
+    let u = if (negative) { -arg } else { arg }
+    if (specByte == b'f' && prec == 6 && !isNaN) {
+        let valStr = u.toString()
+        let valRaw = unsafe { valStr.rawData() }
+        let valLen = valRaw.size
+        if (negative && valLen > 0 && valRaw[0] == b'-') {
+            negative = false
+        }
+        return finishFloatFormatFromBytes(valRaw, valLen, negative, flagByte, width)
+    }
+    var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
+    let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 512) }
+    if (valLen <= 0) {
+        throw IllegalMemoryException("Failed to allocate memory.")
+    }
+    if (negative && stackBuf[0] == b'-') {
+        negative = false
+    }
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
+    }
+    let signLen = if (signByte != 0u8) { 1 } else { 0 }
+    var zeroCount = 0
+    if (flagByte == b'0') {
+        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        if (sp > 0) {
+            zeroCount = sp
+        }
+    }
+    let bodyLen = signLen + zeroCount + valLen
+    let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+    let totalLen = bodyLen + padSpaces
+    let arr = Array<UInt8>(totalLen, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+    if (signByte != 0u8) {
+        arr[pos] = signByte
+        pos += 1
+    }
+    for (i in 0..zeroCount) {
+        arr[pos + i] = b'0'
+    }
+    pos += zeroCount
+    for (i in 0..valLen) {
+        arr[pos + i] = stackBuf[i]
+    }
+    return unsafe { String.fromUtf8Unchecked(arr) }
 }

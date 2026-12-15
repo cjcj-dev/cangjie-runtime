@@ -10,8 +10,10 @@
 #include "securec.h"
 #else
 #define EOK 0
+#include <stdio.h>
 #endif
 
+#include <stdint.h>
 #include <stdlib.h>
 
 #define BUFFER_SIZE 512
@@ -37,4 +39,23 @@ extern unsigned char* CJ_FORMAT_Float64Formatter(const double num, const char* f
         return NULL;
     }
     return GetFormatString(temp, (size_t)(size + 1));
+}
+
+extern int64_t CJ_FORMAT_Float64ToBuf(
+    const double num, const uint8_t spec, const int32_t prec, uint8_t* buf, const int64_t bufSize)
+{
+    if (buf == NULL || bufSize <= 0 || prec < 0 || prec > 350) {
+        return -1;
+    }
+    char fmt[16];
+    int fmtLen = snprintf_s(fmt, sizeof(fmt), sizeof(fmt) - 1, "%%.%d%c", (int)prec, (char)spec);
+    if (fmtLen <= 0) {
+        return -1;
+    }
+    size_t cap = (size_t)bufSize;
+    if (cap > BUFFER_SIZE) {
+        cap = BUFFER_SIZE;
+    }
+    int size = snprintf_s((char*)buf, cap, cap - 1, fmt, num);
+    return (int64_t)size;
 }
