@@ -17,11 +17,11 @@ namespace MapleRuntime {
 namespace {
 CJGCFlagsTable ReadGCFlags(Uptr address, U32 size)
 {
-    if (address == 0 || size < 3) {
+    if (address == 0 || size < sizeof(CJGCFlagsTable)) {
         return { 0, 0, 0, 0 };
     }
     const auto* flags = reinterpret_cast<const U8*>(address);
-    return { flags[0], flags[1], flags[2], size >= sizeof(CJGCFlagsTable) ? flags[3] : U8 {0} };
+    return { flags[0], flags[1], flags[2], flags[3] };
 }
 
 U32 RangeSize(const TableRangeV2& range)
@@ -113,13 +113,12 @@ void CJFile::LoadCJFileMeta()
     }
     const auto fileStackPtrMap = flags.hasStackPointerMap == 0 ? StackPtrMapConfig::STACK_PTR_MAP_OFF
                                                                : StackPtrMapConfig::STACK_PTR_MAP_ON;
-    if (flags.stackGrowConfig > static_cast<U8>(StackGrowConfig::STACK_GROW_ON)) {
+    if (flags.stackGrowConfig > 1) {
         LOG(RTLOG_FATAL, "Invalid stackGrowConfig byte in file %s: %u", GetBaseName().Str(),
             static_cast<unsigned>(flags.stackGrowConfig));
     }
-    const auto fileStackGrow = flags.stackGrowConfig == 0
-        ? (flags.hasStackPointerMap == 0 ? StackGrowConfig::STACK_GROW_OFF : StackGrowConfig::STACK_GROW_ON)
-        : static_cast<StackGrowConfig>(flags.stackGrowConfig);
+    const auto fileStackGrow = flags.stackGrowConfig == 0 ? StackGrowConfig::STACK_GROW_OFF
+                                                          : StackGrowConfig::STACK_GROW_ON;
 
     auto& stackPtrMap = CangjieRuntime::stackPtrMapConfig;
     if (stackPtrMap != StackPtrMapConfig::UNDEF && stackPtrMap != fileStackPtrMap) {

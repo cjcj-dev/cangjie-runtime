@@ -109,7 +109,7 @@ struct CJGCFlagsTable {
     U8 withSafepoint;
     U8 withBarrier;
     U8 hasStackPointerMap;
-    U8 stackGrowConfig = 0; // 0: legacy (mirrors hasStackPointerMap), 1: off, 2: on
+    U8 stackGrowConfig = 0; // 0: off, 1: on
 };
 
 using CJPackageInfoTable = struct {

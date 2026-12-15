@@ -74,9 +74,7 @@ struct EHTable {
     static uint64_t ReadULEB128(const uint8_t** data);
     static bool IsAbnormalEHTable(const uint8_t* lsda)
     {
-        uint32_t* point = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(const_cast<uint8_t*>(lsda)));
-        // The second condition is for ABI compatibility.
-        return point == nullptr || *point == ABNORMAL_EH_TABLE_TAG;
+        return lsda == nullptr;
     }
 
 private:
@@ -87,7 +85,6 @@ private:
     void* ReadIndirPcRelSData8(const uint8_t* p) const;
     void* ReadIndirPcRelSData4(const uint8_t* p) const;
 
-    static constexpr uint32_t ABNORMAL_EH_TABLE_TAG = 0x55555555;
     static constexpr uint8_t SHIFT_LENGTH = 0x7;
     static constexpr uint8_t VALUE_MASK = 0x7F;
     static constexpr uint8_t BYTE_MAX_BIT = 0x80;

@@ -1685,10 +1685,8 @@ bool TypeTemplate::IsEnumCtor() const
     if (!IsEnum() && !IsTempEnum()) {
         return false;
     }
-    // The current SDK emits enum constructor with empty enumInfo,
-    // so enumInfo == nullptr indicates an enum constructor.
-    // Earlier versions emitted enum constructors with non-empty enumInfo and
-    // MODIFIER_ENUM_CTOR set in the modifier; honor that form for compatibility.
+    // Reflection-disabled enum constructors omit Reflection metadata (enumInfo == nullptr),
+    // while reflection-enabled enum constructors with EnumCtorReflectInfo set MODIFIER_ENUM_CTOR.
     return enumInfo == nullptr || static_cast<bool>(enumInfo->GetModifier() & MODIFIER_ENUM_CTOR);
 }
 
@@ -1714,10 +1712,8 @@ bool TypeInfo::IsEnumCtor() const
     if (!IsEnum() && !IsTempEnum()) {
         return false;
     }
-    // The current SDK emits enum constructor with empty enumInfo,
-    // so enumInfo == nullptr indicates an enum constructor.
-    // Earlier versions emitted enum constructors with non-empty enumInfo and
-    // MODIFIER_ENUM_CTOR set in the modifier; honor that form for compatibility.
+    // Reflection-disabled enum constructors omit Reflection metadata (enumInfo == nullptr),
+    // while reflection-enabled enum constructors with EnumCtorReflectInfo set MODIFIER_ENUM_CTOR.
     return enumInfo == nullptr || static_cast<bool>(enumInfo->GetModifier() & MODIFIER_ENUM_CTOR);
 }
 

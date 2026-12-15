@@ -48,8 +48,6 @@ class EHFrameInfo : public FrameInfo, public IEHFrameInfo {
 public:
     EHFrameInfo(const FrameInfo& info, const ExceptionWrapper& eWrapper) : FrameInfo(info)
     {
-        // Abnormal EHTable layout:
-        // lsdaStart:    0x55555555
         if (!EHTable::IsAbnormalEHTable(lsdaStart)) {
             auto pc = mFrame.GetIP();
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)

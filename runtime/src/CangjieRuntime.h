@@ -20,9 +20,9 @@ namespace MapleRuntime {
 using ConcurrencyModelMap = std::unordered_map<void*, ConcurrencyModel*>;
 // other compiler-oriented runtime functions are declared in compilerCalls.h
 enum class StackGrowConfig {
-    UNDEF = 0,
-    STACK_GROW_OFF = 1,
-    STACK_GROW_ON = 2,
+    STACK_GROW_OFF = 0,
+    STACK_GROW_ON = 1,
+    UNDEF = 2,
 };
 
 enum class StackPtrMapConfig {

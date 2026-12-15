@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "Exception/EhTable.h"
 #include "Loader/BinaryFile/CjFile/CjFile.h"
 #include "StackMap/CompressedStackMap.h"
 #include "stack_map_config_scope.hpp"
@@ -89,7 +90,8 @@ void CheckImage(CJGCFlagsTable flags, bool wide, StackGrowConfig grow, U32 flagS
     GC_EXPECT_TRUE(CompressedStackMapHead(map, false).GetStackMapEntry(startPC, sitePC).IsValid());
 }
 
-void CheckRejected(CJGCFlagsTable flags, const char* diagnostic, bool registerFirst = false)
+void CheckRejected(
+    CJGCFlagsTable flags, const char* diagnostic, bool registerFirst = false, U32 flagSize = sizeof(CJGCFlagsTable))
 {
     int output[2];
     GC_EXPECT_EQ(pipe(output), 0);
@@ -107,12 +109,12 @@ void CheckRejected(CJGCFlagsTable flags, const char* diagnostic, bool registerFi
         close(output[1]);
         signal(SIGABRT, SIG_DFL);
         ResetABI();
-        Image first({1, 1, 1, 1});
+        Image first({1, 1, 1, 0});
         CJFile firstFile(CString("gcflags-first"), reinterpret_cast<Uptr>(&first));
         if (registerFirst) {
             firstFile.LoadCJFileMeta();
         }
-        Image image(flags);
+        Image image(flags, false, flagSize);
         CJFile file(CString("gcflags-rejected"), reinterpret_cast<Uptr>(&image));
         file.LoadCJFileMeta();
         _exit(0);
@@ -134,15 +136,14 @@ void CheckRejected(CJGCFlagsTable flags, const char* diagnostic, bool registerFi
 }
 } // namespace
 
-GC_TEST(GCFlagsStackMap, MapOnGrowthOff) { CheckImage({1, 1, 1, 1}, true, StackGrowConfig::STACK_GROW_OFF); }
-GC_TEST(GCFlagsStackMap, MapOnGrowthOn) { CheckImage({1, 1, 1, 2}, true, StackGrowConfig::STACK_GROW_ON); }
-GC_TEST(GCFlagsStackMap, LegacyMapOff) { CheckImage({1, 1, 0, 0}, false, StackGrowConfig::STACK_GROW_OFF); }
-GC_TEST(GCFlagsStackMap, LegacyMapOn) { CheckImage({1, 1, 1, 0}, true, StackGrowConfig::STACK_GROW_ON); }
-GC_TEST(GCFlagsStackMap, LegacyThreeByteTable) { CheckImage({1, 1, 1, 3}, true, StackGrowConfig::STACK_GROW_ON, 3); }
+GC_TEST(GCFlagsStackMap, MapOnGrowthOff) { CheckImage({1, 1, 1, 0}, true, StackGrowConfig::STACK_GROW_OFF); }
+GC_TEST(GCFlagsStackMap, MapOnGrowthOn) { CheckImage({1, 1, 1, 1}, true, StackGrowConfig::STACK_GROW_ON); }
+GC_TEST(GCFlagsStackMap, MapOffGrowthOff) { CheckImage({1, 1, 0, 0}, false, StackGrowConfig::STACK_GROW_OFF); }
+GC_TEST(GCFlagsStackMap, MapOffGrowthOn) { CheckImage({1, 1, 0, 1}, false, StackGrowConfig::STACK_GROW_ON); }
 
 GC_TEST(GCFlagsStackMap, RejectGrowthMismatch)
 {
-    CheckRejected({1, 1, 1, 2}, "The stack growth config is inconsistent", true);
+    CheckRejected({1, 1, 1, 1}, "The stack growth config is inconsistent", true);
 }
 
 GC_TEST(GCFlagsStackMap, RejectLayoutMismatch)
@@ -152,11 +153,23 @@ GC_TEST(GCFlagsStackMap, RejectLayoutMismatch)
 
 GC_TEST(GCFlagsStackMap, RejectInvalidLayout)
 {
-    CheckRejected({1, 1, 2, 1}, "Invalid hasStackPointerMap byte");
+    CheckRejected({1, 1, 2, 0}, "Invalid hasStackPointerMap byte");
 }
 
 GC_TEST(GCFlagsStackMap, RejectInvalidGrowth)
 {
-    CheckRejected({1, 1, 1, 3}, "Invalid stackGrowConfig byte");
+    CheckRejected({1, 1, 1, 2}, "Invalid stackGrowConfig byte");
+}
+
+GC_TEST(GCFlagsStackMap, RejectTruncatedTable)
+{
+    CheckRejected({1, 1, 1, 1}, "no safepoint or barrier defined in file", false, 3);
+}
+
+GC_TEST(GCFlagsStackMap, EHTableOnlyNullIsAbnormal)
+{
+    const uint32_t legacySentinel = 0x55555555u;
+    GC_EXPECT_TRUE(EHTable::IsAbnormalEHTable(nullptr));
+    GC_EXPECT_FALSE(EHTable::IsAbnormalEHTable(reinterpret_cast<const uint8_t*>(&legacySentinel)));
 }
 #endif
