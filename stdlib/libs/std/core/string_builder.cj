@@ -601,7 +601,7 @@ public class StringBuilder <: ToString {
         unsafe {
             var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
             let len = CJ_BUFFER_Float64ToCPointer(n, inout stackBuf, 512)
-            if (len <= 0) {
+            if (len <= 0 || len >= 512) {
                 return
             }
             this.grow(len)
@@ -875,7 +875,7 @@ func formatLargeFloat64ToString(num: Float64): String {
     unsafe {
         var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
         let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
-        if (len <= 0) {
+        if (len <= 0 || len >= 512) {
             return String()
         }
         let raw = rawArrayAllocate<UInt8>(len)
@@ -933,7 +933,7 @@ exclave func formatLargeFloat64ToStringLocal(num: Float64): String @local! {
     unsafe {
         var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
         let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
-        if (len <= 0) {
+        if (len <= 0 || len >= 512) {
             return String()
         }
         let raw = rawArrayAllocate2<UInt8>(len)

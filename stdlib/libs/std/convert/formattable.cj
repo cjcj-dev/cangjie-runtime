@@ -246,11 +246,12 @@ extend Float64 <: Formattable {
             if (idx < n && raw[idx] >= b'1' && raw[idx] <= b'9') {
                 var w: Int64 = 0
                 while (idx < n && raw[idx] >= b'0' && raw[idx] <= b'9') {
-                    if (w > 1_000_000_000_000_000_000) {
+                    let d = Int64(raw[idx] - b'0')
+                    if (w > (Int64.Max - d) / 10) {
                         valid = false
                         break
                     }
-                    w = w * 10 + Int64(raw[idx] - b'0')
+                    w = w * 10 + d
                     idx += 1
                 }
                 width = w
@@ -262,11 +263,12 @@ extend Float64 <: Formattable {
                 } else {
                     var p: Int64 = 0
                     while (idx < n && raw[idx] >= b'0' && raw[idx] <= b'9') {
-                        if (p > 1_000_000_000_000_000_000) {
+                        let d = Int64(raw[idx] - b'0')
+                        if (p > (Int64.Max - d) / 10) {
                             valid = false
                             break
                         }
-                        p = p * 10 + Int64(raw[idx] - b'0')
+                        p = p * 10 + d
                         idx += 1
                     }
                     precision = p
@@ -1106,7 +1108,7 @@ func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64,
     }
     var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
     let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 512) }
-    if (valLen <= 0) {
+    if (valLen <= 0 || valLen >= 512) {
         throw IllegalMemoryException("Failed to allocate memory.")
     }
     if (negative && stackBuf[0] == b'-') {

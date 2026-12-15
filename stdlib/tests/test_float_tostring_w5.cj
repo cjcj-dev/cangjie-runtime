@@ -327,6 +327,23 @@ main(): Int64 {
     checkThrowsIAE("fmt invalid tab", "Wrong format string '\\t' for 'float' type.", { => let _ = (1.0).format("\t") })
     checkThrowsIAE("fmt width > max", "Format width 100001 exceeds maximum allowed value 100000.", { => let _ = (1.0).format("100001.2") })
     checkThrowsIAE("fmt prec > max", "Format precision 351 exceeds maximum allowed value 350.", { => let _ = (1.0).format(".351") })
+    // 19-digit width/precision overflow boundary tests (must throw IllegalArgumentException, NOT OverflowException)
+    checkThrowsIAE("fmt 19-digit width", "The part of value convert failed.", { => let _ = (1.0).format("9999999999999999999") })
+    checkThrowsIAE("fmt 19-digit width invalid suffix", "Wrong format string '9999999999999999999xyz' for 'float' type.", { => let _ = (1.0).format("9999999999999999999xyz") })
+    checkThrowsIAE("fmt 19-digit prec", "The part of value convert failed.", { => let _ = (1.0).format(".9999999999999999999") })
+    checkThrowsIAE("fmt 19-digit prec invalid suffix", "Wrong format string '.9999999999999999999xyz' for 'float' type.", { => let _ = (1.0).format(".9999999999999999999xyz") })
+    // Float64.Max.format(".350") exceeds 512-byte buffer -> must match baseline IllegalMemoryException
+    checksRun++
+    try {
+        let _ = Float64.Max.format(".350")
+        println("FAIL [fmt Float64.Max .350]: expected IllegalMemoryException, but succeeded")
+        failures++
+    } catch (_: IllegalMemoryException) {
+        // expected parity with baseline BUFFER_SIZE=512
+    } catch (e: Exception) {
+        println("FAIL [fmt Float64.Max .350]: unexpected exception ${e}")
+        failures++
+    }
 
     // 8. Multi-append StringBuilder stress across buffer growth
     let bigSb = StringBuilder()

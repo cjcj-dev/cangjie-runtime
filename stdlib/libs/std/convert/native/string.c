@@ -47,6 +47,9 @@ extern int64_t CJ_FORMAT_Float64ToBuf(
     if (buf == NULL || bufSize <= 0 || prec < 0 || prec > 350) {
         return -1;
     }
+    if (spec != 'f' && spec != 'e' && spec != 'E' && spec != 'g' && spec != 'G') {
+        return -1;
+    }
     char fmt[16];
     int fmtLen = snprintf_s(fmt, sizeof(fmt), sizeof(fmt) - 1, "%%.%d%c", (int)prec, (char)spec);
     if (fmtLen <= 0) {
@@ -57,5 +60,8 @@ extern int64_t CJ_FORMAT_Float64ToBuf(
         cap = BUFFER_SIZE;
     }
     int size = snprintf_s((char*)buf, cap, cap - 1, fmt, num);
+    if (size <= 0 || (size_t)size >= cap) {
+        return -1;
+    }
     return (int64_t)size;
 }
