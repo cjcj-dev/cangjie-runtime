@@ -239,9 +239,12 @@ include("{STDLIB}/cmake/{toolchain}_toolchain.cmake")
             self.assertIn("/std/unittest/cmake_install.cmake", install)
             self.assertEqual("/unittest/testmacro/cmake_install.cmake" in install, expected)
 
-    def test_archive_extraction(self):
+    def test_archive_direct_force_load_without_unpack(self):
         steps = self.commands("cangjieCJNATIVECore")
-        self.assertTrue(any(f"{self.archiver} x " in cmd and "/std.core.a" in cmd for cmd in steps))
+        self.assertFalse(any(f"{self.archiver} x " in cmd and "/std.core.a" in cmd for cmd in steps))
+        link, = (line for line in self.commands("std-core") if "/ld64.lld " in line)
+        self.assertIn("-force_load ", link)
+        self.assertIn("/std.core.a", link)
 
     def test_archive_combination(self):
         steps = self.commands("cangjie-std-envFFI")

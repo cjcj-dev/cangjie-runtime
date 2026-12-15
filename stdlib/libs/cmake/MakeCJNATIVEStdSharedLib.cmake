@@ -43,9 +43,11 @@ function(make_cangjie_lib target_name)
         # Std shared libraries are linked by ld.lld directly here, bypassing the cjc driver, hence
         # the toolchain-level default does not reach this link and the flag is passed explicitly.
         list(APPEND flags_to_compile -z pack-relative-relocs)
-        # Unfortunately, a bug in library `winpthread` our ld.lld depends causes deadlock occasionally
-        # while linking. We disable multi-threading for now until we have a work-around.
-        list(APPEND flags_to_compile --threads=1)
+        if(CMAKE_HOST_WIN32)
+            # Unfortunately, a bug in library `winpthread` our ld.lld depends causes deadlock occasionally
+            # while linking. We disable multi-threading for now until we have a work-around.
+            list(APPEND flags_to_compile --threads=1)
+        endif()
         set(clang_compiler "$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
         set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
     elseif(DARWIN)
@@ -377,16 +379,21 @@ function(make_cangjie_lib target_name)
         endforeach()
 
         set(force_link_archives_option)
+        set(force_link_archives_depends)
         foreach(force_link_archive ${CANGJIE_LIBRARY_FORCE_LINK_ARCHIVES})
             set(archive_path "${force_link_archive}")
             if(TARGET ${force_link_archive})
                 get_target_property(target_location ${force_link_archive} COMBINED_STATIC_LIB_LOC)
+                if(NOT target_location)
+                    get_target_property(target_location ${force_link_archive} CJ_OUTPUT_FILE)
+                endif()
                 if(NOT target_location)
                     set(archive_path $<TARGET_FILE:${force_link_archive}>)
                 else()
                     set(archive_path "${target_location}")
                 endif()
             endif()
+            list(APPEND force_link_archives_depends "${archive_path}")
             if(DARWIN)
                 list(APPEND force_link_archives_option "-force_load")
                 list(APPEND force_link_archives_option "${archive_path}")
@@ -410,6 +417,7 @@ function(make_cangjie_lib target_name)
             DEPENDS
                 ${resolved_depends}
                 ${CANGJIE_LIBRARY_OBJECTS}
+                ${force_link_archives_depends}
                 ${native_entry_depends}
                 boundscheck
             COMMENT "Generating ${target_lib_full_name}")

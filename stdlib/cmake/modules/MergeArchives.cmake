@@ -44,19 +44,27 @@ if("${MERGE_AR_ARCHIVER}" STREQUAL "")
     set(MERGE_AR_ARCHIVER ar)
 endif()
 
-# Extract object files and copy single objject files to the temp folder
+# Extract object files into isolated per-archive subdirectories to avoid name collisions
+get_filename_component(OUTPUT_DIR "${MERGE_AR_OUTPUT_FILENAME}" DIRECTORY)
+if(NOT "${OUTPUT_DIR}" STREQUAL "")
+    file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+endif()
 string(RANDOM LENGTH 8 RANDOM_DIR_STR)
 set(TEMPDIR ${MERGE_AR_OUTPUT_FILENAME}_${RANDOM_DIR_STR})
 file(MAKE_DIRECTORY ${TEMPDIR})
 set(OBJ_LIST)
+set(ar_index 0)
 foreach(f ${MERGE_AR_INPUTS})
     get_filename_component(extension ${f} LAST_EXT)
     get_filename_component(full_path ${f} ABSOLUTE)
 
     if("${extension}" STREQUAL ".a")
+        set(extract_dir "${TEMPDIR}/ar_${ar_index}")
+        math(EXPR ar_index "${ar_index} + 1")
+        file(MAKE_DIRECTORY "${extract_dir}")
         execute_process(
             COMMAND ${MERGE_AR_ARCHIVER} x ${full_path}
-            WORKING_DIRECTORY ${TEMPDIR}
+            WORKING_DIRECTORY ${extract_dir}
             RESULT_VARIABLE extract_ret
             OUTPUT_VARIABLE extract_stdout
             ERROR_VARIABLE extract_stderr)
@@ -67,7 +75,7 @@ foreach(f ${MERGE_AR_INPUTS})
         endif()
         execute_process(
             COMMAND ${MERGE_AR_ARCHIVER} t ${full_path}
-            WORKING_DIRECTORY ${TEMPDIR}
+            WORKING_DIRECTORY ${extract_dir}
             RESULT_VARIABLE list_ret
             OUTPUT_VARIABLE list_stdout
             ERROR_VARIABLE list_stderr
@@ -88,15 +96,14 @@ foreach(f ${MERGE_AR_INPUTS})
             get_filename_component(obj_extension ${o} LAST_EXT)
             if("${obj_extension}" STREQUAL ".obj")
                 get_filename_component(obj_filename ${o} NAME_WLE)
-                file(RENAME "${TEMPDIR}/${o}" "${TEMPDIR}/${obj_filename}.o")
-                list(APPEND OBJ_LIST "${TEMPDIR}/${obj_filename}.o")
+                file(RENAME "${extract_dir}/${o}" "${extract_dir}/${obj_filename}.o")
+                list(APPEND OBJ_LIST "${extract_dir}/${obj_filename}.o")
             else()
-                list(APPEND OBJ_LIST "${TEMPDIR}/${o}")
+                list(APPEND OBJ_LIST "${extract_dir}/${o}")
             endif()
         endforeach()
 
     elseif("${extension}" STREQUAL ".o")
-        file(COPY ${f} DESTINATION ${TEMPDIR})
         list(APPEND OBJ_LIST "${full_path}")
 
     elseif("${extension}" STREQUAL ".obj")

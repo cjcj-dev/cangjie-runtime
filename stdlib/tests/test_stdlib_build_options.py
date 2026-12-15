@@ -81,6 +81,7 @@ add_cangjie_library(sample IS_PACKAGE IS_STDLIB IS_CJNATIVE_BACKEND
             encoding="utf-8",
         )
         cls.commands = {}
+        cls.raw_commands = {}
         cls.install = {}
         for mode, *flags in [
             ("default",),
@@ -91,6 +92,7 @@ add_cangjie_library(sample IS_PACKAGE IS_STDLIB IS_CJNATIVE_BACKEND
         ]:
             build = root / mode
             commands = ninja_commands(source, build, "all", "-DCMAKE_BUILD_TYPE=Release", *flags)
+            cls.raw_commands[mode] = commands
             cls.commands[mode] = cjc_commands(commands)
             cls.install[mode] = (build / "cmake_install.cmake").read_text(encoding="utf-8")
 
@@ -217,7 +219,7 @@ make_cangjie_lib(std-sample IS_SHARED)
                 self.assertEqual("libstd.sample.bc" in self.install[mode], expected)
 
     def test_save_temps(self):
-        for mode, expected in [("default", True), ("debug_info", True),
+        for mode, expected in [("default", False), ("debug_info", False),
                                ("no_bc", False), ("fast", False), ("save", True)]:
             with self.subTest(mode=mode):
                 native = [a for a in self.commands[mode] if "--lto=full" not in a]
@@ -235,9 +237,106 @@ make_cangjie_lib(std-sample IS_SHARED)
                 args = native[0]
                 self.assertTrue(args[args.index("--output") + 1].endswith("std.sample.a"))
                 self.assertIn("--output-type=staticlib", args)
-                self.assertIn("--apc=1", args)
+                self.assertNotIn("--apc=1", args)
+                self.assertIn("-j1", args)
                 self.assertIn("-O2", args)
                 self.assertIn("std.sample.cjo", self.install[mode])
+                self.assertFalse(
+                    any("x" in cmd and any(tok.endswith("std.sample.a") for tok in cmd) and "cjc" not in cmd
+                        for cmd in self.raw_commands[mode]),
+                    self.raw_commands[mode],
+                )
+
+    def test_force_link_archives_and_ohos_threads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src"
+            source.mkdir()
+            archive = root / "std.sample.a"
+            archive.write_text("!<arch>\n", encoding="utf-8")
+            (source / "CMakeLists.txt").write_text(
+                """cmake_minimum_required(VERSION 3.16.5)
+project(StdlibForceLinkOptions NONE)
+set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
+set(CJNATIVE_BACKEND cjnative)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER clang)
+set(RUNTIME_COMMON_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(SIMULATE_HOST_WIN32)
+    set(CMAKE_HOST_WIN32 ON)
+else()
+    set(CMAKE_HOST_WIN32 OFF)
+endif()
+if(PLATFORM STREQUAL "darwin")
+    set(DARWIN ON)
+    set(CMAKE_SYSTEM_NAME Darwin)
+    set(CMAKE_SHARED_LIBRARY_SUFFIX .dylib)
+    set(TARGET_TRIPLE_DIRECTORY_PREFIX darwin_x86_64)
+    set(CANGJIE_DSYMUTIL dsymutil)
+elseif(PLATFORM STREQUAL "mingw")
+    set(MINGW ON)
+    set(WIN32 ON)
+    set(CMAKE_SYSTEM_NAME Windows)
+    set(CMAKE_SHARED_LIBRARY_SUFFIX .dll)
+    set(TARGET_TRIPLE_DIRECTORY_PREFIX windows_x86_64)
+    set(LINKER_OPTION_PREFIX "-Wl,")
+elseif(PLATFORM STREQUAL "ohos")
+    set(OHOS ON)
+    set(OHOS_MAX_PAGE_SIZE 4096)
+    set(CMAKE_SYSTEM_NAME Linux)
+    set(CMAKE_SHARED_LIBRARY_SUFFIX .so)
+    set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_ohos_x86_64)
+    set(LINKER_OPTION_PREFIX "")
+else()
+    set(CMAKE_SYSTEM_NAME Linux)
+    set(CMAKE_SHARED_LIBRARY_SUFFIX .so)
+    set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_x86_64)
+    set(LINKER_OPTION_PREFIX "-Wl,")
+endif()
+function(cj_resolve_depends output)
+    set(${output} ${ARGN} PARENT_SCOPE)
+endfunction()
+list(APPEND CMAKE_MODULE_PATH "@STDLIB@/libs/cmake")
+include(MakeCJNATIVEStdSharedLib)
+add_custom_target(boundscheck)
+make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
+""".replace("@STDLIB@", STDLIB.as_posix()).replace("@ARCHIVE@", archive.as_posix()),
+                encoding="utf-8",
+            )
+            cases = [
+                ("linux", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"], False),
+                ("darwin", "OFF", ["-force_load", archive.as_posix()], False),
+                ("mingw", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"], False),
+                ("ohos", "OFF", ["--whole-archive", archive.as_posix(), "--no-whole-archive"], False),
+                ("ohos", "ON", ["--whole-archive", archive.as_posix(), "--no-whole-archive"], True),
+            ]
+            for platform, host_win32, expected_seq, expect_threads_1 in cases:
+                with self.subTest(platform=platform, host_win32=host_win32):
+                    build = root / f"{platform}-{host_win32}"
+                    commands = ninja_commands(
+                        source, build, "std-sample",
+                        f"-DPLATFORM={platform}",
+                        f"-DSIMULATE_HOST_WIN32={host_win32}",
+                        "-DCMAKE_BUILD_TYPE=Release",
+                    )
+                    link_flag = "-dylib" if platform == "darwin" else "-shared"
+                    links = [args for args in commands if link_flag in args]
+                    self.assertEqual(len(links), 1, commands)
+                    args = links[0]
+                    start = args.index(expected_seq[0])
+                    self.assertEqual(args[start:start + len(expected_seq)], expected_seq, args)
+                    self.assertEqual("--threads=1" in args, expect_threads_1, args)
+                    # File-level dependency edge on the force-linked archive must exist in Ninja.
+                    ext = {"darwin": ".dylib", "mingw": ".dll"}.get(platform, ".so")
+                    triple = {
+                        "darwin": "darwin_x86_64",
+                        "mingw": "windows_x86_64",
+                        "ohos": "linux_ohos_x86_64",
+                        "linux": "linux_x86_64",
+                    }[platform]
+                    query = run("ninja", "-C", build, "-t", "query",
+                                f"lib/{triple}_cjnative/libcangjie-std-sample{ext}")
+                    self.assertIn(archive.as_posix(), query.split("  outputs:")[0], query)
 
     def test_build_cli_reconfigures_both_cache_values(self):
         main = runpy.run_path(str(STDLIB / "build.py"))["main"]

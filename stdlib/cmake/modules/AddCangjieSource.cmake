@@ -212,10 +212,6 @@ function(add_cangjie_library target_name)
     if(CANGJIE_STDLIB_DEBUG_INFO)
         list(APPEND cangjie_compile_flags "-g")
     endif()
-    if(NOT CMAKE_BUILD_TYPE MATCHES Debug AND CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-        # Keep compile parallelism unchanged when omitting debug info.
-        list(APPEND cangjie_compile_flags "--apc=1")
-    endif()
     if(NOT CMAKE_BUILD_TYPE MATCHES "Debug|RelWithDebInfo" AND NOT CANGJIE_BUILD_STDLIB_WITH_COVERAGE)
         list(APPEND cangjie_compile_flags "--trimpath" "${CMAKE_SOURCE_DIR}/libs/")
     endif()
@@ -259,7 +255,6 @@ function(add_cangjie_library target_name)
         endif()
     endif()
 
-    set(MKDIR_TEMP_FILES_CMD)
     foreach(backend_opt IN LISTS CANGJIELIB_BACKEND_OPTS)
         # Local-mode support may already have enabled experimental features.
         if(backend_opt STREQUAL "--experimental" AND backend_opt IN_LIST cangjie_compile_flags)
@@ -278,7 +273,6 @@ function(add_cangjie_library target_name)
         set(output_full_name "${CMAKE_BINARY_DIR}/${output_dir}/${CANGJIELIB_PACKAGE_NAME}")
     endif()
     
-    set(output_full_name_prefix "${CMAKE_BINARY_DIR}/${output_dir}/${CANGJIELIB_PACKAGE_NAME}")
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         set(output_full_name "${output_full_name}.a") # set output path and output name
         if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
@@ -361,16 +355,9 @@ function(add_cangjie_library target_name)
         ${output_lto_bc_full_name})
     set(COMPILE_CMD ${COMPILE_CMD} ${output_argument} ${output_full_name})
 
+    # Ninja invokes package builds in parallel without a POSIX jobserver; keep each
+    # cjc process single-threaded to avoid N * M thread and heap oversubscription.
     list(APPEND COMPILE_CMD "-j1")
-    if(NOT CANGJIELIB_IS_STDLIB OR CANGJIE_STDLIB_BUILD_LTO_BC)
-        if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
-            set(temp_files_dir "${CMAKE_BINARY_DIR}/${output_dir}/${CANGJIELIB_MODULE_NAME}.${CANGJIELIB_PACKAGE_NAME}-temp-files")
-        else()
-            set(temp_files_dir "${CMAKE_BINARY_DIR}/${output_dir}/${CANGJIELIB_PACKAGE_NAME}-temp-files")
-        endif()
-        list(APPEND COMPILE_CMD "--save-temps=${temp_files_dir}")
-        set(MKDIR_TEMP_FILES_CMD COMMAND ${CMAKE_COMMAND} -E make_directory ${temp_files_dir})
-    endif()
 
     if(CANGJIE_BUILD_STDLIB_WITH_COVERAGE)
         list(APPEND COMPILE_CMD "--coverage")
@@ -397,7 +384,6 @@ function(add_cangjie_library target_name)
         OUTPUT ${output_full_name}
         ${cangjie_compile_job_pool}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/${output_dir}
-        ${MKDIR_TEMP_FILES_CMD}
         COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_PATH=${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}"  "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
                 ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
         DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
@@ -443,33 +429,6 @@ function(add_cangjie_library target_name)
 
     if(CANGJIE_WASM AND CANGJIELIB_IS_STDLIB)
         add_wasm_std_archive(${target_name} "${CANGJIELIB_PACKAGE_NAME}" "${output_full_name}")
-    elseif(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-        set(TARGET_AR ar)
-        if(CMAKE_CROSSCOMPILING)
-            if(DARWIN)
-                set(TARGET_AR ${CMAKE_AR})
-            elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-                set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/llvm-ar)
-            else()
-                set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/${TRIPLE}-ar)
-            endif()
-        endif()
-        if(CMAKE_HOST_UNIX)
-            set(MOVE_CMD mv)
-        elseif(CMAKE_HOST_WIN32)
-            set(MOVE_CMD move)
-        endif()
-        add_custom_command(
-            TARGET ${target_name}
-            POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${target_name} && cd ${target_name}
-            COMMAND ${CMAKE_COMMAND} -E remove_directory tmp
-            COMMAND ${CMAKE_COMMAND} -E make_directory tmp && cd tmp
-            COMMAND ${TARGET_AR} x ${output_full_name}
-            COMMAND ${MOVE_CMD} *.o ${output_full_name_prefix}.o
-            COMMAND cd ..
-            COMMAND ${CMAKE_COMMAND} -E remove_directory tmp
-            BYPRODUCTS ${output_full_name_prefix}.o)
     endif()
 
     # install

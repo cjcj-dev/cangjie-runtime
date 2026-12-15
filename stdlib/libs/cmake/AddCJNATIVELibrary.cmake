@@ -49,71 +49,107 @@ if(DARWIN)
 endif()
 # llvm-mingw's linker does not implement --exclude-libs; keep its exports.
 
+# Copy a single-archive Cangjie package output into the static library output directory
+# without unpacking and re-archiving it.
+function(add_cangjie_static_archive target_name archive_file)
+    set(options NO_INSTALL)
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(CJ_STATIC "${options}" "" "${multiValueArgs}" ${ARGN})
+
+    set(output_name "lib${target_name}.a")
+    set(output_file "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/${output_name}")
+    add_custom_command(
+        OUTPUT "${output_file}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${archive_file}" "${output_file}"
+        DEPENDS ${CJ_STATIC_DEPENDS} "${archive_file}"
+        COMMENT "Generating ${output_name}")
+    add_custom_target(
+        ${target_name} ALL
+        DEPENDS "${output_file}")
+    set_target_properties(${target_name} PROPERTIES
+        COMBINED_STATIC_LIB_LOC "${output_file}")
+    if(NOT CJ_STATIC_NO_INSTALL)
+        install(FILES "${output_file}"
+                DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    endif()
+endfunction()
+
 make_cangjie_lib(
     std-core IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Core cangjie-std-coreFFI
-    OBJECTS ${output_cj_object_dir}/std/core.o
     FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.core.a
         cangjie-std-coreFFI
     FLAGS
         ${MAKE_SO_STACK_PROTECTOR_OPTION})
 
-add_library(cangjie-std-core STATIC ${CORE_FFI_OBJECTS_LIST} ${output_cj_object_dir}/std/core.o)
-add_dependencies(cangjie-std-core modify_typetemplate_object)
-set_target_properties(cangjie-std-core PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-core DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-core.a
+    TARGET cangjie-std-core
+    LIBRARIES
+        ${CORE_FFI_OBJECTS_LIST}
+        ${output_cj_object_dir}/std/std.core.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Core
+        modify_typetemplate_object)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-core.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Std
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std.a)
 
-add_library(cangjie-std STATIC ${output_cj_object_dir}/std.o)
-set_target_properties(cangjie-std PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std ${output_cj_object_dir}/std.a
+    DEPENDS cangjie${BACKEND_TYPE}Std)
 
 make_cangjie_lib(
     std-binary IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Binary
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/binary.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.binary.a)
 
-add_library(cangjie-std-binary STATIC ${output_cj_object_dir}/std/binary.o)
-set_target_properties(cangjie-std-binary PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-binary DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-binary ${output_cj_object_dir}/std/std.binary.a
+    DEPENDS cangjie${BACKEND_TYPE}Binary)
 
 make_cangjie_lib(
     std-sync IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Sync
     CANGJIE_STD_LIB_DEPENDS std-core std-time
-    OBJECTS ${output_cj_object_dir}/std/sync.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.sync.a)
 
-    add_library(cangjie-std-sync STATIC ${output_cj_object_dir}/std/sync.o)
-    set_target_properties(cangjie-std-sync PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-sync DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-sync ${output_cj_object_dir}/std/std.sync.a
+    DEPENDS cangjie${BACKEND_TYPE}Sync)
 
 make_cangjie_lib(
     std-overflow IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Overflow
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/overflow.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.overflow.a)
 
-add_library(cangjie-std-overflow STATIC ${output_cj_object_dir}/std/overflow.o)
-set_target_properties(cangjie-std-overflow PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-overflow DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-overflow ${output_cj_object_dir}/std/std.overflow.a
+    DEPENDS cangjie${BACKEND_TYPE}Overflow)
 
 make_cangjie_lib(
     std-math IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Math cangjie-std-mathFFI
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/math.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.math.a
     FLAGS -lcangjie-std-mathFFI)
 
-add_library(cangjie-std-math STATIC $<TARGET_OBJECTS:cangjie-std-mathFFI-objs>
-                                    ${output_cj_object_dir}/std/math.o)
-set_target_properties(cangjie-std-math PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-math DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-math.a
+    TARGET cangjie-std-math
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-mathFFI-objs>
+        ${output_cj_object_dir}/std/std.math.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Math
+        cangjie-std-mathFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-math.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-math.numeric IS_SHARED
@@ -123,11 +159,10 @@ make_cangjie_lib(
         std-math
         std-random
         std-convert
-    OBJECTS ${output_cj_object_dir}/std/math.numeric.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.math.numeric.a)
 
-add_library(cangjie-std-math.numeric STATIC ${output_cj_object_dir}/std/math.numeric.o)
-set_target_properties(cangjie-std-math.numeric PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-math.numeric DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-math.numeric ${output_cj_object_dir}/std/std.math.numeric.a
+    DEPENDS cangjie${BACKEND_TYPE}MathNumeric)
 
 make_cangjie_lib(
     std-collection IS_SHARED
@@ -135,11 +170,10 @@ make_cangjie_lib(
     CANGJIE_STD_LIB_DEPENDS
         std-core
         std-math
-    OBJECTS ${output_cj_object_dir}/std/collection.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.collection.a)
 
-add_library(cangjie-std-collection STATIC ${output_cj_object_dir}/std/collection.o)
-set_target_properties(cangjie-std-collection PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-collection DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-collection ${output_cj_object_dir}/std/std.collection.a
+    DEPENDS cangjie${BACKEND_TYPE}Collection)
 
 make_cangjie_lib(
     std-objectpool IS_SHARED ${SANITIZER_COMPILE_OPTION}
@@ -147,12 +181,20 @@ make_cangjie_lib(
     CANGJIE_STD_LIB_DEPENDS
         std-core
         std-collection.concurrent
-    OBJECTS ${output_cj_object_dir}/std/objectpool.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.objectpool.a
     FLAGS -lcangjie-std-objectpoolFFI)
 
-add_library(cangjie-std-objectpool STATIC $<TARGET_OBJECTS:cangjie-std-objectpoolFFI-objs>
-                                            ${output_cj_object_dir}/std/objectpool.o)
-install(TARGETS cangjie-std-objectpool DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-objectpool.a
+    TARGET cangjie-std-objectpool
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-objectpoolFFI-objs>
+        ${output_cj_object_dir}/std/std.objectpool.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}ObjectPool
+        cangjie-std-objectpoolFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-objectpool.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-collection.concurrent IS_SHARED
@@ -164,14 +206,20 @@ make_cangjie_lib(
         std-time
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-math
-    OBJECTS ${output_cj_object_dir}/std/collection.concurrent.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.collection.concurrent.a
     FLAGS -lcangjie-std-collection.concurrentFFI)
 
-add_library(cangjie-std-collection.concurrent STATIC
-    $<TARGET_OBJECTS:cangjie-std-collection.concurrentFFI-objs>
-    ${output_cj_object_dir}/std/collection.concurrent.o)
-set_target_properties(cangjie-std-collection.concurrent PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-collection.concurrent DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-collection.concurrent.a
+    TARGET cangjie-std-collection.concurrent
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-collection.concurrentFFI-objs>
+        ${output_cj_object_dir}/std/std.collection.concurrent.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}ConcurrentCollection
+        cangjie-std-collection.concurrentFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-collection.concurrent.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 if(NOT OHOS)
     make_cangjie_lib(
@@ -182,11 +230,10 @@ if(NOT OHOS)
             std-collection
             std-collection.concurrent
             std-sync
-        OBJECTS ${output_cj_object_dir}/std/concurrent.o)
+        FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.concurrent.a)
 
-    add_library(cangjie-std-concurrent STATIC ${output_cj_object_dir}/std/concurrent.o)
-    set_target_properties(cangjie-std-concurrent PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-concurrent DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-concurrent ${output_cj_object_dir}/std/std.concurrent.a
+        DEPENDS cangjie${BACKEND_TYPE}Concurrent)
 endif()
 
 if(NOT DARWIN)
@@ -201,11 +248,10 @@ if(NOT DARWIN)
         CANGJIE_STD_LIB_INDIRECT_DEPENDS
             std-math
             std-unicode
-        OBJECTS ${output_cj_object_dir}/std/reflect.o)
+        FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.reflect.a)
 
-    add_library(cangjie-std-reflect STATIC ${output_cj_object_dir}/std/reflect.o)
-    set_target_properties(cangjie-std-reflect PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-reflect DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-reflect ${output_cj_object_dir}/std/std.reflect.a
+        DEPENDS cangjie${BACKEND_TYPE}Reflect)
 endif()
 
 make_cangjie_lib(
@@ -213,11 +259,10 @@ make_cangjie_lib(
     DEPENDS cangjie${BACKEND_TYPE}Interop
     CANGJIE_STD_LIB_DEPENDS
         std-core
-    OBJECTS ${output_cj_object_dir}/std/interop.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.interop.a)
 
-    add_library(cangjie-std-interop ${output_cj_object_dir}/std/interop.o)
-    set_target_properties(cangjie-std-interop PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-interop DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-interop ${output_cj_object_dir}/std/std.interop.a
+    DEPENDS cangjie${BACKEND_TYPE}Interop)
 
 # std.interop.arkts is experimental in this version: the package defines only the
 # ArkTSType root interface, so it imports no external package and needs no shared library.
@@ -230,14 +275,11 @@ make_cangjie_lib(
 #
 # Only the static archive is delivered. The package still produces a CJO with the
 # interface declaration, which the compiler requests as libcangjie-std-interop.arkts.a for
-# non-LTO static linking; add_dependencies makes the archive wait for the package's
-# POST_BUILD object (std/interop.arkts.o). Both the archive and the package target exist
-# only in the gated ON path, so the default build is unchanged.
+# non-LTO static linking. Both the archive and the package target exist only in the gated
+# ON path, so the default build is unchanged.
 if(CANGJIE_ENABLE_ARKTS_INTEROP)
-    add_library(cangjie-std-interop.arkts STATIC ${output_cj_object_dir}/std/interop.arkts.o)
-    set_target_properties(cangjie-std-interop.arkts PROPERTIES LINKER_LANGUAGE C)
-    add_dependencies(cangjie-std-interop.arkts cangjie${BACKEND_TYPE}InteropArkts)
-    install(TARGETS cangjie-std-interop.arkts DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-interop.arkts ${output_cj_object_dir}/std/std.interop.arkts.a
+        DEPENDS cangjie${BACKEND_TYPE}InteropArkts)
 endif()
 
 make_cangjie_lib(
@@ -245,21 +287,19 @@ make_cangjie_lib(
     DEPENDS cangjie${BACKEND_TYPE}Ref
     CANGJIE_STD_LIB_DEPENDS
         std-core
-    OBJECTS ${output_cj_object_dir}/std/ref.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.ref.a)
 
-    add_library(cangjie-std-ref ${output_cj_object_dir}/std/ref.o)
-    set_target_properties(cangjie-std-ref PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-ref DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-ref ${output_cj_object_dir}/std/std.ref.a
+    DEPENDS cangjie${BACKEND_TYPE}Ref)
 
 make_cangjie_lib(
     std-sort IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Sort
     CANGJIE_STD_LIB_DEPENDS std-core std-math std-collection
-    OBJECTS ${output_cj_object_dir}/std/sort.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.sort.a)
 
-add_library(cangjie-std-sort ${output_cj_object_dir}/std/sort.o)
-set_target_properties(cangjie-std-sort PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-sort DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-sort ${output_cj_object_dir}/std/std.sort.a
+    DEPENDS cangjie${BACKEND_TYPE}Sort)
 
 make_cangjie_lib(
     std-io IS_SHARED
@@ -267,24 +307,30 @@ make_cangjie_lib(
         cangjie${BACKEND_TYPE}Io
         std-core
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/io.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.io.a)
 
-add_library(cangjie-std-io ${output_cj_object_dir}/std/io.o)
-set_target_properties(cangjie-std-io PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-io DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-io ${output_cj_object_dir}/std/std.io.a
+    DEPENDS cangjie${BACKEND_TYPE}Io)
 
 make_cangjie_lib(
     std-convert IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Convert cangjie-std-convertFFI
     CANGJIE_STD_LIB_DEPENDS std-core
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/convert.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.convert.a
     FLAGS -lcangjie-std-convertFFI)
 
-add_library(cangjie-std-convert STATIC $<TARGET_OBJECTS:cangjie-std-convertFFI-objs>
-                                        ${output_cj_object_dir}/std/convert.o)
-set_target_properties(cangjie-std-convert PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-convert DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-convert.a
+    TARGET cangjie-std-convert
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-convertFFI-objs>
+        ${output_cj_object_dir}/std/std.convert.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Convert
+        cangjie-std-convertFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-convert.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-time IS_SHARED
@@ -297,13 +343,20 @@ make_cangjie_lib(
         std-binary
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-sort
-    OBJECTS ${output_cj_object_dir}/std/time.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.time.a
     FLAGS -lcangjie-std-timeFFI)
 
-add_library(cangjie-std-time STATIC $<TARGET_OBJECTS:cangjie-std-timeFFI-objs>
-                                    ${output_cj_object_dir}/std/time.o)
-set_target_properties(cangjie-std-time PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-time DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-time.a
+    TARGET cangjie-std-time
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-timeFFI-objs>
+        ${output_cj_object_dir}/std/std.time.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Time
+        cangjie-std-timeFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-time.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-fs IS_SHARED
@@ -316,11 +369,20 @@ make_cangjie_lib(
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-math
         std-sort
-    OBJECTS ${output_cj_object_dir}/std/fs.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.fs.a
     FLAGS -lcangjie-std-fsFFI)
 
-add_library(cangjie-std-fs STATIC $<TARGET_OBJECTS:cangjie-std-fsFFI-objs> ${output_cj_object_dir}/std/fs.o)
-install(TARGETS cangjie-std-fs DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-fs.a
+    TARGET cangjie-std-fs
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-fsFFI-objs>
+        ${output_cj_object_dir}/std/std.fs.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Fs
+        cangjie-std-fsFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-fs.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-console IS_SHARED
@@ -329,25 +391,40 @@ make_cangjie_lib(
         std-core
         std-io
         std-sync
-    OBJECTS ${output_cj_object_dir}/std/console.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.console.a
     FLAGS ${ENV_FFI_LINK_OPTION} ${EXCLUDE_ENV_PROCESS_FFI_OPTIONS})
 
-add_library(cangjie-std-console STATIC  $<TARGET_OBJECTS:cangjie-std-envFFI-objs> ${output_cj_object_dir}/std/console.o)
-install(TARGETS cangjie-std-console DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-console.a
+    TARGET cangjie-std-console
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-envFFI-objs>
+        ${output_cj_object_dir}/std/std.console.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Console
+        cangjie-std-envFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-console.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-posix IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}POSIX cangjie-std-posixFFI
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/posix.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.posix.a
     FLAGS
         -lcangjie-std-posixFFI)
 
-add_library(
-    cangjie-std-posix STATIC
-    $<TARGET_OBJECTS:cangjie-std-posixFFI-objs>
-    ${output_cj_object_dir}/std/posix.o)
-install(TARGETS cangjie-std-posix DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-posix.a
+    TARGET cangjie-std-posix
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-posixFFI-objs>
+        ${output_cj_object_dir}/std/std.posix.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}POSIX
+        cangjie-std-posixFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-posix.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-process IS_SHARED
@@ -360,15 +437,21 @@ make_cangjie_lib(
         std-time
         std-sync
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/process.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.process.a
     FLAGS
         ${PROCESS_FFI_LINK_OPTION} ${EXCLUDE_ENV_PROCESS_FFI_OPTIONS})
 
-add_library(
-    cangjie-std-process STATIC
-    $<TARGET_OBJECTS:cangjie-std-processFFI-objs>
-    ${output_cj_object_dir}/std/process.o)
-install(TARGETS cangjie-std-process DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-process.a
+    TARGET cangjie-std-process
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-processFFI-objs>
+        ${output_cj_object_dir}/std/std.process.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}PROCESS
+        cangjie-std-processFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-process.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-env IS_SHARED
@@ -380,8 +463,9 @@ make_cangjie_lib(
         std-io
         std-sync
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/env.o
-    FORCE_LINK_ARCHIVES ${ENV_FFI_FORCE_ARCHIVES}
+    FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.env.a
+        ${ENV_FFI_FORCE_ARCHIVES}
     FLAGS ${ENV_FFI_LINK_OPTION} ${PROCESS_FFI_LINK_OPTION} ${EXCLUDE_ENV_PROCESS_FFI_OPTIONS})
 
     add_and_combine_static_lib(
@@ -389,7 +473,7 @@ make_cangjie_lib(
         TARGET cangjie-std-env
         LIBRARIES
             $<TARGET_OBJECTS:cangjie-std-envFFI-objs>
-            ${output_cj_object_dir}/std/env.o
+            ${output_cj_object_dir}/std/std.env.a
             $<TARGET_OBJECTS:cangjie-std-processFFI-objs>
         DEPENDS
             cangjie${BACKEND_TYPE}ENV
@@ -402,7 +486,7 @@ make_cangjie_lib(
     std-runtime IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Runtime cangjie-std-runtimeFFI
     CANGJIE_STD_LIB_DEPENDS std-core std-io std-sync std-fs std-process std-env std-collection
-    OBJECTS ${output_cj_object_dir}/std/runtime.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.runtime.a
     FLAGS -lcangjie-std-runtimeFFI)
 
 set(pcre2_lib "pcre2-8")
@@ -426,25 +510,41 @@ make_cangjie_lib(
     DEPENDS cangjie${BACKEND_TYPE}Regex cangjie-std-regexFFIwithoutPCRE2
     CANGJIE_STD_LIB_DEPENDS std-core std-collection std-runtime
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/regex.o $<TARGET_OBJECTS:cangjie-std-regexFFIwithoutPCRE2-objs>
+    OBJECTS $<TARGET_OBJECTS:cangjie-std-regexFFIwithoutPCRE2-objs>
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.regex.a
     FLAGS ${pcre2_lib})
 
-get_target_property(REGEXFFI_OBJS cangjie-std-regexFFI SOURCES)
-add_library(cangjie-std-regex STATIC ${REGEXFFI_OBJS} ${output_cj_object_dir}/std/regex.o)
-install(TARGETS cangjie-std-regex DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-regex.a
+    TARGET cangjie-std-regex
+    LIBRARIES
+        $<TARGET_FILE:cangjie-std-regexFFI>
+        ${output_cj_object_dir}/std/std.regex.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Regex
+        cangjie-std-regexFFI)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-regex.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-random IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Random cangjie-std-randomFFI
     CANGJIE_STD_LIB_DEPENDS std-core
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/random.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.random.a
     FLAGS -lcangjie-std-randomFFI)
 
-add_library(cangjie-std-random STATIC $<TARGET_OBJECTS:cangjie-std-randomFFI-objs>
-                                        ${output_cj_object_dir}/std/random.o)
-set_target_properties(cangjie-std-random PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-random DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-random.a
+    TARGET cangjie-std-random
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-randomFFI-objs>
+        ${output_cj_object_dir}/std/std.random.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Random
+        cangjie-std-randomFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-random.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-argopt IS_SHARED
@@ -455,22 +555,20 @@ make_cangjie_lib(
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-sort
         std-math
-    OBJECTS ${output_cj_object_dir}/std/argopt.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.argopt.a)
 
-add_library(cangjie-std-argopt STATIC ${output_cj_object_dir}/std/argopt.o)
-set_target_properties(cangjie-std-argopt PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-argopt DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-argopt ${output_cj_object_dir}/std/std.argopt.a
+    DEPENDS cangjie${BACKEND_TYPE}Argopt)
 
 
 make_cangjie_lib(
     std-unicode IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Unicode
     CANGJIE_STD_LIB_DEPENDS std-core std-collection
-    OBJECTS ${output_cj_object_dir}/std/unicode.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unicode.a)
 
-add_library(cangjie-std-unicode STATIC ${output_cj_object_dir}/std/unicode.o)
-set_target_properties(cangjie-std-unicode PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unicode DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unicode ${output_cj_object_dir}/std/std.unicode.a
+    DEPENDS cangjie${BACKEND_TYPE}Unicode)
 
 make_cangjie_lib(
     std-net IS_SHARED
@@ -484,8 +582,8 @@ make_cangjie_lib(
     std-sort
     std-io
     std-sync
-    OBJECTS ${output_cj_object_dir}/std/net.o
     FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.net.a
         cangjie-std-netFFI
     FLAGS
         $<$<BOOL:${MINGW}>:-lws2_32>)
@@ -497,7 +595,7 @@ add_and_combine_static_lib(
     OUTPUT_NAME libcangjie-std-net.a
     LIBRARIES
         $<TARGET_OBJECTS:cangjie-std-netFFI-objs>
-        ${output_cj_object_dir}/std/net.o
+        ${output_cj_object_dir}/std/std.net.a
         ${RUNTIME_COMMON_LIB_DIR}/libcangjie-aio.a
     DEPENDS
         cangjie${BACKEND_TYPE}Net
@@ -510,40 +608,36 @@ make_cangjie_lib(
     std-crypto IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}StdCrypto
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/crypto.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.crypto.a)
 
-add_library(cangjie-std-crypto STATIC ${output_cj_object_dir}/std/crypto.o)
-set_target_properties(cangjie-std-crypto PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-crypto DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-crypto ${output_cj_object_dir}/std/std.crypto.a
+    DEPENDS cangjie${BACKEND_TYPE}StdCrypto)
 
 make_cangjie_lib(
     std-crypto.digest IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Digest
     CANGJIE_STD_LIB_DEPENDS std-core std-io
-    OBJECTS ${output_cj_object_dir}/std/crypto.digest.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.crypto.digest.a)
 
-add_library(cangjie-std-crypto.digest STATIC ${output_cj_object_dir}/std/crypto.digest.o)
-set_target_properties(cangjie-std-crypto.digest PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-crypto.digest DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-crypto.digest ${output_cj_object_dir}/std/std.crypto.digest.a
+    DEPENDS cangjie${BACKEND_TYPE}Digest)
 
 make_cangjie_lib(
     std-crypto.cipher IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Cipher
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/crypto.cipher.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.crypto.cipher.a)
 
-add_library(cangjie-std-crypto.cipher STATIC ${output_cj_object_dir}/std/crypto.cipher.o)
-set_target_properties(cangjie-std-crypto.cipher PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-crypto.cipher DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-crypto.cipher ${output_cj_object_dir}/std/std.crypto.cipher.a
+    DEPENDS cangjie${BACKEND_TYPE}Cipher)
 
 make_cangjie_lib(
     std-database IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}Database
     CANGJIE_STD_LIB_DEPENDS std-core
-    OBJECTS ${output_cj_object_dir}/std/database.o)
-add_library(cangjie-std-database STATIC ${output_cj_object_dir}/std/database.o)
-set_target_properties(cangjie-std-database PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-database DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.database.a)
+add_cangjie_static_archive(cangjie-std-database ${output_cj_object_dir}/std/std.database.a
+    DEPENDS cangjie${BACKEND_TYPE}Database)
 
 
 make_cangjie_lib(
@@ -559,16 +653,22 @@ make_cangjie_lib(
         std-sync
         std-random
         std-math.numeric
-    OBJECTS ${output_cj_object_dir}/std/database.sql.o)
-add_library(cangjie-std-database.sql STATIC ${output_cj_object_dir}/std/database.sql.o)
-set_target_properties(cangjie-std-database.sql PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-database.sql DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.database.sql.a)
+add_cangjie_static_archive(cangjie-std-database.sql ${output_cj_object_dir}/std/std.database.sql.a
+    DEPENDS cangjie${BACKEND_TYPE}Sql)
 
-add_library(cangjie-std-runtime STATIC $<TARGET_OBJECTS:cangjie-std-runtimeFFI-objs>
-                                        ${output_cj_object_dir}/std/runtime.o)
-set_target_properties(cangjie-std-runtime PROPERTIES LINKER_LANGUAGE C)
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-runtime.a
+    TARGET cangjie-std-runtime
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-runtimeFFI-objs>
+        ${output_cj_object_dir}/std/std.runtime.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Runtime
+        cangjie-std-runtimeFFI-objs)
 set(CJNATIVE_BACKEND "cjnative")
-install(TARGETS cangjie-std-runtime DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-runtime.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 if(CANGJIE_ENABLE_COMPILER_TSAN)
     set(STD_AST_ALLOW_UNDEFINED ALLOW_UNDEFINED)
@@ -607,12 +707,10 @@ endif()
 # Build only the flatbuffers static library: no shared library, and do not install it.
 # Users never use flatbuffers directly; it only supports serialization/deserialization for ast.
 # Consumers should use the ast library instead. The flatbuffers static archive is force-linked
-# into the ast shared library (see FORCE_LINK_ARCHIVES below), and flatbuffers.o is also
-# packaged into the ast static archive. On ELF, --exclude-libs hides those package symbols
+# into the ast shared library (see FORCE_LINK_ARCHIVES below), and flatbuffers.a is also
+# merged into the ast static archive. On ELF, --exclude-libs hides those package symbols
 # so they are not dynamically exported (see EXCLUDE_FLATBUFFERS_OPTION).
-add_library(cangjie-flatbuffers STATIC ${output_cj_object_dir}/flatbuffers.o)
-set_target_properties(cangjie-flatbuffers PROPERTIES LINKER_LANGUAGE C)
-set_source_files_properties(${output_cj_object_dir}/flatbuffers.o PROPERTIES GENERATED TRUE)
+add_cangjie_static_archive(cangjie-flatbuffers ${output_cj_object_dir}/flatbuffers.a NO_INSTALL)
 
 make_cangjie_lib(
     std-ast IS_SHARED ${STD_AST_ALLOW_UNDEFINED}
@@ -623,8 +721,8 @@ make_cangjie_lib(
         std-collection
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-math
-    OBJECTS ${output_cj_object_dir}/std/ast.o
     FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.ast.a
         cangjie-flatbuffers
     FLAGS
         $<TARGET_OBJECTS:cangjie-std-astFFI-objs>
@@ -638,12 +736,17 @@ make_cangjie_lib(
         # if(NOT WIN32) then add -ldl, because there is no libdl on Windows.
         $<$<NOT:$<BOOL:${WIN32}>>:-ldl>)
 
-add_library(cangjie-std-ast STATIC
-    ${output_cj_object_dir}/std/ast.o
-    ${output_cj_object_dir}/flatbuffers.o)
-set_target_properties(cangjie-std-ast PROPERTIES LINKER_LANGUAGE C)
-add_dependencies(cangjie-std-ast cangjie${BACKEND_TYPE}AST cangjie-flatbuffers)
-install(TARGETS cangjie-std-ast DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-ast.a
+    TARGET cangjie-std-ast
+    LIBRARIES
+        ${output_cj_object_dir}/std/std.ast.a
+        ${output_cj_object_dir}/flatbuffers.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}AST
+        cangjie-flatbuffers)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-ast.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 # Confirm the force-linked Cangjie flatbuffers package is not in the dynamic
 # symbol table. Link+run coverage of "std.ast together with stdx.syntax/chir"
@@ -684,13 +787,20 @@ make_cangjie_lib(
         std-net
         std-binary
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math std-random std-unicode std-overflow
-    OBJECTS ${output_cj_object_dir}/std/unittest.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.a
     FLAGS -lcangjie-std-unittestFFI)
 
-add_library(cangjie-std-unittest STATIC $<TARGET_OBJECTS:cangjie-std-unittestFFI-objs>
-                                        ${output_cj_object_dir}/std/unittest.o)
-set_target_properties(cangjie-std-unittest PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_and_combine_static_lib(
+    OUTPUT_NAME libcangjie-std-unittest.a
+    TARGET cangjie-std-unittest
+    LIBRARIES
+        $<TARGET_OBJECTS:cangjie-std-unittestFFI-objs>
+        ${output_cj_object_dir}/std/std.unittest.a
+    DEPENDS
+        cangjie${BACKEND_TYPE}Unittest
+        cangjie-std-unittestFFI-objs)
+install(FILES ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/libcangjie-std-unittest.a
+        DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
 
 make_cangjie_lib(
     std-unittest.prop_test IS_SHARED
@@ -701,11 +811,10 @@ make_cangjie_lib(
         std-random
         std-unittest.common
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/unittest.prop_test.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.prop_test.a)
 
-add_library(cangjie-std-unittest.prop_test STATIC ${output_cj_object_dir}/std/unittest.prop_test.o)
-set_target_properties(cangjie-std-unittest.prop_test PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest.prop_test DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unittest.prop_test ${output_cj_object_dir}/std/std.unittest.prop_test.a
+    DEPENDS cangjie${BACKEND_TYPE}UnittestPropTest)
 
 make_cangjie_lib(
     std-unittest.common IS_SHARED
@@ -716,11 +825,10 @@ make_cangjie_lib(
         std-convert
         std-sync
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math
-    OBJECTS ${output_cj_object_dir}/std/unittest.common.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.common.a)
 
-add_library(cangjie-std-unittest.common STATIC ${output_cj_object_dir}/std/unittest.common.o)
-set_target_properties(cangjie-std-unittest.common PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest.common DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unittest.common ${output_cj_object_dir}/std/std.unittest.common.a
+    DEPENDS cangjie${BACKEND_TYPE}UnittestCommon)
 
 make_cangjie_lib(
     std-unittest.diff IS_SHARED
@@ -732,11 +840,10 @@ make_cangjie_lib(
         std-math
         std-unittest.common
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-unicode std-overflow std-time
-    OBJECTS ${output_cj_object_dir}/std/unittest.diff.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.diff.a)
 
-add_library(cangjie-std-unittest.diff STATIC ${output_cj_object_dir}/std/unittest.diff.o)
-set_target_properties(cangjie-std-unittest.diff PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest.diff DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unittest.diff ${output_cj_object_dir}/std/std.unittest.diff.a
+    DEPENDS cangjie${BACKEND_TYPE}UnittestDiff)
 
 make_cangjie_lib(
     std-unittest.mock.internal IS_SHARED
@@ -745,11 +852,10 @@ make_cangjie_lib(
         std-core
         std-collection
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math std-time std-overflow std-unicode
-    OBJECTS ${output_cj_object_dir}/std/unittest.mock.internal.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.mock.internal.a)
 
-add_library(cangjie-std-unittest.mock.internal STATIC ${output_cj_object_dir}/std/unittest.mock.internal.o)
-set_target_properties(cangjie-std-unittest.mock.internal PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest.mock.internal DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unittest.mock.internal ${output_cj_object_dir}/std/std.unittest.mock.internal.a
+    DEPENDS cangjie${BACKEND_TYPE}UnittestMockInternal)
 
 make_cangjie_lib(
     std-unittest.mock IS_SHARED
@@ -762,11 +868,10 @@ make_cangjie_lib(
         std-unittest.common
         std-unittest.mock.internal
     CANGJIE_STD_LIB_INDIRECT_DEPENDS std-math std-time std-overflow std-unicode std-convert
-    OBJECTS ${output_cj_object_dir}/std/unittest.mock.o)
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.mock.a)
 
-add_library(cangjie-std-unittest.mock STATIC ${output_cj_object_dir}/std/unittest.mock.o)
-set_target_properties(cangjie-std-unittest.mock PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-unittest.mock DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-unittest.mock ${output_cj_object_dir}/std/std.unittest.mock.a
+    DEPENDS cangjie${BACKEND_TYPE}UnittestMock)
 
 make_cangjie_lib(
     std-deriving.api IS_SHARED
@@ -777,11 +882,10 @@ make_cangjie_lib(
         std-sync
         std-ast
         std-unicode
-    OBJECTS ${output_cj_object_dir}/std/deriving.api.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.deriving.api.a
 )
-add_library(cangjie-std-deriving.api STATIC ${output_cj_object_dir}/std/deriving.api.o)
-set_target_properties(cangjie-std-deriving.api PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-deriving.api DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-deriving.api ${output_cj_object_dir}/std/std.deriving.api.a
+    DEPENDS cangjie${BACKEND_TYPE}DerivingApi)
 
 make_cangjie_lib(
     std-deriving.resolve IS_SHARED
@@ -792,11 +896,10 @@ make_cangjie_lib(
         std-ast
         std-convert
         std-deriving.api
-    OBJECTS ${output_cj_object_dir}/std/deriving.resolve.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.deriving.resolve.a
 )
-add_library(cangjie-std-deriving.resolve STATIC ${output_cj_object_dir}/std/deriving.resolve.o)
-set_target_properties(cangjie-std-deriving.resolve PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-deriving.resolve DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-deriving.resolve ${output_cj_object_dir}/std/std.deriving.resolve.a
+    DEPENDS cangjie${BACKEND_TYPE}DerivingResolve)
 
 make_cangjie_lib(
     std-deriving.impl IS_SHARED
@@ -807,11 +910,10 @@ make_cangjie_lib(
         std-ast
         std-deriving.api
         std-deriving.resolve
-    OBJECTS ${output_cj_object_dir}/std/deriving.impl.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.deriving.impl.a
 )
-add_library(cangjie-std-deriving.impl STATIC ${output_cj_object_dir}/std/deriving.impl.o)
-set_target_properties(cangjie-std-deriving.impl PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-deriving.impl DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-deriving.impl ${output_cj_object_dir}/std/std.deriving.impl.a
+    DEPENDS cangjie${BACKEND_TYPE}DerivingImpl)
 
 make_cangjie_lib(
     std-deriving.builtins IS_SHARED
@@ -822,11 +924,10 @@ make_cangjie_lib(
         std-ast
         std-deriving.api
         std-deriving.resolve
-    OBJECTS ${output_cj_object_dir}/std/deriving.builtins.o
+    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.deriving.builtins.a
 )
-add_library(cangjie-std-deriving.builtins STATIC ${output_cj_object_dir}/std/deriving.builtins.o)
-set_target_properties(cangjie-std-deriving.builtins PROPERTIES LINKER_LANGUAGE C)
-install(TARGETS cangjie-std-deriving.builtins DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+add_cangjie_static_archive(cangjie-std-deriving.builtins ${output_cj_object_dir}/std/std.deriving.builtins.a
+    DEPENDS cangjie${BACKEND_TYPE}DerivingBuiltins)
 
 
 
@@ -844,12 +945,10 @@ if(NOT CMAKE_CROSSCOMPILING OR MACOS OR MINGW OR OHOS)
             std-unicode
             std-unittest.common
         CANGJIE_STD_LIB_INDIRECT_DEPENDS std-sort std-math std-time
-        OBJECTS ${output_cj_object_dir}/std/unittest.testmacro.o)
+        FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.testmacro.a)
 
-    add_library(cangjie-std-unittest.testmacro STATIC ${output_cj_object_dir}/std/unittest.testmacro.o)
-    set_target_properties(cangjie-std-unittest.testmacro PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-unittest.testmacro
-            DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-unittest.testmacro ${output_cj_object_dir}/std/std.unittest.testmacro.a
+        DEPENDS cangjie${BACKEND_TYPE}UnittestTestmacro)
 
     make_cangjie_lib(
         std-unittest.mock.mockmacro IS_SHARED
@@ -859,12 +958,10 @@ if(NOT CMAKE_CROSSCOMPILING OR MACOS OR MINGW OR OHOS)
             std-ast
             std-collection
         CANGJIE_STD_LIB_INDIRECT_DEPENDS std-sort std-math
-        OBJECTS ${output_cj_object_dir}/std/unittest.mock.mockmacro.o)
+        FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.unittest.mock.mockmacro.a)
 
-    add_library(cangjie-std-unittest.mock.mockmacro STATIC ${output_cj_object_dir}/std/unittest.mock.mockmacro.o)
-    set_target_properties(cangjie-std-unittest.mock.mockmacro PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-unittest.mock.mockmacro
-            DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-unittest.mock.mockmacro ${output_cj_object_dir}/std/std.unittest.mock.mockmacro.a
+        DEPENDS cangjie${BACKEND_TYPE}UnittestMockmacro)
 
     make_cangjie_lib(
         std-deriving IS_SHARED
@@ -876,11 +973,10 @@ if(NOT CMAKE_CROSSCOMPILING OR MACOS OR MINGW OR OHOS)
             std-deriving.api
             std-deriving.impl
             std-deriving.builtins
-        OBJECTS ${output_cj_object_dir}/std/deriving.o
+        FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.deriving.a
     )
-    add_library(cangjie-std-deriving STATIC ${output_cj_object_dir}/std/deriving.o)
-    set_target_properties(cangjie-std-deriving PROPERTIES LINKER_LANGUAGE C)
-    install(TARGETS cangjie-std-deriving DESTINATION lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH})
+    add_cangjie_static_archive(cangjie-std-deriving ${output_cj_object_dir}/std/std.deriving.a
+        DEPENDS cangjie${BACKEND_TYPE}Deriving)
 endif()
 
 endif()
