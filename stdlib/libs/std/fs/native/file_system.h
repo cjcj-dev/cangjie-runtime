@@ -9,6 +9,16 @@
 #ifndef CANGJIE_FS_FILE_SYSTEM_H
 #define CANGJIE_FS_FILE_SYSTEM_H
 
+#if defined(_WIN32) && defined(__MINGW64__)
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S
+#endif
+#endif
+
 #ifndef _MSC_BUILD
 #include "securec.h"
 #else
@@ -57,6 +67,7 @@
 #include <unistd.h>
 
 #if defined(_WIN32) && defined(__MINGW64__)
+#include <direct.h>
 #include <fileapi.h>
 #include <io.h>
 #include <tchar.h>

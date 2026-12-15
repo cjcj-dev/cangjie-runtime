@@ -143,7 +143,8 @@ option(CANGJIE_DOWNLOAD_DEPS "Download binary of llvm, dopra, runtime, jet" ON)
 
 option(CANGJIE_CODEGEN_CJNATIVE_BACKEND "Build a version for CJNATIVE backend" ON)
 option(CANGJIE_ENABLE_CCACHE "Build cangjie with ccache" OFF)
-option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package, OpenSSL library will be searched by linker" OFF)
+option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package, OpenSSL library will be searched by linker" ON)
+set(CANGJIE_STDLIB_OPT_LEVEL "-O2" CACHE STRING "Default optimization flag for Cangjie stdlib sources")
 message(STATUS "Build type for the current project: ${CMAKE_BUILD_TYPE}")
 
 if(CANGJIE_ENABLE_CCACHE

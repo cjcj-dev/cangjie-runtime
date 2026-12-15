@@ -243,6 +243,7 @@ def generate_cmake_defs(args):
         "-DCANGJIE_INCLUDE=" + (";".join(args.include) if args.include else ""),
         "-DCANGJIE_STDLIB_DEBUG_INFO=" + stdlib_debug_info.upper(),
         "-DCANGJIE_STDLIB_BUILD_LTO_BC=" + args.stdlib_build_lto_bc.upper(),
+        "-DCANGJIE_STDLIB_OPT_LEVEL=" + args.stdlib_opt_level,
         "-DCANGJIE_BUILD_STDLIB_WITH_COVERAGE=" + bool_to_opt(args.stdlib_coverage),
         "-DCANGJIE_ENABLE_ASAN_COV=" + bool_to_opt(args.asancov),
         # Always pass the chosen value so it takes precedence over the CMake cache.
@@ -574,6 +575,10 @@ def main():
     parser_build.add_argument(
         "--stdlib-build-lto-bc", choices=("on", "off"), default="on",
         help="build stdlib LTO bitcode and save compiler intermediates (default: on)"
+    )
+    parser_build.add_argument(
+        "--stdlib-opt-level", default="-O2",
+        help="optimization flag for Cangjie stdlib sources (default: -O2)"
     )
     local_mode_api = parser_build.add_mutually_exclusive_group()
     local_mode_api.add_argument(

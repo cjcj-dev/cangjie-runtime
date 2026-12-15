@@ -104,7 +104,7 @@ extern int64_t CJ_TIME_ReadAllBytesFromFile(const char* path, int64_t pathLen, c
 
 extern int64_t CJ_TIME_GetLocalTimeOffset(void)
 {
-    DYNAMIC_TIME_ZONE_INFORMATION tzInfo;
+    TIME_ZONE_INFORMATION tzInfo;
 
     DWORD dwRetVal = GetTimeZoneInformation(&tzInfo);
 

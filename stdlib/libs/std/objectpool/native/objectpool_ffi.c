@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #if defined(_WIN32) && defined(__MINGW64__)
+#include <windows.h>
 
 extern uint64_t CJ_Gettid(void)
 {

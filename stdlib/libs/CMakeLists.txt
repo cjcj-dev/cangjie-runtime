@@ -137,6 +137,7 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND AND NOT TRIPLE STREQUAL "arm-linux-ohos" AND
     if(MINGW)
         target_link_libraries(${libname} crypt32)
         target_link_libraries(${libname} ws2_32)
+        target_link_libraries(${libname} pthread)
     endif()
     set(tmpdir "lib")
     install(TARGETS ${libname} DESTINATION lib)

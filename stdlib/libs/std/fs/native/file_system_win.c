@@ -514,7 +514,7 @@ extern int8_t CJ_FS_CanRead(const char* path)
     return 1;
 }
 
-static int64_t LocalStat(const char* path, struct stat* buf)
+static int64_t LocalStat(const char* path, struct _stat64* buf)
 {
     char* pathCopy = strdup(path);
     if (pathCopy == NULL) {
@@ -522,9 +522,8 @@ static int64_t LocalStat(const char* path, struct stat* buf)
     }
 
     // Remove the delimiter at the end of the path, except for the root directory like "C:\\".
-    // If `_FILE_OFFSET_BITS` is defined, `stat` is replaced with `_stat64`.
-    // In Windows, `_stat64` does not support a separator at the end of a path, except for
-    // the root directory like "C:\\.
+    // In Windows, `_wstat64` does not support a separator at the end of a path, except for
+    // the root directory like "C:\\".
     RemoveTrailingSeparator(pathCopy);
     wchar_t* wPath = Char2Widechar(pathCopy);
     free(pathCopy);
@@ -533,14 +532,14 @@ static int64_t LocalStat(const char* path, struct stat* buf)
         return -1;
     }
 
-    int64_t ret = _wstat(wPath, buf);
+    int64_t ret = _wstat64(wPath, buf);
     free((void*)wPath);
     return ret;
 }
 
 extern int8_t CJ_FS_CanExecute(const char* path)
 {
-    struct stat buf;
+    struct _stat64 buf;
     if (LocalStat(path, &buf) < 0) {
         return -1;
     }
@@ -571,11 +570,8 @@ extern int8_t CJ_FS_CanWrite(const char* path)
     int8_t isReadOnly = CJ_FS_IsReadOnly(path);
     if (isReadOnly < 0) {
         return -1;
-    } else if (isReadOnly == 0) {
-        return 1;
-    } else if (isReadOnly == 1) {
-        return 0;
     }
+    return isReadOnly == 0 ? 1 : 0;
 }
 
 extern int8_t CJ_FS_SetExecutable(const char* path, bool executable)
@@ -922,7 +918,9 @@ extern int8_t CJ_FS_CopyREF(char* dir1, char* dir2)
 extern int64_t CJ_FS_GetFileSize(HANDLE fd)
 {
     LARGE_INTEGER li;
-    li.LowPart = GetFileSize(fd, &li.HighPart);
+    DWORD high = 0;
+    li.LowPart = GetFileSize(fd, &high);
+    li.HighPart = (LONG)high;
     return (int64_t)li.QuadPart;
 }
 
@@ -998,7 +996,7 @@ static HANDLE OpenFile4Win32(const wchar_t* wPath, int32_t openMode)
     }
     // If the file is opened with 'APPEND', set fd to end of the file.
     if (setToEnd) {
-        SetFilePointer(fd, NULL, NULL, FILE_END);
+        SetFilePointer(fd, 0, NULL, FILE_END);
     }
     return fd;
 }

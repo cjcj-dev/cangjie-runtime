@@ -64,7 +64,8 @@ add_library(${libcore-other}-objs OBJECT ${CANGJIE_CORE_OTHER_FFI_SRC})
 target_compile_options(${libcore-other}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 
 # we are not expect typetemplate.c to be instrumented by asan or hwasan.
-set(TYPETEMPLATE_SRC $ENV{CANGJIE_HOME}/include/cangjie/Basic/UGTypeKind.h typetemplate.c)
+file(TO_CMAKE_PATH "$ENV{CANGJIE_HOME}" _cangjie_home_cmake)
+set(TYPETEMPLATE_SRC "${_cangjie_home_cmake}/include/cangjie/Basic/UGTypeKind.h" typetemplate.c)
 add_library(template-objs OBJECT ${TYPETEMPLATE_SRC})
 target_compile_options(template-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 

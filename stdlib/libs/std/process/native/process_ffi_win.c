@@ -11,6 +11,7 @@
 #define _WIN32_WINNT 0x0600
 #endif
 #include "process_ffi.h"
+#include "securec.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <windows.h>
@@ -1009,7 +1010,7 @@ extern intptr_t CJ_OS_GetStdHandle(ssize_t fd)
         case STDERR:
             return (intptr_t)GetStdHandle(STD_ERROR_HANDLE);
         default:
-            return NULL;
+            return 0;
     }
 }
 

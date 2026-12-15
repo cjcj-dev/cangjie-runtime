@@ -43,11 +43,6 @@ function(make_cangjie_lib target_name)
         # Std shared libraries are linked by ld.lld directly here, bypassing the cjc driver, hence
         # the toolchain-level default does not reach this link and the flag is passed explicitly.
         list(APPEND flags_to_compile -z pack-relative-relocs)
-        if(CMAKE_HOST_WIN32)
-            # Unfortunately, a bug in library `winpthread` our ld.lld depends causes deadlock occasionally
-            # while linking. We disable multi-threading for now until we have a work-around.
-            list(APPEND flags_to_compile --threads=1)
-        endif()
         set(clang_compiler "$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
         set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
     elseif(DARWIN)
@@ -205,6 +200,7 @@ function(make_cangjie_lib target_name)
         endif()
         if(MINGW)
             list(APPEND flags_to_compile "-lclang_rt-builtins")
+            list(APPEND flags_to_compile "-lpthread")
         endif()
         if(NOT DARWIN)
             if(TRIPLE STREQUAL "arm-linux-ohos")
@@ -330,7 +326,7 @@ function(make_cangjie_lib target_name)
             list(APPEND flags_to_compile -rpath "@loader_path")
         endif()
 
-        if(WIN32)
+        if(CMAKE_HOST_WIN32)
             list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")
         else()
             list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/:${ENV_LIBRARY_PATH}")
@@ -458,13 +454,6 @@ function(make_cangjie_lib target_name)
                         "${CMAKE_BINARY_DIR}/third_party/pcre2/lib; libcangjie-std-regex.so "
                         "DT_NEEDED would break at runtime")
                 endif()
-                # Replace PCRE2 installed by the previous flat layout when the prefix is reused.
-                install(CODE "
-                    file(GLOB legacy_pcre2 \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/runtime/lib/${output_cj_lib_dir}/libpcre2-8.so*\")
-                    if(legacy_pcre2)
-                        file(REMOVE \${legacy_pcre2})
-                    endif()
-                ")
                 install(FILES ${PCRE2_DYNAMIC_LIB} DESTINATION runtime/lib/${output_cj_lib_dir}/pcre2)
             else()
                 file(GLOB PCRE2_DYNAMIC_LIB

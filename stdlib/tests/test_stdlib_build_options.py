@@ -304,13 +304,13 @@ make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
                 encoding="utf-8",
             )
             cases = [
-                ("linux", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"], False),
-                ("darwin", "OFF", ["-force_load", archive.as_posix()], False),
-                ("mingw", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"], False),
-                ("ohos", "OFF", ["--whole-archive", archive.as_posix(), "--no-whole-archive"], False),
-                ("ohos", "ON", ["--whole-archive", archive.as_posix(), "--no-whole-archive"], True),
+                ("linux", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"]),
+                ("darwin", "OFF", ["-force_load", archive.as_posix()]),
+                ("mingw", "OFF", ["-Wl,--whole-archive", archive.as_posix(), "-Wl,--no-whole-archive"]),
+                ("ohos", "OFF", ["--whole-archive", archive.as_posix(), "--no-whole-archive"]),
+                ("ohos", "ON", ["--whole-archive", archive.as_posix(), "--no-whole-archive"]),
             ]
-            for platform, host_win32, expected_seq, expect_threads_1 in cases:
+            for platform, host_win32, expected_seq in cases:
                 with self.subTest(platform=platform, host_win32=host_win32):
                     build = root / f"{platform}-{host_win32}"
                     commands = ninja_commands(
@@ -325,7 +325,7 @@ make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
                     args = links[0]
                     start = args.index(expected_seq[0])
                     self.assertEqual(args[start:start + len(expected_seq)], expected_seq, args)
-                    self.assertEqual("--threads=1" in args, expect_threads_1, args)
+                    self.assertNotIn("--threads=1", args, args)
                     self.assertTrue(any(tok.endswith("/cjstart.o") for tok in args), args)
                     self.assertFalse(any("cjld.shared.lds" in tok for tok in args), args)
                     self.assertFalse(any(tok.endswith("/section.o") for tok in args), args)
