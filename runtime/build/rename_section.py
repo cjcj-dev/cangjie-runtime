@@ -16,12 +16,14 @@ import argparse
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 
 ELF_MAGIC = b"\x7fELF"
+LLVM_BITCODE_MAGIC = b"BC\xc0\xde"
 AR_MAGIC = b"!<arch>\n"
 SHN_XINDEX = 0xFFFF
 COFF_BIGOBJ_UUID = bytes(
@@ -235,12 +237,138 @@ def _quote_rsp(arg: str) -> str:
     return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _archive_member_name(raw_name: str, long_names: bytes | None) -> str:
+    name = raw_name.strip()
+    if name in ("/", "//", "/SYM64/"):
+        return name
+    if name.startswith("/") and name[1:].isdigit() and long_names is not None:
+        offset = int(name[1:])
+        if offset < len(long_names):
+            end = long_names.find(b"\n", offset)
+            if end < 0:
+                end = long_names.find(b"\x00", offset)
+            if end < 0:
+                end = len(long_names)
+            name = long_names[offset:end].decode("utf-8", errors="surrogateescape")
+    if name.endswith("/"):
+        name = name[:-1]
+    return name
+
+
+def _read_archive_members(path: str) -> list[tuple[str, bytes]]:
+    with open(path, "rb") as f:
+        data = f.read()
+    mv = memoryview(data)
+    if mv[: len(AR_MAGIC)] != AR_MAGIC:
+        raise ValueError(f"input is not an ar archive: {path}")
+
+    raw_members = list(_iter_ar_members(mv, path))
+    long_names = None
+    for raw_name, member in raw_members:
+        if raw_name == "//":
+            long_names = bytes(member)
+            break
+    members = []
+    for raw_name, member in raw_members:
+        name = _archive_member_name(raw_name, long_names)
+        if name in ("/", "//", "/SYM64/"):
+            continue
+        members.append((name, bytes(member)))
+    return members
+
+
+def _find_archive_tool(objcopy: str) -> str:
+    objcopy_path = os.path.abspath(objcopy)
+    objcopy_name = os.path.basename(objcopy_path)
+    sibling = os.path.join(os.path.dirname(objcopy_path), objcopy_name.replace("objcopy", "ar"))
+    for candidate in (sibling, shutil.which("llvm-ar"), shutil.which("ar")):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise RuntimeError(f"rename_section(elf): unable to find ar tool for {objcopy}")
+
+
+def _run_objcopy_on_elf(objcopy: str, target_sec: str, source: str, output: str) -> None:
+    names = sorted({n for n in collect_elf_sections(source) if _elf_needs_rename(n)})
+    if not names:
+        shutil.copyfile(source, output)
+        return
+    command = [objcopy, "-D"]
+    for name in names:
+        command.extend(("--rename-section", f"{name}={target_sec}"))
+    command.extend((source, output))
+    subprocess.check_call(command)
+
+
+def _run_elf_archive(objcopy: str, target_sec: str, archive_abs: str) -> int:
+    members = _read_archive_members(archive_abs)
+    # llvm-objcopy rejects an archive as soon as it reaches an LLVM bitcode
+    # member, even when the archive also contains ordinary ELF objects.
+    elf_members = [
+        (index, name, data)
+        for index, (name, data) in enumerate(members)
+        if data[:4] == ELF_MAGIC
+    ]
+    if not elf_members:
+        return 0
+
+    tmp_dir = tempfile.mkdtemp(prefix=".elf-text-rename-", dir=os.path.dirname(archive_abs))
+    tmp_out = os.path.join(tmp_dir, os.path.basename(archive_abs))
+    try:
+        member_paths = []
+        used_names: set[str] = set()
+        elf_indices = {index for index, _, _ in elf_members}
+        for index, (name, data) in enumerate(members):
+            safe_name = os.path.basename(name) or f"member-{index}.o"
+            if safe_name in used_names:
+                stem, suffix = os.path.splitext(safe_name)
+                safe_name = f"{stem}-{index}{suffix}"
+            used_names.add(safe_name)
+            source = os.path.join(tmp_dir, safe_name)
+            output = os.path.join(tmp_dir, f"renamed-{index}-{safe_name}")
+            with open(source, "wb") as f:
+                f.write(data)
+            if index in elf_indices:
+                _run_objcopy_on_elf(objcopy, target_sec, source, output)
+                os.replace(output, source)
+            member_paths.append(source)
+
+        ar = _find_archive_tool(objcopy)
+        subprocess.check_call([ar, "rcsD", tmp_out, *member_paths])
+        after = collect_elf_sections(tmp_out)
+        remaining = [n for n in after if _elf_needs_rename(n)]
+        if remaining:
+            raise RuntimeError(
+                f"rename_section(elf): unrenamed .text sections remain in {tmp_out}: {remaining[:5]}"
+            )
+        if target_sec not in after:
+            raise RuntimeError(
+                f"rename_section(elf): target section {target_sec} missing from {tmp_out}"
+            )
+        os.replace(tmp_out, archive_abs)
+    finally:
+        if os.path.isdir(tmp_dir):
+            shutil.rmtree(tmp_dir)
+    return 0
+
+
 def run_elf(objcopy: str, target_sec: str, archive: str) -> int:
     archive_abs = os.path.abspath(archive)
+    with open(archive_abs, "rb") as f:
+        magic = f.read(8)
+    if magic[:4] == LLVM_BITCODE_MAGIC:
+        return 0
+    if magic != AR_MAGIC and magic[:4] != ELF_MAGIC:
+        raise ValueError(f"input is neither an ar archive, an ELF object, nor LLVM bitcode: {archive_abs}")
+
     before = collect_elf_sections(archive_abs)
     names = sorted({n for n in before if _elf_needs_rename(n)})
     if not names:
         return 0
+
+    if magic == AR_MAGIC:
+        members = _read_archive_members(archive_abs)
+        if any(data[:4] != ELF_MAGIC for _, data in members):
+            return _run_elf_archive(objcopy, target_sec, archive_abs)
 
     tmp_dir = tempfile.mkdtemp(prefix=".elf-text-rename-", dir=os.path.dirname(archive_abs))
     tmp_out = os.path.join(tmp_dir, os.path.basename(archive_abs))

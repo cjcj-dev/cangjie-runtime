@@ -94,6 +94,72 @@ def test_elf_multiarch(clang: str, ar: str, llvm_objcopy: str) -> None:
             print(f"PASS elf_multiarch triple={triple} target_sec={target_sec} count={after.count(target_sec)}")
 
 
+def test_elf_mixed_bitcode(clang: str, ar: str, llvm_objcopy: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="test-elf-mixed-") as td:
+        bitcode_src = os.path.join(td, "bitcode.c")
+        elf_src = os.path.join(td, "elf.S")
+        bitcode_obj = os.path.join(td, "bitcode.o")
+        elf_obj = os.path.join(td, "elf.o")
+        archive = os.path.join(td, "libmixed.a")
+        with open(bitcode_src, "w", encoding="utf-8") as f:
+            f.write("void bitcode_function(void) {}\n")
+        with open(elf_src, "w", encoding="utf-8") as f:
+            f.write(".text\n.globl elf_function\nelf_function:\n    ret\n")
+
+        subprocess.check_call(
+            [clang, "-target", "x86_64-unknown-linux-gnu", "-flto", "-c", bitcode_src, "-o", bitcode_obj]
+        )
+        subprocess.check_call(
+            [clang, "-target", "x86_64-unknown-linux-gnu", "-c", elf_src, "-o", elf_obj]
+        )
+        subprocess.check_call(
+            [
+                sys.executable,
+                SCRIPT,
+                "elf",
+                "--objcopy",
+                llvm_objcopy,
+                "--target-section",
+                "cjrt_text",
+                bitcode_obj,
+            ]
+        )
+        subprocess.check_call([ar, "rcs", archive, bitcode_obj, elf_obj])
+        assert rename_section.collect_elf_sections(archive).count(".text") == 1
+
+        subprocess.check_call(
+            [
+                sys.executable,
+                SCRIPT,
+                "elf",
+                "--objcopy",
+                llvm_objcopy,
+                "--target-section",
+                "cjrt_text",
+                archive,
+            ]
+        )
+        after = rename_section.collect_elf_sections(archive)
+        assert ".text" not in after and "cjrt_text" in after, f"ELF member was not renamed: {after}"
+        members = subprocess.check_output([ar, "t", archive], text=True).splitlines()
+        assert members == ["bitcode.o", "elf.o"], f"archive members changed: {members}"
+
+        subprocess.check_call(
+            [
+                sys.executable,
+                SCRIPT,
+                "elf",
+                "--objcopy",
+                llvm_objcopy,
+                "--target-section",
+                "cjrt_text",
+                archive,
+            ]
+        )
+        assert rename_section.collect_elf_sections(archive) == after
+        print("PASS elf_mixed_bitcode preserved_bitcode_member=true")
+
+
 def test_windows_coff_sentinels(clang: str, ar: str, coff_objcopy: str) -> None:
     coff_asm = """
         .text
@@ -212,6 +278,7 @@ def main() -> int:
         f"missing required ELF test tools: clang={clang} ar={ar} llvm_objcopy={llvm_objcopy}"
     )
     test_elf_multiarch(clang, ar, llvm_objcopy)
+    test_elf_mixed_bitcode(clang, ar, llvm_objcopy)
 
     assert coff_objcopy, f"missing required COFF objcopy tool: {coff_objcopy}"
     test_windows_coff_sentinels(clang, ar, coff_objcopy)
