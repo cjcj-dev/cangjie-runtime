@@ -118,6 +118,14 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     .quad .Lstart_type_ext
     .quad .Lstop_type_ext
 
+    // Pointer to the image's .header metadata table, dereferenced by
+    // X86AsmPrinter::emitMetadataAddress() in _CGP* package pre-init hooks.
+    .section .rdata,"dr"
+    .p2align 3
+    .globl __CJMetadataStart
+__CJMetadataStart:
+    .quad .L_CJMetadataHeader
+
     // Each mapped construction gets a new runtime-owned cookie. This slot is
     // validated only after exact native retention, never on the query path.
     .bss
