@@ -1267,6 +1267,16 @@ RegionManager::RegionManager(size_t maxHeapSize) : RegionManager()
     void* const metadataBase =
         mmap(nullptr, metadata.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     CHECK_DETAIL(metadataBase != MAP_FAILED, "failed to map %zu bytes of region metadata", metadata.size);
+#if (defined(__linux__) || defined(__OHOS__) || defined(__ANDROID__)) && defined(MADV_NOHUGEPAGE)
+    // The descriptor array is sparse and first-touched lazily by whichever
+    // mutator or GC worker turns a region into a page. Under THP "always" each
+    // first touch would fault in and zero a 2M huge page (RSS bloat, and long
+    // faults serialised on the same PMD when workers touch neighbouring
+    // descriptors). Opt the metadata out, as PagePool::MapMemory does. This is
+    // runtime bookkeeping only: heap payload mappings and any huge-page opt-in
+    // for them are untouched.
+    (void)madvise(metadataBase, metadata.size, MADV_NOHUGEPAGE);
+#endif
 #endif
     metadata.base = metadataBase;
     const auto metadataAddress = reinterpret_cast<uintptr_t>(metadata.base);

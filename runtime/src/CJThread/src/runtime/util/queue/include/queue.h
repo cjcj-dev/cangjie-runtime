@@ -60,11 +60,21 @@ extern "C" {
  * @brief queue structure
  * Defines the head and tail of a queue, capacity, and queue pointer.
  */
+/*
+ * Layout: the read-mostly descriptor (capacity, buf) and the two hot indices
+ * each own a 128-byte block. head is CAS'd by the owner and by stealing
+ * processors, tail is stored by the owner on every push; with only 64 bytes
+ * between them they could share an adjacent-line prefetch pair (x86_64 L2
+ * spatial prefetcher) or a single 128-byte line (Apple Silicon), and every
+ * tail store also invalidated the line stealers read capacity/buf from.
+ * Processor arrays come from NativeAlloc (malloc alignment), so the 128-byte
+ * member alignment is what guarantees the 128-byte separation.
+ */
 struct Queue {
-    std::atomic<unsigned int> head __attribute__((aligned(64)));
-    std::atomic<unsigned int> tail __attribute__((aligned(64)));
-    unsigned int capacity;
+    unsigned int capacity __attribute__((aligned(128)));
     void **buf;
+    std::atomic<unsigned int> head __attribute__((aligned(128)));
+    std::atomic<unsigned int> tail __attribute__((aligned(128)));
 };
 
 /**
