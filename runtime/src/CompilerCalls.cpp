@@ -2271,7 +2271,14 @@ extern "C" bool CJ_MCC_IsSubType(TypeInfo* typeInfo, TypeInfo* superTypeInfo)
     return typeInfo->IsSubType(superTypeInfo);
 }
 
-static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTypeInfo)
+// Heap reservations are fixed once ZGC initializes them (zAddress.cpp:250), so
+// each tuple level classifies its payload once instead of rescanning every heap
+// range per reference field. An inline nested tuple lies inside its container's
+// payload and inherits a known classification. Passed by value: an address-taken
+// local would cost the entry point its tail call and a stack-protector canary.
+enum class TuplePayload : U8 { UNCLASSIFIED, HEAP, NON_HEAP };
+
+static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTypeInfo, TuplePayload payload)
 {
     // targetTypeInfo may not be of the tuple type. In this case, false is returned.
     if (!targetTypeInfo->IsTuple()) {
@@ -2290,10 +2297,11 @@ static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTyp
     if (ti->GetUUID() == targetTypeInfo->GetUUID()) {
         return true;
     }
-    if (ti->GetFieldNum() != targetTypeInfo->GetFieldNum()) {
+    const U16 fieldNum = ti->GetFieldNum();
+    if (fieldNum != targetTypeInfo->GetFieldNum()) {
         return false;
     }
-    for (U16 idx = 0; idx < ti->GetFieldNum(); ++idx) {
+    for (U16 idx = 0; idx < fieldNum; ++idx) {
         TypeInfo* fieldTypeInfo = ti->GetFieldType(idx);
         TypeInfo* fieldTargetTI = targetTypeInfo->GetFieldType(idx);
         U32 offset = ti->GetFieldOffset(idx) + base;
@@ -2302,7 +2310,10 @@ static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTyp
             if (!fieldTypeInfo->IsClass() && !fieldTypeInfo->IsInterface()) {
                 return false;
             }
-            if (Heap::IsHeapAddress(obj)) {
+            if (payload == TuplePayload::UNCLASSIFIED) {
+                payload = Heap::IsHeapAddress(obj) ? TuplePayload::HEAP : TuplePayload::NON_HEAP;
+            }
+            if (payload == TuplePayload::HEAP) {
                 curObj = HeapAccess<>::oop_load(&(obj->GetRefField(offset)));
             } else {
                 // Non-heap tuple payloads contain uncolored stack roots, not
@@ -2316,7 +2327,7 @@ static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTyp
             }
         } else if (fieldTargetTI->IsTuple()) {
             curObj = reinterpret_cast<ObjectPtr>(reinterpret_cast<Uptr>(obj) + offset);
-            if (!IsTupleTypeOf(curObj, fieldTypeInfo, fieldTargetTI)) {
+            if (!IsTupleTypeOf(curObj, fieldTypeInfo, fieldTargetTI, payload)) {
                 return false;
             }
         } else if (!fieldTypeInfo->IsSubType(fieldTargetTI)) {
@@ -2331,7 +2342,7 @@ extern "C" bool CJ_MCC_IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo
     if (obj == nullptr || targetTypeInfo == nullptr) {
         return false;
     }
-    return IsTupleTypeOf(obj, typeInfo, targetTypeInfo);
+    return IsTupleTypeOf(obj, typeInfo, targetTypeInfo, TuplePayload::UNCLASSIFIED);
 }
 
 static ATTR_NO_INLINE void CopyGenericFieldSlow(const ObjectPtr obj, void* fieldPtr, const ObjectPtr src, size_t size)
