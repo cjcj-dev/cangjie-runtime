@@ -1480,8 +1480,18 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
     // recursive IsSubType calls are already guarded individually, but their
     // thread-local nesting makes those inner scopes cheap once this outer
     // scope protects the complete traversal.
+    //
+    // The same TypeInfo is trivially a subtype of itself, so the identity test
+    // needs no UUID. A non-zero uuid is written once, under tiMutex, by
+    // TypeInfoManager::AddTypeInfo and never changes afterwards, so the target
+    // UUID is read (and lazily assigned) once and reused by the superclass walk
+    // below instead of being reloaded and zero-tested at every level.
+    if (this == typeInfo) {
+        return true;
+    }
     ElfUnloadQuiescence::ReadScope reader;
-    if (GetUUIDInReadScope() == typeInfo->GetUUIDInReadScope()) {
+    const U32 targetUUID = typeInfo->GetUUIDInReadScope();
+    if (GetUUIDInReadScope() == targetUUID) {
         return true;
     }
     if (IsNothing()) {
@@ -1538,7 +1548,7 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
             return true;
         }
         while (super != nullptr) {
-            if (super->GetUUIDInReadScope() == typeInfo->GetUUIDInReadScope()) {
+            if (super->GetUUIDInReadScope() == targetUUID) {
                 return true;
             }
             super = super->GetSuperTypeInfo();
