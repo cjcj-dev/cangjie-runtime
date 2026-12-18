@@ -257,6 +257,21 @@ extern "C" ArrayRef MCC_NewArray64(const TypeInfo* arrayInfo, MIndex nElems)
     return array;
 }
 
+// Non-heap destination of a reference store, once the caller has classified
+// the slot as outside every heap reservation.  ZGC selects the in-heap or
+// not-in-heap store barrier exactly once (zBarrierSet.inline.hpp:245-266);
+// callers must not re-run Heap::IsHeapAddress on this path.
+static inline void WriteNonHeapRefField(const ObjectPtr ref, const ObjectPtr obj, RefField<false>* field)
+{
+    if (IsGlobalStruct(obj, reinterpret_cast<MAddress>(field))) {
+        NativeAccess<>::oop_store(&(NativeSlotAt(static_cast<void*>(field))), ref); // Global field is root storage.
+        return;
+    }
+    // The remaining value-type field is a stack/plain slot ($BP == 0).
+    // ZUncoloredRoot's carrier stays uncolored; global storage was selected above.
+    StorePlain(RootSlotAt(static_cast<void*>(field)), from_object(ref));
+}
+
 template<bool weak>
 static void WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefField<false>* field)
 {
@@ -280,13 +295,7 @@ static void WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefField<fal
         }
         return;
     }
-    if (IsGlobalStruct(plainObj, reinterpret_cast<MAddress>(plainField))) {
-        NativeAccess<>::oop_store(&(NativeSlotAt(static_cast<void*>(plainField))), plainRef); // Global field is root storage.
-        return;
-    }
-    // The remaining value-type field is a stack/plain slot ($BP == 0).
-    // ZUncoloredRoot's carrier stays uncolored; global storage was selected above.
-    StorePlain(RootSlotAt(static_cast<void*>(plainField)), from_object(plainRef));
+    WriteNonHeapRefField(plainRef, plainObj, plainField);
 }
 
 // ZGC zBarrierSet.inline.hpp:232-242: known-strength accessors select statically.
@@ -308,7 +317,8 @@ extern "C" void MCC_WriteRefField(const ObjectPtr ref, const ObjectPtr obj, RefF
         HeapAccess<ON_UNKNOWN_OOP_REF>::oop_store_at(obj,
             reinterpret_cast<uintptr_t>(field) - reinterpret_cast<uintptr_t>(obj), ref);
     } else {
-        WriteRefField<false>(ref, obj, field);
+        // Already classified as non-heap; skip WriteRefField's second range scan.
+        WriteNonHeapRefField(ref, obj, field);
     }
 }
 
