@@ -63,19 +63,22 @@ GC_TEST(ForwardManagedPc, MapDescriptorPairingIsExact)
 {
     // Each {startPC, descriptor} record (LLVM CJMetadata.cpp FunctionMapSection)
     // is bounded by its own descriptor's codeSize: [startPC, startPC + codeSize).
-    static ImageFixture fixture;
-    const Uptr metadata = reinterpret_cast<Uptr>(&fixture.header);
+    // Two independent images, each linked once, so no re-registration state is involved.
+    static ImageFixture exact;
+    static ImageFixture zeroSize;
+    zeroSize.map[0].descriptor = reinterpret_cast<Uptr>(zeroSize.zeroSizeDescriptor);
     const Uptr managedPc = reinterpret_cast<Uptr>(&ManagedEntry);
-    ElfUnloadQuiescence::LinkImage(metadata);
+
+    const Uptr exactMetadata = reinterpret_cast<Uptr>(&exact.header);
+    ElfUnloadQuiescence::LinkImage(exactMetadata);
     GC_EXPECT_TRUE(ElfUnloadQuiescence::IsManagedAddress(managedPc));
     GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(managedPc + 1));
-    ElfUnloadQuiescence::UnlinkImage(metadata);
+    ElfUnloadQuiescence::UnlinkImage(exactMetadata);
 
-    fixture.map[0].descriptor = reinterpret_cast<Uptr>(fixture.zeroSizeDescriptor);
-    ElfUnloadQuiescence::LinkImage(metadata);
+    const Uptr zeroSizeMetadata = reinterpret_cast<Uptr>(&zeroSize.header);
+    ElfUnloadQuiescence::LinkImage(zeroSizeMetadata);
     GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(managedPc));
-    ElfUnloadQuiescence::UnlinkImage(metadata);
-    fixture.map[0].descriptor = reinterpret_cast<Uptr>(fixture.descriptor);
+    ElfUnloadQuiescence::UnlinkImage(zeroSizeMetadata);
 }
 
 GC_TEST(ForwardManagedPc, ConcurrentReadDuringUnregister)
