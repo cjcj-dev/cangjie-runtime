@@ -209,7 +209,11 @@ static bool z_mremap_dontunmap_probe() {
     return false;
   }
   *static_cast<volatile char*>(src) = 0x5a;
-  void* const moved = mremap(src, ZGranuleSize, ZGranuleSize, MREMAP_MAYMOVE | MREMAP_DONTUNMAP);
+  // mremap(2) is variadic and new_address is read whenever MREMAP_DONTUNMAP is
+  // set, even without MREMAP_FIXED. Newer kernels reject a non-page-aligned
+  // new_address with EINVAL, so pass an explicit null hint instead of leaving
+  // the fifth argument as whatever happens to be in the register.
+  void* const moved = mremap(src, ZGranuleSize, ZGranuleSize, MREMAP_MAYMOVE | MREMAP_DONTUNMAP, nullptr);
   if (moved == MAP_FAILED) {
     (void)munmap(src, 2 * ZGranuleSize);
     return false;
