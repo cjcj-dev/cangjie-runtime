@@ -14,6 +14,9 @@
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
 #include "gc_unittest.hpp"
+#if defined(__linux__)
+#include "gc_managed_code_fixture.hpp"
+#endif
 #include "stack_map_config_scope.hpp"
 #if defined(__linux__)
 #include <sys/wait.h>
@@ -36,9 +39,11 @@ public:
 };
 struct Metadata {
     int32_t slot = 0;
-    uint32_t code[4] = {};
+    uint32_t unmappedCode[4] = {};
     int32_t descriptor[8] = {};
     alignas(Uptr) uint8_t stackmap[64] = {};
+    // Start PC: unmapped data unless a descriptor is published in the managed code map.
+    uint32_t* code = unmappedCode;
 };
 enum class Entry { HEAD, PROLOGUE, EH, RETURN, CALLER_SP, PROFILE, PROFILE_EMPTY };
 
@@ -68,11 +73,15 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             image.stackmap[2] = 0x11; // reg/slot index widths = 1
             image.stackmap[3] = 0x11; // line/derived index widths = 1
         }
+#if defined(__linux__)
+        if (descriptorPresent) {
+            image.code = GcUnitManagedCode::LinkSyntheticManagedCode(image.descriptor);
+        }
+#endif
         const Uptr pc = reinterpret_cast<Uptr>(image.code);
         if (entry == Entry::CALLER_SP) {
             std::fprintf(stderr, "METADATA_INPUT startPC=%p ip=%p\n", image.code, image.code + 1);
         }
-        ElfUnloadQuiescence::LinkImage(pc);
         if (entry == Entry::HEAD) {
             const auto head = CompressedStackMapHead::GetStackMapHead(pc, nullptr, pc + 4);
             if (head.GetInvalidReason(pc, pc + 4) != StackMapInvalidReason::ZERO_ENTRIES) { _exit(3); }

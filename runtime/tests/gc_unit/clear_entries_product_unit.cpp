@@ -57,6 +57,7 @@
 #include "ObjectModel/MArray.inline.h"
 #include "TypeInfoManager.h"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 
 #include "Heap/z/zAccess.hpp"
 #include "UnwindStack/StackInfo.h"
@@ -930,7 +931,7 @@ void IncomingAbortWitness(int)
 namespace {
 struct DerivedBaseMapImage {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t descriptorRest[6];
     uint32_t returnPollFlag;
@@ -945,7 +946,7 @@ void InitializeDerivedBaseMap(bool tagged)
     image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
         reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(image.pc));
+    image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
     auto put = [&](uint32_t value, unsigned width) {
         for (unsigned i = 0; i < width; ++i, ++bit) {
@@ -1430,7 +1431,7 @@ void InitializeAliasLeafMap(unsigned offset, unsigned width, unsigned bitmap,
     image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
         reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(image.pc));
+    image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
     auto put = [&](uint32_t value, unsigned width) {
         for (unsigned i = 0; i < width; ++i, ++bit) {
@@ -1711,7 +1712,7 @@ void InitializeOwnerDerivedMap(DerivedBaseMapImage& image)
     image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
         reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(image.pc));
+    image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
     auto put = [&](uint32_t value, unsigned width) {
         for (unsigned i = 0; i < width; ++i, ++bit) {

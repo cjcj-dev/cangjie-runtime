@@ -20,6 +20,7 @@
 #include "UnwindStack/StackFrameCursor.h"
 #include "Mutator/Mutator.h"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "stack_map_config_scope.hpp"
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
@@ -35,7 +36,7 @@ namespace {
 
 struct ReturnPointFuncDesc {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -113,7 +114,7 @@ uintptr_t ReturnPointStartPC()
         gReturnSlotDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gReturnSlotDesc.bits) -
             reinterpret_cast<char*>(&gReturnSlotDesc.stackMapOffset));
         BuildReturnPointBits(gReturnSlotDesc.bits);
-        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(gReturnSlotDesc.pc));
+        gReturnSlotDesc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&gReturnSlotDesc.stackMapOffset);
         gImageLinked = true;
     }
     return reinterpret_cast<uintptr_t>(gReturnSlotDesc.pc);

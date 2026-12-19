@@ -18,6 +18,7 @@
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "stack_map_config_scope.hpp"
 #include "UnwindStack/GcStackInfo.h"
 #include "UnwindStack/StackGrowStackInfo.h"
@@ -32,7 +33,7 @@ using namespace MapleRuntime;
 namespace {
 struct Descriptor {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -66,7 +67,7 @@ void InitDescriptor(Descriptor& d, uint64_t mask)
     b.Var(0); b.Var(0); b.Var(0); // empty slot table
     b.Var(0); b.Var(0); // empty line table
     b.Var(0); // empty derived table
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(d.pc));
+    d.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&d.stackMapOffset);
 }
 
 // Independent oracle: register order emitted by the 15 push instructions,

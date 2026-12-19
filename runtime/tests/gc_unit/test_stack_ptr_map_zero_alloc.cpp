@@ -32,6 +32,7 @@
 #include "TypeInfoManager.h"
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "stack_map_config_scope.hpp"
 
 extern "C" void MCC_WriteRefField(MapleRuntime::ObjectPtr, MapleRuntime::ObjectPtr, MapleRuntime::RefField<false>*);
@@ -111,7 +112,7 @@ struct MapBits {
 
 struct WatermarkDescriptor {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -181,7 +182,7 @@ struct GcRegOnlyWatermarkChain {
         bits.Var(0); bits.Var(0); // line table
         bits.Var(1); bits.Put(0, 1); bits.Put(2, 2); // derived slot index 2
         std::memcpy(descStorage.bits, bits.data, sizeof(descStorage.bits));
-        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(descStorage.pc));
+        descStorage.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&descStorage.stackMapOffset);
 
         for (unsigned i = 1; i < 14; ++i) {
             frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;
@@ -833,7 +834,7 @@ struct SlotWatermarkChain {
         bits.Var(1); bits.Var(8); bits.Var(16); bits.Put(0xf0, 8); bits.Put(slotMask, 16);
         bits.Var(0); bits.Var(0); bits.Var(0); // empty LineNumTable & DerivedPtrTable
         std::memcpy(descStorage.bits, bits.data, sizeof(descStorage.bits));
-        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(descStorage.pc));
+        descStorage.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&descStorage.stackMapOffset);
 
         for (unsigned i = 1; i < 14; ++i) {
             frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;

@@ -33,6 +33,7 @@
 
 extern "C" uint32_t unwindPCForReturnSafepointHandlerStub;
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "stack_map_config_scope.hpp"
 #include "runtime_stub_symbols.hpp"
 #include "Exception/Exception.h"
@@ -59,7 +60,7 @@ namespace {
 
 struct Descriptor {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -98,7 +99,7 @@ void InitDescriptor(Descriptor& desc, uint64_t mask)
     bits.Var(0); bits.Var(0); bits.Var(0);
     bits.Var(0); bits.Var(0);
     bits.Var(0);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(desc.pc));
+    desc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&desc.stackMapOffset);
 }
 
 constexpr unsigned savedGprs[] = {0, 3, 2, 1, 5, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -158,7 +159,7 @@ struct PointerChain {
         bits.Var(1); bits.Var(16); bits.Put(1u << R13, 16);
         bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
         bits.Var(0); bits.Var(0); bits.Var(0);
-        ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(desc.pc));
+        desc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&desc.stackMapOffset);
         for (unsigned i = 1; i < 14; ++i) {
             frames[i][55] = reinterpret_cast<uintptr_t>(desc.pc) + 9;
             frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
@@ -328,6 +329,7 @@ namespace {
 extern "C" {
 void InvokeLiveEHThrow(ThreadLocalData*, BaseObject*, BaseObject*, uintptr_t*, uint32_t**);
 void LiveEHManagedEntry();
+extern unsigned char LiveEHDescriptor[];
 extern unsigned char LiveEHThrowReturn[];
 extern unsigned char LiveEHStackMap[128];
 }
@@ -402,6 +404,8 @@ LiveEHThrowReturn:
 .size LiveEHManagedEntry,.-LiveEHManagedEntry
 .data
 .p2align 3
+.global LiveEHDescriptor
+.hidden LiveEHDescriptor
 LiveEHDescriptor:
  .long LiveEHStackMap-.
  .long .Llive_managed_end-LiveEHManagedEntry
@@ -474,7 +478,7 @@ GC_OTHER_VM_TEST(ExceptionWatermark, RealThrowCatchWithLiveR13DuringMark)
     bits.Var(1); bits.Var(16); bits.Put(1u << R13, 16);
     bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
     bits.Var(0); bits.Var(0); bits.Var(0);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(LiveEHManagedEntry));
+    GcUnitManagedCode::LinkManagedFunction(reinterpret_cast<const void*>(LiveEHManagedEntry), LiveEHDescriptor);
     GC_EXPECT_FALSE(owner.GetStackWatermark().processing_started());
     GC_EXPECT_TRUE(ZGeneration::young()->is_phase_mark() && ZGeneration::old()->is_phase_mark());
     InvokeLiveEHThrow(tls, heap.obj1, heap.obj0, observed, &owner.GetUnwindContext().anchorFA);

@@ -3,6 +3,7 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 #include "gc_heap_fixture.hpp"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "stack_map_config_scope.hpp"
 #include "gc_generation_test.hpp"
 #include "b09_runtime_fixture.hpp"
@@ -368,7 +369,7 @@ struct FrameRootInput : FrameInfo {
 };
 struct FrameRootMapImage {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t descriptorRest[6];
     uint32_t returnPollFlag;
@@ -387,7 +388,7 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
         reinterpret_cast<char*>(&image.descriptorOffset));
     image.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(image.bits) -
         reinterpret_cast<char*>(&image.stackMapOffset));
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(image.pc));
+    image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
     auto put = [&](uint32_t value, unsigned width) {
         for (unsigned i = 0; i < width; ++i, ++bit) {

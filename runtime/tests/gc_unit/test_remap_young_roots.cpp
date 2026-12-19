@@ -10,6 +10,7 @@
 
 #include "Heap/z/zStackWatermark.hpp"
 #include "gc_unittest.hpp"
+#include "gc_managed_code_fixture.hpp"
 #include "Mutator/ThreadLocal.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
@@ -53,11 +54,10 @@ private:
     MutatorManager manager;
 };
 
-static void ManagedFrameIp() {}
 
 struct EmptyFuncDesc {
     int32_t descriptorOffset;
-    uint32_t pc;
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -66,7 +66,7 @@ struct EmptyFuncDesc {
 
 struct ReturnFuncDesc {
     int32_t descriptorOffset;
-    uint32_t pc[4];
+    uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
     uint32_t returnPollFlag;
@@ -144,14 +144,22 @@ void EnsureImages()
     var(0);
     var(0);
     var(0);
-    ElfUnloadQuiescence::LinkImage(reinterpret_cast<uintptr_t>(gReturnDesc.pc));
+    gEmptyDesc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&gEmptyDesc.stackMapOffset);
+    gReturnDesc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&gReturnDesc.stackMapOffset);
     gImagesReady = true;
 }
 
 uintptr_t EmptyStartPC()
 {
     EnsureImages();
-    return reinterpret_cast<uintptr_t>(&gEmptyDesc.pc);
+    return reinterpret_cast<uintptr_t>(gEmptyDesc.pc);
+}
+
+// Return address inside the synthetic empty function: only PCs published in
+// the managed code map are managed frames.
+const uint32_t* ManagedFrameIp()
+{
+    return reinterpret_cast<const uint32_t*>(EmptyStartPC() + 16);
 }
 
 void LinkManaged(ChainNode& node, FrameAddress* caller, const uint32_t* ip)
@@ -346,13 +354,13 @@ GC_TEST(StackWatermark, RemapRetainsLogicalStackIdentityAcrossGrow)
     ChainNode nodes[6];
     std::memset(nodes, 0, sizeof(nodes));
     for (int i = 0; i < 5; ++i) {
-        LinkManaged(nodes[i], &nodes[i + 1].fa, reinterpret_cast<const uint32_t*>(&ManagedFrameIp));
+        LinkManaged(nodes[i], &nodes[i + 1].fa, ManagedFrameIp());
     }
     nodes[5].fa.callerFrameAddress = nullptr;
     nodes[5].fa.returnAddress = nullptr;
     UnwindContext& context = owner.GetUnwindContext();
     context.frameInfo.mFrame.SetFA(&nodes[0].fa);
-    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(&ManagedFrameIp));
+    context.frameInfo.mFrame.SetIP(ManagedFrameIp());
     context.frameInfo.mFrame.SetSP(0x8000);
     context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
     StackWatermarkSet::start_processing(owner);
@@ -472,10 +480,10 @@ GC_TEST(StackWatermark, ReturnRootIdentityAcrossRequest)
     ChainNode anchor;
     std::memset(&caller, 0, sizeof(caller));
     std::memset(&anchor, 0, sizeof(anchor));
-    LinkManaged(caller, &anchor.fa, reinterpret_cast<const uint32_t*>(&ManagedFrameIp));
+    LinkManaged(caller, &anchor.fa, ManagedFrameIp());
     anchor.fa.returnAddress = nullptr;
     stub->callerFrameAddress = &caller.fa;
-    stub->returnAddress = reinterpret_cast<const uint32_t*>(&ManagedFrameIp);
+    stub->returnAddress = ManagedFrameIp();
     const uintptr_t startPC = reinterpret_cast<uintptr_t>(gReturnDesc.pc);
     *StubSlot(stub, kStartSlot) = startPC;
     *StubSlot(stub, kSiteSlot) = startPC + 16;
