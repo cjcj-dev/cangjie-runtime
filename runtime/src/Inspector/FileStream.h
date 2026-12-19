@@ -13,12 +13,53 @@
 #include <iosfwd>
 #include <utility>
 #include "Base/Panic.h"
-#include "Inspector/Stream.h"
+#include <functional>
+#include <string>
+#include <vector>
+#include "Base/LogFile.h"
 
 namespace MapleRuntime {
+enum MsgType : uint32_t {
+    DUMPHEAPSNAPSHOT = 0,
+    ALLOCATION = 1,
+    HEAPUSAGE = 2,
+    DISABLE = 3,
+    END = 4,
+    STATSUPDATE = 5,
+};
+
+class HeapProfilerStream {
+public:
+    static HeapProfilerStream& GetInstance()
+    {
+        static HeapProfilerStream instance;
+        return instance;
+    }
+    static HeapProfilerStream& GetHeapStatsInstance()
+    {
+        static HeapProfilerStream heapStatsInstance;
+        return heapStatsInstance;
+    }
+    using SendMsgCB =  std::function<void(const std::string& message)>;
+    HeapProfilerStream() : sendMsg(nullptr) {}
+    void SetHandler(SendMsgCB sendMsgInit);
+    bool SetMessageID(const std::string &message);
+    CString GetMessageID();
+    void SetContext(MsgType type);
+    void EndOfStream() {}
+    int GetSize();
+    bool WriteChunk(char* data, int32_t size);
+
+private:
+    std::string start;
+    std::string end;
+    SendMsgCB sendMsg;
+    CString messageId;
+};
+
 class StreamWriter {
 public:
-    explicit StreamWriter(Stream* stream)
+    explicit StreamWriter(HeapProfilerStream* stream)
         : stream_(stream), chunkSize_(stream->GetSize()), chunk_(chunkSize_), current_(0)
     {
     }
@@ -95,48 +136,10 @@ private:
         current_ = 0;
     }
 
-    Stream* stream_ {nullptr};
+    HeapProfilerStream* stream_ {nullptr};
     int chunkSize_ {0};
     std::vector<char> chunk_;
     int current_ {0};
-};
-
-enum MsgType : uint32_t {
-    DUMPHEAPSNAPSHOT = 0,
-    ALLOCATION = 1,
-    HEAPUSAGE = 2,
-    DISABLE = 3,
-    END = 4,
-    STATSUPDATE = 5,
-};
-
-class HeapProfilerStream : public Stream {
-public:
-    static HeapProfilerStream& GetInstance()
-    {
-        static HeapProfilerStream instance;
-        return instance;
-    }
-    static HeapProfilerStream& GetHeapStatsInstance()
-    {
-        static HeapProfilerStream heapStatsInstance;
-        return heapStatsInstance;
-    }
-    using SendMsgCB =  std::function<void(const std::string& message)>;
-    HeapProfilerStream() : sendMsg(nullptr) {}
-    void SetHandler(SendMsgCB sendMsgInit);
-    bool SetMessageID(const std::string &message);
-    CString GetMessageID();
-    void SetContext(MsgType type);
-    void EndOfStream() override {}
-    int GetSize() override;
-    bool WriteChunk(char* data, int32_t size) override;
-
-private:
-    std::string start;
-    std::string end;
-    SendMsgCB sendMsg;
-    CString messageId;
 };
 }
 #endif
