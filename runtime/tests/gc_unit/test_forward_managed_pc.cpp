@@ -45,6 +45,28 @@ GC_TEST(ForwardManagedPc, ExactMapAndSameImageNativeMiss)
     GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(&ManagedEntry)));
 }
 
+GC_TEST(ForwardManagedPc, MapAdvertisementIsRequired)
+{
+    static ImageFixture fixture;
+    const Uptr metadata = reinterpret_cast<Uptr>(&fixture.header);
+    fixture.header.flags = 0;
+    ElfUnloadQuiescence::LinkImage(metadata);
+    GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(&ManagedEntry)));
+    ElfUnloadQuiescence::UnlinkImage(metadata);
+    fixture.header.flags = CJ_HEADER_FLAG_MANAGED_CODE_MAP;
+}
+
+GC_TEST(ForwardManagedPc, MapDescriptorPairingIsExact)
+{
+    static ImageFixture fixture;
+    const Uptr metadata = reinterpret_cast<Uptr>(&fixture.header);
+    fixture.map[0].second = reinterpret_cast<Uptr>(fixture.descriptor) + sizeof(Uptr);
+    ElfUnloadQuiescence::LinkImage(metadata);
+    GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(&ManagedEntry)));
+    ElfUnloadQuiescence::UnlinkImage(metadata);
+    fixture.map[0].second = reinterpret_cast<Uptr>(fixture.descriptor);
+}
+
 GC_TEST(ForwardManagedPc, ConcurrentReadDuringUnregister)
 {
     static ImageFixture fixture;

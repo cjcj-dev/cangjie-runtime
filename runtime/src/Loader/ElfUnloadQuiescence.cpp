@@ -1080,7 +1080,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     // range. This works for ELF, COFF, and Mach-O without section-name or
     // file-header parsing in the signal-time lookup path.
     const auto* header = reinterpret_cast<const CJFileHeaderV2*>(imageAddress);
-    if (image->functions.empty() && header->magic == CJ_METADATA_MAGIC &&
+    if (image->functions.empty() && (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) != 0 &&
+        header->magic == CJ_METADATA_MAGIC &&
         header->version == CJ_METADATA_VERSION_V2) {
         // New startup objects append this range after the V2 header,
         // preserving the legacy CJFileHeaderV2 layout for older images/files.
