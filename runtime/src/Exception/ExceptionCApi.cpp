@@ -11,7 +11,7 @@
 #include "Common/Runtime.h"
 #include "Exception.h"
 #include "ExceptionManager.h"
-#include "Loader/ILoader.h"
+#include "Loader/CjFileLoader/CjFileLoader.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
 #include "schedule.h"

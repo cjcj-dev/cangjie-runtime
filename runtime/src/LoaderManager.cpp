@@ -13,9 +13,10 @@
 #include <dlfcn.h>
 #endif
 
+#include <new>
+
 #include "Base/ImmortalWrapper.h"
 #include "Interpreter/Options.h"
-#include "Loader/ILoader.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "LoaderManager.h"
 #include "Interpreter/InterpreterSpecific.h"
@@ -36,7 +37,8 @@ LoaderManager* LoaderManager::GetInstance()
 LoaderManager::LoaderManager() noexcept
 {
     isReleased = false;
-    loader = ILoader::CreateLoader();
+    loader = new (std::nothrow) CJFileLoader();
+    CHECK_DETAIL(loader != nullptr, "new loader fail");
     loader->Init();
     initStatus.store(false, std::memory_order_relaxed);
 }
@@ -49,7 +51,7 @@ LoaderManager::~LoaderManager() noexcept
     isReleased = true;
 }
 
-ILoader* LoaderManager::GetLoader() const
+CJFileLoader* LoaderManager::GetLoader() const
 {
     if (UNLIKELY(loader == nullptr)) {
         LOG(RTLOG_ERROR, "LoaderManager::GetLoader returns nullptr, this=%p, isReleased=%d, initStatus=%d.",

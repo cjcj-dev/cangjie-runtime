@@ -18,7 +18,7 @@
 #include "Interpreter/Options.h"
 #include "Base/CString.h"
 #include "ObjectModel/MClass.h"
-#include "Loader/ILoader.h"
+#include "Loader/CjFileLoader/CjFileLoader.h"
 #include "Loader/NativeImageRetention.h"
 
 namespace MapleRuntime {
@@ -75,7 +75,7 @@ public:
     Uptr FindSymbol(const CString libName, const CString symbolName) const;
     bool LibInit(const char* libName) const;
 
-    ILoader* GetLoader() const;
+    CJFileLoader* GetLoader() const;
     static LoaderManager* GetInstance();
     bool GetInitStatus() const;
     static bool GetReleaseStatus() { return isReleased; }
@@ -114,7 +114,7 @@ private:
 #endif
     StaticRootTable _static_roots;
     static bool isReleased;
-    ILoader* loader;
+    CJFileLoader* loader;
     std::atomic<bool> initStatus;
     std::mutex loadedImgsMtx;
     std::vector<Uptr> preLoadedImages;

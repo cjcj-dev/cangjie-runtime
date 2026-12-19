@@ -22,7 +22,6 @@
 #include "ExceptionManager.inline.h"
 #include "Interpreter/Options.h"
 #include "LoaderManager.h"
-#include "Loader/ILoader.h"
 #include "Loader/CjFileLoader/CjFileLoader.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "MClass.inline.h" // module internal header
@@ -821,7 +820,7 @@ void TypeInfo::AddResolvedMTable(TypeInfo* itf, U32 itfUUID, ExtensionData* exte
     // Resolve/initialize before catalog acquisition. The existing table lock
     // precedes catalog (outer resolution already uses this order). Commit the
     // persistent entry only while its image and TI dependencies remain linked.
-    auto* loader = static_cast<CJFileLoader*>(LoaderManager::GetInstance()->GetLoader());
+    auto* loader = LoaderManager::GetInstance()->GetLoader();
     std::lock_guard<std::recursive_mutex> catalogLock(loader->catalogMutex);
     if (!loader->CanPublishAddress(extensionData) || !loader->CanPublishTypeInfo(this) ||
         !loader->CanPublishTypeInfo(itf)) { return; }

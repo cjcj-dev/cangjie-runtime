@@ -15,12 +15,16 @@
 #include "Interpreter/Options.h"
 #include "Base/HashUtils.h"
 #include "Base/Types.h"
-#include "Loader/ILoader.h"
+#include "Base/CString.h"
+#include "Common/TypeDef.h"
+#include "ObjectModel/ExtensionData.h"
+#include "ObjectModel/TypeExt.h"
+#include "Loader/BinaryFile/BaseFile.h"
 #include "os/Loader.h"
 #include "Loader/CjSemanticVersion/CjSemanticVersion.h"
 #include "RuntimeConfig.h"
 namespace MapleRuntime {
-class CJFileLoader : public ILoader {
+class CJFileLoader {
     friend class CJFileLoaderTest;
     friend class TypeInfo;
 public:
@@ -31,7 +35,7 @@ public:
         binLoadApi.getBinaryInfoFromAddress = &Os::Loader::GetBinaryInfoFromAddress;
         binLoadApi.findSymbol = &Os::Loader::FindSymbol;
     }
-    ~CJFileLoader() override
+    ~CJFileLoader()
     {
         binLoadApi.binLoad = nullptr;
         binLoadApi.binUnload = nullptr;
@@ -39,48 +43,48 @@ public:
         binLoadApi.findSymbol = nullptr;
     }
 
-    void Init() override {}
-    void Fini() override;
+    void Init() {}
+    void Fini();
 
-    void RegisterLoadFile(Uptr address) override;
-    void UnregisterLoadFile(Uptr address) override;
+    void RegisterLoadFile(Uptr address);
+    void UnregisterLoadFile(Uptr address);
     void AddLoadedFiles(BaseFile* baseFile);
     void AddPackageInfos(BaseFile* baseFile);
     void RemoveLoadedFiles(BaseFile* baseFile);
     void ClearLoadedFiles();
-    void VisitBaseFile(const std::function<bool(BaseFile*)>& f) const override;
-    bool LibInit(const char* libName) override;
-    void* LoadCJLibrary(const char* libName) override;
+    void VisitBaseFile(const std::function<bool(BaseFile*)>& f) const;
+    bool LibInit(const char* libName);
+    void* LoadCJLibrary(const char* libName);
 #ifdef INTERPRETER_ENABLED
-    void* LoadInterpreter(const char* libName) override;
+    void* LoadInterpreter(const char* libName);
 #endif
-    int UnloadLibrary(const char* libName) override;
-    Uptr FindSymbol(const CString libName, const CString symName) const override;
-    bool DoInitImage(BaseFile* baseFile) override;
-    BaseFile* GetBaseFile(CString fileName) const override;
+    int UnloadLibrary(const char* libName);
+    Uptr FindSymbol(const CString libName, const CString symName) const;
+    bool DoInitImage(BaseFile* baseFile);
+    BaseFile* GetBaseFile(CString fileName) const;
     auto GetBinaryInfoFromAddressFunc() const { return binLoadApi.getBinaryInfoFromAddress; }
-    TypeInfo* FindTypeInfoFromLoadedFiles(const char* className) override;
-    TypeTemplate* FindTypeTemplateFromLoadedFiles(const char* className) override;
-    void RecordTypeInfo(TypeInfo* ti) override;
-    PackageInfo* GetPackageInfo(const char* packageName) const override;
+    TypeInfo* FindTypeInfoFromLoadedFiles(const char* className);
+    TypeTemplate* FindTypeTemplateFromLoadedFiles(const char* className);
+    void RecordTypeInfo(TypeInfo* ti);
+    PackageInfo* GetPackageInfo(const char* packageName) const;
     bool VisitPackageInfoByPath(
-        const char* path, const std::function<void(PackageInfo*)>& visitor) override;
-    void RemovePackageInfo(const char* path) override;
-    bool FileHasLoaded(const char* path) override;
-    bool FileHasMultiPackage(const char* path) override;
-    void GetSubPackages(PackageInfo* packageInfo, std::vector<PackageInfo*> &subPackages) override;
+        const char* path, const std::function<void(PackageInfo*)>& visitor);
+    void RemovePackageInfo(const char* path);
+    bool FileHasLoaded(const char* path);
+    bool FileHasMultiPackage(const char* path);
+    void GetSubPackages(PackageInfo* packageInfo, std::vector<PackageInfo*> &subPackages);
     void VisitExtensionData(
-        TypeInfo* ti, const std::function<bool(ExtensionData* ed)>& f, TypeTemplate* tt) const override;
-    bool CheckPackageCompatibility(BaseFile* file) override;
-    void TryThrowException(Uptr fileMetaAddr) override;
+        TypeInfo* ti, const std::function<bool(ExtensionData* ed)>& f, TypeTemplate* tt) const;
+    bool CheckPackageCompatibility(BaseFile* file);
+    void TryThrowException(Uptr fileMetaAddr);
     BaseFile* GetBaseFileByMetaAddr(Uptr fileMetaAddr);
-    BaseFile* CreateFileRefFromAddr(Uptr address) override;
-    U32 GetNumOfInterface(TypeInfo* typeInfo) override;
-    TypeInfo* GetInterface(TypeInfo* typeInfo, U32 idx) override;
-    TypeExt* GetTypeExt(void* type) override;
-    void RegisterTypeExt(BaseFile* baseFile) override;
+    BaseFile* CreateFileRefFromAddr(Uptr address);
+    U32 GetNumOfInterface(TypeInfo* typeInfo);
+    TypeInfo* GetInterface(TypeInfo* typeInfo, U32 idx);
+    TypeExt* GetTypeExt(void* type);
+    void RegisterTypeExt(BaseFile* baseFile);
 #ifdef __OHOS__
-    void RegisterLoadFunc(void* loadFunc, void* loadLibraryFunc) override;
+    void RegisterLoadFunc(void* loadFunc, void* loadLibraryFunc);
 #endif
 
 protected:

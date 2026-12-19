@@ -13,7 +13,7 @@
 #include "Common/StackType.h"
 #include "ExceptionManager.inline.h"
 #include "Loader/BinaryFile/BaseFile.h"
-#include "Loader/ILoader.h"
+#include "Loader/CjFileLoader/CjFileLoader.h"
 #include "LoaderManager.h"
 #include "Mutator/Mutator.h"
 #include "Loader/ElfUnloadQuiescence.h"

@@ -10,7 +10,7 @@
 #include "FieldInfo.h"
 #include "Base/Log.h"
 #include "Base/Globals.h"
-#include "Loader/ILoader.h"
+#include "Loader/CjFileLoader/CjFileLoader.h"
 #include "Heap/z/zHeap.hpp"
 #include "ExceptionManager.inline.h"
 #include "ObjectModel/MObject.inline.h"
