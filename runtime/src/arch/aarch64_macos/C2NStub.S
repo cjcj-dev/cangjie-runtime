@@ -87,7 +87,7 @@ MRT_AARCH64_STUB_CALLEE_GPRS(MRT_AARCH64_CHECK_CALLEE_SLOT)
 //                 | arg9         |
 //   stub sp  -->  | arg8         | <== MCC_C2NStub frame ends at here
 
-    .section __TEXT,__cjrt_text,regular
+    .section __TEXT,__text,regular
     .align 2
     .global _CJ_MCC_C2NStub
 _CJ_MCC_C2NStub:

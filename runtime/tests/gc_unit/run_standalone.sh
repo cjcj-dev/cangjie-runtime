@@ -348,6 +348,7 @@ MAIN_SOURCES=(
   "$SRC/test_handshake_native_transition.cpp"
   "$SRC/test_stackmap_base_capture.cpp"
   "$SRC/test_empty_stackmap.cpp"
+  "$SRC/test_forward_managed_pc.cpp"
   "$SRC/test_gcflags_stackmap.cpp"
   "$SRC/test_stub_register_roots.cpp"
   "$SRC/test_stack_grow_null_base.cpp"

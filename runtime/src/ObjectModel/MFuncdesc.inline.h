@@ -70,6 +70,9 @@ inline FuncDescRef MFuncDesc::GetFuncDesc(FrameAddress* fa)
 inline FuncDescRef MFuncDesc::GetFuncDesc(Uptr startPC, Uptr hintDescriptor)
 {
     ElfUnloadQuiescence::ReadScope reader;
+    if (ElfUnloadQuiescence::IsManagedAddress(startPC)) {
+        return reinterpret_cast<FuncDescRef>(ElfUnloadQuiescence::FindFunctionDescriptor(startPC, hintDescriptor));
+    }
     if (!ElfUnloadQuiescence::IsLinkedAddress(startPC)) {
         return nullptr;
     }

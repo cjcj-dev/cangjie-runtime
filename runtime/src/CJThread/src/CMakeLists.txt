@@ -74,77 +74,10 @@ $<TARGET_OBJECTS:sema>
 $<TARGET_OBJECTS:external>
 )
 
-if ((${PLATFORM_NAME} STREQUAL "ios_cangjie" OR ${PLATFORM_NAME} STREQUAL "ios_simulator_aarch64_cangjie" OR
-     ${PLATFORM_NAME} STREQUAL "mac_x86_64_cangjie" OR ${PLATFORM_NAME} STREQUAL "mac_aarch64_cangjie" OR
-     ${PLATFORM_NAME} STREQUAL "ios_cangjie_x86_64" OR ${PLATFORM_NAME} STREQUAL "ios_simulator_x86_64_cangjie") AND
-    ("${APPLE_STATIC_BUILD}" STREQUAL "true"))
-    set(_CJTHREAD_MACHO_RENAME_ARGS
-        "${CMAKE_SOURCE_DIR}/../../build/rename_section.py" macho
-        --compiler "${CMAKE_C_COMPILER}")
-    if (${PLATFORM_NAME} STREQUAL "ios_simulator_aarch64_cangjie")
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --target "arm64-apple-ios11-simulator")
-    elseif (${PLATFORM_NAME} STREQUAL "ios_simulator_x86_64_cangjie")
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --target "x86_64-apple-ios11-simulator")
-    elseif (${PLATFORM_NAME} STREQUAL "ios_cangjie" OR ${PLATFORM_NAME} STREQUAL "ios_cangjie_x86_64")
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --target "arm64-apple-ios11")
-    elseif (${PLATFORM_NAME} STREQUAL "mac_x86_64_cangjie")
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --target "x86_64-apple-darwin")
-        if (CMAKE_OSX_DEPLOYMENT_TARGET)
-            list(APPEND _CJTHREAD_MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-        endif()
-    elseif (${PLATFORM_NAME} STREQUAL "mac_aarch64_cangjie")
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --target "arm64-apple-darwin")
-        if (CMAKE_OSX_DEPLOYMENT_TARGET)
-            list(APPEND _CJTHREAD_MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-        endif()
-    elseif (CMAKE_OSX_DEPLOYMENT_TARGET)
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-    endif()
-    if (CMAKE_IOS_SDK_ROOT)
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --sysroot "${CMAKE_IOS_SDK_ROOT}")
-    elseif (CMAKE_OSX_SYSROOT)
-        list(APPEND _CJTHREAD_MACHO_RENAME_ARGS --sysroot "${CMAKE_OSX_SYSROOT}")
-    endif()
-    add_custom_command(TARGET cangjie-thread PRE_BUILD
-        COMMAND "${Python3_EXECUTABLE}" ${_CJTHREAD_MACHO_RENAME_ARGS}
-            "$<TARGET_OBJECTS:schedule>"
-            "$<TARGET_OBJECTS:log>"
-            "$<TARGET_OBJECTS:netpoll>"
-            "$<TARGET_OBJECTS:basetime>"
-            "$<TARGET_OBJECTS:timer>"
-            "$<TARGET_OBJECTS:syscall>"
-            "$<TARGET_OBJECTS:waitqueue>"
-            "$<TARGET_OBJECTS:sema>"
-            "$<TARGET_OBJECTS:external>"
-        VERBATIM
-    )
-endif()
-
 if (TARGET_ARCH)
 install(TARGETS cangjie-thread ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 set(STRIP_PROGRAM strip)
 
-if (NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
-    get_filename_component(_CJ_THREAD_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
-    if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        # llvm-objcopy does not support --rename-section on COFF; prefer GNU objcopy.
-        find_program(CJTHREAD_OBJCOPY
-            NAMES objcopy x86_64-w64-mingw32-objcopy llvm-objcopy
-            HINTS "${_CJ_THREAD_TOOLCHAIN_BIN_DIR}"
-            REQUIRED)
-        install_cjthread_postprocess(${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../../build/rename_section.py coff --objcopy ${CJTHREAD_OBJCOPY} --prefix .text_th$m)
-    else()
-        if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
-            set(CJTHREAD_OBJCOPY "${CMAKE_OBJCOPY}")
-        else()
-            find_program(CJTHREAD_OBJCOPY
-                NAMES llvm-objcopy objcopy
-                HINTS "${_CJ_THREAD_TOOLCHAIN_BIN_DIR}"
-                REQUIRED)
-        endif()
-        install_cjthread_postprocess(${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../../build/rename_section.py elf --objcopy ${CJTHREAD_OBJCOPY} --target-section cjthread_text)
-    endif()
-endif()
 if(CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel")
     if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     install_cjthread_postprocess(${STRIP_PROGRAM} -x)

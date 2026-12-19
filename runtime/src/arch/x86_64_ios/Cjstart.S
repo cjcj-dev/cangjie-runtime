@@ -44,7 +44,7 @@ Lfunc_fini_end:
 L_CJMetadataHeader:
     .long 0x12345678
     .long 0x80000001
-    .quad 0
+    .quad 1 // flags: CJ_HEADER_FLAG_MANAGED_CODE_MAP
     .quad section$start$__DATA_CONST$__cjsdkversion
     .quad section$end$__DATA_CONST$__cjsdkversion
     .quad section$start$__DATA_CONST$__cjmethodinfo
@@ -85,6 +85,8 @@ L_CJMetadataHeader:
     .quad section$end$__DATA_CONST$__cjref_gi
     .quad section$start$__DATA_CONST$__cjtype_ext
     .quad section$end$__DATA_CONST$__cjtype_ext
+    .quad section$start$__CJ_METADATA$__cjfuncmap
+    .quad section$end$__CJ_METADATA$__cjfuncmap
 
     // Public exact-image witness used by ElfUnloadQuiescence Mach-O retention.
     .section __DATA_CONST,__const

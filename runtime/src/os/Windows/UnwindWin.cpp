@@ -90,7 +90,8 @@ FrameInfo GetCurFrameInfo(WinModuleManager& winModuleManager, Uptr pc, Uptr sp)
     FrameInfo frameInfo(reinterpret_cast<uint32_t*>(startProc));
     frameInfo.mFrame.SetIP(reinterpret_cast<uint32_t*>(pc));
 
-    if (frameInfo.mFrame.IsRuntimeFrame()) {
+    const bool managed = ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(pc));
+    if (!managed) {
         // 8: the first slot is pushed rbp
         frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(sp + stackOffset - 8));
     } else {
@@ -154,7 +155,9 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
         frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(
             reinterpret_cast<Uptr>(curFrame.GetFA()) + mutator->GetStackGrowFrameSize()));
     } else {
-        if (status != UnwindContextStatus::RISKY && !(frameInfo.mFrame.IsRuntimeFrame())) {
+        const bool managed = ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(callerPC));
+        if (status != UnwindContextStatus::RISKY &&
+            managed) {
             FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
             CHECK_DETAIL(funcDesc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                          reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(curFrame.GetIP()));

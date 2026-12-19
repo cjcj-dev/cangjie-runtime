@@ -70,13 +70,14 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     CJMETA_COFF_BOUNDS .cjrflv, dw, reflect_gv
     CJMETA_COFF_BOUNDS .cjrflg, dw, reflect_generic_ti
     CJMETA_COFF_BOUNDS .cjtpe, dw, type_ext
+    CJMETA_COFF_BOUNDS .cjfuncmap, dr, managed_code_map
 
     .section  .header,"dw"
     .p2align  4
 .L_CJMetadataHeader:
     .long 0x12345678
     .long 0x80000001
-    .quad 0
+    .quad 1 // flags: CJ_HEADER_FLAG_MANAGED_CODE_MAP
     .quad .Lstart_sdk_version
     .quad .Lstop_sdk_version
     .quad .Lstart_methodinfo
@@ -117,6 +118,8 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     .quad .Lstop_reflect_generic_ti
     .quad .Lstart_type_ext
     .quad .Lstop_type_ext
+    .quad .Lstart_managed_code_map
+    .quad .Lstop_managed_code_map
 
     // Pointer to the image's .header metadata table, dereferenced by
     // X86AsmPrinter::emitMetadataAddress() in _CGP* package pre-init hooks.

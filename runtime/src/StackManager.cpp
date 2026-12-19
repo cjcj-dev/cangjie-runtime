@@ -62,10 +62,6 @@ Uptr STACK_ADDR_MAX = UINT32_MAX;
 #else
 Uptr STACK_ADDR_MAX = ULLONG_MAX;
 #endif
-Uptr StackManager::rtStartAddr = STACK_ADDR_MAX;
-Uptr StackManager::rtEndAddr = 0;
-Uptr StackManager::cjThreadStartAddr = STACK_ADDR_MAX;
-Uptr StackManager::cjThreadEndAddr = 0;
 Uptr StackManager::cjcSoStartAddr = STACK_ADDR_MAX;
 Uptr StackManager::cjcSoEndAddr = 0;
 Uptr StackManager::traceSoStartAddr = STACK_ADDR_MAX;
@@ -73,49 +69,6 @@ Uptr StackManager::traceSoEndAddr = 0;
 #ifdef INTERPRETER_ENABLED
 Uptr StackManager::interpreterSoStartAddr = ULLONG_MAX;
 Uptr StackManager::interpreterSoEndAddr = 0;
-#endif
-
-#if defined(COMPILE_DYNAMIC)
-#if !defined(__APPLE__)
-extern "C" Uptr* g_runtimeDynamicStart;
-extern "C" Uptr* g_runtimeDynamicEnd;
-#endif
-#else
-#if defined(__APPLE__)
-extern "C" {
-extern char g_cjrtTextStart __asm("section$start$__TEXT$__cjrt_text");
-extern char g_cjrtTextEnd __asm("section$end$__TEXT$__cjrt_text");
-}
-#elif defined(_WIN64)
-extern "C" {
-extern char g_cjrtTextStart[];
-extern char g_cjrtTextEnd[];
-extern char g_cjThreadTextStart[];
-extern char g_cjThreadTextEnd[];
-}
-__asm__(
-    ".section .text_rt$a,\"xr\"\n"
-    ".globl g_cjrtTextStart\n"
-    "g_cjrtTextStart:\n"
-    ".section .text_rt$z,\"xr\"\n"
-    ".globl g_cjrtTextEnd\n"
-    "g_cjrtTextEnd:\n"
-    ".section .text_th$a,\"xr\"\n"
-    ".globl g_cjThreadTextStart\n"
-    "g_cjThreadTextStart:\n"
-    ".section .text_th$z,\"xr\"\n"
-    ".globl g_cjThreadTextEnd\n"
-    "g_cjThreadTextEnd:\n"
-    ".text\n"
-);
-#else
-extern "C" {
-__attribute__((weak, visibility("hidden"))) extern char __start_cjrt_text[];
-__attribute__((weak, visibility("hidden"))) extern char __stop_cjrt_text[];
-__attribute__((weak, visibility("hidden"))) extern char __start_cjthread_text[];
-__attribute__((weak, visibility("hidden"))) extern char __stop_cjthread_text[];
-}
-#endif
 #endif
 
 extern "C" void MRT_LibraryOnLoad(uint64_t address, bool enableGC);
@@ -333,9 +286,7 @@ static void GetEachSoAddrScope(std::vector<CString>& soNameVec)
         char* baseName = CString::BaseName(lineStr);
         auto it = std::find(soNameVec.begin(), soNameVec.end(), baseName);
         if (it != soNameVec.end()) {
-            if (strcmp(baseName, LIBCANGJIE_RUNTIME ".so\n") == 0) {
-                GetSoAddrScope(lineStr, StackManager::rtStartAddr, StackManager::rtEndAddr);
-            } else if (strcmp(baseName, "cjc\n") == 0) {
+            if (strcmp(baseName, "cjc\n") == 0) {
                 GetSoAddrScope(lineStr, StackManager::cjcSoStartAddr, StackManager::cjcSoEndAddr);
 #ifdef INTERPRETER_ENABLED
             } else {
@@ -557,7 +508,7 @@ static bool IsCangjieExecutable()
 #endif
 
 #if defined(__APPLE__) and !(defined(__IOS__) && !defined(COMPILE_DYNAMIC))
-static bool EndWith(const char* str, const char* suffix)
+[[maybe_unused]] static bool EndWith(const char* str, const char* suffix)
 {
     if (str == nullptr || suffix == nullptr) {
         return false;
@@ -667,46 +618,6 @@ static void InitAddressInfoOnWindows(const char* lib, Uptr& start, Uptr& end)
 
 void StackManager::InitAddressScope()
 {
-// Init cangjie-runtime address info.
-#if defined(COMPILE_DYNAMIC)
-#if defined(_WIN64) // Windows
-    InitAddressInfoOnWindows(LIBCANGJIE_RUNTIME ".dll", StackManager::rtStartAddr, StackManager::rtEndAddr);
-#elif defined(__APPLE__)
-#if !defined(__IOS__) // MacOS
-    InitAddressInfoOnDarwin("/" LIBCANGJIE_RUNTIME ".dylib", StackManager::rtStartAddr, StackManager::rtEndAddr);
-#endif
-// For iOS, use `dladdr` to obtain the dylib name and perform string comparison.
-#elif defined(__OHOS__) || defined(__ANDROID__) // OHOS, ANDROID
-    if (!GetSoTextAddrScopeFromSymbol(reinterpret_cast<const void*>(&MRT_LibraryOnLoad),
-        StackManager::rtStartAddr, StackManager::rtEndAddr)) {
-        std::vector<CString> rtSoNameVec = { LIBCANGJIE_RUNTIME ".so\n" };
-        GetEachSoAddrScope(rtSoNameVec);
-    }
-#else                                                            // Linux
-    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_runtimeDynamicStart);
-    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_runtimeDynamicEnd);
-#endif
-#else                  // !COMPILE_DYNAMIC
-#if defined(__APPLE__) // MacOS, iOS
-    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_cjrtTextStart);
-    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_cjrtTextEnd);
-#elif defined(_WIN64)  // Windows
-    StackManager::rtStartAddr = reinterpret_cast<Uptr>(&g_cjrtTextStart);
-    StackManager::rtEndAddr = reinterpret_cast<Uptr>(&g_cjrtTextEnd);
-    StackManager::cjThreadStartAddr = reinterpret_cast<Uptr>(&g_cjThreadTextStart);
-    StackManager::cjThreadEndAddr = reinterpret_cast<Uptr>(&g_cjThreadTextEnd);
-#else                  // ELF (Linux / Android / OHOS)
-    if (__start_cjrt_text != nullptr && __stop_cjrt_text > __start_cjrt_text) {
-        StackManager::rtStartAddr = reinterpret_cast<Uptr>(__start_cjrt_text);
-        StackManager::rtEndAddr = reinterpret_cast<Uptr>(__stop_cjrt_text);
-    }
-    if (__start_cjthread_text != nullptr && __stop_cjthread_text > __start_cjthread_text) {
-        StackManager::cjThreadStartAddr = reinterpret_cast<Uptr>(__start_cjthread_text);
-        StackManager::cjThreadEndAddr = reinterpret_cast<Uptr>(__stop_cjthread_text);
-    }
-#endif
-#endif
-
 // Init cjc address info (for legacy C++ cjc hosting Cangjie macro DSOs).
 #if defined(__linux__)
     InitCjcHostAddressScopeOnLinux();
@@ -794,6 +705,11 @@ void InitAddressScopeForCJthreadTrace()
 #endif
 }
 
+// Forward managed-PC recognition: the registered managed-code index is the
+// only source of truth. Any PC it does not cover (cangjie-runtime, cjthread,
+// cjthread-trace, cjc host, libc, user C code) is a runtime/native frame from
+// the unwinder's point of view and must never be decoded with managed
+// metadata. Interpreter code is classified separately by IsInterpreterFrame.
 bool StackManager::IsRuntimeFrame(Uptr pc)
 {
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
@@ -802,21 +718,15 @@ bool StackManager::IsRuntimeFrame(Uptr pc)
 #ifdef CANGJIE_HWASAN_SUPPORT
     pc = Sanitizer::UntagAddr(pc);
 #endif
-#if defined(__IOS__) && defined(COMPILE_DYNAMIC) // iOS dynamic cangjie-runtime.
-    Dl_info info;
-    const void* addr = reinterpret_cast<const void*>(pc);
-    if (dladdr(addr, &info) &&
-        (EndWith(info.dli_fname, "/" LIBCANGJIE_RUNTIME ".dylib") ||
-            EndWith(info.dli_fname, "/" LIBCANGJIE_CJTHREAD_TRACE ".dylib"))) {
-        return true;
+    if (pc == 0 || ElfUnloadQuiescence::IsManagedAddress(pc)) {
+        return false;
     }
-    return false;
-#else // Otherwise.
-    // For platforms that do not support macro expansion, such as iOS and HOS, second condition will always be true
-    // because there is no display setting for the address info of cjc. The same logic applies to cjthread-trace.
-    return (pc > rtStartAddr && pc < rtEndAddr) || (pc > cjThreadStartAddr && pc < cjThreadEndAddr) ||
-        (pc > cjcSoStartAddr && pc < cjcSoEndAddr) || (pc > traceSoStartAddr && pc < traceSoEndAddr);
+#ifdef INTERPRETER_ENABLED
+    if (IsInterpreterCodeAddr(pc)) {
+        return false;
+    }
 #endif
+    return true;
 }
 
 #ifdef INTERPRETER_ENABLED

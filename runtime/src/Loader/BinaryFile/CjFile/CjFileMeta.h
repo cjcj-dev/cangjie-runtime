@@ -47,11 +47,15 @@ struct TableRangeV2 {
 struct CJFileHeaderV2 {
     U32 magic;
     U32 version;
-    U64 checkSum;
+    // Formerly an unused checksum slot: legacy startup objects always emit 0.
+    // Bits advertise optional trailing data appended after the V2 header.
+    U64 flags;
     TableRangeV2 sdkVersion;
     TableRangeV2 tables[C_FILE_MAX];
 };
-static_assert(offsetof(CJFileHeaderV2, checkSum) == 8, "CJFileHeaderV2 checkSum offset");
+static_assert(offsetof(CJFileHeaderV2, flags) == 8, "CJFileHeaderV2 flags offset");
+// A TableRangeV2 managedCodeMap immediately follows CJFileHeaderV2.
+constexpr U64 CJ_HEADER_FLAG_MANAGED_CODE_MAP = 1ULL << 0;
 static_assert(offsetof(CJFileHeaderV2, sdkVersion) == 16, "CJFileHeaderV2 sdkVersion offset");
 static_assert(offsetof(CJFileHeaderV2, tables) == 16 + sizeof(TableRangeV2), "CJFileHeaderV2 tables offset");
 

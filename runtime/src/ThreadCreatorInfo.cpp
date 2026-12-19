@@ -182,7 +182,7 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
 #ifdef INTERPRETER_ENABLED
         caller.IsInterpreterFrame() ||
 #endif
-        !ElfUnloadQuiescence::IsLinkedAddress(reinterpret_cast<Uptr>(caller.GetIP()))) {
+        !ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(caller.GetIP()))) {
         return false;
     }
     FrameInfo frame(caller, FrameType::MANAGED);

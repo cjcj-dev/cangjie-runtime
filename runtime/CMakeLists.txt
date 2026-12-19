@@ -886,84 +886,10 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             )
         endif()
     endif()
-    if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2 OR MACOS_FLAG MATCHES 1)
-        set(_MACHO_RENAME_ARGS
-            "${CMAKE_SOURCE_DIR}/build/rename_section.py" macho
-            --compiler "${CMAKE_C_COMPILER}")
-        if (IOS_SIMULATOR_FLAG MATCHES 2)
-            list(APPEND _MACHO_RENAME_ARGS --target "x86_64-apple-ios11-simulator")
-        elseif (IOS_SIMULATOR_FLAG MATCHES 1)
-            list(APPEND _MACHO_RENAME_ARGS --target "arm64-apple-ios11-simulator")
-        elseif (IOS_FLAG MATCHES 1)
-            list(APPEND _MACHO_RENAME_ARGS --target "arm64-apple-ios11")
-        elseif (MACOS_FLAG MATCHES 1)
-            if (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR TARGET_ARCH STREQUAL "x86_64")
-                list(APPEND _MACHO_RENAME_ARGS --target "x86_64-apple-darwin")
-            elseif (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR TARGET_ARCH STREQUAL "aarch64")
-                list(APPEND _MACHO_RENAME_ARGS --target "arm64-apple-darwin")
-            endif()
-            if (CMAKE_OSX_DEPLOYMENT_TARGET)
-                list(APPEND _MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-            endif()
-        elseif (CMAKE_OSX_DEPLOYMENT_TARGET)
-            list(APPEND _MACHO_RENAME_ARGS "--min-version-flag=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-        endif()
-        if (CMAKE_IOS_SDK_ROOT)
-            list(APPEND _MACHO_RENAME_ARGS --sysroot "${CMAKE_IOS_SDK_ROOT}")
-        elseif (CMAKE_OSX_SYSROOT)
-            list(APPEND _MACHO_RENAME_ARGS --sysroot "${CMAKE_OSX_SYSROOT}")
-        endif()
-        add_custom_command(TARGET cangjie-runtime-static PRE_BUILD
-            COMMAND "${Python3_EXECUTABLE}" ${_MACHO_RENAME_ARGS}
-                "$<TARGET_OBJECTS:runtime>"
-                "$<TARGET_OBJECTS:Base>"
-                "$<TARGET_OBJECTS:CjFile>"
-                "$<TARGET_OBJECTS:Concurrency>"
-                "$<TARGET_OBJECTS:Common>"
-                "$<TARGET_OBJECTS:Exception>"
-                "$<TARGET_OBJECTS:Heap>"
-                "$<TARGET_OBJECTS:Loader>"
-                "$<TARGET_OBJECTS:Inspector>"
-                "$<TARGET_OBJECTS:Mutator>"
-                "$<TARGET_OBJECTS:ObjectModel>"
-                "$<TARGET_OBJECTS:Signal>"
-                "$<TARGET_OBJECTS:BinaryFile>"
-                "$<TARGET_OBJECTS:CjFileLoader>"
-                "$<TARGET_OBJECTS:UnwindStack>"
-                "$<TARGET_OBJECTS:Sync>"
-                "$<TARGET_OBJECTS:cjthreadmodel>"
-                "$<TARGET_OBJECTS:CjSemanticVersion>"
-                "$<TARGET_OBJECTS:CpuProfiler>"
-                "$<TARGET_OBJECTS:Interpreter>"
-                "${SANITIZER_LIB_STATIC}"
-            VERBATIM
-        )
-    endif()
     install(TARGETS cangjie-runtime-static ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
     set_target_properties(cangjie-runtime-static PROPERTIES OUTPUT_NAME "cangjie-runtime")
 
     set(STRIP_PROGRAM strip)
-    if (WINDOWS_FLAG MATCHES 1)
-        find_program(WINDOWS_RUNTIME_OBJCOPY NAMES objcopy llvm-objcopy REQUIRED)
-        install_runtime_postprocess(cangjie-runtime "${Python3_EXECUTABLE}"
-            "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
-            "${CMAKE_SOURCE_DIR}/build/rename_section.py" coff
-            --objcopy "${WINDOWS_RUNTIME_OBJCOPY}" --prefix ".text_rt$m")
-    elseif (NOT (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2))
-        get_filename_component(_CJ_RT_TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
-        if (CMAKE_OBJCOPY AND EXISTS "${CMAKE_OBJCOPY}")
-            set(ELF_RUNTIME_OBJCOPY "${CMAKE_OBJCOPY}")
-        else()
-            find_program(ELF_RUNTIME_OBJCOPY
-                NAMES llvm-objcopy objcopy
-                HINTS "${_CJ_RT_TOOLCHAIN_BIN_DIR}"
-                REQUIRED)
-        endif()
-        install_runtime_postprocess(cangjie-runtime "${Python3_EXECUTABLE}"
-            "lib/${TARGET_ARCH}${SANITIZER_SUBPATH}/libcangjie-runtime.a"
-            "${CMAKE_SOURCE_DIR}/build/rename_section.py" elf
-            --objcopy "${ELF_RUNTIME_OBJCOPY}" --target-section "cjrt_text")
-    endif()
     if((CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel") AND NOT (WINDOWS_FLAG MATCHES 1))
         if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
         install_runtime_postprocess(cangjie-runtime "${STRIP_PROGRAM}"

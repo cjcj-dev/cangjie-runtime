@@ -75,7 +75,7 @@
 //                 | arg7         |
 //   stub rsp  --> | arg6         | <== MCC_N2CStub frame ends at here
 
-    .section __TEXT,__cjrt_text,regular
+    .section __TEXT,__text,regular
     .align 2
     .global   _CJ_MCC_N2CStub
 _CJ_MCC_N2CStub:
@@ -248,7 +248,7 @@ L_none_enter:
     .globl _unwindPCForN2CStub
 _unwindPCForN2CStub = L_unwindPCForN2CStub
 
-    .section __TEXT,__cjrt_text,regular
+    .section __TEXT,__text,regular
     .align 2
     .global   _InitCJLibraryStub
 _InitCJLibraryStub:
@@ -267,7 +267,7 @@ _InitCJLibraryStub:
     retq
     .cfi_endproc
 
-    .section __TEXT,__cjrt_text,regular
+    .section __TEXT,__text,regular
     .align 2
     .global   _ExecuteCangjieStub
 _ExecuteCangjieStub:
@@ -281,7 +281,7 @@ _ExecuteCangjieStub:
     retq
     .cfi_endproc
 
-    .section __TEXT,__cjrt_text,regular
+    .section __TEXT,__text,regular
     .align 2
     .global   _ApplyCangjieMethodStub
     .global   _ApplyCangjieMethodStubFloat32

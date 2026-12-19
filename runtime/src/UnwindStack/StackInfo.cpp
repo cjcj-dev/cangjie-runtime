@@ -153,7 +153,7 @@ void StackFrameStream::AnalyseAndSetFrameType(UnwindContext& uwContext)
         // be directly identified by the runtime library address.
         if (isReliableN2CStub) {
             frameInfo.SetFrameType(FrameType::RUNTIME);
-        } else if (ElfUnloadQuiescence::IsLinkedAddress(reinterpret_cast<Uptr>(mFrame.GetIP()))) {
+        } else if (ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(mFrame.GetIP()))) {
             frameInfo.SetFrameType(FrameType::MANAGED);
             isReliableN2CStub = false;
             frameInfo.ResolveProcInfo();

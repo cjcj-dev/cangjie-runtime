@@ -58,14 +58,13 @@ public:
         Uptr identity { 0 };
         U64 generation { 0 };
         bool retained { false };
+        bool hasManagedCodeMap { false };
         // Apple keeps a native reference as well as NODELETE: mapping lifetime
         // alone does not prevent native fini/registry removal at refcount zero.
         void* nativeReference { nullptr };
         std::vector<Range> ranges;
-#ifdef __APPLE__
         std::vector<Function> functions;
         Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0) const;
-#endif
         bool Contains(Uptr address, bool codeOnly = false) const;
     };
     enum class ReaderKind : U8 {
@@ -228,10 +227,11 @@ public:
     static std::shared_ptr<const ImageAddressMap> LinkImage(Uptr imageAddress, NativeImageRetainerV1 retainer);
     static void UnlinkImage(Uptr imageAddress);
     static bool IsLinkedAddress(Uptr address);
+    // Lock-free exact managed-code recognition. Images emitted before the
+    // managed-code map existed use their executable image range as a fallback.
+    static bool IsManagedAddress(Uptr address);
     static U64 UnlinkGeneration();
-#ifdef __APPLE__
     static Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0);
-#endif
     static bool IsAddressInImage(Uptr address, Uptr imageAddress);
     static bool IsPurgeAuthorized(Uptr imageAddress);
     static bool HasCallerPurgeProtection();
