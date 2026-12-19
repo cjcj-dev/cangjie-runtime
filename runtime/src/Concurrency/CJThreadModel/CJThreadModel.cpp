@@ -184,7 +184,6 @@ static bool GetStackGuardFlagEnv()
 // 3. If not, use a default value of 8 to set it finally.
 void CJThreadModel::Init(const ConcurrencyParam param, ScheduleType scheduleType)
 {
-    processorNum = param.processorNum;
     ScheduleAttr attr;
     stackGuardCheck = GetStackGuardFlagEnv();
     ScheduleAttrInitWithParams(&attr, param, stackGuardCheck, scheduleType != SCHEDULE_UI_THREAD);
@@ -200,6 +199,13 @@ void CJThreadModel::Init(const ConcurrencyParam param, ScheduleType scheduleType
 #endif
     CJThreadStackReversedSet(reservedStackSize);
     scheduler = ScheduleNew(scheduleType, &attr);
+    // ScheduleAttrInitWithParams accepts zero as the request for the
+    // scheduler default. Keep the model's public count in sync with the
+    // effective scheduler value so callers never observe an unusable zero.
+    processorNum = param.processorNum == 0 ? ScheduleGetProcessorNum() : param.processorNum;
+    if (processorNum == 0) {
+        processorNum = 1;
+    }
     Cki::CreateCKI();
 
 #if defined(CANGJIE_TSAN_SUPPORT)
