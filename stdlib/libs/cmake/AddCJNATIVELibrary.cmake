@@ -576,7 +576,6 @@ make_cangjie_lib(
     std-io
     std-sync
     std-time
-    OBJECTS ${output_cj_object_dir}/std/net.o
     FORCE_LINK_ARCHIVES
         ${output_cj_object_dir}/std/std.net.a
         cangjie-std-netFFI
