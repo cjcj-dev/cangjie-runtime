@@ -10,16 +10,10 @@
 #include "BaseFile.h"
 #include "CjFile/CjFile.h"
 namespace MapleRuntime {
-BaseFile* BaseFile::CreateCJFile(FileType type, CString filePath, Uptr cfileMetaAddr)
+BaseFile* BaseFile::CreateCJFile(CString filePath, Uptr cfileMetaAddr)
 {
-    BaseFile* baseFile = nullptr;
-    switch (type) {
-        case FileType::C_FILE:
-            CHECK(cfileMetaAddr != 0);
-            baseFile = new (std::nothrow) CJFile(filePath, cfileMetaAddr);
-        default:
-            break;
-    }
+    CHECK(cfileMetaAddr != 0);
+    BaseFile* baseFile = new (std::nothrow) CJFile(filePath, cfileMetaAddr);
     CHECK_DETAIL(baseFile != nullptr, "CreateFile fail");
     return baseFile;
 }

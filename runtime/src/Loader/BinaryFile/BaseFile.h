@@ -15,18 +15,13 @@
 #include "os/Path.h"
 #include "Loader/PackageInit.h"
 namespace MapleRuntime {
-enum class FileType {
-    C_FILE, // cangjie File
-    UNKNOWN
-};
-
 class BaseFile {
 public:
     explicit BaseFile(const CString nameStr) : realPath(nameStr)
     {
         baseName = Os::Path::GetBaseName(realPath.Str());
     }
-    static BaseFile* CreateCJFile(FileType type, CString filePath, Uptr cfileMetaAddr);
+    static BaseFile* CreateCJFile(CString filePath, Uptr cfileMetaAddr);
     virtual ~BaseFile() = default;
     virtual void RegisterFile() = 0;
     virtual void UnregisterFile() = 0;

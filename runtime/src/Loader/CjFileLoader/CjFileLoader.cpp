@@ -108,7 +108,7 @@ BaseFile* CJFileLoader::CreateFileRefFromAddr(Uptr fileMetaAddr)
     // GetBinaryInfoFromAddress untouched for unwinding/signal paths.
     Os::Loader::CanonicalizeModulePath(reinterpret_cast<void*>(fileMetaAddr), &binInfo);
 #endif
-    BaseFile* file = BaseFile::CreateCJFile(FileType::C_FILE, CString(binInfo.filePathName), fileMetaAddr);
+    BaseFile* file = BaseFile::CreateCJFile(CString(binInfo.filePathName), fileMetaAddr);
     if (file == nullptr) {
         return nullptr;
     }
