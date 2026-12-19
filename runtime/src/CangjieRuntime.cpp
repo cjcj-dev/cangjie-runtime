@@ -27,7 +27,7 @@
 #include "WinModuleManager.h"
 #endif
 #include "Common/ScopedObjectAccess.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zReferenceProcessor.hpp"
 #include "os/Processor.h"
 #include "Heap/z/zHeap.hpp"
@@ -204,7 +204,7 @@ void CangjieRuntime::Init()
     logManager = NewAndInit<LogManager>();
     mutatorManager = new (std::nothrow) MutatorManager();
     CHECK_DETAIL(mutatorManager != nullptr, "mutator manager allocation failed");
-    concurrencyModel = NewAndInit<Concurrency>(param.coParam);
+    concurrencyModel = NewAndInit<CJThreadModel>(param.coParam);
 #if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
     signalManager = NewAndInit<SignalManager>(concurrencyModel->GetStackGuardCheckFlag());
 #endif
@@ -230,7 +230,7 @@ void CangjieRuntime::Init()
 void* CangjieRuntime::CreateSubSchedulerAndInit(ScheduleType type)
 {
     std::lock_guard<std::mutex> guard(mtx);
-    auto concurrency = new (std::nothrow) Concurrency();
+    auto concurrency = new (std::nothrow) CJThreadModel();
     CHECK_DETAIL(concurrency != nullptr, "NewAndInit failed");
     auto defaultParam = CangjieRuntime::GetConcurrencyParam();
     struct ConcurrencyParam coParam = {

@@ -20,7 +20,7 @@
 #include "gc_heap_fixture.hpp"
 #include "Heap/z/zAddress.hpp"
 #include "Heap/z/zResurrection.hpp"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "gc_unittest.hpp"
 #include "mark_publication_fixture.hpp"
 #include <cstdio>
@@ -46,7 +46,7 @@ public:
     RuntimeParam GetRuntimeParam() const override { return RuntimeParam {}; }
     void SetGCThreshold(uint64_t) override {}
 private:
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 }
 

@@ -514,7 +514,6 @@ if (COV MATCHES 1)
     target_compile_options(Base PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(CjFile PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(Common PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
-    target_compile_options(Concurrency PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(Exception PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(Heap PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
     target_compile_options(Loader PUBLIC "SHELL:${CMAKE_COV_FLAGS}")
@@ -542,10 +541,10 @@ endif ()
 # Difference in Windows: remove signal module
 # Signal processing use sigaction() as signal-catching function currently, it`s linux related, which can get context when signal was triggered. In Windows, signal() is the only function we can use, but there is no context.
 if (WINDOWS_FLAG MATCHES 1)
-    list(APPEND LINK_LIBS "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack"
+    list(APPEND LINK_LIBS "Base" "Common" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack"
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "dbghelp" "ws2_32" "shlwapi" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 elseif (WINDOWS_FLAG MATCHES 0)
-    list(APPEND LINK_LIBS "Base" "Common" "Concurrency" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack" "Signal"
+    list(APPEND LINK_LIBS "Base" "Common" "Loader" "Inspector" "Exception" "Heap" "Mutator" "ObjectModel" "UnwindStack" "Signal"
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 endif()
 
@@ -815,7 +814,6 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             $<TARGET_OBJECTS:runtime>
             $<TARGET_OBJECTS:Base>
             $<TARGET_OBJECTS:CjFile>
-            $<TARGET_OBJECTS:Concurrency>
             $<TARGET_OBJECTS:Common>
             $<TARGET_OBJECTS:Exception>
             $<TARGET_OBJECTS:Heap>
@@ -838,7 +836,6 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             $<TARGET_OBJECTS:runtime>
             $<TARGET_OBJECTS:Base>
             $<TARGET_OBJECTS:CjFile>
-            $<TARGET_OBJECTS:Concurrency>
             $<TARGET_OBJECTS:Common>
             $<TARGET_OBJECTS:Exception>
             $<TARGET_OBJECTS:Heap>

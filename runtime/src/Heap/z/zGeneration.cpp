@@ -35,7 +35,7 @@
 #include <vector>
 #include <unistd.h>
 
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "CangjieRuntime.h"
 #include "Heap/z/zHeuristics.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
@@ -541,7 +541,7 @@ void ZGenerationYoung::concurrent_relocate()
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -633,7 +633,7 @@ void ZGenerationOld::process_non_strong_references()
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -664,7 +664,7 @@ namespace MapleRuntime {
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -1429,7 +1429,7 @@ void ZGenerationYoung::Relocate()
 #include <vector>
 #include <unistd.h>
 
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"

@@ -29,7 +29,7 @@
 
 #include "zunittest.hpp"
 #include "Heap/z/zCrossVM.hpp"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zObjectAllocator.hpp"
 #include "Heap/z/zUtils.inline.hpp"
@@ -393,7 +393,7 @@ private:
     }
 
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
     static LoadHealDeliveryRuntime* installed;
 };
 

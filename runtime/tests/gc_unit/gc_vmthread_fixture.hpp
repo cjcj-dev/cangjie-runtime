@@ -2,7 +2,7 @@
 #include "gc_unittest.hpp"
 #include "Common/Runtime.h"
 #include "Heap/z/zHeap.hpp"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Mutator/MutatorManager.h"
 #include "Mutator/VMOperation.h"
 extern "C" int CJ_ScheduleManagerInit();
@@ -32,7 +32,7 @@ public:
 
 private:
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 }

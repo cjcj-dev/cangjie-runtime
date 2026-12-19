@@ -2,7 +2,7 @@
 // Licensed under Apache-2.0 with Runtime Library Exception.
 #include "gc_unittest.hpp"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Heap/z/zGeneration.hpp"
 #include "Heap/z/zHeap.hpp"

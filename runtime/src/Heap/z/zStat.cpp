@@ -983,7 +983,7 @@ void ZStatHeap::PrintStalls() const
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"

@@ -2,7 +2,7 @@
 #ifndef MRT_B09_RUNTIME_FIXTURE_HPP
 #define MRT_B09_RUNTIME_FIXTURE_HPP
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Mutator/MutatorManager.h"
 #include "Heap/z/zHeap.hpp"
 #include "Mutator/Mutator.inline.h"
@@ -31,7 +31,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 private:
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 // Install barrier TLS without registering a synthetic stack with the safepoint manager.

@@ -27,7 +27,7 @@
 #include <cstring>
 #include "zunittest.hpp"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Mutator/MutatorManager.h"
 #include "CjScheduler.h"
 extern "C" int CJ_ScheduleManagerInit();
@@ -63,7 +63,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 private:
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 class OneUnitStallFixture {

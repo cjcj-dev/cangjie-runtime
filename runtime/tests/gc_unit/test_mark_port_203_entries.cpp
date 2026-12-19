@@ -123,7 +123,7 @@ GC_TEST(MarkPort203Entries, CacheCollisionAndExitWriteBothPageCounts)
 
 #if defined(MRT_TESTABLE_INTERNALS)
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zBarrier.hpp"
 #include "Heap/z/zDriver.hpp"
@@ -191,7 +191,7 @@ public:
     RuntimeParam GetRuntimeParam() const override { return RuntimeParam{}; }
     void SetGCThreshold(uint64_t) override {}
 private:
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 struct ArrayClosureResult {

@@ -34,7 +34,7 @@
 #include "gc_worker_fixture.hpp"
 #include "gc_unittest.hpp"
 
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 
 #define private public
 #include "Heap/z/zRememberedSet.hpp"
@@ -138,7 +138,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 
 private:
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 // Bitmap/ledger mechanism model. Product-path attribution is covered by the

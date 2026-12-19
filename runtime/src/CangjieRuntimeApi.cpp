@@ -17,7 +17,7 @@
 
 #include "Base/Log.h"
 #include "Cangjie.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "ExceptionManager.inline.h"
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"

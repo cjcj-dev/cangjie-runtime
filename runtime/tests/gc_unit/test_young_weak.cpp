@@ -29,7 +29,7 @@
 #include "Sync/Sync.h"
 #include "gc_unittest.hpp"
 
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Base/Log.h"
 #include "Heap/z/zForwardingTable.hpp"
 #include "Heap/z/zBarrier.hpp"
@@ -247,7 +247,7 @@ public:
 
 private:
     const ThreadType savedThreadType = ThreadLocal::GetThreadType();
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 // Observe the existing product closure boundary before promotion replaces its map.

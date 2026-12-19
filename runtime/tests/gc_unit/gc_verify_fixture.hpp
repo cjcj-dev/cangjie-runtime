@@ -10,14 +10,14 @@
 #include "Heap/z/zReferenceProcessor.hpp"
 #include "Heap/z/zVerify.hpp"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Mutator/MutatorManager.h"
 
 extern "C" int CJ_ScheduleManagerInit();
 namespace MapleRuntime::GcUnit {
 class VerifyRuntime final : public Runtime {
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
     Runtime* previous;
 public:
     VerifyRuntime() : previous(runtime) {

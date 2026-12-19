@@ -37,7 +37,7 @@ extern "C" void MCC_WriteRefField(const MapleRuntime::ObjectPtr ref, const Maple
 #include "Mutator/ThreadLocal.h"
 #include "Mutator/Mutator.inline.h"
 #include "Mutator/MutatorManager.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Common/Runtime.h"
 
 using namespace MapleRuntime;
@@ -111,7 +111,7 @@ private:
         concurrency.Init(parameters);
     }
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 class InstalledExportMutator final {

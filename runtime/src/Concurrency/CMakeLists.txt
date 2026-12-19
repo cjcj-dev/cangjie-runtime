@@ -4,8 +4,4 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-set(SRC_LIST
-    "Concurrency.cpp"
-)
 add_subdirectory(CJThreadModel)
-add_library(Concurrency STATIC ${SRC_LIST})

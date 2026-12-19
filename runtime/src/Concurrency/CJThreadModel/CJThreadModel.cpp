@@ -184,6 +184,7 @@ static bool GetStackGuardFlagEnv()
 // 3. If not, use a default value of 8 to set it finally.
 void CJThreadModel::Init(const ConcurrencyParam param, ScheduleType scheduleType)
 {
+    processorNum = param.processorNum;
     ScheduleAttr attr;
     stackGuardCheck = GetStackGuardFlagEnv();
     ScheduleAttrInitWithParams(&attr, param, stackGuardCheck, scheduleType != SCHEDULE_UI_THREAD);

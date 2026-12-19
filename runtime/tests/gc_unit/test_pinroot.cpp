@@ -961,7 +961,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 private:
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 
@@ -1121,7 +1121,7 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, CapacityGuardCacheAndRelease)
     // A foreign thread uses the ordinary cross-scheduler cache path. Its
     // scheduler owns an OS stack, and must never acquire a growable reservation.
     std::thread returning([&] {
-        Concurrency foreign;
+        CJThreadModel foreign;
         foreign.Init(ConcurrencyParam{1024, 1024, 1}, SCHEDULE_FOREIGN_THREAD);
         CJ_CJThreadFree(thread, true);
     });

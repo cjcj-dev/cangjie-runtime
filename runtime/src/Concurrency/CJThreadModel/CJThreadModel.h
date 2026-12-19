@@ -23,11 +23,15 @@ public:
     CJThreadModel() = default;
     ~CJThreadModel() override = default;
 
-    void Init(const ConcurrencyParam param, ScheduleType type) override;
+    void Init(const ConcurrencyParam param, ScheduleType type = SCHEDULE_DEFAULT) override;
     void VisitGCRoots(RootVisitor* visitorHandle) override;
     void* GetThreadScheduler() const override { return scheduler; }
     size_t GetReservedStackSize() const override { return reservedStackSize; }
     bool GetStackGuardCheckFlag() const override { return stackGuardCheck; }
+    uint32_t GetProcessorNum() const override { return processorNum; }
+
+private:
+    uint32_t processorNum = 1;
 };
 } // namespace MapleRuntime
 #endif // MRT_CJTHREAD_MODEL_H

@@ -16,7 +16,7 @@
 #include <string>
 #include <thread>
 #include "Cangjie.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Common/Runtime.h"
 #include "Common/ScopedObjectAccess.h"
 #include "Concurrency/ConcurrencyModel.h"

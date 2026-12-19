@@ -44,7 +44,7 @@ public:
     void SetGCThreshold(uint64_t) override {}
 private:
     MutatorManager manager;
-    Concurrency concurrency;
+    CJThreadModel concurrency;
 };
 
 void CheckSavedColor(bool updateThreadObject, bool remap = false, bool noReturn = false)

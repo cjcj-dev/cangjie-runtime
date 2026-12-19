@@ -34,7 +34,7 @@
 #include <vector>
 #include <unistd.h>
 
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zDirector.hpp"
 #include "Heap/z/zMark.hpp"
@@ -308,7 +308,7 @@ bool ZMark::FlushThreadMarkProducers(ThreadLocalData* tls, ZMark* domain)
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -333,7 +333,7 @@ namespace MapleRuntime {
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"
@@ -356,7 +356,7 @@ namespace MapleRuntime {
 #include <algorithm>
 #include "Base/CString.h"
 #include "Common/Runtime.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
 #include "Heap/z/zMarkPartialArray.hpp"

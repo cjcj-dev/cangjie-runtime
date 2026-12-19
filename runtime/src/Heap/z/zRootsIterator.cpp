@@ -18,7 +18,7 @@
 #include "Base/CString.h"
 #include "Common/Runtime.h"
 #include "Common/SuspendibleThreadSet.h"
-#include "Concurrency/Concurrency.h"
+#include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "Concurrency/ConcurrencyModel.h"
 #include "Heap/z/zThreadLocalAllocBuffer.hpp"
 #include "Heap/z/zStoreBarrierBuffer.hpp"
