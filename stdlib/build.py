@@ -585,7 +585,6 @@ def main():
         "-W", dest="werror", action="store_false",
         help="build without -Werror -Wall, for compilers reporting more warnings than the pinned clang"
     )
-    )
     local_mode_api = parser_build.add_mutually_exclusive_group()
     local_mode_api.add_argument(
         "--local_mode_api", dest="local_mode_api", action="store_true",
