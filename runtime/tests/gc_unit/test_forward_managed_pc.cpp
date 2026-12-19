@@ -16,6 +16,9 @@ __attribute__((noinline)) void ManagedEntry() {}
 __attribute__((noinline)) void NativeEntry() {}
 
 struct ImageFixture {
+    // Separate, always-zero MFuncDesc: its codeSize (offset sizeof(U32)) is 0
+    // independent of where the image is loaded, unlike any word adjacent to map[].
+    alignas(Uptr) unsigned char zeroSizeDescriptor[8] {};
     alignas(Uptr) unsigned char descriptor[8] {};
     ElfUnloadQuiescence::ImageAddressMap::Function map[1] {};
     CJFileHeaderV2 header {};
@@ -58,13 +61,21 @@ GC_TEST(ForwardManagedPc, MapAdvertisementIsRequired)
 
 GC_TEST(ForwardManagedPc, MapDescriptorPairingIsExact)
 {
+    // Each {startPC, descriptor} record (LLVM CJMetadata.cpp FunctionMapSection)
+    // is bounded by its own descriptor's codeSize: [startPC, startPC + codeSize).
     static ImageFixture fixture;
     const Uptr metadata = reinterpret_cast<Uptr>(&fixture.header);
-    fixture.map[0].second = reinterpret_cast<Uptr>(fixture.descriptor) + sizeof(Uptr);
+    const Uptr managedPc = reinterpret_cast<Uptr>(&ManagedEntry);
     ElfUnloadQuiescence::LinkImage(metadata);
-    GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(&ManagedEntry)));
+    GC_EXPECT_TRUE(ElfUnloadQuiescence::IsManagedAddress(managedPc));
+    GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(managedPc + 1));
     ElfUnloadQuiescence::UnlinkImage(metadata);
-    fixture.map[0].second = reinterpret_cast<Uptr>(fixture.descriptor);
+
+    fixture.map[0].descriptor = reinterpret_cast<Uptr>(fixture.zeroSizeDescriptor);
+    ElfUnloadQuiescence::LinkImage(metadata);
+    GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(managedPc));
+    ElfUnloadQuiescence::UnlinkImage(metadata);
+    fixture.map[0].descriptor = reinterpret_cast<Uptr>(fixture.descriptor);
 }
 
 GC_TEST(ForwardManagedPc, ConcurrentReadDuringUnregister)
