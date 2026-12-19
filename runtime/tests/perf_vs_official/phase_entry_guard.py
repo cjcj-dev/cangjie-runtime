@@ -26,7 +26,7 @@ if not records.stw:
     errors.append("stw=0")
 if not records.phases:
     errors.append("phase=0")
-if records.phases and not any(record.ns % 1000 != 0 for record in records.phases):
+if records.phases and not any(0 < record.ns < 1000 for record in records.phases):
     errors.append("sub_microsecond_phase=0")
 
 marker = "PHASE_ENTRY_MINOR_OK checksum=" if mode == "minor" else "PHASE_ENTRY_MAJOR_OK checksum="

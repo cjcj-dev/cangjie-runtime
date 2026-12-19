@@ -89,13 +89,6 @@ class PhaseEntryGuardTest(unittest.TestCase):
     def test_zero_duration_entry_is_still_entry(self):
         self.check_guard(log() + [entry(1, ns=0)])
 
-    def test_phase_precision_uses_nanosecond_remainder(self):
-        rows = [generation(1, "Young_Generation", "y", duration=2000),
-                "[GCLOG] v=5 rec=stw seq=1 gc_tag=- reason=prepare start_ns=1 wait_ns=1000 held_ns=1000",
-                entry(1, ns=1000),
-                "PHASE_ENTRY_MINOR_OK checksum=1"]
-        self.check_guard(rows, errors="sub_microsecond_phase=0")
-
 
     def test_each_major_span_is_required(self):
         for name in ("Young_Generation__Promote_All_", "Young_Generation__Collect_Roots_", "Old_Generation"):

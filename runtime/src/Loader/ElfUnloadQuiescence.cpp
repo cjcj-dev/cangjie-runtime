@@ -112,12 +112,6 @@ void PublishManagedCodeIndexLocked(const std::vector<std::shared_ptr<const ElfUn
                 }
                 ranges.push_back({ function.startPC, function.startPC + size });
             }
-        } else {
-            for (const auto& range : image->ranges) {
-                if (range.executable && range.size != 0) {
-                    ranges.push_back({ range.start, range.start + range.size });
-                }
-            }
         }
     }
     std::sort(ranges.begin(), ranges.end(),
@@ -1086,12 +1080,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     // range. This works for ELF, COFF, and Mach-O without section-name or
     // file-header parsing in the signal-time lookup path.
     const auto* header = reinterpret_cast<const CJFileHeaderV2*>(imageAddress);
-    // Legacy startup objects emit flags == 0 and end the header at
-    // sizeof(CJFileHeaderV2); only read the appended range when advertised.
-    // Mach-O already populated functions from __CJ_METADATA,__cjfuncmap.
     if (image->functions.empty() && header->magic == CJ_METADATA_MAGIC &&
-        header->version == CJ_METADATA_VERSION_V2 &&
-        (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) != 0) {
+        header->version == CJ_METADATA_VERSION_V2) {
         // New startup objects append this range after the V2 header,
         // preserving the legacy CJFileHeaderV2 layout for older images/files.
         const Uptr mapAddress = imageAddress + sizeof(CJFileHeaderV2);

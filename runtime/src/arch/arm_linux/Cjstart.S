@@ -106,4 +106,4 @@ __CJMetadataStart:
     CJMETA_RANGE cjmeta_reflect_gv, awR
     CJMETA_RANGE cjmeta_reflect_generic_ti, awR
     CJMETA_RANGE cjmeta_type_ext, awR
-    CJMETA_RANGE cjmeta_funcmap, aR
+    CJMETA_RANGE cjmeta_funcmap, awR
