@@ -634,6 +634,37 @@ Execution result:
 1
 ```
 
+## CFunc\<T>
+
+Function: Represents a C function pointer type, used in scenarios requiring interoperability with C language, corresponding to a function pointer in C.
+
+Here `T` is a function type in the form `(paramType1, paramType2, ...) -> returnType`, where all parameter types and the return type must satisfy the [CType](core_package_interfaces.md#interface-ctype) constraint.
+
+The [CFunc](core_package_intrinsics.md#cfunct) type must satisfy:
+
+- A C function declared with `foreign func` is presented as a [CFunc](core_package_intrinsics.md#cfunct) instance on the Cangjie side, and the declared function name can be used directly as a [CFunc](core_package_intrinsics.md#cfunct) instance.
+- Calling a [CFunc](core_package_intrinsics.md#cfunct) instance must be performed in an `unsafe` context.
+- A [CFunc](core_package_intrinsics.md#cfunct) instance can be passed as a function parameter or return value, enabling passing and invoking C function pointers on the Cangjie side.
+
+Example:
+
+<!-- verify -->
+```cangjie
+foreign func abs(n: Int32): Int32
+
+main() {
+    let f: CFunc<(Int32) -> Int32> = abs
+    let r = unsafe { f(-5) }
+    println(r)
+}
+```
+
+Execution result:
+
+```text
+5
+```
+
 ## CString
 
 Function: Represents C-style strings, used in scenarios requiring interoperability with C language.
@@ -8927,6 +8958,11 @@ Parameters:
 Returns:
 
 - [Int64](core_package_intrinsics.md#int64) - The byte length of the character, e.g., 3 for Chinese characters.
+
+Exceptions:
+
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown when `index < 0` or `index > arr.size`, or the remaining capacity from the position to the end of the array cannot accommodate the UTF-8 encoding of the character. In such cases, no data is written to the array.
+- [OverflowException](core_package_exceptions.md#class-overflowexception) - Thrown when `index` is extremely large (close to `Int64.Max`) and the addition in the boundary validation overflows.
 
 Example:
 

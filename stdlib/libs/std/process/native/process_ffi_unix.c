@@ -614,6 +614,10 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
         (void)close(error[WRITE]);
         _exit(-1); // Child process should not return to Cangjie.
     } else {       // Parents process.
+        // Record the child's pid immediately after fork succeeds, so that a
+        // later parent-side failure still reports the real pid and the Cangjie
+        // cleanup only ever waits for the child created by this call.
+        processData->pid = pid;
         FreeTwoDimensionalArray(arguments);
         FreeTwoDimensionalArray(environment);
         processData->pid = pid;

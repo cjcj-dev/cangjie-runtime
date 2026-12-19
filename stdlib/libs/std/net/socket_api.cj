@@ -31,9 +31,6 @@ import std.io.*
  * However, the timing and the number of batches is not guaranteed to remain the same during transferring, only the total number of bytes and the content.
  * For example, a peer sends 10 bytes and then 15 more bytes. The remote peer could receive these bytes in two pieces (10 then 15 bytes) or
  * it may receive all bytes at once (25 bytes) depending on timing, network strucuture and many other reasons.
- *
- * A streaming socket is usually (but not necessarily) connected to a stream of unknown/unpredictable size
- * so the length property inherited from InputStream returns -1 for such sockets.
  */
 public interface StreamingSocket <: IOStream & Resource & ToString {
     /**
@@ -53,9 +50,8 @@ public interface StreamingSocket <: IOStream & Resource & ToString {
 
     /**
      * Read operation time limit or `None` for infinite read attempts.
-     * The value specified here is actually the minimal amount of time before a read operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * The timeout duration bounds each underlying wait within a single read operation. The actual total duration depends on the implementation path; see the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      *
@@ -66,9 +62,8 @@ public interface StreamingSocket <: IOStream & Resource & ToString {
     /**
      * Write operation time limit or `None` for infinite read attempts.
      *
-     * The value specified here is actually the minimal amount of time before a write operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * The timeout duration bounds each underlying wait within a single write operation. The actual total duration depends on the implementation path; see the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -106,9 +101,8 @@ public interface DatagramSocket <: Resource & ToString {
 
     /**
      * Receive/ReceiveFrom operation time limit or `None` for infinite read attempts.
-     * The value specified here is actually the minimal amount of time before a read operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity
+     * The timeout duration bounds each underlying wait within a single receive operation. The actual total duration depends on the implementation path; see the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -118,9 +112,8 @@ public interface DatagramSocket <: Resource & ToString {
     /**
      * Send/SendTo operation time limit or `None` for infinite read attempts.
      *
-     * The value specified here is actually the minimal amount of time before a write operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * The timeout duration bounds each underlying wait within a single send operation. The actual total duration depends on the implementation path; see the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.

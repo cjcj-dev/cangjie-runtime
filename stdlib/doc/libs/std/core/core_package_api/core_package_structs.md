@@ -14,6 +14,10 @@ public struct Array<T> {
 
 T 表示数组的元素类型，T 可以是任意类型。
 
+> **注意：**
+>
+> `Array` 赋值或作为函数参数传递时，共享同一底层数据，对任一副本中元素的修改对其他副本可见；通过区间下标（如 `arr[1..3]`）得到的数组也与原数组共享底层数据。需要完全独立的副本时，应显式调用 `clone()` 进行深拷贝。
+
 ### prop first
 
 ```cangjie
@@ -859,6 +863,7 @@ public func clone(range: Range<Int64>): Array<T>
 >    - hasStart 为 false 时，start 值取 0；否则 start 的值就是构造函数传入的值本身。
 >    - hasEnd 为 false 时，end 值不生效，且不受构造时传入的 isClosed 的值的影响，数组切片取到原数组最后一个元素。
 > 2. range 的步长允许为正数或负数；步长为负数时，按从区间高端到低端的顺序克隆元素。
+> 3. 当步长取值接近 `Int64.Max` 或 `Int64.Min`（例如 `Int64.Min`、`Int64.Min + 1`、`Int64.Max`）时，元素个数的内部计算会发生整数回绕，可能导致返回的数组元素个数少于预期（如返回空数组），或抛出 [NegativeArraySizeException](core_package_exceptions.md#class-negativearraysizeexception)。使用此类极端步长时，建议先自行校验区间与步长的合法性。
 
 参数：
 
@@ -871,6 +876,7 @@ public func clone(range: Range<Int64>): Array<T>
 异常：
 
 - [IndexOutOfBoundsException](core_package_exceptions.md#class-indexoutofboundsexception) - range 超出数组范围时，抛出异常。
+- [NegativeArraySizeException](core_package_exceptions.md#class-negativearraysizeexception) - 当 range 步长取值接近 `Int64.Max` 或 `Int64.Min`，元素个数内部计算回绕为负数时，抛出异常。
 
 示例：
 
@@ -2493,6 +2499,7 @@ public func slice(start: Int64, len: Int64): Array<T>
 异常：
 
 - [IndexOutOfBoundsException](core_package_exceptions.md#class-indexoutofboundsexception) - 如果参数不符合上述取值范围，抛出异常。
+- [OverflowException](core_package_exceptions.md#class-overflowexception) - 当 `start + len` 超出 [Int64](core_package_intrinsics.md#int64) 表示范围（如 `start` 或 `len` 为 `Int64.Max`）时，边界校验计算溢出，抛出异常。
 
 示例：
 
@@ -2752,6 +2759,7 @@ public func step(count: Int64): Array<T>
 异常：
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 count <= 0 时，抛出异常。
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 count 为极大值（接近 [Int64](core_package_intrinsics.md#int64).Max），元素个数计算发生溢出时，抛出异常。
 
 示例：
 
@@ -6121,6 +6129,8 @@ public struct DefaultHasher <: Hasher {
 
 可以使用一系列 write 函数传入不同数据类型实例，并计算它们的组合哈希值。
 
+`DefaultHasher` 使用固定的算法参数和默认初始值 0，不引入进程级随机种子；相同的写入序列和初始值会产生相同的哈希值。该类型面向通用哈希场景，不提供抗对抗性碰撞或密码学安全性保证。若待哈希数据可能由外部控制，不应将哈希值作为安全边界；应评估实际键类型的 `Hashable.hashCode` 分布，并在必要时对键进行带随机化或密钥化的转换，或采用不依赖哈希碰撞链的处理方式。
+
 父类型：
 
 - [Hasher](core_package_interfaces.md#interface-hasher)
@@ -6771,6 +6781,7 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
 >
 > - [Duration](core_package_structs.md#struct-duration) 表示范围为 [Duration](core_package_structs.md#struct-duration).Min 至 [Duration](core_package_structs.md#struct-duration).Max，数值表示为[-2<sup>63</sup>, 2<sup>63</sup>)（单位为秒），精度为纳秒。
 > - [Duration](core_package_structs.md#struct-duration) 每个时间单位均用整数表示，如果实际值不为整数，则向绝对值小的方向取整。例如表示 `1小时30分46秒` 的 [Duration](core_package_structs.md#struct-duration) 实例调用 `toHours` 方法，将返回结果 1 而不是 1.5 或 2。
+> - 加法（`+`）、减法（`-`）运算的溢出检查基于秒部分的整数精确比较，不会出现误判；`toMicroseconds` 等单位转换方法的溢出检查基于转换结果与 [Int64](core_package_intrinsics.md#int64) 表示范围的比较，且该比较的上界经过整数除法取整，在单位换算结果恰好接近 [Int64](core_package_intrinsics.md#int64) 边界时可能出现误判，导致仍在有效范围内的边界值错误地抛出 [ArithmeticException](core_package_exceptions.md#class-arithmeticexception)。
 
 父类型：
 
@@ -8381,9 +8392,14 @@ public static func malloc<T>(count!: Int64 = 1): CPointer<T> where T <: CType
 
 - [CPointer](core_package_intrinsics.md#cpointert)\<T> - 申请的 T 类型指针。
 
+> **注意：**
+>
+> 不支持零大小类型：当 `T` 为 `Unit`、`Empty`、`VArray<T, $0>` 等零大小类型时，`sizeOf<T>()` 为 0，计算申请长度时会发生除零，抛出 [ArithmeticException](core_package_exceptions.md#class-arithmeticexception)。
+
 异常：
 
 - [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 入参为负数时，抛出异常。
+- [ArithmeticException](core_package_exceptions.md#class-arithmeticexception) - 当 `T` 为零大小类型（如 `Unit`、`Empty`、`VArray<T, $0>`），计算申请长度时除以类型大小 0，抛出异常。
 
 示例：
 
@@ -9291,6 +9307,7 @@ public init(value: Collection<Rune>)
 异常：
 
 - [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 当试图构造长度超过 [UInt32 的最大值](./core_package_intrinsics.md#uint32) 的字符串时，抛出异常。
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 当集合元素极多，编码后的字节总长度计算超出 [Int64](core_package_intrinsics.md#int64) 表示范围时，内部缓冲区分配长度发生回绕，写入元素时抛出异常。
 
 示例：
 
@@ -10982,7 +10999,7 @@ public func indexOf(str: String, fromIndex: Int64): Option<Int64>
 
 返回值：
 
-- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - 如果搜索成功，返回 str 第一次出现的索引，否则返回 None。特别地，当 str 是空字符串时，如果 fromIndex 大于 0，返回 None，否则返回 Some(0)。当 fromIndex 小于零，效果同 0，当 fromIndex 大于等于原字符串长度返回 None。
+- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - 如果搜索成功，返回 str 第一次出现的索引，否则返回 None。特别地，当 str 是空字符串时，如果 fromIndex 大于原字符串长度，返回 None，否则返回 Some(fromIndex)（fromIndex 小于零时效果同 0）。当 str 不是空字符串时，如果 fromIndex 小于零，效果同 0，当 fromIndex 大于等于原字符串长度返回 None。
 
 示例：
 
@@ -11659,7 +11676,7 @@ public func lastIndexOf(str: String, fromIndex: Int64): Option<Int64>
 
 返回值：
 
-- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - 如果这个字符串在位置 fromIndex 及其之后没有出现，则返回 `None`。特别地，当 str 是空字符串时，如果 fromIndex 大于 0，返回 `None`，否则返回 `Some(0)`，当 fromIndex 小于零，效果同 0，当 fromIndex 大于等于原字符串长度返回 `None`。
+- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - 如果这个字符串在位置 fromIndex 及其之后没有出现，则返回 `None`。特别地，当 str 是空字符串时，如果 fromIndex 大于原字符串长度，返回 `None`，否则返回 `Some(原字符串长度)`（fromIndex 小于零时效果同 0）；当 str 不是空字符串时，如果 fromIndex 小于零，效果同 0，当 fromIndex 大于等于原字符串长度返回 `None`。
 
 示例：
 
@@ -12028,7 +12045,7 @@ public func padStart(totalWidth: Int64, padding!: String = " "): String
 
 功能：按指定长度右对齐原字符串，如果原字符串长度小于指定长度，在其左侧添加指定字符串。
 
-当指定长度小于字符串长度时，返回字符串本身，不会发生截断；当指定长度大于字符串长度时，在左侧添加 padding 字符串，当 padding 长度大于 1 时，返回字符串的长度可能大于指定长度。
+当指定长度小于字符串长度时，返回字符串本身，不会发生截断；当指定长度大于等于字符串长度时，在左侧添加 padding 字符串，当 padding 长度大于 1 时，返回字符串的长度可能大于指定长度。
 
 参数：
 
@@ -12041,7 +12058,9 @@ public func padStart(totalWidth: Int64, padding!: String = " "): String
 
 异常：
 
-- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 如果 totalWidth 小于 0，抛出异常。
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 在以下任一情况下抛出异常：
+    - totalWidth 小于 0。
+    - 未提前返回（即 totalWidth 大于等于字符串长度且不为 0），且 padding 为空字符串。
 
 示例：
 
@@ -14297,7 +14316,7 @@ public operator const func *(count: Int64): String
 
 异常：
 
-- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 当试图构造长度超过 [UInt32 的最大值](./core_package_intrinsics.md#uint32) 的字符串时，抛出异常。
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 如果 count 为负数，或者试图构造长度超过 [UInt32 的最大值](./core_package_intrinsics.md#uint32) 的字符串时，抛出异常。
 
 示例：
 
@@ -14692,7 +14711,7 @@ public operator const func [](range: Range<Int64>): String
 > **注意：**
 >
 > 1. 如果参数 range 是使用 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 构造函数构造的 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 实例，有如下行为：
->    - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响。
+>    - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响；即当 hasStart 为 false 时，本操作不会像 [Array](core_package_structs.md#struct-arrayt) 的 `[]` 运算符那样将 start 值取 0，而是直接使用构造传入的 start 值参与区间边界校验，两者行为存在差异，使用时需特别注意。
 >    - hasEnd 为 false 时，end 值不生效，且不受构造时传入的 isClosed 的值的影响，该字符串切片取到原字符串最后一个元素。
 > 2. range 的步长只能为 1。
 
@@ -14794,7 +14813,7 @@ public operator const func [](this @local?, range: Range<Int64>): String @local?
 > - 实验性 API，仅用于测试验证，规范和实现仍可能发生变化，请谨慎使用。
 > - 不支持平台：OpenHarmony。
 > - 如果参数 range 是使用 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 构造函数构造的 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 实例，有如下行为：
->     - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响。
+>     - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响；即当 hasStart 为 false 时，本操作不会像 [Array](core_package_structs.md#struct-arrayt) 的 `[]` 运算符那样将 start 值取 0，而是直接使用构造传入的 start 值参与区间边界校验，两者行为存在差异，使用时需特别注意。
 >     - hasEnd 为 false 时，end 值不生效，且不受构造时传入的 isClosed 的值的影响，该字符串切片取到原字符串最后一个元素。
 > - range 的步长只能为 1。
 
@@ -14845,7 +14864,7 @@ public exclave operator const func [](this @local!, range: Range<Int64>): String
 > - 实验性 API，仅用于测试验证，规范和实现仍可能发生变化，请谨慎使用。
 > - 不支持平台：OpenHarmony。
 > - 如果参数 range 是使用 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 构造函数构造的 [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) 实例，有如下行为：
->     - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响。
+>     - start 的值就是构造函数传入的值本身，不受构造时传入的 hasStart 的值的影响；即当 hasStart 为 false 时，本操作不会像 [Array](core_package_structs.md#struct-arrayt) 的 `[]` 运算符那样将 start 值取 0，而是直接使用构造传入的 start 值参与区间边界校验，两者行为存在差异，使用时需特别注意。
 >     - hasEnd 为 false 时，end 值不生效，且不受构造时传入的 isClosed 的值的影响，该字符串切片取到原字符串最后一个元素。
 > - range 的步长只能为 1。
 

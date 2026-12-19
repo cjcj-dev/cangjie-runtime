@@ -488,12 +488,7 @@ make_cangjie_lib(
     FLAGS -lcangjie-std-runtimeFFI)
 
 set(pcre2_lib "pcre2-8")
-if(OHOS)
-    # OHOS ROM ships pcre2 as libpcre2.z.so. Link against the locally
-    # re-linked libpcre2.z.so (built by Pcre2.cmake) so that DT_NEEDED
-    # records libpcre2.z.so and resolves against the ROM library at runtime.
-    set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:libpcre2.z.so -lpthread)
-elseif(DARWIN)
+if(DARWIN)
     set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l${pcre2_lib})
 elseif(MINGW)
     set(pcre2_lib -L${CMAKE_BINARY_DIR}/third_party/pcre2/lib -l:lib${pcre2_lib}${CMAKE_SHARED_LIBRARY_SUFFIX}.a)
@@ -580,6 +575,8 @@ make_cangjie_lib(
     std-sort
     std-io
     std-sync
+    std-time
+    OBJECTS ${output_cj_object_dir}/std/net.o
     FORCE_LINK_ARCHIVES
         ${output_cj_object_dir}/std/std.net.a
         cangjie-std-netFFI

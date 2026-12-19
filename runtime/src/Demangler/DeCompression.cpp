@@ -100,11 +100,8 @@ bool DeCompression<T>::IsGlobalEncode(T& mangled)
 template<typename T>
 bool DeCompression<T>::IsSamePrefix(T& first, T second, size_t idx)
 {
-    if (idx + PREFIX_LEN > first.Length() || PREFIX_LEN > second.Length()) {
-        return false;
-    }
-    for (size_t i = 0; i < PREFIX_LEN; i++) {
-        if (first[idx + i] != second[i]) {
+    for (size_t i = idx; i < idx + PREFIX_LEN; i++) {
+        if (i >= first.Length() || i >= second.Length() || first[i] != second[i]) {
             return false;
         }
     }
@@ -434,7 +431,7 @@ size_t DeCompression<T>::ForwardTupleType(T& mangled, size_t& cnt, size_t idx)
         endIdx = tyIdx;
         --tyCnt;
     }
-    if (curIdx != endIdx && mangled[endIdx] == END) {
+    if (curIdx != endIdx && endIdx < mangled.Length() && mangled[endIdx] == END) {
         return endIdx + MANGLE_CHAR_LEN;
     }
     if (this->isRecord) {
@@ -522,19 +519,24 @@ size_t DeCompression<T>::ForwardName(T& mangled, size_t idx)
     if (IsOperatorName(mangled, idx) || IsPropName(mangled, idx)) {
         return idx + SPECIAL_NAME_LEN;
     }
-    if (!std::isdigit(mangled[idx])) {
-        return idx;
+    if (mangled[idx] == MANGLE_ANONYMOUS_PREFIX) {
+        return idx + MANGLE_CHAR_LEN;
     }
-    if (mangled[idx] == MANGLE_ANONYMOUS_PREFIX) { return idx + MANGLE_CHAR_LEN; }
-    size_t numberLen = 0;
-    while (idx + numberLen < mangled.Length() && std::isdigit(mangled[idx + numberLen])) {
-        numberLen++;
+    constexpr size_t DECIMAL_BASE = 10;
+    const size_t end = mangled.Length();
+    size_t pos = idx;
+    size_t length = 0;
+    while (pos < end && mangled[pos] >= '0' && mangled[pos] <= '9') {
+        const size_t digit = static_cast<size_t>(mangled[pos] - '0');
+        ++pos;
+        // Bound the multiply and add by the space left for the identifier.
+        const size_t remaining = end - pos;
+        if (digit > remaining || length > (remaining - digit) / DECIMAL_BASE) {
+            return idx;
+        }
+        length = length * DECIMAL_BASE + digit;
     }
-    size_t number = std::atoi(mangled.SubStr(idx, numberLen).Str());
-    if (number > mangled.Length() - idx - numberLen) {
-        return idx;
-    }
-    return idx + numberLen + number;
+    return pos + length;
 }
 
 template<typename T>
@@ -830,7 +832,8 @@ template<typename T>
 std::tuple<size_t, size_t> DeCompression<T>::UpdateCompressedName(T& compressed, size_t idx)
 {
     size_t change = 0;
-    char ch = compressed[idx];
+    // A truncated name has no character at idx, and '\0' is never a compressed prefix.
+    char ch = idx < compressed.Length() ? compressed[idx] : '\0';
     while (ch == MANGLE_COMPRESS_PREFIX && !this->treeIdMap.empty()) {
         size_t curIdx = ForwardNumber(compressed, idx + MANGLE_CHAR_LEN);
         if (curIdx != idx + MANGLE_CHAR_LEN) {

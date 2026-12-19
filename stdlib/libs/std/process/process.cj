@@ -870,6 +870,7 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
                     unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdErrHandle) }
                 }
             }
+            // Only a positive pid identifies the child created by this call. The
             if (processRtnData.pid > 0) {
                 let reapResult: Int64 = unsafe { CJ_OS_WaitSubProcessExit(processRtnData.pid) }
                 if (reapResult < 0) {

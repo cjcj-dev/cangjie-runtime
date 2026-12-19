@@ -450,6 +450,8 @@ def build_target(cmake_command, args=None):
     print(f"Runtime build Python: {sys.executable} (host={sys.platform}, pathsep={os.pathsep!r})", flush=True)
     if args and args.gcc_toolchain and args.target == "native":
         cmake_command.append("-DBUILD_GCC_TOOLCHAIN={}".format(args.gcc_toolchain))
+    if args:
+        cmake_command.append("-DCANGJIE_ENABLE_WERROR={}".format("OFF" if not args.werror else "ON"))
     try:
         if "-DWINDOWS_FLAG=1" in cmake_command:
             query = os.path.join(script_path, "CMakebuild", ".cmake", "api", "v1", "query", "client-runtime-exports")
@@ -583,6 +585,11 @@ if __name__ == "__main__":
         action="store_true",
         dest="gc_unit_ohos_host",
         help="Native x86_64 Linux product with __OHOS__ preprocessor shape for gc_unit (not OHOS ABI)."
+    )
+
+    b.add_argument(
+        "-W", dest="werror", action="store_false",
+        help="build without -Wall -Wextra, for compilers reporting more warnings than the pinned clang"
     )
 
     i = sub.add_parser("install", help="install the project")

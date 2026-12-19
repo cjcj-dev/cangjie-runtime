@@ -33,6 +33,12 @@ static bool IsValidArrayView(const CJArray* view, const CJRawArray* rawArray)
     return rawArray != nullptr && view->start <= rawArray->len && view->length <= rawArray->len - view->start;
 }
 
+static bool IsKnownLayoutStruct(TypeInfo* type)
+{
+    // Version 0 does not describe whether a generic struct has a fixed layout.
+    return type->IsStruct() && type->GetReflectionVersion() != 0 && !type->IsUnknownSize();
+}
+
 ScopedAllocBuffer::~ScopedAllocBuffer()
 {
     // Free the malloc'd snapshots created by CopyNativeStruct.
@@ -294,7 +300,11 @@ ParameterInfoRef MethodInfo::GetActualParameterInfo(U32 index, bool isFromTypeTe
     GenericTypeInfo* genericTi = reinterpret_cast<GenericTypeInfo*>(actualParameterType);
     TypeInfo* ti = GetActualTypeFromGenericType(genericTi, nullptr);
     if (ti != nullptr) {
-        pi->SetGeneric();
+        // A bare type parameter still uses the boxed ABI, even when instantiated
+        // with a fixed-layout struct. Composite fixed-layout structs use payloads.
+        if (genericTi->IsGeneric() || !IsKnownLayoutStruct(ti)) {
+            pi->SetGeneric();
+        }
         pi->SetType(ti);
     }
     return pi;
@@ -648,7 +658,20 @@ void MethodInfo::PrepareCJMethodActualArgs(ArgValue* argValues, void* actualArgs
         ObjRef argObj = static_cast<ObjRef>(HeapAccess<>::oop_load(&(refField)));
         ParameterInfo* actualParameterInfo = GetActualParameterInfo(actualArgIdx);
         TypeInfo* argType = actualParameterInfo->GetType();
-        if (argType->IsGeneric() || actualParameterInfo->IsGeneric()) {
+        if (argType->IsGeneric()) {
+            auto* genericTi = reinterpret_cast<GenericTypeInfo*>(argType);
+            if (genericTi->IsGeneric()) {
+                argValues->AddHandle(Handle(Mutator::GetMutator(), argObj));
+                continue;
+            }
+            TypeInfo* resolvedType = GetActualTypeFromGenericType(genericTi, genericArgsArray);
+            CHECK_DETAIL(resolvedType != nullptr, "PrepareCJMethodActualArgs: unresolved parameter type");
+            if (!IsKnownLayoutStruct(resolvedType)) {
+                argValues->AddHandle(Handle(Mutator::GetMutator(), argObj));
+                continue;
+            }
+            argType = resolvedType;
+        } else if (actualParameterInfo->IsGeneric()) {
             argValues->AddHandle(Handle(Mutator::GetMutator(), argObj));
             continue;
         }

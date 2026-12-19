@@ -280,6 +280,15 @@ endif ()
 
 string(TOUPPER "${CMAKE_BUILD_TYPE}" uppercase_CMAKE_BUILD_TYPE)
 
+option(CANGJIE_ENABLE_WERROR "Enable -Wall -Wextra warnings" ON)
+if(CANGJIE_ENABLE_WERROR)
+    set(CANGJIE_WALL_FLAG "-Wall")
+    set(CANGJIE_WEXTRA_FLAG "-Wextra")
+else()
+    set(CANGJIE_WALL_FLAG)
+    set(CANGJIE_WEXTRA_FLAG)
+endif()
+
 if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
     set(OHOS_INCLUDE
         "-I${CMAKE_CURRENT_SOURCE_DIR}/src/Base"
@@ -305,7 +314,7 @@ if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
         -fdata-sections -g2 -ggnu-pubnames -fno-common -Wheader-hygiene ${OHOS_COMPILE_OPTION} \
         -Wstring-conversion -Wtautological-overlap-compare -Wl,--allow-shlib-undefined \
         -Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions -fno-rtti \
-        -ffunction-sections -Wall -fstack-protector-strong -fno-emulated-tls \
+        -ffunction-sections ${CANGJIE_WALL_FLAG} -fstack-protector-strong -fno-emulated-tls \
         -Wl,--hash-style=gnu \
         --sysroot=${OHOS_MUSL_SYSROOT} ${OHOS_INCLUDE}"
     )
@@ -316,35 +325,35 @@ elseif (WINDOWS_FLAG MATCHES 1)
     # marked MRT_EXPORT from auto-export, dropping the MCC_* compiler-call
     # surface products import — keep default visibility to match upstream.
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions \
-        -fno-rtti -Wall -fstack-protector-strong -Wno-inconsistent-dllimport -fno-strict-aliasing -fno-common")
+        -fno-rtti ${CANGJIE_WALL_FLAG} -fstack-protector-strong -Wno-inconsistent-dllimport -fno-strict-aliasing -fno-common")
 elseif (ANDROID_FLAG MATCHES 1 OR ANDROID_FLAG MATCHES 2)
     message("android toolchain, clang version=${CLANG_VERSION_STRING}")
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer \
-    -fvisibility=hidden -fno-exceptions -fno-rtti -ffunction-sections -Wall \
+    -fvisibility=hidden -fno-exceptions -fno-rtti -ffunction-sections ${CANGJIE_WALL_FLAG} \
         -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common ${ANDROID_INCLUDE}"
     )
 elseif (ANDROID_FLAG MATCHES 3)
     message("android toolchain, clang version=${CLANG_VERSION_STRING}")
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer \
-    -fvisibility=hidden -fno-exceptions -fno-rtti -ffunction-sections -Wall \
+    -fvisibility=hidden -fno-exceptions -fno-rtti -ffunction-sections ${CANGJIE_WALL_FLAG} \
         -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common ${ANDROID_COMPILE_OPTION} ${ANDROID_INCLUDE}"
     )
 elseif (IOS_SIMULATOR_FLAG MATCHES 2)
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions \
-            -fno-rtti -Wall -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -target x86_64-apple-ios11-simulator")
+            -fno-rtti ${CANGJIE_WALL_FLAG} -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -target x86_64-apple-ios11-simulator")
 elseif (IOS_SIMULATOR_FLAG MATCHES 1)
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions \
-            -fno-rtti -Wall -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -mcmodel=large -target arm64-apple-ios11-simulator")
+            -fno-rtti ${CANGJIE_WALL_FLAG} -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -mcmodel=large -target arm64-apple-ios11-simulator")
 elseif (IOS_FLAG MATCHES 1)
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions \
-        -fno-rtti -Wall -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -mcmodel=large -target arm64-apple-ios11")
+        -fno-rtti ${CANGJIE_WALL_FLAG} -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common -mcmodel=large -target arm64-apple-ios11")
 else ()
     set(CMAKE_INIT_FLAGS "-Wno-unused-command-line-argument -fno-omit-frame-pointer -fvisibility=default -fno-exceptions \
-        -fno-rtti -ffunction-sections -Wall -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common")
+        -fno-rtti -ffunction-sections ${CANGJIE_WALL_FLAG} -fstack-protector-strong -fPIC -fno-strict-aliasing -fno-common")
 endif ()
 set(ASAN_FLAGS "-fsanitize=address -fno-omit-frame-pointer")
 set(HWASAN_FLAGS "-shared-libsan -fsanitize=hwaddress -fno-omit-frame-pointer -fno-emulated-tls -fno-lto -fno-sanitize=cfi -mllvm -hwasan-globals=0 -fno-whole-program-vtables")
-set(CMAKE_INIT_FLAGS "${CMAKE_INIT_FLAGS} -pipe -Wdate-time -Wformat=2 -Wfloat-equal -Wextra \
+set(CMAKE_INIT_FLAGS "${CMAKE_INIT_FLAGS} -pipe -Wdate-time -Wformat=2 -Wfloat-equal ${CANGJIE_WEXTRA_FLAG} \
     -Wconversion -Wcast-align \
     -Wvla -Wundef \
     -Wno-implicit-int-conversion -Wno-sign-conversion -Wno-implicit-int-float-conversion \

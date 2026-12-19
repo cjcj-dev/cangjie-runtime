@@ -188,15 +188,10 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         if (path.size < specialPrefix.size) {
             return
         }
-        for (i in 0..(path.size - specialPrefix.size + 1)) {
-            var matched = true
-            for (j in 0..specialPrefix.size) {
-                if (path[i + j] != specialPrefix[j]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
+        // Reject "??" bracketed by separators on both sides, in any '/' or '\' combination,
+        // e.g. "\??\", "\??/", "/??\", "/??/".
+        for (i in 1..(path.size - 2)) {
+            if (path[i] == b'?' && path[i + 1] == b'?' && isSlash(path[i - 1]) && isSlash(path[i + 2])) {
                 throw IllegalArgumentException("Invalid path '${path}': cannot contain '${specialPrefix}'.")
             }
         }
@@ -208,13 +203,21 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
             return
         }
         let specialPrefix = #"\??\"#
-        if (path.contains(specialPrefix)) {
-            throw IllegalArgumentException("Invalid path '${path}': cannot contain '${specialPrefix}'.")
+        if (path.size < specialPrefix.size) {
+            return
+        }
+        // Reject "??" bracketed by separators on both sides, in any '/' or '\' combination,
+        // e.g. "\??\", "\??/", "/??\", "/??/".
+        for (i in 1..(path.size - 2)) {
+            if (path[i] == b'?' && path[i + 1] == b'?' && isSlash(path[i - 1]) && isSlash(path[i + 2])) {
+                throw IllegalArgumentException("Invalid path '${path}': cannot contain '${specialPrefix}'.")
+            }
         }
     }
 
     /**
-     * @throws IllegalArgumentException while rawpath or path contains null character, or rawpath is empty.
+     * @throws IllegalArgumentException while rawpath or path contains null character, rawpath is empty,
+     * or the joined Windows path contains a special prefix like "\??\".
      * @throws FSException if path is an absolute path.
      */
     public func join(path: String): Path {
@@ -222,10 +225,16 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         PathValidator.throwIfEmptyOrContainsNullByte("path", _rawPath, false)
 
         if (path.isEmpty()) {
+            // Empty path is dropped here, so the check must cover _rawPath itself
+            // (e.g. Path("\\??\\C:").join("") must not carry the special prefix out).
+            checkWindowsSpecialPrefix(_rawPath)
             if (isSlash(_rawPath[_rawPath.size - 1])) {
                 return this
             }
-            return Path(joinPathStrings(_rawPath, "", true))
+            // The appended separator may complete a special prefix, so check the final result.
+            let joined = String.join([_rawPath, SLASH_STRING])
+            checkWindowsSpecialPrefix(joined)
+            return Path(joined)
         }
         if (isAbsolutePath(path)) {
             throw FSException("Invalid argument 'path': '${path}' cannot be an absolute path.")
@@ -243,13 +252,20 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
             PathValidator.throwIfEmptyOrContainsNullByte("path", _rawPath, false)
 
             if (path.isEmpty()) {
+                // Empty path is dropped here, so the check must cover _rawPath itself
+                // (e.g. Path("\\??\\C:").join("") must not carry the special prefix out).
+                checkWindowsSpecialPrefix(_rawPath)
                 if (isSlash(_rawPath[_rawPath.size - 1])) {
                     return this
                 }
                 var sb = StringBuilder() @local!
                 sb.append(_rawPath)
                 sb.append(SLASH_STRING)
-                return Path(sb.toString()) @local!
+                // The appended separator may complete a special prefix (e.g. Path("\\??")
+                // builds "\\??\\"), so the final result must be checked as well.
+                let joined = sb.toString()
+                checkWindowsSpecialPrefix(joined)
+                return Path(joined) @local!
             }
             if (isAbsolutePath(path)) {
                 throw FSException("The input path `${path}` cannot be an absolute path!")
@@ -333,7 +349,11 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         }
         // only root
         if (_rawPath.size == rootLen) {
-            return unsafe { Path(String.fromUtf8Unchecked(newPath[..rootLen])) }
+            // The root itself may carry a special prefix (e.g. "//??/C:" whose root
+            // spans the whole path), so the check must run before returning.
+            let rootString = unsafe { String.fromUtf8Unchecked(newPath[..rootLen]) }
+            checkWindowsSpecialPrefix(rootString)
+            return Path(rootString)
         }
 
         var (left, right, newIdx) = (rootLen, rootLen, rootLen)
@@ -359,6 +379,10 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         }
         let newPathString = unsafe { String.fromUtf8Unchecked(newPath[..newIdx]) }
         checkWindowsSpecialPrefix(newPathString)
+        if (isWindows && rootLen == 0 && newPathString.size >= 2 && newPathString[0].isAsciiLetter() &&
+            newPathString[1] == b':') {
+            return Path(".\\${newPathString}")
+        }
         return normalizedPath(newPathString)
     }
 

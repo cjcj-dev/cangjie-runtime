@@ -101,9 +101,9 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
 
     /**
      * Read operation time limit or `None` for infinite read attempts.
-     * The value specified here is actually the minimal amount of time before a read operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * When data is not ready, the read operation waits in multiple attempts, and the total duration does not exceed the timeout duration.
+     * See the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -120,9 +120,9 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     /**
      * Write operation time limit or `None` for infinite read attempts.
      *
-     * The value specified here is actually the minimal amount of time before a write operation cancelled.
-     * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * When the peer is not ready, the write operation repeatedly attempts the underlying send within the remaining budget, and aborts with a timeout exception when the budget is exhausted.
+     * See the package documentation for details.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -146,6 +146,8 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * This option is a hint for the operating system that may decide to ignore the value
      * or reject an attempt to configure it, especially when it's not
      * allowed, unsupported or we specify a wrong name.
+     * Not supported on windows: the value is stored and returned by the getter
+     * but never applied to the underlying socket.
      */
     public mut prop bindToDevice: ?String {
         get() {
@@ -194,7 +196,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     }
 
     /**
-     * TCP_QUICKACK, false by default
+     * TCP_QUICKACK, the default value is maintained by the OS (usually true on Linux)
      *
      * This is similar to TCP_NODELAY but affects only TCP ACK and first response bytes chunk.
      * Usually (without TCP_QUICKACK), the TCP stack implementation does defer sending TCP ACK packet
@@ -241,6 +243,10 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * When the linger is disabled (`None`), then the connection will be aborted immediately:
      * depending on the presence of pending outgoing bytes, it will be either terminated successully (FIN-ACK)
      * or reset (RST).
+     *
+     * The duration granularity is one second: positive values below one second are applied as
+     * one second, while `Some(Duration.Zero)` is applied as is and means the connection is
+     * aborted immediately (via RST) when the socket is closed.
      *
      * @throws IllegalArgumentException if the specified timeout duration is negative.
      */
@@ -325,7 +331,8 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * Therefore, successfully returning write() invocation doesn't mean that bytes were
      * deliverd. To get guaranteed delivery, use application-level acknowledges instead.
      *
-     * @throws IllegalArgumentException if the specified buffer is empty
+     * A zero-length payload is a no-op: the function returns immediately without transmitting anything.
+     *
      * @throws SocketTimeoutException if the waiting time has expired.
      * @throws SocketException when the socket is closed or the connection is broken
      */

@@ -419,7 +419,7 @@ public func max<T>(a: T, b: T, others: Array<T>): T where T <: Comparable<T>
 
 > **注意：**
 >
-> 浮点数类型的比较也将按照 [Comparable](./core_package_interfaces.md#interface-comparablet) 的结果进行比较，如果浮点数中有非数 `NaN`，结果将不正确，此时建议使用 [Float16](./core_package_intrinsics.md#float16)、[Float32](./core_package_intrinsics.md#float32)、[Float64](./core_package_intrinsics.md#float64) 的 `static func max` 方法。
+> 浮点数类型的比较也将按照 [Comparable](./core_package_interfaces.md#interface-comparablet) 的结果进行比较，如果浮点数中有非数 `NaN`，结果将不正确，且由于 `NaN` 不参与大小比较（所有比较结果均为 false），将选择后一个参数作为初始候选值：`others` 为空时直接返回该候选值；`others` 非空时候选值会继续与 `others` 中的元素比较并可能被更新，结果依赖参数顺序，此时建议使用 [Float16](./core_package_intrinsics.md#float16)、[Float32](./core_package_intrinsics.md#float32)、[Float64](./core_package_intrinsics.md#float64) 的 `static func max` 方法。
 
 参数：
 
@@ -486,7 +486,7 @@ public func min<T>(a: T, b: T, others: Array<T>): T where T <: Comparable<T>
 
 > **注意：**
 >
-> 浮点数类型的比较也将按照 [Comparable](./core_package_interfaces.md#interface-comparablet) 的结果进行比较，如果浮点数中有非数 `NaN`，结果将不正确，此时建议使用 [Float16](./core_package_intrinsics.md#float16)、[Float32](./core_package_intrinsics.md#float32)、[Float64](./core_package_intrinsics.md#float64) 的 `static func min` 方法。
+> 浮点数类型的比较也将按照 [Comparable](./core_package_interfaces.md#interface-comparablet) 的结果进行比较，如果浮点数中有非数 `NaN`，结果将不正确，且由于 `NaN` 不参与大小比较（所有比较结果均为 false），将选择后一个参数作为初始候选值：`others` 为空时直接返回该候选值；`others` 非空时候选值会继续与 `others` 中的元素比较并可能被更新，结果依赖参数顺序，此时建议使用 [Float16](./core_package_intrinsics.md#float16)、[Float32](./core_package_intrinsics.md#float32)、[Float64](./core_package_intrinsics.md#float64) 的 `static func min` 方法。
 
 参数：
 
@@ -1402,6 +1402,10 @@ public func println(str: String): Unit
 
 功能：向控制台输出指定字符串，末尾添加换行。
 
+> **注意：**
+>
+> 该函数将输出写入由多个线程共享的标准输出流。并发调用时（如多线程同时输出），不保证单条记录的原子性，不同调用方写入的记录内容可能交错，需要完整记录时建议由调用方自行加锁。
+
 参数：
 
 - str: [String](core_package_structs.md#struct-string) - 待输出的字符串。
@@ -1597,6 +1601,10 @@ public func println<T>(arg: T): Unit where T <: ToString
 
 功能：向控制台输出 `T` 类型实例的字符串表示，末尾添加换行。
 
+> **注意：**
+>
+> 该函数将输出写入由多个线程共享的标准输出流。并发调用时（如多线程同时输出），不保证单条记录的原子性，不同调用方写入的记录内容可能交错，需要完整记录时建议由调用方自行加锁。
+
 参数：
 
 - arg: T - 待输出的数据，支持实现了 [ToString](core_package_interfaces.md#interface-tostring) 接口的类型。
@@ -1638,11 +1646,16 @@ width: 5, height: 10
 public func readln(): String
 ```
 
-功能：接受控制台输入，直到遇到换行或 EOF 结束。
+功能：接受控制台输入，直到遇到换行或 EOF 结束。标准输入按 UTF-8 编码严格解码。当以 EOF 结束且已接受到内容时，返回已接受的内容；当标准输入无任何内容即遇到 EOF 时，抛出异常。
 
 返回值：
 
 - [String](core_package_structs.md#struct-string) - 接受到的字符串。
+
+异常：
+
+- [IllegalStateException](core_package_exceptions.md#class-illegalstateexception) - 当标准输入无任何内容即遇到 EOF，或读取控制台发生 I/O 错误时，抛出此异常。
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 当标准输入中的字节序列不符合 UTF-8 编码时，抛出此异常。
 
 示例：
 

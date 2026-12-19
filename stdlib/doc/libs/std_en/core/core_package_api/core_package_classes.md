@@ -857,6 +857,10 @@ Function: Blocks the current thread, waits for a specified duration, and retriev
 
 A timeout must be specified. If the corresponding thread does not complete execution within the specified time, this function throws a [TimeoutException](./core_package_exceptions.md#class-timeoutexception). If timeout <= Duration.Zero, it is equivalent to get(), meaning no waiting limit. If the thread throws an exception during execution, the exception will be rethrown at the get() call site.
 
+> **Note:**
+>
+> When the [Future](#class-futuret) has not yet completed, timeout does not accept [Duration](./core_package_structs.md#struct-duration).Max: passing [Duration](./core_package_structs.md#struct-duration).Max causes the timeout in nanoseconds to exceed the range of [Int64](./core_package_intrinsics.md#int64), throwing an [ArithmeticException](./core_package_exceptions.md#class-arithmeticexception). If the [Future](#class-futuret) has already completed, the execution result is returned directly without performing the timeout conversion. To wait indefinitely, use the parameterless [get()](core_package_classes.md#func-get) instead.
+
 Parameters:
 
 - timeout: [Duration](./core_package_structs.md#struct-duration) - The waiting time.
@@ -868,6 +872,7 @@ Returns:
 Exceptions:
 
 - [TimeoutException](./core_package_exceptions.md#class-timeoutexception) - Thrown if the corresponding thread does not complete execution within the specified time.
+- [ArithmeticException](./core_package_exceptions.md#class-arithmeticexception) - Thrown when the [Future](#class-futuret) has not yet completed, timeout is [Duration](./core_package_structs.md#struct-duration).Max, and the timeout in nanoseconds exceeds the range of [Int64](core_package_intrinsics.md#int64); if the [Future](#class-futuret) has already completed, the result is returned directly and this exception is not thrown.
 
 Example:
 
@@ -2211,9 +2216,13 @@ Some(15)
 public func skip(count: Int64): Iterator<T>
 ```
 
-Function: Skips a specified number of elements from the current iterator in a forward direction.
+Function: Skips a specified number of elements from the current iterator in a forward direction, returning a new wrapper iterator.
 
-Throws an exception when count < 0. When count = 0, it effectively skips no elements and returns the original iterator. When count > 0 and count < the iterator's size, it skips 'count' elements and returns a new iterator containing the remaining elements. When count ≥ the iterator's size, it skips all elements and returns an empty iterator.
+> **Note:**
+>
+> - The returned wrapper iterator shares the same traversal state with the original iterator: consuming either one advances the other, so partially consuming the wrapper iterator also advances the original iterator.
+
+Throws an exception when count < 0. When count = 0, it effectively skips no elements and returns a new iterator that is consistent with the original iterator. When count > 0 and count < the iterator's size, it skips 'count' elements and returns a new iterator containing the remaining elements. When count ≥ the iterator's size, it skips all elements and returns an empty iterator.
 
 Parameters:
 
@@ -2319,7 +2328,11 @@ public func take(count: Int64): Iterator<T>
 
 Function: Takes a specified number of elements from the current iterator.
 
-Takes elements from the current iterator in a forward direction. Throws an exception when count < 0. When count = 0, takes no elements and returns an empty iterator. When 0 < count < the iterator's size, takes the first 'count' elements and returns a new iterator. When count ≥ the iterator's size, takes all elements and returns the original iterator.
+Takes elements from the current iterator in a forward direction. Throws an exception when count < 0. When count = 0, takes no elements and returns an empty iterator. When 0 < count < the iterator's size, takes the first 'count' elements and returns a new iterator. When count ≥ the iterator's size, takes all elements and returns a wrapper iterator that is consistent with the original iterator.
+
+> **Note:**
+>
+> - The returned wrapper iterator shares the same traversal state with the original iterator: consuming either one advances the other, so partially consuming the wrapper iterator also advances the original iterator.
 
 Parameters:
 
@@ -4333,6 +4346,10 @@ Parameters:
 
 - additional: [Int64](core_package_intrinsics.md#int64) - The additional capacity to reserve.
 
+Exceptions:
+
+- [OverflowException](core_package_exceptions.md#class-overflowexception) - Thrown when `additional` is extremely large (close to [Int64](core_package_intrinsics.md#int64).Max) and the capacity computation overflows.
+
 Example:
 
 <!-- verify -->
@@ -4638,6 +4655,10 @@ public mut prop name: String
 ```
 
 Function: Gets or sets the thread name atomically.
+
+> **Note:**
+>
+> The set name is synchronized to the runtime thread. The runtime stores the thread name in a fixed-size buffer, so the name read from runtime snapshots such as [ThreadSnapshot](core_package_classes.md#class-threadsnapshot) retains at most 31 bytes; the excess is truncated, and truncation occurs at the first NUL in the buffer, which may differ from the value that was set.
 
 Type: [String](core_package_structs.md#struct-string)
 
@@ -5015,6 +5036,10 @@ public let name: String
 ```
 
 Function: Gets the thread's name.
+
+> **Note:**
+>
+> The snapshot name comes from the runtime's fixed-size buffer and retains at most 31 bytes; the excess is truncated, and truncation occurs at the first NUL in the buffer. In addition, if the thread name is being modified by another thread while the snapshot is being generated, the name read may be an incomplete torn result and is not guaranteed to exactly match the name set at any single moment.
 
 Type: [String](core_package_structs.md#struct-string)
 

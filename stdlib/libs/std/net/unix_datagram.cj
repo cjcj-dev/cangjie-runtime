@@ -75,7 +75,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      * Receive/ReceiveFrom operation time limit or `None` for infinite read attempts.
      * The value specified here is actually the minimal amount of time before a read operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -94,7 +94,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      *
      * The value specified here is actually the minimal amount of time before a write operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -194,6 +194,9 @@ public class UnixDatagramSocket <: DatagramSocket {
      * It also may block in this function invocation if there is not enough
      * output buffer space available for some reason. Depending on the underlying
      * implementation, it may also silently discard a datagram in this case.
+     *
+     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
+     *     internal send buffer for a single datagram send.
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
@@ -206,15 +209,18 @@ public class UnixDatagramSocket <: DatagramSocket {
      * Send a message with the specified payload to the peer with preconfigured address.
      * This only works if address has been specified using `connect() ` otherwise will fail immediately.
      *
-     * In other aspects, it works the same as regular `sendTo(recipient,payload).
+     * The payload is sent with the unaddressed write, so the kernel delivers
+     * it strictly to the peer pinned by `connect()`. Re-resolving the stored
+     * remote path on every send would silently retarget the datagram to
+     * whatever socket re-binds that path after the original peer endpoint is
+     * unlinked (peer path hijack).
+     *
+     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
+     *     internal send buffer for a single datagram send.
      */
     public func send(payload: Array<Byte>): Unit {
         checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
-        if (OS == "macOS") {
-            impl.write(payload)
-        } else {
-            sendTo(impl.remoteAddress ?? SocketException.notYetConnected(), payload)
-        }
+        impl.write(payload)
     }
 
     /**
@@ -376,7 +382,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      * Receive/ReceiveFrom operation time limit or `None` for infinite read attempts.
      * The value specified here is actually the minimal amount of time before a read operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -395,7 +401,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      *
      * The value specified here is actually the minimal amount of time before a write operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -506,6 +512,9 @@ public class UnixDatagramSocket <: DatagramSocket {
      * It also may block in this function invocation if there is not enough
      * output buffer space available for some reason. Depending on the underlying
      * implementation, it may also silently discard a datagram in this case.
+     *
+     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
+     *     internal send buffer for a single datagram send.
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
@@ -519,6 +528,9 @@ public class UnixDatagramSocket <: DatagramSocket {
      * This only works if address has been specified using `connect() ` otherwise will fail immediately.
      *
      * In other aspects, it works the same as regular `sendTo(recipient,payload).
+     *
+     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
+     *     internal send buffer for a single datagram send.
      */
     public func send(payload: Array<Byte>): Unit {
         checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))

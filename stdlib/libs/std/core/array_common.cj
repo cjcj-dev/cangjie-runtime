@@ -8,21 +8,6 @@
 
 package std.core
 
-@Frozen
-@OverflowWrapping
-private func arrayInitByCollection<T>(array: RawArray<T>, elements: Collection<T>): RawArray<T> {
-    var i: Int64 = 0
-    let it: Iterator<T> = elements.iterator()
-    while (true) {
-        match (it.next()) {
-            case Some(v) => arraySet(array, i, v)
-            case None => break
-        }
-        i = i + 1
-    }
-    return array
-}
-
 /**
  * Constructs a RawArray with the specified initial size and specified initial function.
  */
@@ -37,6 +22,7 @@ private func arrayInitByFunction<T>(array: RawArray<T>, initElement: (Int64) -> 
     return array
 }
 
+// This conversion exposes every slot. Collection builders must use the yielded count instead.
 @Frozen
 func toArray<T>(raw: RawArray<T>): Array<T> {
     if (arraySize(raw) == 0) {
@@ -302,10 +288,10 @@ extend<T> Array<T> <: Equatable<Array<T>> where T <: Equatable<T> {
     }
 
     /**
-     * Returns the index of the last occurrence of the element at or before fromIndex in the src Array.
+     * Returns the index of the last occurrence of the element at or after fromIndex in the src Array.
      *
      * @params element - The target element.
-     * @params fromIndex - The start index for the backward search.
+     * @params fromIndex - The start index of the search range; the last occurrence at or after this index is returned.
      *
      * @return Index of the last occurrence of the element in the Array, or None if the element does not occur.
      *         If fromIndex is less than 0, it is treated as 0, and the entire Array is searched.
@@ -342,12 +328,12 @@ extend<T> Array<T> <: Equatable<Array<T>> where T <: Equatable<T> {
     }
 
     /**
-     * Returns the index of the last occurrence of a subarray at or before @p fromIndex.
+     * Returns the index of the last occurrence of a subarray at or after @p fromIndex.
      *
      * @params elements - The target subarray.
-     * @params fromIndex - The start index for the backward search.
+     * @params fromIndex - The start index of the search range; the last occurrence at or after this index is returned.
      *
-     * @return Index of the last occurrence of @p elements at or before the starting position, or None if it does not occur.
+     * @return Index of the last occurrence of @p elements at or after the starting position, or None if it does not occur.
      *         If fromIndex is less than 0, it is treated as 0, and the entire Array is searched.
      */
     @Frozen

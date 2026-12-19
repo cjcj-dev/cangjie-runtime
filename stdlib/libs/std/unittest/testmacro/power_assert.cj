@@ -22,7 +22,7 @@ public macro PowerAssert(input: Tokens): Tokens {
         (DeltaMacroExpander.areThreeArgsSuitable, threeArgsDeltaExpandMacro)
         ].map { tuple =>
             let (isSuitable, expand) = tuple
-            MacroExpander(isSuitable, expand) 
+            MacroExpander(isSuitable, expand)
         }
 
     for (expander in macroExpanders) {
@@ -31,7 +31,7 @@ public macro PowerAssert(input: Tokens): Tokens {
         }
     }
 
-    throw MacroException("Invalid syntax for ${macroName}: use ${macroName}(a, b), ${macroName}(b), " + 
+    throw MacroException("Invalid syntax for ${macroName}: use ${macroName}(a, b), ${macroName}(b), " +
         "${macroName}(a 'compare_operator' b), ${macroName}(a 'compare_operator' b, delta: d) or ${macroName}(a, b, delta: d).")
 }
 
@@ -368,7 +368,7 @@ private class SeqWrapper {
             case 1 => " with"
             case _ => ""
         }
-        
+
         pos += resultBuilder.append(token.toTokens(), view: actualView, padBefore: false, padAfter: true)
     }
 
@@ -379,10 +379,10 @@ private class SeqWrapper {
         for ((i, node) in nodes |> enumerate) {
             if (i == nodes.size - 1) {
                 isViewIgnored = true
-            } 
+            }
             wrapDelta(node, wrapItself: true, isViewIgnored: isViewIgnored)
 
-            if (i != nodes.size - 1) { 
+            if (i != nodes.size - 1) {
                 isViewIgnored = i >= nodes.size - 2
                 wrapDeltaDelimiter(delimiter, delimiterIndex: i, deltaOpLiteral: opLiteral)
             }
@@ -485,7 +485,7 @@ private class PowerAssertWrapperImpl <: PowerAssertWrapper {
 
     protected override func wrap(expr: CallExpr, wrapper: SeqWrapper) {
         let params = visitorParams.getOrThrow()
-        
+
         if (params.isTopLevel && deltaParams.isDelta &&
                 expr.callFunc.toTokens().toString() == DeltaMacroExpander.expandedFuncName) {
             wrapper.wrapDelta(expr.callFunc, wrapItself: false, isViewIgnored: true)
@@ -558,9 +558,11 @@ private class PowerAssertWrapperImpl <: PowerAssertWrapper {
 
     protected override func wrap(expr: MatchExpr, wrapper: SeqWrapper) {
         wrapper.wrap(expr.keyword, padBefore: false)
-        wrapper.wrap(expr.lParen, padBefore: false, padAfter: false)
-        wrapper.wrap(expr.selector)
-        wrapper.wrap(expr.rParen, padBefore: false, padAfter: false)
+        if (expr.hasSelector) {
+            wrapper.wrap(expr.lParen, padBefore: false, padAfter: false)
+            wrapper.wrap(expr.selector)
+            wrapper.wrap(expr.rParen, padBefore: false, padAfter: false)
+        }
         wrapper.wrap(expr.lBrace)
         wrapper.wrap(expr.matchCases, delimiter: Token(SEMI), wrapNodes: false)
         wrapper.wrap(expr.rBrace, padAfter: false)
@@ -653,14 +655,29 @@ private class PowerAssertWrapperImpl <: PowerAssertWrapper {
     protected override func wrap(expr: SubscriptExpr, wrapper: SeqWrapper) {
         wrapper.wrap(expr.baseExpr)
         wrapper.wrap(expr.lSquare, padBefore: false, padAfter: false)
-        wrapper.wrap(expr.indexList)
+
+        for ((i, indexExpr) in expr.indexList |> enumerate) {
+            let isOpenRange = match (indexExpr) {
+                case range: RangeExpr where !range.hasStart || !range.hasEnd => true
+                case _ => false
+            }
+            // Open ranges (`..<end>` or `<start>..`) are not valid independent expressions, do not wrap it
+            wrapper.wrap(indexExpr, wrapItself: !isOpenRange)
+            if (i != expr.indexList.size - 1) {
+                wrapper.wrap(Token(COMMA), padBefore: false, padAfter: true)
+            }
+        }
         wrapper.wrap(expr.rSquare, padBefore: false, padAfter: false)
     }
 
     protected override func wrap(expr: RangeExpr, wrapper: SeqWrapper) {
-        wrapper.wrap(expr.start)
+        if (expr.hasStart) {
+            wrapper.wrap(expr.start)
+        }
         wrapper.wrap(expr.op, padBefore: false, padAfter: false)
-        wrapper.wrap(expr.end)
+        if (expr.hasEnd) {
+            wrapper.wrap(expr.end)
+        }
         if (expr.hasStep) {
             wrapper.wrap(expr.colon, padBefore: false, padAfter: false)
             wrapper.wrap(expr.step)
@@ -873,9 +890,12 @@ private class PowerAssertWrapperImpl <: PowerAssertWrapper {
 
     protected override func wrap(expr: EnumPattern, wrapper: SeqWrapper) {
         wrapper.wrap(expr.constructor, wrapItself: false)
-        wrapper.wrap(expr.lParen, padBefore: false, padAfter: false)
-        wrapper.wrap(expr.patterns, wrapNodes: false)
-        wrapper.wrap(expr.rParen, padBefore: false, padAfter: false)
+        // Enum constructor with parenthesis and no argument patterns is not valid construction
+        if (!expr.patterns.isEmpty()) {
+            wrapper.wrap(expr.lParen, padBefore: false, padAfter: false)
+            wrapper.wrap(expr.patterns, wrapNodes: false)
+            wrapper.wrap(expr.rParen, padBefore: false, padAfter: false)
+        }
     }
 
     protected override func wrap(expr: TuplePattern, wrapper: SeqWrapper) {
@@ -1077,6 +1097,16 @@ extend RangeExpr {
             try { step; true } catch(_) { false }
         }
     }
+    prop hasStart: Bool {
+        get() {
+            try { start; true } catch(_) { false }
+        }
+    }
+    prop hasEnd: Bool {
+        get() {
+            try { end; true } catch(_) { false }
+        }
+    }
 }
 
 extend TryExpr {
@@ -1158,6 +1188,14 @@ extend Argument {
     prop hasKeyword: Bool {
         get() {
             keyword.kind != TokenKind.ILLEGAL
+        }
+    }
+}
+
+extend MatchExpr {
+    prop hasSelector: Bool {
+        get() {
+            try { selector; true } catch(_) { false }
         }
     }
 }

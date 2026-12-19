@@ -17,7 +17,10 @@ Function: Creates and runs a child process based on input parameters, waits for 
 
 > **Note:**
 >
-> On the `Windows` platform, immediately deleting the executable file of the child process after execution may fail and throw an exception with the message `Access is denied`. If this issue occurs, you can retry deleting the file after a short delay. For implementation details, please refer to the example.
+> - On the `Windows` platform, immediately deleting the executable file of the child process after execution may fail and throw an exception with the message `Access is denied`. If this issue occurs, you can retry deleting the file after a short delay. For implementation details, please refer to the example.
+> - On non-Windows platforms, when `command` does not contain `/` (for example `"date"`), the command is looked up in the directories listed by the PATH in use. The PATH in use is determined as follows: if `environment` is specified and contains `PATH`, that `PATH` is used; if `environment` is not specified, the current process `PATH` is used; if `environment` is specified but contains no `PATH`, the system default search path is used (the current process `PATH` is not inherited in this case). Empty entries (as in `":/bin"`) and relative directories (as in `"bin"`) in PATH are looked up in the current directory; the child process enters `workingDirectory` (or the current process working directory when unspecified) before executing, so that is the directory being searched. To run the command from a fixed location, specify `command` as a full path (such as `/usr/bin/date`), or remove empty and relative entries from PATH.
+> - On Windows, when `command` does not contain `:`, `\` or `/` (for example `"notepad"`), the command is looked up in the following order: if `environment` is specified and contains `Path` (case-sensitive), the directories in that `Path` are searched first; then the `workingDirectory` directory (the root directory of the current drive when unspecified), the system directory (System32), the Windows directory, and the directories of the current process `PATH` are searched in turn. Empty entries in the search path (as in `";C:\bin"`) are looked up in the root directory of the current drive; if the command does not end with `.exe`, `.exe` is appended before the lookup. To run the command from a fixed location, specify `command` as a full path (such as `C:\Windows\System32\notepad.exe`).
+> - Environment variables are process-wide shared state. Starting a child process reads or inherits environment variables from the current process: on the `Windows` platform, when looking up `command` by name, if it is not found in the `Path` specified by `environment` (if any), the working directory, or the system directories, the current process `Path` is read as a fallback. In a multithreaded program, if such a read is concurrent with another thread modifying environment variables, the behavior is undefined. Avoid modifying environment variables while starting a child process, or ensure synchronization in the caller.
 
 Parameters:
 
@@ -43,10 +46,10 @@ Exceptions:
         - Or strings in the `arguments` array contain null characters
         - Or `workingDirectory` is not an existing directory or is an empty path or contains null characters
         - Or `key` in the `environment` map contains null characters or `'='`
-        - Or `value` in the `environment` map contains null characters
-        - Or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.
+        - Or `value` in the `environment` map contains null characters.
 
-- [ProcessException](process_package_exceptions.md#class-processexception) - Thrown when memory allocation fails, the `command` does not exist, or a timeout occurs while waiting.
+- [ProcessException](process_package_exceptions.md#class-processexception) - Thrown when memory allocation fails, the `command` does not exist, or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.
+- [TimeoutException](../../core/core_package_api/core_package_exceptions.md#class-timeoutexception) - Thrown when a timeout occurs while waiting for the child process.
 
 ## func executeWithOutput(String, Array\<String>, ?Path, ?Map\<String, String>, ProcessRedirect, ProcessRedirect, ProcessRedirect)
 
@@ -61,6 +64,14 @@ public func executeWithOutput(command: String,
 ```
 
 Function: Creates and runs a child process based on input parameters, waits for the child process to complete, and returns the child process exit status, standard output, and standard error. This function is not suitable for scenarios where the output or error streams contain large amounts of data. It is recommended to use the standard stream properties provided by [SubProcess](process_package_classes.md#class-subprocess) in combination with the `wait` function for custom handling.
+
+> **Note:**
+>
+> - On non-Windows platforms, when `command` does not contain `/` (for example `"date"`), the command is looked up in the directories listed by the PATH in use. The PATH in use is determined as follows: if `environment` is specified and contains `PATH`, that `PATH` is used; if `environment` is not specified, the current process `PATH` is used; if `environment` is specified but contains no `PATH`, the system default search path is used (the current process `PATH` is not inherited in this case). Empty entries (as in `":/bin"`) and relative directories (as in `"bin"`) in PATH are looked up in the current directory; the child process enters `workingDirectory` (or the current process working directory when unspecified) before executing, so that is the directory being searched. To run the command from a fixed location, specify `command` as a full path (such as `/usr/bin/date`), or remove empty and relative entries from PATH.
+> - On Windows, when `command` does not contain `:`, `\` or `/` (for example `"notepad"`), the command is looked up in the following order: if `environment` is specified and contains `Path` (case-sensitive), the directories in that `Path` are searched first; then the `workingDirectory` directory (the root directory of the current drive when unspecified), the system directory (System32), the Windows directory, and the directories of the current process `PATH` are searched in turn. Empty entries in the search path (as in `";C:\bin"`) are looked up in the root directory of the current drive; if the command does not end with `.exe`, `.exe` is appended before the lookup. To run the command from a fixed location, specify `command` as a full path (such as `C:\Windows\System32\notepad.exe`).
+> - Environment variables are process-wide shared state. Starting a child process reads or inherits environment variables from the current process: on the `Windows` platform, when looking up `command` by name, if it is not found in the `Path` specified by `environment` (if any), the working directory, or the system directories, the current process `Path` is read as a fallback. In a multithreaded program, if such a read is concurrent with another thread modifying environment variables, the behavior is undefined. Avoid modifying environment variables while starting a child process, or ensure synchronization in the caller.
+> - When `stdOut` or `stdErr` uses `Pipe`, this function waits until every process holding a write end of the pipe has exited or closed the corresponding stream, not only the direct child process.
+> - To start a long-running background process, use `Inherit` or `Discard` so that descendant processes do not keep the output pipe open and block this function.
 
 Parameters:
 
@@ -84,14 +95,14 @@ Exceptions:
         - Or strings in the `arguments` array contain null characters
         - Or `workingDirectory` is not an existing directory or is an empty path or contains null characters
         - Or `key` in the `environment` map contains null characters or `'='`
-        - Or `value` in the `environment` map contains null characters
-        - Or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.
+        - Or `value` in the `environment` map contains null characters.
 
 - [ProcessException](process_package_exceptions.md#class-processexception)
     - Thrown when memory allocation fails
     - Or the `command` does not exist
     - Or the child process does not exist
-    - Or there is an exception reading the standard streams.
+    - Or there is an exception reading the standard streams
+    - Or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.
 
 ## func findProcess(Int64)
 
@@ -128,6 +139,13 @@ public func launch(command: String,
 
 Function: Creates and runs a child process based on input parameters and returns a child process instance. After calling this function to create a child process, you must call the `wait` or `waitOutput` function; otherwise, the resources of the zombie process created after the child process ends will not be reclaimed.
 
+> **Note:**
+>
+> - On non-Windows platforms, when `command` does not contain `/` (for example `"date"`), the command is looked up in the directories listed by the PATH in use. The PATH in use is determined as follows: if `environment` is specified and contains `PATH`, that `PATH` is used; if `environment` is not specified, the current process `PATH` is used; if `environment` is specified but contains no `PATH`, the system default search path is used (the current process `PATH` is not inherited in this case). Empty entries (as in `":/bin"`) and relative directories (as in `"bin"`) in PATH are looked up in the current directory; the child process enters `workingDirectory` (or the current process working directory when unspecified) before executing, so that is the directory being searched. To run the command from a fixed location, specify `command` as a full path (such as `/usr/bin/date`), or remove empty and relative entries from PATH.
+> - On Windows, when `command` does not contain `:`, `\` or `/` (for example `"notepad"`), the command is looked up in the following order: if `environment` is specified and contains `Path` (case-sensitive), the directories in that `Path` are searched first; then the `workingDirectory` directory (the root directory of the current drive when unspecified), the system directory (System32), the Windows directory, and the directories of the current process `PATH` are searched in turn. Empty entries in the search path (as in `";C:\bin"`) are looked up in the root directory of the current drive; if the command does not end with `.exe`, `.exe` is appended before the lookup. To run the command from a fixed location, specify `command` as a full path (such as `C:\Windows\System32\notepad.exe`).
+> - Environment variables are process-wide shared state. Starting a child process reads or inherits environment variables from the current process: on the `Windows` platform, when looking up `command` by name, if it is not found in the `Path` specified by `environment` (if any), the working directory, or the system directories, the current process `Path` is read as a fallback. In a multithreaded program, if such a read is concurrent with another thread modifying environment variables, the behavior is undefined. Avoid modifying environment variables while starting a child process, or ensure synchronization in the caller.
+> - A successful `launch` does not guarantee that the child remains alive. If the child is terminated before exec, `launch` may still return successfully; the final state must be obtained from `wait` or `waitOutput`.
+
 Parameters:
 
 - command: [String](../../core/core_package_api/core_package_structs.md#struct-string) - Specifies the child process command. The `command` must not contain null characters.
@@ -150,7 +168,6 @@ Exceptions:
         - Or strings in the `arguments` array contain null characters
         - Or `workingDirectory` is not an existing directory or is an empty path or contains null characters
         - Or `key` in the `environment` map contains null characters or `'='`
-        - Or `value` in the `environment` map contains null characters
-        - Or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.
+        - Or `value` in the `environment` map contains null characters.
 
-- [ProcessException](process_package_exceptions.md#class-processexception) - Thrown when memory allocation fails or the `command` does not exist.
+- [ProcessException](process_package_exceptions.md#class-processexception) - Thrown when memory allocation fails, the `command` does not exist, or `stdIn`, `stdOut`, or `stdErr` is in file mode and the input file is closed or deleted.

@@ -10,6 +10,13 @@ Function: Normalizes a [Path](fs_package_structs.md#struct-path) instance to obt
 
 All intermediate references and symbolic links will be resolved (symbolic links under UNC paths cannot be canonicalized). For example, for the path "/foo/test/../test/bar.txt", this function will return "/foo/test/bar.txt".
 
+> **Note:**
+>
+> - This function requires the path to actually exist: it performs an existence pre-check first, and if the pre-check fails, it throws [FSException](fs_package_exceptions.md#class-fsexception) (path does not exist or permission denied) directly without canonicalizing.
+> - On Windows, paths with the `\\?\` or `\\?\UNC\` prefix are passed to the file system as-is, and ".." is not folded; such paths containing ".." may therefore fail the literal pre-check and throw FSException.
+> - Device namespace paths such as `\\.\PhysicalDrive0` are not supported: [exists](#func-existsstring) returns false, canonicalize throws FSException, and opening such a path may falsely report that the "parent path does not exist".
+> - The semantics differ from [Path.normalize](./fs_package_structs.md#func-normalize): normalize only performs string normalization without accessing the file system; see the note in normalize for details.
+
 Parameters:
 
 - path: [Path](./fs_package_structs.md#struct-path) - The [Path](fs_package_structs.md#struct-path) instance to be canonicalized.
@@ -20,7 +27,7 @@ Returns:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the path does not exist or cannot be canonicalized.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the path does not exist, cannot be accessed due to insufficient permissions, disappears after the existence pre-check, or cannot be canonicalized.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
 ## func canonicalize(String)
@@ -43,7 +50,7 @@ Returns:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the path does not exist or cannot be canonicalized.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the path does not exist, cannot be accessed due to insufficient permissions, disappears after the existence pre-check, or cannot be canonicalized.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
 <!--Del_sink-->
@@ -70,7 +77,7 @@ Returns:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown if the path does not exist or cannot be canonicalized.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown if the path does not exist, cannot be accessed due to insufficient permissions, disappears after the existence pre-check, or cannot be canonicalized.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown if the path is empty or contains a string terminator.
 
 Example:
@@ -131,7 +138,7 @@ Returns:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown if the path does not exist or cannot be canonicalized.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown if the path does not exist, cannot be accessed due to insufficient permissions, disappears after the existence pre-check, or cannot be canonicalized.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown if the path is empty or contains a string terminator.
 
 Example:
@@ -176,7 +183,22 @@ public func copy(sourcePath: Path, to!: Path, overwrite!: Bool = false): Unit
 
 Function: Implements file system copy functionality for copying files or directories.
 
-When the target location exists and `overwrite` is `true`, this function requires that the type of `sourcePath` matches the type of `to`. For example, if `sourcePath` is of type `Directory`, `to` should also be of type `Directory`; otherwise, the function will throw an FSException. Currently supported file types include directories (Directory), regular files (Regular file), and symbolic links (SymbolicLink).
+When the target location exists and `overwrite` is `true`, this function requires that the type of `sourcePath` matches the type of `to`. For example, if `sourcePath` is of type `Directory`, `to` should also be of type `Directory`; otherwise, the function will throw an FSException. Currently supported file types include directories (Directory), regular files (Regular file), and symbolic links (SymbolicLink). On Windows, when the source path is a reparse point other than an NTFS symbolic link (for example, a directory junction), the copy fails with an FSException because reading the link target rejects reparse points whose tag is not IO_REPARSE_TAG_SYMLINK.
+
+> **Note:**
+>
+> - `copy` is not an atomic operation. When the copy fails, for example because the destination lies inside the source directory's subtree, the destination directory may already have been created before the exception is thrown (e.g. `FSException: Cannot copy: destination '...' is a subdirectory of source '...'.`). After such a failure, empty directories or partially copied files created by this call may be left behind; the source directory itself is unaffected. Callers must clean up these leftovers themselves on the exception path; retrying with `overwrite: false` will first fail because the leftover destination already exists.
+> - When `overwrite` is `true` and the destination already exists as a read-only file, the overwrite copy fails and throws an [FSException](fs_package_exceptions.md#class-fsexception), and the destination file remains unchanged (the underlying Windows `CopyFileW` returns `ERROR_ACCESS_DENIED`; the underlying Linux `open` returns `EACCES`). To overwrite a read-only file, first clear the read-only bit of the destination via [FileInfo.setWritable](./fs_package_structs.md#func-setwritablebool), then copy.
+> - std.fs provides no public API to set the modification, creation, or access time; to preserve the source timestamps, set them explicitly after copying via native system interfaces (e.g. Windows `SetFileTime`, POSIX `utimensat`). The read-only attribute can be adjusted via [FileInfo.setWritable](./fs_package_structs.md#func-setwritablebool). Timestamps have second-level precision; the sub-second part is truncated (see the property notes such as [FileInfo.creationTime](./fs_package_structs.md#prop-creationtime)).
+
+When the source is a regular file, the metadata semantics of the copy (modification time and the read-only attribute) depend on the `overwrite` parameter and the platform (regardless of whether the destination already exists); the two paths of the same API are not guaranteed to be consistent:
+
+| Scenario | Windows | Linux |
+| --- | --- | --- |
+| `overwrite: false` (streaming copy) | mtime is the current time; the source mtime is not preserved; the read-only attribute is not propagated | mtime is the current time; the source mtime is not preserved; the read-only attribute is not propagated |
+| `overwrite: true` (native copy) | The source mtime and file attributes are preserved (backed by `CopyFileW`); the read-only attribute is propagated | mtime is the current time; the source mtime is not preserved; the read-only attribute (permission bits) is propagated (backed by `fchmod` copying the source permissions) |
+
+The table above applies only when the source is a regular file. When the source is a directory, the directory itself is treated as newly created, and every regular file inside is always copied natively (regardless of the top-level `overwrite` parameter): on Windows the source mtime and file attributes are preserved; on Linux the permission bits are propagated and the mtime is the copy time. When the source is a symbolic link, it is handled according to the link's own semantics, and the table does not apply.
 
 Parameters:
 
@@ -186,7 +208,7 @@ Parameters:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the source and target file types are inconsistent, or when `overwrite` is `false` and the target path exists.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the source and target file types are inconsistent, when `overwrite` is `false` and the target path exists, or when `overwrite` is `true` and the target is a read-only file.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
 ## func copy(String, String, Bool)
@@ -197,7 +219,11 @@ public func copy(sourcePath: String, to!: String, overwrite!: Bool = false): Uni
 
 Function: Implements file system copy functionality for copying files or directories.
 
-When the target location exists and `overwrite` is `true`, this function requires that the type of `sourcePath` matches the type of `to`. For example, if `sourcePath` is of type `Directory`, `to` should also be of type `Directory`; otherwise, the function will throw an FSException. Currently supported file types include directories (Directory), regular files (Regular file), and symbolic links (SymbolicLink).
+When the target location exists and `overwrite` is `true`, this function requires that the type of `sourcePath` matches the type of `to`. For example, if `sourcePath` is of type `Directory`, `to` should also be of type `Directory`; otherwise, the function will throw an FSException. Currently supported file types include directories (Directory), regular files (Regular file), and symbolic links (SymbolicLink). On Windows, when the source path is a reparse point other than an NTFS symbolic link (for example, a directory junction), the copy fails with an FSException because reading the link target rejects reparse points whose tag is not IO_REPARSE_TAG_SYMLINK.
+
+> **Note:**
+>
+> A failed copy may leave behind empty directories or partially copied files created by this call; see the note in [copy(Path, Path, Bool)](#func-copypath-path-bool) for details. Metadata semantics (modification time and the read-only attribute) are also described there.
 
 Parameters:
 
@@ -207,7 +233,7 @@ Parameters:
 
 Exceptions:
 
-- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the source and target file types are inconsistent, or when `overwrite` is `false` and the target path exists.
+- [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when the source and target file types are inconsistent, when `overwrite` is `false` and the target path exists, or when `overwrite` is `true` and the target is a read-only file.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
 ## func exists(Path)
@@ -230,6 +256,10 @@ Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
+> **Note:**
+>
+> `exists` also returns `false` when access is denied or another error occurs, which is indistinguishable from a nonexistent path. To distinguish them, check the error code with native system interfaces; use them only for error classification, not for authorization or security decisions.
+
 ## func exists(String)
 
 ```cangjie
@@ -249,6 +279,10 @@ Returns:
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
+
+> **Note:**
+>
+> `exists` also returns `false` when access is denied or another error occurs, which is indistinguishable from a nonexistent path. To distinguish them, check the error code with native system interfaces; use them only for error classification, not for authorization or security decisions.
 
 <!--Del_sink-->
 ## func exists(Path)
@@ -390,6 +424,10 @@ Function: Deletes a file or directory.
 
 When the target is a directory, you can choose whether to recursively delete the directory.
 
+> **Note:**
+>
+> Recursive deletion (`recursive: true`) deletes the directory contents item by item and is not atomic. If deleting a child item fails, the operation throws an exception and stops, but items already deleted are not restored. The exception message describes the failure of the root path only and does not guarantee that the specific failed child item is identified.
+
 Parameters:
 
 - path: [Path](./fs_package_structs.md#struct-path) - The target path.
@@ -410,6 +448,10 @@ Function: Deletes a file or directory.
 
 When the target is a directory, you can choose whether to recursively delete the directory.
 
+> **Note:**
+>
+> Recursive deletion (`recursive: true`) deletes the directory contents item by item and is not atomic. If deleting a child item fails, the operation throws an exception and stops, but items already deleted are not restored. The exception message describes the failure of the root path only and does not guarantee that the specific failed child item is identified.
+
 Parameters:
 
 - path: [String](../../core/core_package_api/core_package_structs.md#struct-string) - The target path.
@@ -428,6 +470,12 @@ public func removeIfExists(path: Path, recursive!: Bool = false): Bool
 
 Function: Checks if the target exists, and if it does, executes the [remove](#func-removepath-bool) method and returns `true`.
 
+When `recursive` is `true`, the deletion process is the same as [remove](#func-removepath-bool) and is also not atomic.
+
+> **Note:**
+>
+> This function consists of two steps, an existence check followed by deletion, and is not atomic. If the same path is concurrently deleted or recreated by another thread or process, an [FSException](fs_package_exceptions.md#class-fsexception) may be thrown: on Windows, error code `-2` (the file no longer exists) or `-5` (access denied, which may be caused by concurrent recreation, the file being in use, read-only status, or insufficient permissions) is common; on Linux, error code `-2` (`ENOENT`) or `-13` (`EACCES`) is common. That is, the `Bool` return contract may fail under concurrent races. In single-threaded scenarios, deleting a non-existent path still returns `false` without throwing an exception. For concurrent cleanup, callers should serialize operations on the same path; when catching exceptions, treat only `-2` (`ENOENT`) as "already deleted", and for `-5` or `-13` (`EACCES`) retry or re-check whether the target exists before deciding.
+
 Parameters:
 
 - path: [Path](./fs_package_structs.md#struct-path) - The target path.
@@ -442,6 +490,10 @@ Exceptions:
 - [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when deletion fails.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
 
+> **Note:**
+>
+> This function first checks whether the target exists with [exists](#func-existspath). If `exists` returns `false` because of insufficient permissions or another error, this function also returns `false` without attempting deletion; if the target exists but deletion fails, [FSException](fs_package_exceptions.md#class-fsexception) is thrown. To distinguish failure causes, check error codes with native system interfaces before deletion and use them only for error classification.
+
 ## func removeIfExists(String, Bool)
 
 ```cangjie
@@ -449,6 +501,12 @@ public func removeIfExists(path: String, recursive!: Bool = false): Bool
 ```
 
 Function: Checks if the target exists, and if it does, executes the [remove](#func-removestring-bool) method and returns `true`.
+
+When `recursive` is `true`, the deletion process is the same as [remove](#func-removestring-bool) and is also not atomic.
+
+> **Note:**
+>
+> This function consists of two steps, an existence check followed by deletion, and is not atomic. If the same path is concurrently deleted or recreated by another thread or process, an [FSException](fs_package_exceptions.md#class-fsexception) may be thrown: on Windows, error code `-2` (the file no longer exists) or `-5` (access denied, which may be caused by concurrent recreation, the file being in use, read-only status, or insufficient permissions) is common; on Linux, error code `-2` (`ENOENT`) or `-13` (`EACCES`) is common. That is, the `Bool` return contract may fail under concurrent races. In single-threaded scenarios, deleting a non-existent path still returns `false` without throwing an exception. For concurrent cleanup, callers should serialize operations on the same path; when catching exceptions, treat only `-2` (`ENOENT`) as "already deleted", and for `-5` or `-13` (`EACCES`) retry or re-check whether the target exists before deciding.
 
 Parameters:
 
@@ -463,6 +521,10 @@ Exceptions:
 
 - [FSException](fs_package_exceptions.md#class-fsexception) - Thrown when deletion fails.
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the path is empty or contains a string terminator.
+
+> **Note:**
+>
+> This function first checks whether the target exists with [exists](#func-existsstring). If `exists` returns `false` because of insufficient permissions or another error, this function also returns `false` without attempting deletion; if the target exists but deletion fails, [FSException](fs_package_exceptions.md#class-fsexception) is thrown. To distinguish failure causes, check error codes with native system interfaces before deletion and use them only for error classification.
 
 ## func rename(Path, Path, Bool)
 

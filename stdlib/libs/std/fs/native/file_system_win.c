@@ -40,6 +40,7 @@ static char* CJ_FS_ErrmesGet(int errnoValue);
 
 static bool IsDosDevicePath(const char* path);
 static BOOL GetFileAttr(const char* path, WIN32_FILE_ATTRIBUTE_DATA* wfad);
+static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad);
 static int32_t GetDosDevicePathLocation(char* cPath, int64_t pathLen);
 static int64_t FileTime(const char* path, enum FILE_TIME_TYPE ty);
 static int64_t FileSize(const wchar_t* path);
@@ -47,10 +48,42 @@ static int64_t GetDirectorySize(const wchar_t* path);
 static int64_t IsFileExecutable(const char* path);
 static inline bool IsSlash(char c);
 
+static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad)
+{
+    if (GetFileAttributesExW(wPath, GetFileExInfoStandard, wfad)) {
+        return TRUE;
+    }
+    // GetFileAttributesExW reports failure for some existing filesystem entries,
+    // e.g. files named with reserved device names (CON, NUL, COM1, ...) on recent
+    // Windows versions where creating such files is allowed again, so attribute
+    // queries deny files that CreateFile can open without any problem.
+    // Fall back to FindFirstFileW, which still finds real directory entries.
+    // Paths with wildcards skip the fallback because FindFirstFileW would match
+    // a pattern instead of the exact path.
+    for (size_t i = 0; wPath[i] != L'\0'; i++) {
+        if (wPath[i] == L'*' || wPath[i] == L'?') {
+            return FALSE;
+        }
+    }
+    WIN32_FIND_DATAW findData;
+    HANDLE handle = FindFirstFileW(wPath, &findData);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    FindClose(handle);
+    wfad->dwFileAttributes = findData.dwFileAttributes;
+    wfad->ftCreationTime = findData.ftCreationTime;
+    wfad->ftLastAccessTime = findData.ftLastAccessTime;
+    wfad->ftLastWriteTime = findData.ftLastWriteTime;
+    wfad->nFileSizeHigh = findData.nFileSizeHigh;
+    wfad->nFileSizeLow = findData.nFileSizeLow;
+    return TRUE;
+}
+
 static int8_t IsDirectory(const wchar_t* path)
 {
     WIN32_FILE_ATTRIBUTE_DATA wfad;
-    BOOL result = GetFileAttributesExW(path, GetFileExInfoStandard, &wfad);
+    BOOL result = GetFileAttrW(path, &wfad);
     return (int8_t)result != 0 ? ((wfad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
                                      (wfad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
                                : -1;
@@ -258,12 +291,11 @@ static int32_t GetDosDevicePathLocation(char* cPath, int64_t pathLen)
 
 static BOOL GetFileAttr(const char* path, WIN32_FILE_ATTRIBUTE_DATA* wfad)
 {
-    BOOL result;
     wchar_t* conv = GetWPath(path);
     if (conv == NULL) {
         return FALSE;
     }
-    result = GetFileAttributesExW(conv, GetFileExInfoStandard, wfad);
+    BOOL result = GetFileAttrW(conv, wfad);
     free((void*)conv);
     return result;
 }
@@ -308,7 +340,7 @@ static int64_t FileTime(const char* path, enum FILE_TIME_TYPE ty)
 static int64_t FileSize(const wchar_t* path)
 {
     WIN32_FILE_ATTRIBUTE_DATA wfad;
-    if (GetFileAttributesExW(path, GetFileExInfoStandard, &wfad)) {
+    if (GetFileAttrW(path, &wfad)) {
         // If this is a normal file, returns file's size
         if ((wfad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
             (wfad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
@@ -789,7 +821,8 @@ static FsError* DeleteTree(wchar_t* wPath)
         }
 
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-            (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            IsReparseTagNameSurrogate(fd.dwReserved0)) {
             if (!RemoveDirectoryW(childPath)) {
                 DWORD err = GetLastError();
                 free((void*)childPath);
@@ -1469,6 +1502,15 @@ typedef struct _REPARSE_DATA_BUFFER {
     } DUMMYUNIONNAME;
 } REPARSE_DATA_BUFFER, *PREPARSE_DATA_BUFFER;
 
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK (0xA000000CL) // winnt.h; guarded for older SDKs
+#endif
+
+// offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer):
+// 4 (ReparseTag) + 2 (ReparseDataLength) + 2 (Reserved) + 4 (SubstituteName
+// offset/length) + 4 (PrintName offset/length) + 4 (Flags) = 20
+#define CJ_FS_SYMBOLIC_LINK_PATHBUF_OFFSET 20
+
 /**
  * If this function succeeds, the `rtnCode` is zero and the `msg` is the target path.
  * If this function fails, the `rtnCode` is negative and the `msg` is the error message.
@@ -1502,39 +1544,48 @@ extern FsError* CJ_FS_ReadLink(const char* path)
     BOOL bResult =
         DeviceIoControl(hFile, FSCTL_GET_REPARSE_POINT, NULL, 0, pReparseData, dwBufferSize, &dwBytesReturned, NULL);
 
+    if (!bResult) {
+        // record the OS error before CloseHandle can clobber it
+        DWORD dwIoctlError = GetLastError();
+        CloseHandle(hFile);
+        free(pReparseData);
+        SetLastError(dwIoctlError);
+        return GetLastErrorResult();
+    }
+
     CloseHandle(hFile);
 
-    if (!bResult) {
-        FsError* err = GetLastErrorResult();
+    // The returned data must at least cover the fields read below.
+    if (dwBytesReturned < CJ_FS_SYMBOLIC_LINK_PATHBUF_OFFSET) {
         free(pReparseData);
-        return err;
+        SetLastError(ERROR_INVALID_REPARSE_DATA);
+        return GetLastErrorResult();
+    }
+    // Only genuine symbolic links use SymbolicLinkReparseBuffer's layout.
+    if (pReparseData->ReparseTag != IO_REPARSE_TAG_SYMLINK) {
+        free(pReparseData);
+        SetLastError(ERROR_REPARSE_TAG_INVALID);
+        return GetLastErrorResult();
+    }
+    DWORD dwRequired = CJ_FS_SYMBOLIC_LINK_PATHBUF_OFFSET +
+        (DWORD)pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset +
+        (DWORD)pReparseData->SymbolicLinkReparseBuffer.PrintNameLength;
+    if (dwBytesReturned < dwRequired || pReparseData->SymbolicLinkReparseBuffer.PrintNameLength == 0 ||
+        (pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset & 1) != 0 ||
+        (pReparseData->SymbolicLinkReparseBuffer.PrintNameLength & 1) != 0) {
+        free(pReparseData);
+        SetLastError(ERROR_INVALID_REPARSE_DATA);
+        return GetLastErrorResult();
     }
 
     WCHAR* pathBuffer = NULL;
     USHORT nameOffsetBytes = 0;
     USHORT nameLengthBytes = 0;
     size_t bufferHeaderSize = 0;
-    if (pReparseData->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
-        bufferHeaderSize = offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer);
-        pathBuffer = pReparseData->SymbolicLinkReparseBuffer.PathBuffer;
-        nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset;
-        nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameLength;
-        if (nameLengthBytes == 0) {
-            nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.SubstituteNameOffset;
-            nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.SubstituteNameLength;
-        }
-    } else if (pReparseData->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
-        bufferHeaderSize = offsetof(REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer);
-        pathBuffer = pReparseData->MountPointReparseBuffer.PathBuffer;
-        nameOffsetBytes = pReparseData->MountPointReparseBuffer.PrintNameOffset;
-        nameLengthBytes = pReparseData->MountPointReparseBuffer.PrintNameLength;
-        if (nameLengthBytes == 0) {
-            nameOffsetBytes = pReparseData->MountPointReparseBuffer.SubstituteNameOffset;
-            nameLengthBytes = pReparseData->MountPointReparseBuffer.SubstituteNameLength;
-        }
-    } else {
-        free(pReparseData);
-        SetLastError(ERROR_NOT_A_REPARSE_POINT);
+    bufferHeaderSize = offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer);
+    pathBuffer = pReparseData->SymbolicLinkReparseBuffer.PathBuffer;
+    nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset;
+    nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameLength;
         return GetLastErrorResult();
     }
 

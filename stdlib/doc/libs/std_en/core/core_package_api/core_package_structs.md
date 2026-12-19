@@ -14,6 +14,10 @@ Function: The Cangjie array type, used to represent an ordered sequence of eleme
 
 T represents the element type of the array, which can be any type.
 
+> **Note:**
+>
+> When an `Array` is assigned or passed as a function parameter, the copies share the same underlying data; modifications to elements in any copy are visible to all other copies. The array obtained via a range subscript (e.g., `arr[1..3]`) also shares the underlying data with the original array. To obtain a fully independent copy, call `clone()` explicitly to perform a deep copy.
+
 ### prop first
 
 ```cangjie
@@ -795,6 +799,10 @@ Function: Clones the specified range of the array.
 >    - When hasEnd is false, the end value is not effective (regardless of the isClosed parameter), and the slice includes all elements up to the last element of the original array.
 > 2. The step of range may be positive or negative. When it is negative,
 >    elements are cloned from the high end of the range to the low end.
+> 3. When the absolute value of the step is close to `Int64.Max` or `Int64.Min` (e.g., `Int64.Min`, `Int64.Min + 1`, `Int64.Max`),
+>    the internal computation of the element count wraps around, which may result in fewer elements than expected
+>    (e.g., an empty array) or a [NegativeArraySizeException](core_package_exceptions.md#class-negativearraysizeexception).
+>    When using such extreme steps, it is recommended to validate the range and step first.
 
 Parameters:
 
@@ -807,6 +815,7 @@ Returns:
 Exceptions:
 
 - [IndexOutOfBoundsException](core_package_exceptions.md#class-indexoutofboundsexception) - Throws an exception when range exceeds the array bounds.
+- [NegativeArraySizeException](core_package_exceptions.md#class-negativearraysizeexception) - Throws an exception when the internal computation of the element count wraps around to a negative value, with the absolute value of the range step close to `Int64.Max` or `Int64.Min`.
 
 Example:
 
@@ -2152,6 +2161,7 @@ Returns:
 Exceptions:
 
 - [IndexOutOfBoundsException](core_package_exceptions.md#class-indexoutofboundsexception) - Thrown if the parameters do not meet the specified value ranges.
+- [OverflowException](core_package_exceptions.md#class-overflowexception) - Thrown when `start + len` exceeds the range of [Int64](core_package_intrinsics.md#int64) (e.g., `start` or `len` is `Int64.Max`) and the boundary validation computation overflows.
 
 Example:
 
@@ -2409,6 +2419,7 @@ Returns:
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown if `count <= 0`.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when count is extremely large (close to [Int64](core_package_intrinsics.md#int64).Max) and the computation of the number of elements overflows.
 
 <!--Del_sink-->
 ### func step(Int64)
@@ -5669,6 +5680,8 @@ Function: This struct provides a default hash algorithm implementation.
 
 It can use a series of write functions to input instances of different data types and compute their combined hash value.
 
+`DefaultHasher` uses fixed algorithm parameters and a default initial value of 0, and does not introduce a process-level random seed; the same sequence of writes and initial value produces the same hash value. It is intended for general-purpose hashing and provides no protection against adversarial collisions or cryptographic security. If the data to be hashed may be externally controlled, do not treat the hash value as a security boundary; evaluate the `Hashable.hashCode` distribution of the actual key type and, when necessary, apply a randomized or keyed transformation to the keys, or use an approach that does not rely on hash-collision chains.
+
 Parent Types:
 
 - [Hasher](core_package_interfaces.md#interface-hasher)
@@ -6319,6 +6332,7 @@ Function: [Duration](core_package_structs.md#struct-duration) represents a time 
 >
 > - [Duration](core_package_structs.md#struct-duration) ranges from [Duration](core_package_structs.md#struct-duration).Min to [Duration](core_package_structs.md#struct-duration).Max, represented numerically as [-2<sup>63</sup>, 2<sup>63</sup>) (in seconds), with nanosecond precision.
 > - Each time unit in [Duration](core_package_structs.md#struct-duration) is represented as an integer. If the actual value is not an integer, it is rounded toward the smaller absolute value. For example, when calling the `toHours` method on a [Duration](core_package_structs.md#struct-duration) instance representing `1 hour 30 minutes 46 seconds`, it will return 1 instead of 1.5 or 2.
+> - The overflow checks of the addition (`+`) and subtraction (`-`) operations are based on exact integer comparison of the seconds part and do not produce false positives; the overflow checks of unit conversion methods such as `toMicroseconds` compare the conversion result against the range of [Int64](core_package_intrinsics.md#int64), and the upper bound of this comparison is rounded down by integer division. This may cause a false positive when the converted value is exactly close to the [Int64](core_package_intrinsics.md#int64) boundary, incorrectly throwing an [ArithmeticException](core_package_exceptions.md#class-arithmeticexception) on boundary values that are still within the valid range.
 
 Parent Types:
 
@@ -7930,9 +7944,14 @@ Returns:
 
 - [CPointer](core_package_intrinsics.md#cpointert)\<T> - The allocated pointer of type T.
 
+> **Note:**
+>
+> Zero-sized types are not supported: when `T` is a zero-sized type such as `Unit`, `Empty`, or `VArray<T, $0>`, `sizeOf<T>()` is 0, and computing the allocation length performs a division by zero, throwing an [ArithmeticException](core_package_exceptions.md#class-arithmeticexception).
+
 Exceptions:
 
 - [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown when the input parameter is negative.
+- [ArithmeticException](core_package_exceptions.md#class-arithmeticexception) - Thrown when `T` is a zero-sized type (e.g., `Unit`, `Empty`, `VArray<T, $0>`) and the allocation length computation divides by the type size 0.
 
 Example:
 
@@ -8840,6 +8859,7 @@ Parameters:
 Exceptions:
 
 - [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown when attempting to construct a string whose length exceeds [the maximum value of UInt32](./core_package_intrinsics.md#uint32).
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown when the collection contains an extremely large number of elements and the computation of the total encoded byte length exceeds the range of [Int64](core_package_intrinsics.md#int64); the internal buffer allocation length wraps around, and the exception is thrown when writing an element.
 
 Example:
 
@@ -10486,7 +10506,7 @@ Parameters:
 
 Returns:
 
-- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - If the search is successful, returns the index of the first occurrence of `str`; otherwise, returns `None`. Specifically, if `str` is an empty string and `fromIndex` is greater than 0, returns `None`; otherwise, returns `Some(0)`. If `fromIndex` is negative, it is treated as 0. If `fromIndex` is greater than or equal to the length of the original string, returns `None`.
+- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - If the search is successful, returns the index of the first occurrence of `str`; otherwise, returns `None`. Specifically, if `str` is an empty string, returns `None` if `fromIndex` is greater than the length of the original string; otherwise, returns `Some(fromIndex)` (a negative `fromIndex` is treated as 0). If `str` is not an empty string and `fromIndex` is negative, it is treated as 0. If `fromIndex` is greater than or equal to the length of the original string, returns `None`.
 
 Example:
 
@@ -11056,12 +11076,12 @@ Last index of 'z' (122u8): None
 public func lastIndexOf(b: Byte, fromIndex: Int64): Option<Int64>
 ```
 
-Function: Searches backward from the specified index `fromIndex` in the original string for the last occurrence of the specified UTF-8 encoded byte `b`, and returns its index.
+Function: Searches the original string from the specified index `fromIndex` onward for the last occurrence of the specified UTF-8 encoded byte `b`, and returns its index.
 
 Parameters:
 
 - b: [Byte](core_package_types.md#type-byte) - The byte to search for.
-- fromIndex: [Int64](core_package_intrinsics.md#int64) - The index from which to start the backward search.
+- fromIndex: [Int64](core_package_intrinsics.md#int64) - The index from which to start the search.
 
 Returns:
 
@@ -11155,7 +11175,7 @@ Last index of 'World': None
 public func lastIndexOf(str: String, fromIndex: Int64): Option<Int64>
 ```
 
-Function: Searches backward from the specified index in the original string to get the starting index of the last occurrence of the specified string str.
+Function: Searches the original string from the specified index onward to get the starting index of the last occurrence of the specified string str.
 
 Parameters:
 
@@ -11164,7 +11184,7 @@ Parameters:
 
 Returns:
 
-- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - Returns `None` if the string does not occur at or after position fromIndex. Specifically, when str is an empty string, returns `None` if fromIndex > 0, otherwise returns `Some(0)`. If fromIndex < 0, it is treated as 0. If fromIndex ≥ the length of the original string, returns `None`.
+- [Option](core_package_enums.md#enum-optiont)\<[Int64](core_package_intrinsics.md#int64)> - Returns `None` if the string does not occur at or after position fromIndex. Specifically, when str is an empty string, returns `None` if fromIndex is greater than the length of the original string; otherwise returns `Some(length of the original string)` (fromIndex < 0 is treated as 0). When str is not an empty string and fromIndex < 0, it is treated as 0. If fromIndex ≥ the length of the original string, returns `None`.
 
 Example:
 
@@ -11533,7 +11553,7 @@ public func padStart(totalWidth: Int64, padding!: String = " "): String
 
 Function: Right-aligns the original string to the specified length. If the original string's length is less than the specified length, pads the left side with the specified string.
 
-If the specified length is less than the string length, returns the string itself (no truncation). If the specified length is greater, pads the left side with the padding string. If padding length > 1, the resulting string may exceed the specified length.
+If the specified length is less than the string length, returns the string itself (no truncation). If the specified length is greater than or equal to the string length, pads the left side with the padding string. If padding length > 1, the resulting string may exceed the specified length.
 
 Parameters:
 
@@ -11546,7 +11566,9 @@ Returns:
 
 Exceptions:
 
-- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown if totalWidth < 0.
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown in any of the following cases:
+    - totalWidth < 0.
+    - No early return occurs (i.e., totalWidth is greater than or equal to the string length and not 0), and padding is an empty string.
 
 Example:
 
@@ -13824,7 +13846,7 @@ Returns:
 
 Exceptions:
 
-- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown when attempting to construct a string exceeding the maximum length of [UInt32](./core_package_intrinsics.md#uint32).
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - Thrown if count is negative, or when attempting to construct a string exceeding the maximum length of [UInt32](./core_package_intrinsics.md#uint32).
 
 Example:
 
@@ -14222,7 +14244,7 @@ Function: Returns a substring slice based on the given range.
 > **Note:**
 >
 > 1. If the `range` parameter is constructed using the [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) constructor:
->    - The `start` value is exactly what was passed to the constructor, unaffected by the `hasStart` parameter.
+>    - The `start` value is exactly what was passed to the constructor, unaffected by the `hasStart` parameter. That is, when `hasStart` is false, this operator does not set `start` to 0 as the `[]` operator of [Array](core_package_structs.md#struct-arrayt) does; instead, it directly uses the `start` value passed at construction for range boundary validation. The behaviors differ, so pay special attention when using it.
 >    - When `hasEnd` is false, the `end` value is ignored (regardless of the `isClosed` parameter), and the substring extends to the end of the original string.
 > 2. The step size of the range must be 1.
 
@@ -14327,7 +14349,7 @@ Function: Gets a slice of the current string according to the given range. The s
 > - Experimental API, for test verification only; the specification and implementation may still change; use with caution.
 > - Platform not supported: OpenHarmony.
 > - If the parameter range is a [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) instance constructed with the [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) constructor, the behavior is as follows:
->     - start is the value passed to the constructor itself, regardless of the hasStart value passed at construction.
+>     - start is the value passed to the constructor itself, regardless of the hasStart value passed at construction. That is, when hasStart is false, this operator does not set start to 0 as the `[]` operator of [Array](core_package_structs.md#struct-arrayt) does; instead, it directly uses the start value passed at construction for range boundary validation. The behaviors differ, so pay special attention when using it.
 >     - When hasEnd is false, end takes no effect regardless of the isClosed value passed at construction, and the string slice extends to the last element of the original string.
 > - The step of range can only be 1.
 
@@ -14378,7 +14400,7 @@ Function: Gets a slice of the current string according to the given range. The s
 > - Experimental API, for test verification only; the specification and implementation may still change; use with caution.
 > - Platform not supported: OpenHarmony.
 > - If the parameter range is a [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) instance constructed with the [Range](core_package_structs.md#struct-ranget-where-t--countablet--comparablet--equatablet) constructor, the behavior is as follows:
->     - start is the value passed to the constructor itself, regardless of the hasStart value passed at construction.
+>     - start is the value passed to the constructor itself, regardless of the hasStart value passed at construction. That is, when hasStart is false, this operator does not set start to 0 as the `[]` operator of [Array](core_package_structs.md#struct-arrayt) does; instead, it directly uses the start value passed at construction for range boundary validation. The behaviors differ, so pay special attention when using it.
 >     - When hasEnd is false, end takes no effect regardless of the isClosed value passed at construction, and the string slice extends to the last element of the original string.
 > - The step of range can only be 1.
 

@@ -633,6 +633,37 @@ main() {
 1
 ```
 
+## CFunc\<T>
+
+功能：表示 C 语言函数指针类型，在与 C 语言互操作的场景下使用，对应 C 语言中的函数指针。
+
+其中 `T` 为函数类型，形如 `(参数类型1, 参数类型2, ...) -> 返回类型`，函数类型的各参数类型与返回类型均需满足 [CType](core_package_interfaces.md#interface-ctype) 约束。
+
+[CFunc](core_package_intrinsics.md#cfunct) 类型必须满足：
+
+- `foreign func` 声明的 C 函数在仓颉侧即以 [CFunc](core_package_intrinsics.md#cfunct) 类型实例呈现，`foreign func` 声明的函数名可直接作为 [CFunc](core_package_intrinsics.md#cfunct) 实例使用。
+- 对 [CFunc](core_package_intrinsics.md#cfunct) 实例进行调用，需要在 `unsafe` 上下文中进行。
+- [CFunc](core_package_intrinsics.md#cfunct) 实例可以作为函数参数或返回值传递，实现 C 函数指针在仓颉侧的传递与调用。
+
+示例：
+
+<!-- verify -->
+```cangjie
+foreign func abs(n: Int32): Int32
+
+main() {
+    let f: CFunc<(Int32) -> Int32> = abs
+    let r = unsafe { f(-5) }
+    println(r)
+}
+```
+
+运行结果：
+
+```text
+5
+```
+
 ## CString
 
 功能：表示 C 风格字符串，在与 C 语言互操作的场景下使用。
@@ -8925,6 +8956,11 @@ public static func intoUtf8Array(c: Rune, arr: Array<UInt8>, index: Int64): Int6
 返回值：
 
 - [Int64](core_package_intrinsics.md#int64) - 字符的字节码长度，例如中文是三个字节码长度。
+
+异常：
+
+- [IllegalArgumentException](core_package_exceptions.md#class-illegalargumentexception) - 当 `index < 0` 或 `index > arr.size`，或该位置到数组末尾的剩余容量无法容纳字符的 UTF-8 编码时，抛出异常，此时不会向数组写入数据。
+- [OverflowException](core_package_exceptions.md#class-overflowexception) - 当 `index` 为极大值（接近 `Int64.Max`），边界校验中的加法运算溢出时，抛出异常。
 
 示例：
 

@@ -125,7 +125,9 @@ Function: Resolves a domain name to obtain a list of [IPAddress](net_package_cla
 > **Note:**
 >
 > - This API only parses literal IP addresses or resolves DNS names. It does not provide protection against DNS rebinding and does not filter loopback, private, link-local, unspecified, or multicast addresses.
+> - When `domain` is a literal IP address that does not match the requested `family` (for example, `family` is INET6 while `domain` is an IPv4 literal), an empty array is returned. No filtering is applied when `family` is UNSPEC.
 > - When `domain` comes from an untrusted source, callers should validate the resolved addresses before opening a connection, for example by allowing only `isGlobalUnicast()` addresses, to reduce risks such as SSRF, internal network probing, or access to local services.
+> - Only IP literals in standard form are accepted (dotted decimal for IPv4, colon-separated hexadecimal for IPv6). Non-standard numeric spellings that some system resolvers accept (such as the decimal integer `"2130706433"`, octal `"0177.0.0.1"`, or hexadecimal `"0x7f000001"` and `"0x7f.0.0.1"`) are rejected and an empty array is returned; use the standard form instead (for example, `"127.0.0.1"` instead of `"0x7f000001"`).
 
 Parameters:
 
@@ -161,6 +163,7 @@ Function: Resolves a domain name to obtain a list of [IPAddress](net_package_cla
 >
 > - This API only parses literal IP addresses or resolves DNS names. It does not provide protection against DNS rebinding and does not filter loopback, private, link-local, unspecified, or multicast addresses.
 > - When `domain` comes from an untrusted source, callers should validate the resolved addresses before opening a connection, for example by allowing only `isGlobalUnicast()` addresses, to reduce risks such as SSRF, internal network probing, or access to local services.
+> - Only IP literals in standard form are accepted (dotted decimal for IPv4, colon-separated hexadecimal for IPv6). Non-standard numeric spellings that some system resolvers accept (such as the decimal integer `"2130706433"`, octal `"0177.0.0.1"`, or hexadecimal `"0x7f000001"` and `"0x7f.0.0.1"`) are rejected and an empty array is returned; use the standard form instead (for example, `"127.0.0.1"` instead of `"0x7f000001"`).
 
 Parameters:
 
@@ -823,6 +826,8 @@ public prop family: AddressFamily
 
 Function: Gets the address family of the current [IPSocketAddress](net_package_classes.md#class-ipsocketaddress) object.
 
+Note: The family is determined by the written form of the address: an IPv4-mapped IPv6 address (for example, `::ffff:192.168.0.1`) is an [IPv6Address](net_package_classes.md#class-ipv6address) and therefore reports INET6 rather than the IPv4 family of its RFC 4291 semantics.
+
 Type: [AddressFamily](net_package_structs.md#struct-addressfamily)
 
 ### prop port
@@ -1021,11 +1026,11 @@ Type: [IPv4Address](net_package_classes.md#class-ipv4address)
 public init(bits: UInt32)
 ```
 
-Function: Constructs an [IPv4Address](net_package_classes.md#class-ipv4address) address from a native-endian [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) value.
+Function: Constructs an [IPv4Address](net_package_classes.md#class-ipv4address) address from a big-endian (network byte order) [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) value.
 
 Parameters:
 
-- bits: [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) - Native-endian [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) value.
+- bits: [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) - Big-endian (network byte order) [UInt32](../../core/core_package_api/core_package_intrinsics.md#uint32) value.
 
 ### init(Byte, Byte, Byte, Byte)
 
@@ -1057,6 +1062,10 @@ Parameters:
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the buffer is too small to read an [IPv4Address](net_package_classes.md#class-ipv4address) value.
+
+> **Note:**
+>
+> Most implementations of the [BigEndianOrder](../../binary/binary_package_api/binary_package_interfaces.md#interface-bigendianordert) interface (e.g., integer types such as `UInt16` and `UInt32`) throw an [IndexOutOfBoundsException](../../core/core_package_api/core_package_exceptions.md#class-indexoutofboundsexception) when the buffer is too small. Unlike that convention, the [IPv4Address](net_package_classes.md#class-ipv4address) implementation throws an [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception); catch this exception type accordingly.
 
 Returns:
 
@@ -1101,6 +1110,10 @@ public func isGlobalUnicast(): Bool
 ```
 
 Function: Determines whether this [IPv4Address](net_package_classes.md#class-ipv4address) object is a global unicast address.
+
+> **Note:**
+>
+> - The `0.0.0.0/8` block ("this network", reserved by RFC 791) is not a global unicast range; for example, `0.0.0.1` returns `false` (`0.0.0.0` also returns `false` as the unspecified address).
 
 Returns:
 
@@ -1289,6 +1302,8 @@ public func isIPv4Mapped(): Bool
 
 Function: Determines whether this [IPv6Address](net_package_classes.md#class-ipv6address) object is an IPv4-mapped address.
 
+Note: This check is about the written form only. The socket APIs in this package do not treat an IPv4-mapped address as its IPv4 equivalent: such an address belongs to the INET6 family, and using it in socket construction, connect or bind may either fail the same-family validation or produce platform-dependent results. To communicate over IPv4, convert it to the equivalent [IPv4Address](net_package_classes.md#class-ipv4address) first.
+
 Returns:
 
 - [Bool](../../core/core_package_api/core_package_intrinsics.md#bool) - Returns `true` if it is an IPv4-mapped address; otherwise, returns `false`.
@@ -1389,6 +1404,10 @@ public func toIPv4(): ?IPv4Address
 
 Function: Converts this [IPv6Address](net_package_classes.md#class-ipv6address) address to an IPv4-compatible [IPv4Address](net_package_classes.md#class-ipv4address) address. For example, `::a.b.c.d` and `::ffff:a.b.c.d` are converted to `a.b.c.d`; `::1` is converted to `0.0.0.1`. All addresses that do not start with all zeros or `::ffff` return `None`.
 
+> **Note:**
+>
+> This method accepts both the IPv4-compatible form (`::a.b.c.d`) and the IPv4-mapped form (`::ffff:a.b.c.d`). The IPv4-compatible form has been deprecated by RFC 4291; avoid constructing or relying on addresses of that form. To strictly match IPv4-mapped addresses (`::ffff:a.b.c.d`), use [toIPv4Mapped](net_package_classes.md#func-toipv4mapped).
+
 Returns:
 
 - ?[IPv4Address](net_package_classes.md#class-ipv4address) - ?[IPv4Address](net_package_classes.md#class-ipv4address) value.
@@ -1449,6 +1468,8 @@ Function: [RawSocket](net_package_classes.md#class-rawsocket) provides basic soc
 
 It allows access to sockets with specific combinations of communication domain, type, and protocol. The Socket package already supports common network protocols such as TCP and UDP, hence this type is suitable for other network programming requirements.
 
+The socket must be explicitly closed via `close`. If it is not explicitly closed, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks.
+
 > **Note:**
 >
 > - Currently verified functionalities of [RawSocket](net_package_classes.md#class-rawsocket) include TCP, UDP, UDS, and ICMP protocol sockets. Other types may encounter unexpected issues.
@@ -1493,6 +1514,10 @@ public mut prop readTimeout: ?Duration
 ```
 
 Function: Gets or sets the read timeout duration for the current [RawSocket](net_package_classes.md#class-rawsocket) instance.
+
+> **Note:**
+>
+> The timeout duration is the overall time budget of a single read operation: when data is not ready, the read operation waits in multiple attempts, and the total duration does not exceed the timeout duration. After [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, close the current connection and reconnect instead of continuing to read on the same connection. `None` means waiting indefinitely.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -1540,6 +1565,12 @@ public mut prop writeTimeout: ?Duration
 ```
 
 Function: Gets or sets the write timeout duration for the current [RawSocket](net_package_classes.md#class-rawsocket) instance.
+
+> **Note:**
+>
+> The timeout duration is the overall time budget of a single write operation: when the write operation waits for the peer to become ready multiple times, each wait only uses the remaining time, and the total waiting duration does not exceed the timeout duration. If every attempt makes non-blocking progress without waiting, the operation is not bounded by this timeout duration, and its actual total duration depends on the data size and the peer's receive rate; on Windows, `send` uses a buffered write path, and even if every write makes progress without waiting, the operation is aborted and a timeout exception is thrown once the total duration reaches this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, partial data may have been sent; close the current connection and reconnect instead of continuing to write on the same connection. Setting the timeout to `Duration.Zero` means a zero timeout: no waiting is performed, each iteration performs one non-blocking send attempt, the next attempt continues as long as progress is made, and [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown when no progress can be made; in this case, the total send duration is not bounded by the timeout duration. `None` means waiting indefinitely.
+>
+> On Windows, sendTo does not honor this timeout for now.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -1839,7 +1870,7 @@ Function: A server-side socket for listening to TCP connections.
 
 After socket creation, properties can be configured through attributes and the `setSocketOptionXX` interface.
 To start listening, call `bind()` to bind the socket to a local port. The `accept()` interface will accept TCP connections, blocking until a connection is established. If there are already connections in the queue, it may return immediately.
-The socket must be explicitly closed via `close`.
+The socket must be explicitly closed via `close`. If it is not explicitly closed, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks.
 
 Parent Types:
 
@@ -1870,6 +1901,8 @@ public mut prop bindToDevice: ?String
 
 Function: Sets and reads the bound network interface.
 
+This option is a hint to the operating system; whether it takes effect depends on platform support. Windows does not support this option: the set value is only stored and never applied to the underlying socket.
+
 Type: ?[String](../../core/core_package_api/core_package_structs.md#struct-string)
 
 ### prop localAddress
@@ -1899,6 +1932,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is closed.
 
 ### prop reuseAddress
@@ -1944,6 +1978,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is closed.
 
 ### init(SocketAddress)
@@ -2204,7 +2239,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
 
 Function: A client for requesting TCP connections.
 
-After the instance is created, the `connect` function can be used to establish a connection, and `close` must be explicitly called when finished.
+After the instance is created, the `connect` function can be used to establish a connection, and `close` must be explicitly called when finished. If `close` is not explicitly called, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks.
 This type inherits from [StreamingSocket](net_package_interfaces.md#interface-streamingsocket). Refer to the [StreamingSocket](net_package_interfaces.md#interface-streamingsocket) section for more information.
 
 Parent Types:
@@ -2221,6 +2256,8 @@ public mut prop bindToDevice: ?String
 
 Function: Sets and reads the bound network interface.
 
+This option is a hint to the operating system; whether it takes effect depends on platform support. Windows does not support this option: the set value is only stored and never applied to the underlying socket.
+
 Type: ?[String](../../core/core_package_api/core_package_structs.md#struct-string)
 
 ### prop keepAlive
@@ -2232,6 +2269,11 @@ public mut prop keepAlive: ?SocketKeepAliveConfig
 Function: Sets and reads the keep-alive attribute. `None` means keep-alive is disabled.
 
 If not set by the user, the system default configuration will be used. Setting this configuration may be delayed or ignored by the system, depending on system capabilities.
+
+> **Note:**
+>
+> - The getter of this property returns the configuration value previously set by the user, which does not necessarily reflect the keep-alive parameters actually in effect in the operating system.
+> - The keep-alive parameters actually in effect in the operating system can be queried via `getSocketOptionIntNative(OptionLevel.TCP, OptionName.TCP_KEEPIDLE / TCP_KEEPINTVL / TCP_KEEPCNT)`, and the support for each option varies by platform.
 
 Type: ?[SocketKeepAliveConfig](net_package_structs.md#struct-socketkeepaliveconfig)
 
@@ -2246,6 +2288,8 @@ Function: Sets and reads the `SO_LINGER` attribute. The default value is system-
 > **Note:**
 >
 > - If `SO_LINGER` is set to `Some(v)`, when the socket closes, if there are pending byte streams, we will wait for `v` duration before closing the connection. If the timeout is exceeded and the byte stream has not been sent, the connection will be abnormally terminated (closed via RST packet).
+> - If `SO_LINGER` is set to `Some(Duration.Zero)`, the connection will be aborted immediately (closed via RST packet) when the socket closes.
+> - The granularity of the linger duration is one second: positive values below one second are applied as one second.
 > - If `SO_LINGER` is set to `None`, when the socket closes, the connection will be immediately closed. If there are pending characters to send, the connection will be closed using FIN-ACK. If there are remaining characters to send, the connection will be closed using RST.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
@@ -2286,9 +2330,9 @@ Type: [Bool](../../core/core_package_api/core_package_intrinsics.md#bool)
 public mut prop quickAcknowledge: Bool
 ```
 
-Function: Sets and reads the `TCP_QUICKACK` attribute, defaulting to `false`.
+Function: Sets and reads the `TCP_QUICKACK` attribute. The value is maintained by the operating system, and its default is platform-dependent (typically `true` for newly created connections on Linux). The flag is not persistent and may be toggled by the kernel's quickack mode.
 
-This option is similar to `noDelay` but only affects TCP ACK and the first response. Not supported on Windows and macOS systems.
+This option is similar to `noDelay` but only affects TCP ACK and the first response. Not supported on Windows and macOS systems. Reading or setting this property on unsupported platforms throws [SocketException](net_package_exceptions.md#class-socketexception).
 
 Type: [Bool](../../core/core_package_api/core_package_intrinsics.md#bool)
 
@@ -2301,6 +2345,10 @@ public override mut prop readTimeout: ?Duration
 Function: Sets and reads the read operation timeout duration.
 
 If the set duration is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout duration (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the overall time budget of a single read operation: when data is not ready, the read operation waits in multiple attempts, and the total duration does not exceed the timeout duration. After [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, close the current connection and reconnect instead of continuing to read on the same connection. `None` means waiting indefinitely.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -2321,6 +2369,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is already closed.
 
 ### prop remoteAddress
@@ -2350,6 +2399,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is already closed.
 
 ### prop writeTimeout
@@ -2361,6 +2411,10 @@ public override mut prop writeTimeout: ?Duration
 Function: Sets and reads the write operation timeout duration.
 
 If the set duration is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout duration (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the overall time budget of a single write operation: when the write operation waits for the peer to become ready multiple times, each wait only uses the remaining time, and the total waiting duration does not exceed the timeout duration. If every attempt makes non-blocking progress without waiting, the operation is not bounded by this timeout duration, and its actual total duration depends on the data size and the peer's receive rate; on Windows, the write path uses a buffered write implementation, and even if every write makes progress without waiting, the operation is aborted and a timeout exception is thrown once the total duration reaches this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, partial data may have been sent; close the current connection and reconnect instead of continuing to write on the same connection. Setting the timeout to `Duration.Zero` means a zero timeout: no waiting is performed, each iteration performs one non-blocking send attempt, the next attempt continues as long as progress is made, and [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown when no progress can be made; in this case, the total send duration is not bounded by the timeout duration. `None` means waiting indefinitely.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -2413,7 +2467,7 @@ Function: Creates an unconnected socket.
 
 Parameters:
 
-- address: [String](../../core/core_package_api/core_package_structs.md#struct-string) - The address to which the socket will connect.
+- address: [String](../../core/core_package_api/core_package_structs.md#struct-string) - The address to which the socket will connect. Supports IPv4 and IPv6 address literals (write IPv6 addresses directly, such as `::1`, without enclosing them in square brackets).
 - port: [UInt16](../../core/core_package_api/core_package_intrinsics.md#uint16) - The port to which the socket will connect.
 
 Exceptions:
@@ -2566,7 +2620,8 @@ Returns:
 
 Exceptions:
 
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `buffer` size is 0 or the read operation fails due to system reasons.
+- [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the `buffer` size is 0.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the read operation fails due to system reasons.
 
 ### func setSocketOption(Int32, Int32, CPointer\<Unit>, UIntNative)
 
@@ -2656,6 +2711,8 @@ public override func write(payload: Array<Byte>): Unit
 
 Function: Writes a message. Timeout behavior is determined by `writeTimeout`. See `writeTimeout` for details.
 
+A zero-length `payload` is a no-op: the function returns immediately without transmitting anything and does not throw.
+
 Parameters:
 
 - payload: [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> - The buffer containing the data to write.
@@ -2676,7 +2733,7 @@ public class UdpSocket <: DatagramSocket {
 Function: Provides UDP datagram communication.
 
 After creating an instance of `UdpSocket`, the `bind()` method must be called to bind the socket, allowing it to receive datagrams without establishing a connection to a remote endpoint. `UdpSocket` can also establish connections via the `connect()/disconnect()` interfaces. The UDP protocol requires that transmitted datagrams do not exceed 64KB in size.
-`UdpSocket` must be explicitly closed using `close()`. For more information, refer to [DatagramSocket](net_package_interfaces.md#interface-datagramsocket).
+`UdpSocket` must be explicitly closed using `close()`. If it is not explicitly closed, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks. For more information, refer to [DatagramSocket](net_package_interfaces.md#interface-datagramsocket).
 
 Parent Type:
 
@@ -2709,6 +2766,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is closed.
 
 ### prop receiveTimeout
@@ -2720,6 +2778,12 @@ public override mut prop receiveTimeout: ?Duration
 Function: Sets and reads the timeout for `receive/receiveFrom` operations.
 
 If the set timeout is too small, it will be adjusted to the minimum clock cycle value; if too large, it will be set to the maximum timeout (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the upper limit of each underlying wait within a single read operation: when data is not ready, the underlying wait reuses this relative timeout value, and the total duration of the read operation may exceed this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, no data has been read. `None` means waiting indefinitely.
+>
+> Due to the current underlying implementation, the actual total duration of the read path may exceed the timeout duration.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -2783,6 +2847,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is closed.
 
 ### prop sendTimeout
@@ -2794,6 +2859,12 @@ public override mut prop sendTimeout: ?Duration
 Function: Sets and reads the timeout for `send/sendTo` operations.
 
 If the set timeout is too small, it will be adjusted to the minimum clock cycle value; if too large, it will be set to the maximum timeout (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the total duration budget for a single write operation: when the peer is not ready, the write operation repeatedly attempts the underlying send within the remaining budget, and aborts with a timeout exception when the budget is exhausted. On macOS, the write path uses a buffered write implementation: even if every write makes progress without waiting, the operation is aborted and a timeout exception is thrown once the total duration reaches this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, no data has been sent. Setting the timeout to `Duration.Zero` means a zero timeout: no waiting is performed, each iteration performs one non-blocking send attempt, the next attempt continues as long as progress is made, and [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown when no progress can be made; in this case, the total send duration is not bounded by the timeout duration. `None` means waiting indefinitely.
+>
+> Due to the current underlying implementation, this timeout takes effect separately depending on the actual send path: on all platforms, `sendTo` directly calls the underlying send interface, which does not use a timeout parameter, so this timeout does not take effect at all; on Linux/Windows, `send` internally delegates the sending to `sendTo`, so it likewise does not take effect, and the call may wait for a long time without throwing a timeout exception when the peer is not ready; on macOS, `send` goes through the write path, and due to the residual waiting loop in the underlying implementation, the actual total duration of a single `send` call may still exceed this timeout.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -2851,9 +2922,11 @@ Function: Closes the socket. All operations except `close/isClosed` are no longe
 public func connect(remote: SocketAddress): Unit
 ```
 
-Function: Connects to a specific remote address. The configuration can be undone via `disconnect`.
+Function: Connects to a specific remote address. The configuration can be undone via `disconnect`. If the current instance is already connected, call `disconnect` to undo the current connection before connecting to a new remote address.
 
 Only datagrams from this remote address will be accepted. Must be called after `bind`. After this operation, the port will start receiving ICMP messages. If an abnormal message is received, `send/sendTo` may fail.
+
+The remote address must have the same address family as the local one, and the family is determined by the written form of the address: an IPv4-mapped IPv6 address (`::ffff:x.y.z.w`) belongs to INET6. If the local address is IPv4 (for example, `0.0.0.0`) and the remote address is an IPv4-mapped form, [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) is thrown. Use the dotted IPv4 form or convert the address to the equivalent [IPv4Address](net_package_classes.md#class-ipv4address) first.
 
 Parameters:
 
@@ -2862,7 +2935,7 @@ Parameters:
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when the remote address is invalid.
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the port is unbound, the connection cannot be established due to system reasons, or the remote address is a zero address on Windows.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the port is unbound, the connection cannot be established due to system reasons, this method is called again while the current instance is already connected, or the remote address is a zero address on Windows.
 
 ### func disconnect()
 
@@ -3017,6 +3090,8 @@ public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Uni
 
 Function: Sends datagrams. May block if insufficient buffer space is available.
 
+The recipient must have the same address family as the local address, and the family is determined by the written form of the address: an IPv4-mapped IPv6 address belongs to INET6 (see `connect`).
+
 Parameters:
 
 - recipient: [SocketAddress](net_package_classes.md#class-socketaddress) - The recipient's address.
@@ -3024,7 +3099,7 @@ Parameters:
 
 Exceptions:
 
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the size of `payload` exceeds system limits, the system fails to send (e.g., when `connect` is called and an abnormal ICMP message is received), the remote address is a zero address on Windows, or `sendTo` is called after `connect` on macOS.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the payload is empty, the size of `payload` exceeds system limits, the system fails to send (e.g., when `connect` is called and an abnormal ICMP message is received), the remote address is a zero address on Windows, or `sendTo` is called after `connect` on macOS.
 
 ### func setSocketOption(Int32, Int32, CPointer\<Unit>, UIntNative)
 
@@ -3119,7 +3194,7 @@ Function: Provides host communication capabilities based on datagrams.
 
 After a [UnixDatagramSocket](net_package_classes.md#class-unixdatagramsocket) instance is created, the `bind()` interface should be explicitly called for binding. `Unix` datagram sockets do not require connection or multiple handshakes with remote endpoints. However, users can also establish and terminate connections with remote endpoints using the `connect/disconnect` interface.
 Unlike UDP, UDS has no packet size limitation, with restrictions coming from the operating system and interface implementation. Under the current implementation, the internal send buffer holds 65536 bytes; the payload of a single datagram (one `send`/`sendTo` invocation) exceeding this limit is rejected with a `SocketException`.
-Socket resources need to be explicitly released using the `close` interface. Refer to [DatagramSocket](net_package_interfaces.md#interface-datagramsocket) for more information.
+Socket resources need to be explicitly released using the `close` interface. If they are not explicitly released, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks. Refer to [DatagramSocket](net_package_interfaces.md#interface-datagramsocket) for more information.
 
 > **Note:**
 >
@@ -3156,6 +3231,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is already closed.
 
 ### prop receiveTimeout
@@ -3167,6 +3243,10 @@ public override mut prop receiveTimeout: ?Duration
 Function: Sets and reads the timeout for `receive/receiveFrom` operations.
 
 If the set time is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+The timeout duration is the upper limit of each underlying wait within a single read operation: when data is not ready, the underlying wait reuses this relative timeout value, and the total duration of the read operation may exceed this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, no data has been read. `None` means waiting indefinitely.
+
+Due to the current underlying implementation, the actual total duration of the read path may exceed the timeout duration.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -3201,6 +3281,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `Socket` is already closed.
 
 ### prop sendTimeout
@@ -3212,6 +3293,12 @@ public override mut prop sendTimeout: ?Duration
 Function: Sets and reads the timeout for `send/sendTo` operations.
 
 If the set time is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout (2<sup>63</sup>-1 nanoseconds). The default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the total duration budget for a single write operation: when the peer is not ready, the write operation repeatedly attempts the underlying send within the remaining budget, and aborts with a timeout exception when the budget is exhausted. On macOS, the write path uses a buffered write implementation: even if every write makes progress without waiting, the operation is aborted and a timeout exception is thrown once the total duration reaches this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, no data has been sent. Setting the timeout to `Duration.Zero` means a zero timeout: no waiting is performed, each iteration performs one non-blocking send attempt, the next attempt continues as long as progress is made, and [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown when no progress can be made; in this case, the total send duration is not bounded by the timeout duration. `None` means waiting indefinitely.
+>
+> Due to the current underlying implementation, this timeout takes effect separately depending on the actual send path: on all platforms, `sendTo` directly calls the underlying send interface, which does not use a timeout parameter, so this timeout does not take effect at all; on platforms other than macOS, `send` internally delegates the sending to `sendTo`, so it likewise does not take effect, and the call may wait for a long time without throwing a timeout exception when the peer is not ready; on macOS, `send` goes through the write path, and due to the residual waiting loop in the underlying implementation, the actual total duration of a single `send` call may still exceed this timeout.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -3284,7 +3371,7 @@ Function: Closes the socket. All operations except `close/isClosed` are no longe
 public func connect(remote: SocketAddress): Unit
 ```
 
-Function: Connects to a specific remote address, which can be undone using `disconnect`.
+Function: Connects to a specific remote address, which can be undone using `disconnect`. If the current instance is already connected, call `disconnect` to undo the current connection before connecting to a new remote address.
 
 Only accepts packets from this remote address. By default, `bind` is executed, so no additional `bind` call is needed. After this operation, the port will start receiving ICMP packets. If an abnormal packet is received, `send/sendTo` may fail.
 
@@ -3294,7 +3381,7 @@ Parameters:
 
 Exceptions:
 
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the address is not bound.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the address is not bound or the current instance is already connected.
 
 ### func connect(String)
 
@@ -3302,7 +3389,7 @@ Exceptions:
 public func connect(remotePath: String): Unit
 ```
 
-Function: Connects to a specific remote address, which can be undone using `disconnect`.
+Function: Connects to a specific remote address, which can be undone using `disconnect`. If the current instance is already connected, call `disconnect` to undo the current connection before connecting to a new remote address.
 
 Only accepts packets from this remote address. Must be called after `bind`. After this operation, the port will start receiving ICMP packets. If an abnormal packet is received, `send/sendTo` may fail.
 
@@ -3312,7 +3399,7 @@ Parameters:
 
 Exceptions:
 
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the address is not bound.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the address is not bound or the current instance is already connected.
 
 ### func disconnect()
 
@@ -3454,7 +3541,7 @@ Parameters:
 
 Exceptions:
 
-- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the `payload` size exceeds system limits, the system fails to send (e.g., when `connect` is called and an abnormal ICMP packet is received), or when `sendTo` is called after `connect` on macOS.
+- [SocketException](net_package_exceptions.md#class-socketexception) - Thrown when the payload is empty, the `payload` size exceeds system limits, the system fails to send (e.g., when `connect` is called and an abnormal ICMP packet is received), or when `sendTo` is called after `connect` on macOS.
 
 ### func setSocketOption(Int32, Int32, CPointer\<Unit>, UIntNative)
 
@@ -3606,6 +3693,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Throws an exception when the `Socket` is closed.
 
 ### prop sendBufferSize
@@ -3621,6 +3709,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Throws an exception when the `Socket` is closed.
 
 ### init(SocketAddress)
@@ -3883,7 +3972,7 @@ public class UnixSocket <: StreamingSocket {
 
 Function: Provides duplex stream-based host communication client-side.
 
-After creating a [UnixSocket](net_package_classes.md#class-unixsocket) instance, the `connect()` interface should be called to establish a connection, and `close()` should be explicitly called to release resources when finished. Refer to [StreamingSocket](net_package_interfaces.md#interface-streamingsocket) for more information.
+After creating a [UnixSocket](net_package_classes.md#class-unixsocket) instance, the `connect()` interface should be called to establish a connection, and `close()` should be explicitly called to release resources when finished. If it is not explicitly closed, the underlying socket resources are not guaranteed to be released immediately after the instance is garbage collected, which may cause resource leaks. Refer to [StreamingSocket](net_package_interfaces.md#interface-streamingsocket) for more information.
 
 > **Note:**
 >
@@ -3915,7 +4004,13 @@ public override mut prop readTimeout: ?Duration
 
 Function: Sets and reads the read operation timeout duration.
 
-If the set time is too small, it will be set to the minimum clock cycle value; if too large, it will be set to `None`. Default value is `None`.
+If the set time is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout duration (2<sup>63</sup>-1 nanoseconds). Default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the upper limit of each underlying wait within a single read operation: when data is not ready, the underlying wait reuses this relative timeout value, and the total duration of the read operation may exceed this timeout duration. After [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, close the current connection and reconnect instead of continuing to read on the same connection. `None` means waiting indefinitely.
+>
+> Due to the current underlying implementation, the actual total duration of the read path may exceed the timeout duration.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -3936,6 +4031,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Throws an exception when the `Socket` is closed.
 
 ### prop remoteAddress
@@ -3965,6 +4061,7 @@ Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when `size` is less than or equal to 0.
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when `size` is greater than `Int32.Max` (2147483647).
 - [SocketException](net_package_exceptions.md#class-socketexception) - Throws an exception when the `Socket` is closed.
 
 ### prop writeTimeout
@@ -3976,6 +4073,12 @@ public override mut prop writeTimeout: ?Duration
 Function: Sets and reads the write operation timeout duration.
 
 If the set time is too small, it will be set to the minimum clock cycle value; if too large, it will be set to the maximum timeout duration (2<sup>63</sup>-1 nanoseconds). Default value is `None`.
+
+> **Note:**
+>
+> The timeout duration is the total duration budget for a single write operation: when the peer is not ready, the write operation repeatedly attempts the underlying send within the remaining budget, and aborts with a timeout exception when the budget is exhausted. The write path uses a buffered write implementation: even if every write makes progress without waiting, the operation is aborted and a timeout exception is thrown once the total duration reaches this timeout duration. When [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown on timeout, partial data may have been sent; close the current connection and reconnect instead of continuing to write on the same connection. Setting the timeout to `Duration.Zero` means a zero timeout: no waiting is performed, each iteration performs one non-blocking send attempt, the next attempt continues as long as progress is made, and [SocketTimeoutException](net_package_exceptions.md#class-sockettimeoutexception) is thrown when no progress can be made; in this case, the total send duration is not bounded by the timeout duration. `None` means waiting indefinitely.
+>
+> Due to the current underlying implementation, the actual total duration of the write path may exceed the timeout duration.
 
 Type: ?[Duration](../../core/core_package_api/core_package_structs.md#struct-duration)
 
@@ -4022,7 +4125,7 @@ public class UnixSocketAddress <: SocketAddress & Equatable<UnixSocketAddress> {
 
 Function: This class implements Unix Domain Socket addresses. A UnixSocketAddress encapsulates the filesystem path to which a Unix Domain Socket is bound or connected, with the path length not exceeding 108 bytes.
 
-If the path is an empty string, it represents an `unnamed` address. If the path starts with `\0`, it represents an `abstract` address. The path must not contain `\0` in the middle.
+If the path is an empty string, it represents an `unnamed` address. If the path starts with `\0`, it represents an `abstract` address. The path of a non-`abstract` address must not contain `\0` in the middle. For `abstract` addresses, the name is length-delimited per the `unix(7)` convention: constructed via `init(Array<Byte>)`, interior `\0` bytes within the name are allowed; constructed via `init(String)`, the name must not contain `\0` in the middle.
 
 Parent Types:
 
@@ -4057,6 +4160,10 @@ public init(path: Array<Byte>)
 
 Function: Constructs a [UnixSocketAddress](net_package_classes.md#class-unixsocketaddress) from a filesystem path represented as an [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)>.
 
+> **Note:**
+>
+> For `abstract` addresses (path starts with a `\0` byte), the name is length-delimited per the `unix(7)` convention, and interior `\0` bytes within the name are allowed. For non-`abstract` paths, the path must not contain `\0` in the middle, otherwise an exception is thrown.
+
 Parameters:
 
 - path: [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> - Filesystem path byte array.
@@ -4072,6 +4179,10 @@ public init(path: String)
 ```
 
 Function: Constructs a [UnixSocketAddress](net_package_classes.md#class-unixsocketaddress) from a filesystem path string.
+
+> **Note:**
+>
+> The path must not contain `\0` bytes in the middle, including the name of an `abstract` address (which starts with `\0`), otherwise an exception is thrown. To construct an `abstract` address whose name contains interior `\0` bytes, use the `init(Array<Byte>)` constructor instead.
 
 Parameters:
 

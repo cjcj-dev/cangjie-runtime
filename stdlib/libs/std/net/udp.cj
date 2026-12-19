@@ -25,6 +25,10 @@ package std.net
  */
 public class UdpSocket <: DatagramSocket {
     // Maximum UDP payload after the IP and UDP headers.
+    // 65507 = 65535 (IPv4 total length field, RFC 791) - 20 (minimal IPv4 header) - 8 (UDP header, RFC 768);
+    // 65527 = 65535 (IPv6 payload length field, RFC 2460) - 8 (UDP header, RFC 768). An IPv4-mapped
+    // IPv6 recipient (INET6 family) is allowed the IPv6 limit here; the kernel enforces the real
+    // per-family limit with EMSGSIZE if it is actually sent over IPv4.
     private static const MAX_PAYLOAD_INET: Int64 = 65507
     private static const MAX_PAYLOAD_INET6: Int64 = 65527
 
@@ -83,7 +87,7 @@ public class UdpSocket <: DatagramSocket {
      * Receive/ReceiveFrom operation time limit or `None` for infinite read attempts.
      * The value specified here is actually the minimal amount of time before a read operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -102,7 +106,7 @@ public class UdpSocket <: DatagramSocket {
      *
      * The value specified here is actually the minimal amount of time before a write operation cancelled.
      * The actual time is not guaranteed but it will be never cancelled earlier than the specified timeout value.
-     * If the duration is too big than it can be bumped to the infinite. When it's too small then if will be bumped to the minimal clock granularity.
+     * If the duration is too big than it can be bumped to the maximum timeout duration. When it's too small then if will be bumped to the minimal clock granularity.
      *
      * The default value is None.
      * @throws IllegalArgumentException if the specified timeout duration is negative.
@@ -229,6 +233,7 @@ public class UdpSocket <: DatagramSocket {
      * @throws SocketException if connect was preliminary called and abnormal ICMP was received.
      */
     public func send(payload: Array<Byte>): Unit {
+        // Payload limits are chosen per address family; see MAX_PAYLOAD_INET/MAX_PAYLOAD_INET6 above.
         checkDatagramSingleSendSize(payload.size,
             if ((remoteAddress ?? localAddress).family == AddressFamily.INET6) { MAX_PAYLOAD_INET6 } else { MAX_PAYLOAD_INET })
         if (OS == "macOS") {
