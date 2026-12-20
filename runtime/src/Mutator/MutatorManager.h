@@ -125,6 +125,7 @@ public:
     void StopLightSync() noexcept;
     void WaitUntilAllMutatorStopped();
     void DumpMutators(uint32_t timeoutTimes);
+    void DumpStwThreadDiagnostics(uint32_t timeoutTimes, const Mutator* const* unstopped, size_t count);
     void DemandSuspensionForSync();
 
     void CancelSuspensionAfterSync()

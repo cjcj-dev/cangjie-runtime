@@ -28,6 +28,13 @@
 #include "Mutator.inline.h"
 #include "Heap/z/zStackWatermark.hpp"
 #include "Heap/z/zBarrierSet.hpp"
+#include "Loader/ElfUnloadQuiescence.h"
+#include "StwDiagnostics.h"
+#if defined(__linux__)
+#include <dirent.h>
+#include <dlfcn.h>
+#include <sys/utsname.h>
+#endif
 #include "Heap/z/zAddress.inline.hpp"
 #include "Heap/z/zRootsIterator.hpp"
 #include "UnwindStack/StackFrameCursor.h"
@@ -823,6 +830,165 @@ void MutatorManager::SampleMainThread()
     }
 }
 
+#if defined(__linux__)
+namespace {
+// "pc=0x...(cjc+0x1234 symbol managed)": module-relative offsets let the CI
+// artifact be symbolized offline, including stripped and managed code.
+void DescribeCodeAddress(const char* label, uintptr_t pc, char* out, size_t len)
+{
+    const bool managed = pc != 0 && ElfUnloadQuiescence::IsManagedAddress(pc);
+    Dl_info info;
+    if (pc != 0 && dladdr(reinterpret_cast<void*>(pc), &info) != 0 && info.dli_fname != nullptr) {
+        const char* base = strrchr(info.dli_fname, '/');
+        base = base == nullptr ? info.dli_fname : base + 1;
+        (void)snprintf(out, len, "%s=%#lx(%s+%#lx%s%s%s)", label, static_cast<unsigned long>(pc), base,
+                       static_cast<unsigned long>(pc - reinterpret_cast<uintptr_t>(info.dli_fbase)),
+                       info.dli_sname != nullptr ? " " : "", info.dli_sname != nullptr ? info.dli_sname : "",
+                       managed ? " managed" : "");
+    } else {
+        (void)snprintf(out, len, "%s=%#lx(?%s)", label, static_cast<unsigned long>(pc), managed ? " managed" : "");
+    }
+}
+
+void LogTaskTelemetry(uint32_t timeoutTimes, long tid, const char* role)
+{
+    char line[1536];
+    (void)StwDiag::FormatTaskLine(tid, line, sizeof(line));
+    LOG(RTLOG_ERROR, "STW diag[%u] %s %s", timeoutTimes, role, line);
+    StwDiag::PcSample sample = StwDiag::SamplePc(static_cast<pid_t>(tid));
+    if (!sample.valid) {
+        LOG(RTLOG_ERROR, "STW diag[%u] %s tid %ld: no register sample (signal masked or uninterruptible wait)",
+            timeoutTimes, role, tid);
+        return;
+    }
+    char pc[256];
+    char lr[256];
+    DescribeCodeAddress("pc", sample.pc, pc, sizeof(pc));
+    DescribeCodeAddress("lr", sample.lr, lr, sizeof(lr));
+    LOG(RTLOG_ERROR, "STW diag[%u] %s tid %ld: %s %s sp=%#lx fp=%#lx", timeoutTimes, role, tid, pc, lr,
+        static_cast<unsigned long>(sample.sp), static_cast<unsigned long>(sample.fp));
+    for (int i = 0; i < sample.frameCount; ++i) {
+        char frame[256];
+        DescribeCodeAddress("ret", sample.frames[i], frame, sizeof(frame));
+        LOG(RTLOG_ERROR, "STW diag[%u] %s tid %ld: #%d %s", timeoutTimes, role, tid, i, frame);
+    }
+}
+
+// One-time environment facts that decide heap backing and scheduling.
+void LogStwEnvironment()
+{
+    struct utsname uts;
+    if (uname(&uts) != 0) {
+        (void)memset(&uts, 0, sizeof(uts));
+    }
+    char thp[128] = "?";
+    char shmemThp[128] = "?";
+    auto readSmall = [](const char* path, char* buf, size_t len) {
+        FILE* file = fopen(path, "re");
+        if (file == nullptr) { return; }
+        size_t got = fread(buf, 1, len - 1, file);
+        buf[got] = '\0';
+        if (got > 0 && buf[got - 1] == '\n') { buf[got - 1] = '\0'; }
+        (void)fclose(file);
+    };
+    readSmall("/sys/kernel/mm/transparent_hugepage/enabled", thp, sizeof(thp));
+    readSmall("/sys/kernel/mm/transparent_hugepage/shmem_enabled", shmemThp, sizeof(shmemThp));
+    // memfd heap backing shows up as a memfd mapping; anon backing does not.
+    size_t memfdMaps = 0;
+    FILE* maps = fopen("/proc/self/maps", "re");
+    if (maps != nullptr) {
+        char mapLine[512];
+        while (fgets(mapLine, sizeof(mapLine), maps) != nullptr) {
+            if (strstr(mapLine, "/memfd:") != nullptr) { ++memfdMaps; }
+        }
+        (void)fclose(maps);
+    }
+    const char* backing = GetRuntimeConfigValue("cjHeapBacking");
+    LOG(RTLOG_ERROR,
+        "STW diag env: kernel %s %s cpus %ld page %ld thp [%s] shmem_thp [%s] cjHeapBacking %s memfd_maps %zu",
+        uts.release, uts.machine, sysconf(_SC_NPROCESSORS_ONLN), sysconf(_SC_PAGESIZE), thp, shmemThp,
+        backing == nullptr ? "(unset)" : backing, memfdMaps);
+}
+} // namespace
+#endif
+
+// Called only after WaitUntilAllMutatorStopped timed out. Every lock here is
+// try-locked: if the dump itself blocked, the fatal check would never fire.
+void MutatorManager::DumpStwThreadDiagnostics(uint32_t timeoutTimes, const Mutator* const* unstopped, size_t count)
+{
+#if defined(__linux__)
+    static bool environmentLogged = false;
+    if (!environmentLogged) {
+        environmentLogged = true;
+        LogStwEnvironment();
+    }
+    LOG(RTLOG_ERROR, "STW diag[%u] waiter tid %ld globalPoll %d", timeoutTimes,
+        static_cast<long>(syscall(SYS_gettid)), static_cast<int>(GlobalPoll()));
+    for (size_t i = 0; i < count; ++i) {
+        const Mutator* mutator = unstopped[i];
+        char state[512];
+        (void)mutator->FormatStwState(state, sizeof(state));
+        LOG(RTLOG_ERROR, "STW diag[%u] unstopped %s", timeoutTimes, state);
+
+        // Which carrier currently runs this mutator, and is its poll armed?
+        long carrierTid = 0;
+        bool locked = markFlushThreadMutex.try_lock();
+        if (!locked) {
+            LOG(RTLOG_ERROR, "STW diag[%u] mutator %p: markFlushThreadMutex busy, carrier unknown", timeoutTimes,
+                mutator);
+        } else {
+            bool found = false;
+            for (ThreadLocalData* tls : markFlushThreads) {
+                if (tls == nullptr || tls->mutator != mutator) { continue; }
+                found = true;
+                carrierTid = static_cast<long>(tls->tid);
+                const uintptr_t poll = tls->GetPollWord();
+                LOG(RTLOG_ERROR,
+                    "STW diag[%u] mutator %p: carrier tls %p tid %ld pollWord %#lx armed %d threadType %d",
+                    timeoutTimes, mutator, tls, carrierTid, static_cast<unsigned long>(poll),
+                    static_cast<int>((poll & ThreadLocalData::PollBit) != 0), static_cast<int>(tls->threadType));
+            }
+            markFlushThreadMutex.unlock();
+            if (!found) {
+                LOG(RTLOG_ERROR,
+                    "STW diag[%u] mutator %p: no poll-registered carrier runs it (its poll word cannot be armed)",
+                    timeoutTimes, mutator);
+            }
+        }
+        const long mutatorTid = static_cast<long>(mutator->GetTid());
+        LogTaskTelemetry(timeoutTimes, mutatorTid, "mutator-tid");
+        if (carrierTid != 0 && carrierTid != mutatorTid) {
+            LogTaskTelemetry(timeoutTimes, carrierTid, "carrier-tid");
+        }
+    }
+    // Every thread of the process, so a lock holder outside the mutator list
+    // (LLVM worker, GC worker, cjthread processor) is visible too.
+    DIR* dir = opendir("/proc/self/task");
+    if (dir != nullptr) {
+        constexpr int maxTasks = 128;
+        int listed = 0;
+        for (struct dirent* entry = readdir(dir); entry != nullptr && listed < maxTasks; entry = readdir(dir)) {
+            if (entry->d_name[0] < '0' || entry->d_name[0] > '9') { continue; }
+            const long tid = strtol(entry->d_name, nullptr, 10);
+            char comm[64];
+            if (StwDiag::ReadTaskFile(tid, "comm", comm, sizeof(comm)) < 0) { (void)strcpy(comm, "?"); }
+            char line[1536];
+            (void)StwDiag::FormatTaskLine(tid, line, sizeof(line));
+            LOG(RTLOG_ERROR, "STW diag[%u] task comm=%s %s", timeoutTimes, comm, line);
+            ++listed;
+        }
+        (void)closedir(dir);
+    }
+#else
+    (void)timeoutTimes;
+    for (size_t i = 0; i < count; ++i) {
+        char state[512];
+        (void)unstopped[i]->FormatStwState(state, sizeof(state));
+        LOG(RTLOG_ERROR, "STW diag[%u] unstopped %s", timeoutTimes, state);
+    }
+#endif
+}
+
 void MutatorManager::DumpMutators(uint32_t timeoutTimes)
 {
     constexpr size_t bufferSize = 4096;
@@ -834,12 +1000,16 @@ void MutatorManager::DumpMutators(uint32_t timeoutTimes)
     index += sprintf_s(buf, sizeof(buf), "not stopped: ");
     CHECK_DETAIL(index != -1, "Dump mutators state failed");
     size_t mutatorCount = 0;
+    constexpr size_t maxDiagnosed = 8;
+    const Mutator* unstopped[maxDiagnosed] = {};
+    size_t unstoppedCount = 0;
     VisitAllMutators([&](const Mutator& mut) {
         mutatorCount++;
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
         mut.DumpMutator();
 #endif
         if (!mut.InSaferegion()) {
+            if (unstoppedCount < maxDiagnosed) { unstopped[unstoppedCount++] = &mut; }
             if (firstNotStoppedTid == -1) {
                 firstNotStoppedTid = static_cast<int>(mut.GetTid());
             }
@@ -856,6 +1026,7 @@ void MutatorManager::DumpMutators(uint32_t timeoutTimes)
     CHECK_DETAIL(sprintf_s(buf + index, sizeof(buf) - index, ", total: %u, visited: %zu/%zu",
                            GetSuspensionMutatorCount(), visitedSaferegion, visitedCount) != -1,
                  "Dump mutators state failed");
+    DumpStwThreadDiagnostics(timeoutTimes, unstopped, unstoppedCount);
     CHECK_DETAIL(timeoutTimes <= MAX_TIMEOUT_TIMES, "Waiting mutators entering saferegion timeout status info:%s", buf);
     LOG(RTLOG_ERROR, "STW status info:%s", buf);
 }

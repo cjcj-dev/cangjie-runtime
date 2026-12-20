@@ -42,6 +42,8 @@ run_colour_predicates_unit.sh             manual     host g++/clang++ with C++14
 test_zAddress.cpp                manual     harness for run_colour_predicates_unit.sh; frozen externally for the remove-all-four-files negative arm
 run_colour_encoding_unit.sh               manual     host C++14 runner for low-48 admission, checked geometry, and slot-word encoding classification
 colour_encoding_unit.cpp                  manual     pure ColourEncoding contract table; no product component is recompiled into the test ELF
+run_stw_diagnostics_unit.sh               manual     host C++14 runner (g++/clang++, also aarch64 under qemu) for the STW-timeout thread telemetry header
+stw_diagnostics_unit.cpp                  manual     stat parsing, /proc lines for a spinning vs a blocked thread, signal PC sampling with disposition restore, fault-free FP walk
 
 run_mutator_lock_liveness_probe.sh        manual     source-text structural check; awk-parses source order
 run_epoch_handshake_protocol_probe.sh     manual     g++ only + cpuset; old/new PROTOCOL_FIXED arms

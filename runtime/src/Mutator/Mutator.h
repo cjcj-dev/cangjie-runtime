@@ -14,6 +14,7 @@
 
 #include <deque>
 #include <climits>
+#include <cstdio>
 #include "Common/OopStorage.h"
 #include <tuple>
 #include <vector>
@@ -427,6 +428,25 @@ public:
         LOG(RTLOG_ERROR, "mutator %p: inSaferegion %x, tid %u, observerCnt %zu, suspension request %u",
             this, inSaferegion.load(std::memory_order_relaxed), tid, observerCnt.load(),
             suspensionFlag.load());
+    }
+
+    // Timeout-only snapshot for MutatorManager::DumpMutators(). Reads are
+    // unsynchronized and the unwind context is only the one this mutator last
+    // published: it is stale while the mutator runs outside SafeRegion.
+    int FormatStwState(char* buf, size_t len) const
+    {
+        const MachineFrame lastFrame = uwContext.frameInfo.GetMachineFrame();
+        return snprintf(buf, len,
+            "mutator %p tid %u inSaferegion %u suspension 0x%x observerCnt %zu managedCtx %d gcDetached %d "
+            "incarnation %llu cjthread %p park %d lastUwStatus %d lastUwPc %p lastUwFa %p lastAnchorFa %p",
+            static_cast<const void*>(this), tid, inSaferegion.load(std::memory_order_relaxed),
+            suspensionFlag.load(std::memory_order_relaxed), observerCnt.load(std::memory_order_relaxed),
+            static_cast<int>(inManagedContext.load(std::memory_order_relaxed)),
+            static_cast<int>(gcDetached.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(incarnation.load(std::memory_order_relaxed)), cjthread,
+            static_cast<int>(parkPreparation), static_cast<int>(uwContext.GetUnwindContextStatus()),
+            static_cast<const void*>(lastFrame.GetIP()), static_cast<const void*>(lastFrame.GetFA()),
+            static_cast<const void*>(uwContext.anchorFA));
     }
 
     // Init after fork.
