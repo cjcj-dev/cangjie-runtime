@@ -649,6 +649,16 @@ public class Regex {
         var previousEnd = 0
         var batch = MatchBatch()
         var remaining = if (limit > 0) { limit - 1 } else { -1 }
+        while (offset != UIntNative.Max && offset <= length && remaining != 0) {
+            let count = unsafe {
+                let subject = acquireArrayRawData(input.rawData())
+                let c = CJ_REGEX_MatchBatch(this.re, subject.pointer, length, inout offset, CPointer<Unit>(), remaining, inout batch)
+                releaseArrayRawData(subject)
+                let _ = blackBox(this)
+                c
+            }
+            throwIfMatchError(count)
+            if (count == 0) {
                 break
             }
             for (i in 0..count) {
