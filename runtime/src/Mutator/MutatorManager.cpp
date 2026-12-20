@@ -922,8 +922,9 @@ void MutatorManager::DumpStwThreadDiagnostics(uint32_t timeoutTimes, const Mutat
         environmentLogged = true;
         LogStwEnvironment();
     }
+    const long waiterTid = static_cast<long>(syscall(SYS_gettid));
     LOG(RTLOG_ERROR, "STW diag[%u] waiter tid %ld globalPoll %d", timeoutTimes,
-        static_cast<long>(syscall(SYS_gettid)), static_cast<int>(GlobalPoll()));
+        waiterTid, static_cast<int>(GlobalPoll()));
     for (size_t i = 0; i < count; ++i) {
         const Mutator* mutator = unstopped[i];
         char state[512];
@@ -966,7 +967,9 @@ void MutatorManager::DumpStwThreadDiagnostics(uint32_t timeoutTimes, const Mutat
     DIR* dir = opendir("/proc/self/task");
     if (dir != nullptr) {
         constexpr int maxTasks = 128;
+        constexpr int maxRunningSamples = 4;
         int listed = 0;
+        int runningSampled = 0;
         for (struct dirent* entry = readdir(dir); entry != nullptr && listed < maxTasks; entry = readdir(dir)) {
             if (entry->d_name[0] < '0' || entry->d_name[0] > '9') { continue; }
             const long tid = strtol(entry->d_name, nullptr, 10);
@@ -975,6 +978,10 @@ void MutatorManager::DumpStwThreadDiagnostics(uint32_t timeoutTimes, const Mutat
             char line[1536];
             (void)StwDiag::FormatTaskLine(tid, line, sizeof(line));
             LOG(RTLOG_ERROR, "STW diag[%u] task comm=%s %s", timeoutTimes, comm, line);
+            if (tid != waiterTid && runningSampled < maxRunningSamples && strstr(line, "state=R ") != nullptr) {
+                LogTaskTelemetry(timeoutTimes, tid, "running-task");
+                ++runningSampled;
+            }
             ++listed;
         }
         (void)closedir(dir);
@@ -1058,6 +1065,9 @@ bool MarkFlushPendingForCurrentThread()
 void RegisterCurrentMarkFlushThread()
 {
     auto* tls = ThreadLocal::GetThreadLocalData();
+    if (tls->tid == 0) {
+        tls->tid = static_cast<uint32_t>(GetTid());
+    }
     if (!tls->markFlushRegistered || !tls->cleanerRegistered) {
         MutatorManager::Instance().RegisterMarkFlushThread(tls);
     }
