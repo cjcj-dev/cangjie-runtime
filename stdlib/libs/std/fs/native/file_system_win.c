@@ -1586,8 +1586,6 @@ extern FsError* CJ_FS_ReadLink(const char* path)
     pathBuffer = pReparseData->SymbolicLinkReparseBuffer.PathBuffer;
     nameOffsetBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameOffset;
     nameLengthBytes = pReparseData->SymbolicLinkReparseBuffer.PrintNameLength;
-        return GetLastErrorResult();
-    }
 
     if (dwBytesReturned < bufferHeaderSize ||
         (size_t)nameOffsetBytes + (size_t)nameLengthBytes > (size_t)dwBytesReturned - bufferHeaderSize ||
