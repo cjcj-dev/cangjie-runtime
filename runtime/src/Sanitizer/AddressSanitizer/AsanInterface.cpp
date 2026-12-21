@@ -33,6 +33,10 @@ using FakeStackHandle = void*;
 
 static ArrayReferenceCounter<bool>* g_counter = nullptr;
 static intptr_t g_aliasOffset = 0;
+// Set when the heap reservation cannot be aliased (e.g. a private ZGC reserve on
+// Linux, where mremap(old_size=0) needs a shared mapping). Array regions are then
+// neither aliased nor poisoned; CPointer, stack and global checks still apply.
+static bool g_aliasDisabled = false;
 
 // stores thread fake stack
 // thread local ref: runtime/src/Mutator/ThreadLocal.cpp
@@ -91,6 +95,13 @@ static void* CreateHeapMemoryAlias(void* addr, size_t size)
 #else
     // old size == 0 means we don't actually unmap the old addr, just create an alias for it
     alias = mremap(addr, 0, size, MREMAP_MAYMOVE, 0);
+    if (alias == MAP_FAILED) {
+        Logger::GetLogger().FormatLog(RTLOG_ERROR, true,
+            "asan: heap alias for [0x%lx, 0x%lx] unavailable (%s); array regions are not poisoned",
+            baseAddr, baseEnd, std::strerror(errno));
+        g_aliasDisabled = true;
+        return addr;
+    }
     CHECK_DETAIL(alias != MAP_FAILED, "Create heap memory alias from [0x%lx, 0x%lx] failed (%d): %s",
                  baseAddr, baseEnd, errno, std::strerror(errno));
 #endif
@@ -110,6 +121,9 @@ void OnHeapAllocated(void* addr, size_t size)
     g_counter = new ArrayReferenceCounter<bool>(alias, size);
     CHECK_DETAIL(g_counter != nullptr, "Array Reference Counter allocation failed.");
 
+    if (g_aliasDisabled) {
+        return;
+    }
     // 3. all checks are performed on alias
     DLOG(SANITIZER, "register memory alias to asan runtime");
     REAL(__asan_poison_memory_region)(alias, size);
@@ -120,6 +134,9 @@ static void DeleteHeapMemoryAlias(void* addr, size_t size)
 {
     // mac platform remap don't have unmap interface for mach vm
 #ifndef __APPLE__
+    if (g_aliasDisabled) {
+        return;
+    }
     void* alias = GetMemoryAlias(addr);
     CHECK_DETAIL(munmap(alias, size) == 0, "Delete heap memory alias failed: %s", std::strerror(errno));
 #endif
@@ -130,7 +147,9 @@ void OnHeapDeallocated(void* addr, size_t size)
 {
     // 3. unpoison alias before lsan check, otherwise it will be an FP
     auto alias = GetMemoryAlias(addr);
-    REAL(__asan_unpoison_memory_region)(alias, size);
+    if (!g_aliasDisabled) {
+        REAL(__asan_unpoison_memory_region)(alias, size);
+    }
     REAL(__lsan_do_leak_check)();
 
     // 2. check and de-allocate counter
@@ -158,7 +177,7 @@ void OnHeapDeallocated(void* addr, size_t size)
 void OnHeapMadvise(void* addr, size_t size)
 {
     auto alias = GetMemoryAlias(addr);
-    if (!g_counter->AddressInRange(reinterpret_cast<uintptr_t>(alias))) {
+    if (g_aliasDisabled || !g_counter->AddressInRange(reinterpret_cast<uintptr_t>(alias))) {
         return;
     }
 
@@ -184,7 +203,7 @@ void* ArrayAcquireMemoryRegion(ArrayRef, void* addr, size_t size)
     auto alias = GetMemoryAlias(addr);
     g_counter->Lock(reinterpret_cast<uintptr_t>(alias));
     int64_t count = g_counter->CounterAddOrInsert(reinterpret_cast<uintptr_t>(alias), false).first;
-    if (count == 1) {
+    if (count == 1 && !g_aliasDisabled) {
         REAL(__asan_unpoison_memory_region)(alias, size);
     }
     g_counter->Unlock(reinterpret_cast<uintptr_t>(alias));
@@ -197,7 +216,7 @@ void* ArrayReleaseMemoryRegion(ArrayRef, void* alias, size_t size)
     void* addr = GetMemoryFromAlias(alias);
     g_counter->Lock(reinterpret_cast<uintptr_t>(alias));
     int64_t count = g_counter->CounterSubOrDelete(reinterpret_cast<uintptr_t>(alias)).first;
-    if (count == 0) {
+    if (count == 0 && !g_aliasDisabled) {
         REAL(__asan_poison_memory_region)(alias, size);
     }
     g_counter->Unlock(reinterpret_cast<uintptr_t>(alias));
