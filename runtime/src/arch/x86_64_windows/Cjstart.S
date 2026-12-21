@@ -70,7 +70,7 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     CJMETA_COFF_BOUNDS .cjrflv, dw, reflect_gv
     CJMETA_COFF_BOUNDS .cjrflg, dw, reflect_generic_ti
     CJMETA_COFF_BOUNDS .cjtpe, dw, type_ext
-    CJMETA_COFF_BOUNDS .cjfuncmap, dr, managed_code_map
+    CJMETA_COFF_BOUNDS .cjfuncmap, dw, managed_code_map
 
     .section  .header,"dw"
     .p2align  4
