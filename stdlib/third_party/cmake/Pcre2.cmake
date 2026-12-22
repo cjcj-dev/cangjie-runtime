@@ -97,6 +97,18 @@ if(ANDROID)
         "-DCMAKE_ANDROID_API=${CMAKE_ANDROID_API}")
 endif()
 
+set(pcre2_apple_args)
+if(APPLE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    # The nested project must use the same compiler and LLVM tools as this one.
+    foreach(variable CMAKE_C_COMPILER CMAKE_C_COMPILER_LAUNCHER CMAKE_AR CMAKE_RANLIB CMAKE_STRIP
+            CMAKE_INSTALL_NAME_TOOL)
+        if(${variable})
+            string(REPLACE ";" "\\;" value "${${variable}}")
+            list(APPEND pcre2_apple_args "-D${variable}=${value}")
+        endif()
+    endforeach()
+endif()
+
 set(pcre2_toolchain_file "${CMAKE_TOOLCHAIN_FILE}")
 if(pcre2_toolchain_file AND NOT IS_ABSOLUTE "${pcre2_toolchain_file}"
    AND EXISTS "${CMAKE_BINARY_DIR}/${pcre2_toolchain_file}")
@@ -108,6 +120,7 @@ execute_process(
         ${CMAKE_COMMAND}
         -G Ninja
         ${pcre2_android_args}
+        ${pcre2_apple_args}
         -DCANGJIE_TARGET_TOOLCHAIN=${CANGJIE_TARGET_TOOLCHAIN}
         "-DCMAKE_TOOLCHAIN_FILE=${pcre2_toolchain_file}"
         -DCMAKE_SYSROOT=${CANGJIE_TARGET_SYSROOT}

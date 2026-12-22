@@ -10,6 +10,10 @@ include("${CMAKE_DIR}/darwin_toolchain.cmake")
 set(CMAKE_SYSTEM_NAME "ios")
 set(CMAKE_SYSTEM_PROCESSOR "x86_64")
 set(TRIPLE x86_64-apple-ios-simulator)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    # Clang infers a missing version from the SDK name; an unpacked iPhoneSimulator.sdk yields iOS 5.
+    set(TRIPLE x86_64-apple-ios11-simulator)
+endif()
 set(CXX_COMPATIBLE_TRIPLE x86_64-apple-ios12-simulator)
 set(TARGET_TRIPLE_DIRECTORY_PREFIX ios_simulator_x86_64)
  

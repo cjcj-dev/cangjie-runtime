@@ -22,6 +22,12 @@ elseif(NOT CMAKE_OSX_SYSROOT)
         endif()
     endif()
 endif()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    # Load Platform/iOS.cmake; the lower-case name only resolves on case-insensitive file systems.
+    set(CMAKE_SYSTEM_NAME "iOS")
+    set(CMAKE_MACOSX_BUNDLE OFF)
+    use_apple_target(${TRIPLE})
+endif()
 set(CMAKE_IOS_SDK_ROOT "${CMAKE_OSX_SYSROOT}")
 # Propagate caller settings to CMake's compiler checks.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CANGJIE_TARGET_SYSROOT CMAKE_IOS_SDK_ROOT)

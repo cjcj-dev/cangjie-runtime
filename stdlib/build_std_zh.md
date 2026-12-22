@@ -63,6 +63,8 @@ output
     - `ohos-x86_64` ：交叉编译 ohos(x86_64)
     - `ohos-arm` ：交叉编译 ohos(arm)
     - `windows-x86_64` ： linux 交叉编译 windows
+    - `darwin-aarch64` ：在 linux 或 macOS 上交叉编译 macOS(aarch64)
+    - `darwin-x86_64` ：在 linux 或 macOS 上交叉编译 macOS(x86_64)
     - `ios-aarch64` ：交叉编译 ios(aarch64)
     - `ios-simulator-aarch64` ：交叉编译 ios 模拟器(aarch64)
     - `ios-simulator-x86_64` ：交叉编译 ios 模拟器(x86_64)

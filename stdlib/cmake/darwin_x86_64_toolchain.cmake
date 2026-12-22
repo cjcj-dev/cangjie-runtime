@@ -15,6 +15,9 @@ endif()
 
 set(TRIPLE x86_64-apple-darwin)
 set(MACOS ON)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    use_apple_target(x86_64-apple-macos12.0)
+endif()
 
 if("${CMAKE_SYSTEM_NAME}" STREQUAL "${CMAKE_HOST_SYSTEM_NAME}" AND "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL
                                                                    "${CMAKE_HOST_SYSTEM_PROCESSOR}")

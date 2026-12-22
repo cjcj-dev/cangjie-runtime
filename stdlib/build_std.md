@@ -63,6 +63,8 @@ The build functionality of build.py provides the following additional options:
     - `ohos-x86_64`: Cross-compile for ohos(x86_64)
     - `ohos-arm`: Cross-compile for ohos(arm)
     - `windows-x86_64`: Cross-compile Windows from Linux
+    - `darwin-aarch64`: Cross-compile for macOS(aarch64), from Linux or macOS
+    - `darwin-x86_64`: Cross-compile for macOS(x86_64), from Linux or macOS
     - `ios-aarch64`: Cross-compile for ios(aarch64)
     - `ios-simulator-aarch64`: Cross-compile for ios simulator(aarch64)
     - `ios-simulator-x86_64`: Cross-compile for ios simulator(x86_64)

@@ -43,6 +43,7 @@ TARGET_DICTIONARY = {
     "ohos-aarch64": "aarch64-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
     "ohos-arm": "arm-linux-ohos",
+    "darwin-aarch64": "aarch64-apple-darwin",
     "darwin-x86_64": "x86_64-apple-darwin",
     "windows-x86_64": "x86_64-w64-mingw32",
     "ios-simulator-aarch64": "arm64-apple-ios11-simulator",
@@ -57,6 +58,12 @@ TARGET_DICTIONARY = {
     "android31-x86_64": "x86_64-linux-android31",
     "android26-x86_64": "x86_64-linux-android26"
 }
+
+# Environment overrides forwarded to CMake for Apple targets on Linux, as runtime/build.py does.
+APPLE_CMAKE_VARIABLES = (
+    "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER", "CMAKE_AR", "CMAKE_RANLIB",
+    "CMAKE_STRIP", "CMAKE_INSTALL_NAME_TOOL"
+)
 
 
 def nonnegative_jobs(value):
@@ -184,6 +191,28 @@ def log_output(output, checker=None, args=[]):
         except UnicodeEncodeError:
             LOG.info(line.decode("utf-8", "ignore").rstrip())
 
+def is_apple_cross_from_linux(target):
+    """whether an Apple target is built without Xcode, on a Linux host"""
+    return bool(target) and "-apple-" in target and not IS_MACOS and not IS_WINDOWS
+
+def prepare_apple_cross(args):
+    """resolve the SDK and tool directory that Xcode provides on macOS"""
+    sysroot = args.target_sysroot
+    if not sysroot and args.target.endswith("-apple-darwin"):
+        sysroot = os.getenv("MACOS_SDK_ROOT") or os.getenv("SDKROOT")
+    if not sysroot or not os.path.isdir(sysroot):
+        LOG.error("building for %s on Linux requires --target-sysroot with an Apple SDK directory, got: %s",
+                  args.target, sysroot)
+        sys.exit(1)
+    args.target_sysroot = os.path.abspath(sysroot)
+    os.environ["SDKROOT"] = args.target_sysroot
+    if args.target_toolchain:
+        args.target_toolchain = os.path.abspath(args.target_toolchain)
+        # Accept an LLVM installation prefix as well as its bin directory.
+        if os.path.isdir(os.path.join(args.target_toolchain, "bin")):
+            args.target_toolchain = os.path.join(args.target_toolchain, "bin")
+    os.environ["ZERO_AR_DATE"] = "1"
+
 def generate_cmake_defs(args):
     """convert args to cmake defs"""
 
@@ -201,6 +230,8 @@ def generate_cmake_defs(args):
             toolchain_file = "ohos_x86_64_clang_toolchain.cmake"
         elif args.target == "x86_64-w64-mingw32":
             toolchain_file = "mingw_x86_64_toolchain.cmake"
+        elif args.target == "aarch64-apple-darwin":
+            toolchain_file = "darwin_aarch64_toolchain.cmake"
         elif args.target == "x86_64-apple-darwin":
             toolchain_file = "darwin_x86_64_toolchain.cmake"
         elif args.target == "arm64-apple-ios11-simulator":
@@ -265,6 +296,13 @@ def generate_cmake_defs(args):
         result.append("-DCMAKE_ANDROID_NDK=" + os.path.join(args.target_toolchain, "../../../../.."))
         result.append("-DCMAKE_ANDROID_API=" + (android_api_level if android_api_level else ""))
 
+    if is_apple_cross_from_linux(args.target):
+        result.append("-DCMAKE_C_COMPILER=" + os.environ["CC"])
+        result.append("-DCMAKE_CXX_COMPILER=" + os.environ["CXX"])
+        for name in APPLE_CMAKE_VARIABLES:
+            if os.getenv(name):
+                result.append("-D{}={}".format(name, os.environ[name]))
+
     if args.sanitizer_support:
         result.append("-DCANGJIE_SANITIZER_SUPPORT=" + args.sanitizer_support)
     if args.max_compiler_processes is not None:
@@ -277,6 +315,9 @@ def build(args):
 
     if args.target:
         args.target = TARGET_DICTIONARY[args.target]
+
+    if is_apple_cross_from_linux(args.target):
+        prepare_apple_cross(args)
 
     check_compiler(args)
 
@@ -612,7 +653,26 @@ def main():
     args, unknown = parser.parse_known_args()
     args.func(args)
 
+def find_apple_cross_compilers(args):
+    """find Clang for an Apple target on Linux; GCC cannot target Mach-O"""
+    compilers = []
+    for cmake_variable, variable, name in (("CMAKE_C_COMPILER", "CC", "clang"),
+                                           ("CMAKE_CXX_COMPILER", "CXX", "clang++")):
+        # An explicit CMake override wins, then --target-toolchain, then CC/CXX, then $PATH.
+        requested = os.getenv(cmake_variable) or (None if args.target_toolchain else os.getenv(variable))
+        compiler = shutil.which(requested) if requested else shutil.which(name, path=args.target_toolchain)
+        if not compiler:
+            LOG.error("cannot find %s for %s; set CMAKE_C_COMPILER and CMAKE_CXX_COMPILER, or pass "
+                      "--target-toolchain with a directory containing clang and clang++",
+                      requested or name, args.target)
+            sys.exit(1)
+        compilers.append(compiler)
+    return compilers
+
 def check_compiler(args):
+    if is_apple_cross_from_linux(args.target):
+        os.environ["CC"], os.environ["CXX"] = find_apple_cross_compilers(args)
+        return
     # If user didn't specify --target-toolchain, we search for an available compiler in $PATH.
     # If user did specify --target-toolchain, we search in user given path ONLY. By doing so
     # user could see a 'compiler not found' error if the given path is incorrect.
