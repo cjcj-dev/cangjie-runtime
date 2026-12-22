@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -75,6 +76,7 @@ struct Layout {
     Descriptor third;
     Descriptor zeroSize;
     Descriptor duplicated[2];
+    Uptr emptyPrologue {};
     ImageFixture<8> outer;
     ImageFixture<1> inner;
 
@@ -82,6 +84,10 @@ struct Layout {
 
     void Link()
     {
+        // AArch64 CallerSP reads the prologue even with UpdateMap::SKIP.
+        // Both frames have zero frame size, slot format and saved-register bitmap.
+        first.words[0] = offsetof(Layout, emptyPrologue) - offsetof(Layout, first);
+        third.words[0] = offsetof(Layout, emptyPrologue) - offsetof(Layout, third);
         first.words[1] = second.words[1] = third.words[1] = 0x40;
         zeroSize.words[1] = 0;
         duplicated[0].words[1] = duplicated[1].words[1] = 0x40;
@@ -146,10 +152,12 @@ asm(".pushsection .text.gc_unit_compact,\"ax\",%progbits\n"
     ".zero 56\n"
     "gc_unit_compact_last: .zero 64\n"
     ".popsection\n");
+// Match the local assembly labels. Older AArch64 Clang emits GOT references
+// to the section symbol for default visibility, losing the individual offsets at link time.
 extern "C" {
-extern const unsigned char gc_unit_compact_first[], gc_unit_compact_last[];
-extern const Descriptor gc_unit_compact_desc1, gc_unit_compact_desc2;
-extern const CompactFuncMapEntryV3 gc_unit_compact_map[3];
+extern __attribute__((visibility("hidden"))) const unsigned char gc_unit_compact_first[], gc_unit_compact_last[];
+extern __attribute__((visibility("hidden"))) const Descriptor gc_unit_compact_desc1, gc_unit_compact_desc2;
+extern __attribute__((visibility("hidden"))) const CompactFuncMapEntryV3 gc_unit_compact_map[3];
 }
 
 struct DualMapFixture {
@@ -397,6 +405,9 @@ GC_TEST(FindFunctionByPC, UnwindSlotFreeFramesAtBothKindsOfBoundary)
     GC_EXPECT_EQ(reinterpret_cast<Uptr>(stream.Current().GetFuncStartPC()), Layout::Pc(0x100));
     GC_EXPECT_EQ(reinterpret_cast<Uptr>(stream.Current().GetFuncDesc()), layout.third.Address());
     GC_EXPECT_EQ(reinterpret_cast<Uptr>(stream.Current().mFrame.GetIP()), Layout::Pc(0x140));
+#if MRT_HAS_RETURN_POLL_CALLER_SP
+    GC_EXPECT_EQ(stream.Current().mFrame.GetSP(), reinterpret_cast<Uptr>(&chain[1]));
+#endif
     stream.Next();
     GC_EXPECT_TRUE(stream.IsDone());
 }
