@@ -200,7 +200,7 @@ extern "C" void MetadataNoDescriptor();
 extern "C" void MetadataNoMap();
 extern "C" void MetadataPresent();
 extern "C" U32 MetadataNoMapDesc[];
-extern "C" U32 MetadataPresentDesc[];
+extern "C" const CompactFuncMapEntryV3 MetadataPresentRecord;
 namespace {
 void CheckWindowsMetadata(bool caller, int kind)
 {
@@ -214,15 +214,22 @@ void CheckWindowsMetadata(bool caller, int kind)
     static struct {
         CJFileHeaderV2 header {};
         TableRangeV2 codeMap {};
+        TableRangeV2 compactMap {};
         ElfUnloadQuiescence::ImageAddressMap::Function record {};
         U32 interiorDesc[8] { 0, 2 };
     } image;
     image.header.magic = CJ_METADATA_MAGIC;
     image.header.version = CJ_METADATA_VERSION_V2;
-    image.header.flags = CJ_HEADER_FLAG_MANAGED_CODE_MAP;
-    image.codeMap = { reinterpret_cast<Uptr>(&image.record), reinterpret_cast<Uptr>(&image.record + 1) };
-    image.record = { kind == 0 ? pc + 1 : pc, reinterpret_cast<Uptr>(
-        kind == 0 ? image.interiorDesc : kind == 1 ? MetadataNoMapDesc : MetadataPresentDesc) };
+    image.header.flags = CJ_HEADER_FLAG_MANAGED_CODE_MAP | CJ_HEADER_FLAG_COMPACT_FUNC_MAP;
+    image.compactMap = { reinterpret_cast<Uptr>(&MetadataPresentRecord),
+                         reinterpret_cast<Uptr>(&MetadataPresentRecord + 1) };
+    // Only V3 supplies MetadataPresent. The missing-metadata cases also
+    // exercise a V2 record alongside the compact PE record.
+    if (kind != 2) {
+        image.codeMap = { reinterpret_cast<Uptr>(&image.record), reinterpret_cast<Uptr>(&image.record + 1) };
+        image.record = { kind == 0 ? pc + 1 : pc,
+                         reinterpret_cast<Uptr>(kind == 0 ? image.interiorDesc : MetadataNoMapDesc) };
+    }
     WinModuleManager modules;
     modules.Init();
     ElfUnloadQuiescence::LinkImage(reinterpret_cast<Uptr>(&image.header));

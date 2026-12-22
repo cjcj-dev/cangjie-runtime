@@ -42,3 +42,10 @@ MetadataPresentDesc:
 .p2align 3
 .Lmap:
 .zero 64
+
+.section .cjfuncmap3$m,"dr"
+.p2align 3
+.globl MetadataPresentRecord
+MetadataPresentRecord:
+.long MetadataPresent - MetadataPresentRecord
+.long MetadataPresentDesc - MetadataPresentRecord

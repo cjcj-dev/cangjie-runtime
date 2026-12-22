@@ -1080,6 +1080,66 @@ void ElfUnloadQuiescence::RetainUnpublishedNativeImage(Uptr imageAddress)
 }
 #endif
 
+namespace {
+using ImageMap = ElfUnloadQuiescence::ImageAddressMap;
+
+TableRangeV2 ReadFunctionMapSlot(const ImageMap& image, size_t slot)
+{
+    const Uptr address = image.metadata + sizeof(CJFileHeaderV2) + slot * sizeof(TableRangeV2);
+    TableRangeV2 table {};
+    if (address >= image.metadata && image.ContainsRange(address, sizeof(table))) {
+        std::memcpy(&table, reinterpret_cast<const void*>(address), sizeof(table));
+    }
+    return table;
+}
+
+template<typename Entry>
+bool ValidFunctionMap(const ImageMap& image, TableRangeV2 table)
+{
+    return table.begin != 0 && table.end > table.begin && table.begin % alignof(Entry) == 0 &&
+        (table.end - table.begin) % sizeof(Entry) == 0 && image.ContainsRange(table.begin, table.end - table.begin);
+}
+
+void LoadFunctionMaps(ImageMap& image, TableRangeV2 legacy, TableRangeV2 compact)
+{
+    // An advertised slot supersedes just its own Mach-O fallback, even if
+    // empty. Slot 1 never moves when the legacy flag is absent.
+    const auto* header = reinterpret_cast<const CJFileHeaderV2*>(image.metadata);
+    if (image.ContainsRange(image.metadata, sizeof(*header)) && header->magic == CJ_METADATA_MAGIC &&
+        header->version == CJ_METADATA_VERSION_V2) {
+        if (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) {
+            legacy = ReadFunctionMapSlot(image, 0);
+        }
+        if (header->flags & CJ_HEADER_FLAG_COMPACT_FUNC_MAP) {
+            compact = ReadFunctionMapSlot(image, 1);
+        }
+    }
+
+    using Function = ImageMap::Function;
+    static_assert(sizeof(Function) == 2 * sizeof(Uptr), "V2 function map ABI");
+    std::vector<Function> functions;
+    if (ValidFunctionMap<Function>(image, legacy)) {
+        const auto* records = reinterpret_cast<const Function*>(legacy.begin);
+        functions.assign(records, records + (legacy.end - legacy.begin) / sizeof(Function));
+    }
+    if (ValidFunctionMap<CompactFuncMapEntryV3>(image, compact)) {
+        const auto count = (compact.end - compact.begin) / sizeof(CompactFuncMapEntryV3);
+        functions.reserve(functions.size() + count);
+        const auto* records = reinterpret_cast<const CompactFuncMapEntryV3*>(compact.begin);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& entry = records[i];
+            if (entry.startRel == 0 && entry.descRel == 0) { continue; }
+            const Uptr entryAddr = reinterpret_cast<Uptr>(&entry);
+            // Sign-extend before unsigned address arithmetic, including on ARM32.
+            const Uptr startPC = entryAddr + static_cast<Uptr>(entry.startRel);
+            const Uptr descriptor = entryAddr + static_cast<Uptr>(entry.descRel);
+            functions.push_back({ startPC, descriptor });
+        }
+    }
+    image.BuildFunctionRanges(functions);
+}
+} // namespace
+
 std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence::LinkImage(Uptr imageAddress)
 {
     return LinkImage(imageAddress, nullptr);
@@ -1093,7 +1153,7 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     // Dependency Begin and pending checks must not call into the platform
     // loader while dlclose is waiting in an image's fini callback.
     auto image = std::make_shared<ImageAddressMap>();
-    std::vector<ImageAddressMap::Function> functions;
+    TableRangeV2 legacy {}, compact {};
     image->metadata = imageAddress;
     if (RetainsNativeImages()) {
         image->retained = RetainNativeImage(imageAddress, retainer, image->nativeReference);
@@ -1133,14 +1193,14 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
                 const auto* sections = reinterpret_cast<const section_64*>(segment + 1);
                 for (uint32_t j = 0; j != segment->nsects; ++j) {
                     const auto& section = sections[j];
-                    if (std::strncmp(section.segname, "__CJ_METADATA", sizeof(section.segname)) != 0 ||
-                        std::strncmp(section.sectname, "__cjfuncmap", sizeof(section.sectname)) != 0) {
-                        continue;
+                    const Uptr begin = section.addr + slide;
+                    if (std::strncmp(section.segname, "__CJ_METADATA", sizeof(section.segname)) == 0 &&
+                        std::strncmp(section.sectname, "__cjfuncmap", sizeof(section.sectname)) == 0) {
+                        legacy = { begin, begin + section.size };
+                    } else if (std::strncmp(section.segname, "__DATA_CONST", sizeof(section.segname)) == 0 &&
+                               std::strncmp(section.sectname, "__cjfuncmap3", sizeof(section.sectname)) == 0) {
+                        compact = { begin, begin + section.size };
                     }
-                    using Function = ImageAddressMap::Function;
-                    static_assert(sizeof(Function) == 16, "MachO function map ABI");
-                    const auto* records = reinterpret_cast<const Function*>(section.addr + slide);
-                    functions.assign(records, records + section.size / sizeof(Function));
                 }
             }
             command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
@@ -1169,37 +1229,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
         return 1;
     }, image.get());
 #endif
-    // The native startup header carries the optional linker-collected map
-    // range. This works for ELF, COFF, and Mach-O without section-name or
-    // file-header parsing in the signal-time lookup path.
-    const auto* header = reinterpret_cast<const CJFileHeaderV2*>(imageAddress);
-    if (functions.empty() && (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) != 0 &&
-        header->magic == CJ_METADATA_MAGIC &&
-        header->version == CJ_METADATA_VERSION_V2) {
-        // New startup objects append this range after the V2 header,
-        // preserving the legacy CJFileHeaderV2 layout for older images/files.
-        const Uptr mapAddress = imageAddress + sizeof(CJFileHeaderV2);
-        if (mapAddress >= imageAddress && image->ContainsRange(mapAddress, sizeof(TableRangeV2))) {
-            const auto* managedCodeMap = reinterpret_cast<const TableRangeV2*>(mapAddress);
-            const auto mapBegin = managedCodeMap->begin;
-            const auto mapEnd = managedCodeMap->end;
-            const size_t recordSize = sizeof(Uptr) * 2;
-            if (mapBegin != 0 && mapEnd > mapBegin && image->ContainsRange(mapBegin, mapEnd - mapBegin) &&
-                mapEnd - mapBegin >= recordSize && (mapEnd - mapBegin) % recordSize == 0) {
-                const auto* records = reinterpret_cast<const Uptr*>(mapBegin);
-                functions.reserve((mapEnd - mapBegin) / recordSize);
-                for (size_t i = 0; i < (mapEnd - mapBegin) / recordSize; ++i) {
-                    const Uptr startPC = records[i * 2];
-                    const Uptr descriptor = records[i * 2 + 1];
-                    if (startPC != 0 && descriptor != 0 && image->Contains(startPC, true)) {
-                        functions.push_back({ startPC, descriptor });
-                    }
-                }
-            }
-        }
-    }
     CHECK_DETAIL(image->Contains(imageAddress), "registered image must contain its metadata");
-    image->BuildFunctionRanges(functions);
+    LoadFunctionMaps(*image, legacy, compact);
     auto& maps = ImageMaps();
     std::lock_guard<std::mutex> lock(maps.mutex);
     // Concurrent native registration may have retained the same immutable

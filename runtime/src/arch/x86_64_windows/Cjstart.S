@@ -70,14 +70,25 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     CJMETA_COFF_BOUNDS .cjrflv, dw, reflect_gv
     CJMETA_COFF_BOUNDS .cjrflg, dw, reflect_generic_ti
     CJMETA_COFF_BOUNDS .cjtpe, dw, type_ext
+    // lld-link discards zero-size output sections. Keep both optional
+    // maps linkable when empty, with the byte outside the reported range.
     CJMETA_COFF_BOUNDS .cjfuncmap, dw, managed_code_map
+    .byte 0
+
+    .section .cjfuncmap3$a,"dr"
+    .p2align 3
+.Lstart_compact_func_map:
+    .section .cjfuncmap3$z,"dr"
+    .p2align 3
+.Lstop_compact_func_map:
+    .byte 0
 
     .section  .header,"dw"
     .p2align  4
 .L_CJMetadataHeader:
     .long 0x12345678
     .long 0x80000001
-    .quad 1 // flags: CJ_HEADER_FLAG_MANAGED_CODE_MAP
+    .quad 3 // flags: CJ_HEADER_FLAG_MANAGED_CODE_MAP | CJ_HEADER_FLAG_COMPACT_FUNC_MAP
     .quad .Lstart_sdk_version
     .quad .Lstop_sdk_version
     .quad .Lstart_methodinfo
@@ -120,6 +131,8 @@ __CJ_Fini_End:                        # @__CJ_Fini_End
     .quad .Lstop_type_ext
     .quad .Lstart_managed_code_map
     .quad .Lstop_managed_code_map
+    .quad .Lstart_compact_func_map
+    .quad .Lstop_compact_func_map
 
     // Pointer to the image's .header metadata table, dereferenced by
     // X86AsmPrinter::emitMetadataAddress() in _CGP* package pre-init hooks.

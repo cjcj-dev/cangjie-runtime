@@ -29,8 +29,9 @@ the actual loaded runtime path and the supervisor checks it against the bundle.
 All names belong to `ManagedMetadata`. Each product cut must fail exactly its
 one named negative case; the two positive cases must still pass. The positive
 cases compare product-returned addresses. Windows inputs are real PE functions
-with `.seh_proc` unwind records and a V2 managed code map. The
-product discovers their module through `WinModuleManager::Init` and
+with `.seh_proc` unwind records. A compact V3 record supplies the positive
+cases. The negative cases add a V2 record to the same image. The product
+discovers their module through `WinModuleManager::Init` and
 `ElfUnloadQuiescence::LinkImage`. They are never executed as managed code.
 Imports, unwind records, and disassembly are retained for fixture inspection.
 

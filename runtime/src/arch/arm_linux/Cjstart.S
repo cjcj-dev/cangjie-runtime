@@ -84,7 +84,7 @@ _CJMetadataStart:
 __CJMetadataStart:
     .long 0x12345678
     .long 0x80000001
-    .long 1 // flags (low word): CJ_HEADER_FLAG_MANAGED_CODE_MAP
+    .long 3 // flags (low word): CJ_HEADER_FLAG_MANAGED_CODE_MAP | CJ_HEADER_FLAG_COMPACT_FUNC_MAP
     .long 0 // flags (high word)
     CJMETA_RANGE cjmeta_sdk_version, awR
     CJMETA_RANGE cjmeta_methodinfo, aR
@@ -107,3 +107,4 @@ __CJMetadataStart:
     CJMETA_RANGE cjmeta_reflect_generic_ti, awR
     CJMETA_RANGE cjmeta_type_ext, awR
     CJMETA_RANGE cjmeta_funcmap, awR
+    CJMETA_RANGE cjmeta_funcmap3, aR

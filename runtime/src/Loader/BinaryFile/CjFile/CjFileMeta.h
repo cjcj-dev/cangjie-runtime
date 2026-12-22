@@ -54,8 +54,17 @@ struct CJFileHeaderV2 {
     TableRangeV2 tables[C_FILE_MAX];
 };
 static_assert(offsetof(CJFileHeaderV2, flags) == 8, "CJFileHeaderV2 flags offset");
-// A TableRangeV2 managedCodeMap immediately follows CJFileHeaderV2.
+// Fixed TableRangeV2 slots after the header, even when only slot 1 is advertised.
 constexpr U64 CJ_HEADER_FLAG_MANAGED_CODE_MAP = 1ULL << 0;
+constexpr U64 CJ_HEADER_FLAG_COMPACT_FUNC_MAP = 1ULL << 1;
+
+// Both signed displacements are relative to the beginning of the record.
+struct alignas(8) CompactFuncMapEntryV3 {
+    I32 startRel;
+    I32 descRel;
+};
+static_assert(sizeof(CompactFuncMapEntryV3) == 8, "V3 compact function map ABI");
+
 static_assert(offsetof(CJFileHeaderV2, sdkVersion) == 16, "CJFileHeaderV2 sdkVersion offset");
 static_assert(offsetof(CJFileHeaderV2, tables) == 16 + sizeof(TableRangeV2), "CJFileHeaderV2 tables offset");
 

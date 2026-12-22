@@ -125,6 +125,101 @@ void ExpectNone(Resolved actual)
 }
 } // namespace
 
+namespace {
+// Keep the records between two executable ranges and two descriptors so
+// both displacements exercise both signs, independent of linker layout.
+asm(".pushsection .text.gc_unit_compact,\"ax\",%progbits\n"
+    ".balign 8\n"
+    "gc_unit_compact_first: .zero 64\n"
+    "gc_unit_compact_desc1: .long 0, 64\n"
+    ".zero 56\n"
+    "gc_unit_compact_map:\n"
+    ".long gc_unit_compact_first - gc_unit_compact_map, gc_unit_compact_desc1 - gc_unit_compact_map\n"
+    ".long 0, 0\n"
+    ".Lcompact_last:\n"
+    ".long gc_unit_compact_last - .Lcompact_last, gc_unit_compact_desc2 - .Lcompact_last\n"
+    "gc_unit_compact_desc2: .long 0, 64\n"
+    ".zero 56\n"
+    "gc_unit_compact_last: .zero 64\n"
+    ".popsection\n");
+extern "C" {
+extern const unsigned char gc_unit_compact_first[], gc_unit_compact_last[];
+extern const Descriptor gc_unit_compact_desc1, gc_unit_compact_desc2;
+extern const CompactFuncMapEntryV3 gc_unit_compact_map[3];
+}
+
+struct DualMapFixture {
+    CJFileHeaderV2 header {};
+    TableRangeV2 legacy {};
+    TableRangeV2 compact {};
+    Function records[2] {};
+    Descriptor descriptor {};
+};
+
+void CheckFunctionMaps(U64 flags, bool populateLegacy, TableRangeV2 compact, bool expectCompact)
+{
+    static DualMapFixture image;
+    image = {};
+    image.header.magic = CJ_METADATA_MAGIC;
+    image.header.version = CJ_METADATA_VERSION_V2;
+    image.header.flags = flags;
+    const Uptr first = reinterpret_cast<Uptr>(gc_unit_compact_first);
+    const Uptr last = reinterpret_cast<Uptr>(gc_unit_compact_last);
+    const Uptr legacyPC = Layout::Pc(0x300);
+    image.descriptor.words[1] = 16;
+    if (populateLegacy) {
+        image.records[0] = { legacyPC, image.descriptor.Address() };
+        image.records[1] = { first, gc_unit_compact_desc1.Address() }; // duplicate across formats
+        image.legacy = { reinterpret_cast<Uptr>(image.records), reinterpret_cast<Uptr>(image.records + 2) };
+    }
+    image.compact = compact;
+    const Uptr metadata = reinterpret_cast<Uptr>(&image.header);
+    auto linked = ElfUnloadQuiescence::LinkImage(metadata);
+    const bool expectLegacy = populateLegacy && (flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP);
+    {
+        ElfUnloadQuiescence::ReadScope reader;
+        GC_EXPECT_EQ(linked->functionRanges.size(), expectCompact && expectLegacy ? 3u : 2u);
+        GC_EXPECT_EQ(ElfUnloadQuiescence::IsManagedAddress(legacyPC), expectLegacy);
+        GC_EXPECT_EQ(ElfUnloadQuiescence::FindFunctionDescriptor(legacyPC),
+                     expectLegacy ? image.descriptor.Address() : 0);
+        GC_EXPECT_EQ(ElfUnloadQuiescence::FindFunctionByPC(first + 64).descriptor, gc_unit_compact_desc1.Address());
+        GC_EXPECT_EQ(ElfUnloadQuiescence::IsManagedAddress(last + 63), expectCompact);
+        GC_EXPECT_EQ(ElfUnloadQuiescence::FindFunctionDescriptor(last),
+                     expectCompact ? gc_unit_compact_desc2.Address() : 0);
+        GC_EXPECT_EQ(ElfUnloadQuiescence::FindFunctionByPC(last, false).startPC, expectCompact ? last : 0);
+        ExpectNone(ElfUnloadQuiescence::FindFunctionByPC(last + 64, false));
+    }
+    ElfUnloadQuiescence::UnlinkImage(metadata);
+}
+
+TableRangeV2 CompactTable()
+{
+    return { reinterpret_cast<Uptr>(gc_unit_compact_map), reinterpret_cast<Uptr>(gc_unit_compact_map + 3) };
+}
+} // namespace
+
+GC_TEST(FindFunctionByPC, CompactSignedOffsetsAndPadding)
+{
+    CheckFunctionMaps(2, true, CompactTable(), true); // unadvertised slot 0 must be ignored
+    CheckFunctionMaps(3, false, CompactTable(), true);
+}
+
+GC_TEST(FindFunctionByPC, MixedMapsMergeAndDeduplicate)
+{
+    CheckFunctionMaps(1, true, CompactTable(), false);
+    CheckFunctionMaps(3, true, CompactTable(), true);
+}
+
+GC_TEST(FindFunctionByPC, InvalidCompactRangePreservesLegacy)
+{
+    const auto table = CompactTable();
+    CheckFunctionMaps(3, true, { table.end, table.begin }, false);
+    CheckFunctionMaps(3, true, { table.begin, table.end - 1 }, false);
+    CheckFunctionMaps(3, true, { table.begin + 4, table.end + 4 }, false);
+    CheckFunctionMaps(3, true, { 8, 16 }, false);
+    CheckFunctionMaps(3, true, { table.begin, table.begin }, false);
+}
+
 GC_TEST(FindFunctionByPC, InteriorPcResolvesToContainingFunction)
 {
     LinkedLayout linked;
