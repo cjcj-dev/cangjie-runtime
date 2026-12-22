@@ -8,11 +8,14 @@
 get_filename_component(CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
 include("${CMAKE_DIR}/darwin_toolchain.cmake")
 set(CMAKE_SYSTEM_PROCESSOR "aarch64")
+set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
+if(CANGJIE_TARGET_SYSROOT)
+    set(CMAKE_OSX_SYSROOT "${CANGJIE_TARGET_SYSROOT}")
+endif()
 
 set(TRIPLE aarch64-apple-darwin)
 set(MACOS ON)
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
     use_apple_target(arm64-apple-macos12.0)
 endif()
 

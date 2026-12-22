@@ -56,7 +56,8 @@ class BuildEntry(unittest.TestCase):
             with (patch.object(build, "BUILD_DIR", tmp), patch.dict(os.environ),
                   patch.object(build, "LOG", logging.getLogger(__name__), create=True),
                   patch.object(build.subprocess, "Popen") as popen, patch.object(build, "log_output"),
-                  patch.object(build, "IS_MACOS", True), patch.object(build, "IS_WINDOWS", False),
+                  patch.object(build, "IS_MACOS", True), patch.object(build, "IS_LINUX", False),
+                  patch.object(build, "IS_WINDOWS", False),
                   patch.object(build, "IS_ARM", True)):
                 popen.return_value.returncode = 0
                 with patch.object(sys, "argv", ["build.py", "build", "-t", "relwithdebinfo", "-j1",
@@ -268,6 +269,46 @@ include("{STDLIB}/cmake/{toolchain}_toolchain.cmake")
         self.assertIn("CANGJIE_MACOSX_SDK_VERSION: 15.2\n", self.configure)
 
 
+class DarwinHostToolchains(unittest.TestCase):
+    def test_architecture_and_sysroot(self):
+        """Each macOS host can target either architecture, whatever CMake would select by default."""
+        for host in ("x86_64", "arm64"):
+            for toolchain, architecture in (("darwin_aarch64", "arm64"), ("darwin_x86_64", "x86_64")):
+                with self.subTest(host=host, toolchain=toolchain), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    sdk = root / "MacOSX.sdk"
+                    sdk.mkdir()
+                    tools = root / "tools"
+                    write_xcrun(tools)
+                    for tool in ("llvm-ar", "llvm-ranlib", "dsymutil"):
+                        write(tools / tool, "#!/bin/sh\n")
+                        (tools / tool).chmod(0o755)
+                    write(root / "host.cmake", f"""set(CMAKE_HOST_SYSTEM_NAME Darwin)
+set(CMAKE_HOST_SYSTEM_PROCESSOR {host})
+set(CMAKE_C_COMPILER "${{CMAKE_COMMAND}}")
+set(CMAKE_C_COMPILER_ID AppleClang)
+set(CMAKE_C_COMPILER_ID_RUN TRUE)
+set(CMAKE_C_COMPILER_VERSION 16.0)
+set(CMAKE_C_COMPILER_FORCED TRUE)
+include("{STDLIB}/cmake/{toolchain}_toolchain.cmake")
+""")
+                    write(root / "probe.c")
+                    write(root / "CMakeLists.txt", """cmake_minimum_required(VERSION 3.16.5)
+project(toolchain_fixture C)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_library(probe OBJECT probe.c)
+file(WRITE "${CMAKE_BINARY_DIR}/toolchain.txt" "${CMAKE_OSX_ARCHITECTURES}\n${CMAKE_OSX_SYSROOT}")
+""")
+                    run("cmake", "-S", root, "-B", root / "build", "-G", "Ninja",
+                        f"-DCMAKE_TOOLCHAIN_FILE={root}/host.cmake", f"-DCANGJIE_TARGET_SYSROOT={sdk}",
+                        env={**os.environ, "SDKROOT": "", "FIXTURE_SDK": str(root), "FIXTURE_VERSION": "15.0",
+                             "PATH": str(tools) + os.pathsep + os.environ["PATH"]})
+                    self.assertEqual((root / "build/toolchain.txt").read_text().splitlines(),
+                                     [architecture, str(sdk)])
+                    entry, = json.loads((root / "build/compile_commands.json").read_text())
+                    self.assertIn(f"-arch {architecture} -isysroot {sdk} ", entry["command"])
+
+
 class SDKDiscovery(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -278,6 +319,7 @@ class SDKDiscovery(unittest.TestCase):
         write_xcrun(self.root)
         write(self.root / "CMakeLists.txt", f"""cmake_minimum_required(VERSION 3.16.5)
 project(sdk_fixture NONE)
+set(CMAKE_HOST_SYSTEM_NAME Darwin) # xcrun is only used there
 include("{STDLIB}/cmake/modules/ReadDarwinSDKInfo.cmake")
 file(WRITE "${{CMAKE_BINARY_DIR}}/sdk.txt" "${{CANGJIE_MACOSX_SDK_PATH}}\n${{CANGJIE_MACOSX_SDK_VERSION}}")
 """)
@@ -286,7 +328,7 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/sdk.txt" "${{CANGJIE_MACOSX_SDK_PATH}}\n${{CAN
         return subprocess.run(
             ["cmake", "-S", self.root, "-B", self.root / "build", *definitions],
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            env={**os.environ, "SDKROOT": "", "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
                  "FIXTURE_SDK": str(self.sdk), "FIXTURE_VERSION": "15.0", "FIXTURE_VERSION_RC": "0", **env})
 
     def test_default_sdk_uses_named_xcrun(self):

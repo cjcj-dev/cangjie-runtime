@@ -28,18 +28,24 @@ if(OHOS)
 else()
     # The following variables will be restore once find_package is finished.
     set(CMAKE_PREFIX_PATH_TEMP ${CMAKE_PREFIX_PATH})
+    set(CMAKE_FIND_ROOT_PATH_TEMP ${CMAKE_FIND_ROOT_PATH})
     set(CMAKE_FIND_LIBRARY_SUFFIXES_TEMP ${CMAKE_FIND_LIBRARY_SUFFIXES})
     get_property(FIND_LIBRARY_USE_LIB64_PATHS_TEMP GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS)
     # For backward compatibility, --target-lib needs also to be searched.
     foreach(target_lib ${CANGJIE_TARGET_LIB})
         get_filename_component(TARGET_LIB_PREFIX "${target_lib}" DIRECTORY)
         list(APPEND CMAKE_PREFIX_PATH "${TARGET_LIB_PREFIX}")
+        # Toolchains that search only their root paths would otherwise look for this prefix inside the SDK.
+        if(CMAKE_FIND_ROOT_PATH)
+            list(APPEND CMAKE_FIND_ROOT_PATH "${TARGET_LIB_PREFIX}")
+        endif()
     endforeach()
     # On Ubuntu, find_package searches /usr first for libraries but compilers search /usr/local first for header
     # files. Because CMake omits system paths from include directories, header files used while building completely
     # depends on the compiler. As a consequence, a build may use a mixture of OpenSSL files from different versions.
     # Here we give /usr/local a higher priority than /usr by adding it into CMAKE_PREFIX_PATH.
-    if(CMAKE_HOST_UNIX)
+    # Host libraries are never usable for another target.
+    if(CMAKE_HOST_UNIX AND NOT CMAKE_CROSSCOMPILING)
         list(APPEND CMAKE_PREFIX_PATH "/usr/local")
     endif()
     # Due to the vulnerability of OpenSSL library, we always link against shared libraries. Users are able to
@@ -59,6 +65,7 @@ else()
     set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS True)
     find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto SSL)
     set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH_TEMP})
+    set(CMAKE_FIND_ROOT_PATH ${CMAKE_FIND_ROOT_PATH_TEMP})
     set(CMAKE_FIND_LIBRARY_SUFFIXES ${CMAKE_FIND_LIBRARY_SUFFIXES_TEMP})
     set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS ${FIND_LIBRARY_USE_LIB64_PATHS_TEMP})
     # ld does not support `-l:<filename>` passing style on darwin. It needs to be passed in a standard way.

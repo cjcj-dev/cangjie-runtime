@@ -34,6 +34,7 @@ LOG_FILE = os.path.join(LOG_DIR, "cangjie.log")
 
 IS_WINDOWS = platform.system() == "Windows"
 IS_MACOS = platform.system() == "Darwin"
+IS_LINUX = platform.system() == "Linux"
 IS_ARM = platform.uname().processor in ["aarch64", "arm", "arm64"]
 
 TARGET_DICTIONARY = {
@@ -193,7 +194,7 @@ def log_output(output, checker=None, args=[]):
 
 def is_apple_cross_from_linux(target):
     """whether an Apple target is built without Xcode, on a Linux host"""
-    return bool(target) and "-apple-" in target and not IS_MACOS and not IS_WINDOWS
+    return bool(target) and "-apple-" in target and IS_LINUX
 
 def prepare_apple_cross(args):
     """resolve the SDK and tool directory that Xcode provides on macOS"""

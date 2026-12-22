@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,21 @@ def write(path, contents=""):
     path.write_text(contents)
 
 
+def llvm_objdump():
+    """Find llvm-objdump, or the newest llvm-objdump-<version> that distributions install instead."""
+    versioned = [path for directory in os.get_exec_path() for path in Path(directory).glob("llvm-objdump-*")
+                 if re.fullmatch(r"llvm-objdump-[0-9]+", path.name)]
+    newest = max(versioned, key=lambda path: int(path.name.rpartition("-")[2]), default=None)
+    return shutil.which("llvm-objdump") or newest
+
+
+def host_paths(cache):
+    """Cache entries that refer to libraries or headers of the build host. Programs do come from the host."""
+    return [line for line in cache.read_text().splitlines() if not line.startswith(("#", "//")) and any(
+        re.match(r"(-[ILF])?/usr/(include|lib|lib64|local)(/|$)", value) and "/bin/" not in value
+        for value in re.split("[; ]", line.partition("=")[2]))]
+
+
 class BuildArguments(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -67,7 +83,8 @@ class BuildArguments(unittest.TestCase):
               patch.dict(os.environ, {**clean, **environment}, clear=True),
               patch.object(build, "LOG", logging.getLogger(__name__), create=True),
               patch.object(build.subprocess, "Popen") as popen, patch.object(build, "log_output"),
-              patch.object(build, "IS_MACOS", macos), patch.object(build, "IS_WINDOWS", False),
+              patch.object(build, "IS_MACOS", macos), patch.object(build, "IS_LINUX", not macos),
+              patch.object(build, "IS_WINDOWS", False),
               patch.object(sys, "argv", ["build.py", "build", "-t", "release", "-j1", "--target", target,
                                          *arguments])):
             popen.return_value.returncode = 0
@@ -138,6 +155,7 @@ class Configure(unittest.TestCase):
         pcre = source / "third_party/pcre2/pcre2"
         write(pcre / "CMakeLists.txt", """cmake_minimum_required(VERSION 3.16)
 project(pcre_fixture C)
+include(GNUInstallDirs)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_library(pcre2-8 SHARED pcre.c)
 # Like the real project, link one dylib to another; CMake then validates its rpath support.
@@ -145,6 +163,11 @@ add_library(pcre2-posix SHARED pcre.c)
 target_link_libraries(pcre2-posix pcre2-8)
 install(TARGETS pcre2-8 pcre2-posix DESTINATION lib)
 install(FILES pcre2.h DESTINATION include)
+# The real project looks for libedit like this; the other probes match on any Linux host with C headers.
+find_path(EDITLINE_INCLUDE_DIR readline.h PATH_SUFFIXES editline edit/readline)
+find_path(HOST_INCLUDE_DIR stdio.h)
+find_library(HOST_LIBRARY NAMES c PATH_SUFFIXES x86_64-linux-gnu aarch64-linux-gnu)
+find_library(SDK_LIBRARY NAMES System)
 """)
         write(pcre / "pcre2.h")
         write(pcre / "pcre.c", "int pcre_probe(void);\nint pcre_probe(void) { return 0; }\n")
@@ -152,8 +175,8 @@ install(FILES pcre2.h DESTINATION include)
                     "third_party/flatbuffers/bin/flatc", "third_party/flatbuffers/cangjie/fixture.cj",
                     "third_party/flatbuffers/include/flatbuffers/flatbuffers.h"):
             write(home / rel)
-        cls.builds = {}
-        for target, (toolchain, sdk, _, _, tbd, _) in TARGETS.items():
+        cls.source, cls.home, cls.sysroots, cls.builds = source, home, {}, {}
+        for target, (_, sdk, _, _, tbd, _) in TARGETS.items():
             sysroot = root / target / (sdk + ".sdk")
             for library in ("System", "c++", "m"):
                 write(sysroot / f"usr/lib/lib{library}.tbd", "--- !tapi-tbd\ntbd-version: 4\n"
@@ -162,17 +185,23 @@ install(FILES pcre2.h DESTINATION include)
                       "___stack_chk_guard ]\n...\n")
             write(sysroot / "SDKSettings.json",
                   json.dumps({"Version": "15.2", "MaximumDeploymentTarget": "15.2.99"}))
-            environment = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "CMAKE_AR")}
-            result = subprocess.run(
-                ["cmake", "-S", source, "-B", root / target / "build", "-G", "Ninja",
-                 f"-DCMAKE_TOOLCHAIN_FILE={STDLIB}/cmake/{toolchain}_toolchain.cmake",
-                 f"-DCANGJIE_TARGET_SYSROOT={sysroot}", "-DCANGJIE_SKIP_FIND_OPENSSL=ON",
-                 "-DCMAKE_BUILD_TYPE=Release"],
-                env={**environment, "CC": CLANG, "CXX": CLANGXX, "CANGJIE_HOME": str(home)},
-                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            cls.sysroots[target] = sysroot
+            build, result = cls.configure(target, "build", f"-DCANGJIE_TARGET_SYSROOT={sysroot}")
             if result.returncode:
                 raise AssertionError(f"{target}: configure rc={result.returncode}\n{result.stdout}")
-            cls.builds[target] = root / target / "build", sysroot, result.stdout
+            cls.builds[target] = build, sysroot, result.stdout
+
+    @classmethod
+    def configure(cls, target, name, *definitions, **environment):
+        build = cls.root / target / name
+        clean = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "CMAKE_AR")}
+        return build, subprocess.run(
+            ["cmake", "-S", cls.source, "-B", build, "-G", "Ninja",
+             f"-DCMAKE_TOOLCHAIN_FILE={STDLIB}/cmake/{TARGETS[target][0]}_toolchain.cmake",
+             "-DCANGJIE_SKIP_FIND_OPENSSL=ON", "-DCMAKE_BUILD_TYPE=Release",
+             f"-DCMAKE_INSTALL_PREFIX={cls.root}/output", *definitions],
+            env={**clean, "CC": CLANG, "CXX": CLANGXX, "CANGJIE_HOME": str(cls.home), **environment},
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def each(self):
         for target, expected in TARGETS.items():
@@ -191,6 +220,72 @@ install(FILES pcre2.h DESTINATION include)
                 for tool in ("CMAKE_AR", "CMAKE_RANLIB", "CMAKE_STRIP", "CMAKE_INSTALL_NAME_TOOL"):
                     self.assertRegex(text, rf"(?m)^{tool}:[A-Z]+=.*/llvm-", cache)
 
+    def test_sdk_without_target_sysroot(self):
+        self.assertIsNone(shutil.which("xcrun"))
+        for target in ("darwin-aarch64", "darwin-x86_64", "ios-aarch64"):
+            sysroot = self.sysroots[target]
+            for source, definitions, environment in (
+                    ("CMAKE_OSX_SYSROOT", [f"-DCMAKE_OSX_SYSROOT={sysroot}"], {}),
+                    ("SDKROOT", [], {"SDKROOT": str(sysroot)})):
+                with self.subTest(target=target, source=source):
+                    build, result = self.configure(target, source, *definitions, **environment)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    self.assertNotIn("xcrun", result.stdout)
+                    link = next(s for s in self.link(build, "std-core") if "/ld64.lld " in s)
+                    self.assertIn(f"-syslibroot {sysroot} ", link)
+                    if target.startswith("darwin"):
+                        self.assertIn("-platform_version macos 12.0.0 15.2 ", link)
+
+    def test_missing_sdk_never_runs_xcrun(self):
+        log = self.root / "xcrun.log"
+        write(self.root / "xcrun/xcrun", f"#!/bin/sh\necho \"$@\" >> '{log}'\nexit 1\n")
+        (self.root / "xcrun/xcrun").chmod(0o755)
+        path = str(self.root / "xcrun") + os.pathsep + os.environ["PATH"]
+        for target in TARGETS:
+            with self.subTest(target=target):
+                _, result = self.configure(target, "missing-sdk", PATH=path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires an Apple SDK directory", " ".join(result.stdout.split()))
+                self.assertFalse(log.exists(), "xcrun was invoked")
+
+    def test_no_host_libraries_or_headers(self):
+        for build, sysroot, *_ in self.each():
+            for cache in (build / "CMakeCache.txt", build / "third_party/pcre2-build/CMakeCache.txt"):
+                with self.subTest(cache=str(cache)):
+                    self.assertEqual(host_paths(cache), [])
+            text = cache.read_text()
+            for name in ("EDITLINE_INCLUDE_DIR", "HOST_INCLUDE_DIR", "HOST_LIBRARY"):
+                with self.subTest(sysroot=str(sysroot), name=name):
+                    self.assertRegex(text, f"(?m)^{name}:[A-Z]+={name}-NOTFOUND$")
+            self.assertIn(f"SDK_LIBRARY:FILEPATH={sysroot}/usr/lib/libSystem.tbd\n", text)
+
+    def test_target_openssl_outside_sdk(self):
+        prefix = self.root / "openssl"
+        write(prefix / "include/openssl/ssl.h")
+        write(prefix / "include/openssl/opensslv.h", '# define OPENSSL_VERSION_STR "3.0.0"\n')
+        for library in ("ssl", "crypto"):
+            write(prefix / f"lib/lib{library}.dylib")
+        build, result = self.configure(
+            "darwin-aarch64", "openssl", f"-DCANGJIE_TARGET_SYSROOT={self.sysroots['darwin-aarch64']}",
+            "-DCANGJIE_SKIP_FIND_OPENSSL=OFF", f"-DCANGJIE_TARGET_LIB={prefix}/lib")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        cache = (build / "CMakeCache.txt").read_text()
+        for entry in ("INCLUDE_DIR:PATH={}/include", "SSL_LIBRARY:FILEPATH={}/lib/libssl.dylib",
+                      "CRYPTO_LIBRARY:FILEPATH={}/lib/libcrypto.dylib"):
+            self.assertIn(f"OPENSSL_{entry.format(prefix)}\n", cache)
+
+    def test_compilers_from_target_toolchain(self):
+        tools = self.root / "toolchain"
+        tools.mkdir()
+        for name, compiler in (("clang", CLANG), ("clang++", CLANGXX)):
+            (tools / name).symlink_to(shutil.which(compiler))
+        build, result = self.configure(
+            "darwin-aarch64", "toolchain", f"-DCANGJIE_TARGET_SYSROOT={self.sysroots['darwin-aarch64']}",
+            f"-DCANGJIE_TARGET_TOOLCHAIN={tools}", CC="", CXX="")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for cache in (build / "CMakeCache.txt", build / "third_party/pcre2-build/CMakeCache.txt"):
+            self.assertRegex(cache.read_text(), rf"(?m)^CMAKE_C_COMPILER:[A-Z]+={tools}/clang$")
+
     def test_native_compile_commands(self):
         for build, sysroot, _, _, _, triple, *_ in self.each():
             entries = json.loads((build / "compile_commands.json").read_text())
@@ -206,6 +301,8 @@ install(FILES pcre2.h DESTINATION include)
                 self.assertIn(f"-isysroot {sysroot}", entry["command"])
 
     def test_native_link(self):
+        objdump = llvm_objdump()
+        self.assertIsNotNone(objdump, "llvm-objdump is required to inspect the linked image")
         for build, _, _, *_ in self.each():
             link = self.link(build, "stdFFI")[-1]
             self.assertIn("-fuse-ld=lld", link)
@@ -214,8 +311,7 @@ install(FILES pcre2.h DESTINATION include)
             for script in build.rglob("cmake_install.cmake"):
                 self.assertNotIn("install-name-tool", script.read_text(), script)
             header = subprocess.check_output(
-                ["llvm-objdump", "--macho", "--dylib-id", build / "third_party/pcre2/lib/libpcre2-8.dylib"],
-                text=True) if shutil.which("llvm-objdump") else "@rpath/libpcre2-8.dylib"
+                [objdump, "--macho", "--dylib-id", build / "third_party/pcre2/lib/libpcre2-8.dylib"], text=True)
             self.assertIn("@rpath/libpcre2-8.dylib", header)
 
     def test_cangjie_commands(self):
@@ -226,6 +322,52 @@ install(FILES pcre2.h DESTINATION include)
             self.assertIn(f"-syslibroot {sysroot} ", link)
             self.assertIn("-install_name @rpath/libcangjie-std-core.dylib", link)
             self.assertIn(f"/lib/{directory}/libcangjie-std-core.dylib", link)
+
+
+@unittest.skipUnless(platform.system() == "Linux", "requires a Linux host")
+class SDKVersion(unittest.TestCase):
+    """ReadDarwinSDKInfo without xcrun."""
+    PLIST = '<plist version="1.0"><dict>\n\t<key>Version</key>\n\t<string>14.5</string>\n</dict></plist>\n'
+
+    def read_sdk(self, name="Apple.sdk", link=None, **settings):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sdk, log = root / name, root / "xcrun.log"
+            sdk.mkdir()
+            for extension, contents in settings.items():
+                write(sdk / f"SDKSettings.{extension}", contents)
+            if link:
+                (root / link).symlink_to(sdk)
+                sdk = root / link
+            write(root / "bin/xcrun", f"#!/bin/sh\necho \"$@\" >> '{log}'\necho 99.0\n")
+            (root / "bin/xcrun").chmod(0o755)
+            write(root / "CMakeLists.txt", f"""cmake_minimum_required(VERSION 3.16.5)
+project(sdk_fixture NONE)
+include("{STDLIB}/cmake/modules/ReadDarwinSDKInfo.cmake")
+""")
+            result = subprocess.run(
+                ["cmake", "-S", root, "-B", root / "build", f"-DCMAKE_OSX_SYSROOT={sdk}"],
+                env={**os.environ, "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"]},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertFalse(log.exists(), "xcrun was invoked")
+            return result
+
+    def test_sources(self):
+        for expected, arguments in (
+                ("15.2", {"json": '{"Version": "15.2"}', "plist": self.PLIST, "name": "MacOSX13.3.sdk"}),
+                ("14.5", {"json": "{}", "plist": self.PLIST, "name": "MacOSX13.3.sdk"}),
+                ("14.5", {"plist": self.PLIST}),
+                ("13.3", {"json": "{}", "plist": "bplist00", "name": "MacOSX13.3.sdk"}),
+                ("13.3", {"name": "MacOSX13.3.sdk", "link": "MacOSX.sdk"})):
+            with self.subTest(expected=expected, arguments=arguments):
+                result = self.read_sdk(**arguments)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"CANGJIE_MACOSX_SDK_VERSION: {expected}\n", result.stdout)
+
+    def test_unknown_version(self):
+        result = self.read_sdk()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot determine the macOS SDK version", " ".join(result.stdout.split()))
 
 
 if __name__ == "__main__":

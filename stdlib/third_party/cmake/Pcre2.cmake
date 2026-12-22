@@ -107,6 +107,8 @@ if(APPLE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND pcre2_apple_args "-D${variable}=${value}")
         endif()
     endforeach()
+    # GNUInstallDirs defaults to the /usr/include of the host.
+    list(APPEND pcre2_apple_args "-DCMAKE_INSTALL_OLDINCLUDEDIR:PATH=include")
 endif()
 
 set(pcre2_toolchain_file "${CMAKE_TOOLCHAIN_FILE}")

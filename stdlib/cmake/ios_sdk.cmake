@@ -10,7 +10,7 @@ if(CANGJIE_TARGET_SYSROOT)
 elseif(NOT CMAKE_OSX_SYSROOT)
     if(CMAKE_IOS_SDK_ROOT)
         set(CMAKE_OSX_SYSROOT "${CMAKE_IOS_SDK_ROOT}")
-    else()
+    elseif(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux") # use_apple_target() reads SDKROOT there; xcrun does not exist.
         execute_process(
             COMMAND xcrun --sdk ${IOS_SDK_NAME} --show-sdk-path
             RESULT_VARIABLE IOS_SDK_RESULT
