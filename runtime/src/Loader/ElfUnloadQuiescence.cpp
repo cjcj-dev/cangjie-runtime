@@ -17,6 +17,7 @@
 #include <pthread.h>
 #endif
 
+#include "Base/Macros.h"
 #include "Base/Panic.h"
 #include "Common/ScopedObjectAccess.h"
 #include "Loader/BinaryFile/CjFile/CjFileMeta.h"
@@ -620,25 +621,96 @@ void ElfUnloadQuiescence::ImageAddressMap::BuildFunctionRanges(std::vector<Funct
         maxPC = std::max(maxPC, function.startPC + size);
     }
     functionRanges.shrink_to_fit();
+    BuildFunctionBuckets();
 }
 
-const ElfUnloadQuiescence::ImageAddressMap::FunctionRange*
+void ElfUnloadQuiescence::ImageAddressMap::BuildFunctionBuckets()
+{
+    funcBuckets.clear();
+    if (functionRanges.size() < FUNC_BUCKET_MIN_FUNCS || functionRanges.size() > UINT32_MAX) { return; }
+    const Uptr minPC = functionRanges.front().startPC;
+    const size_t count = ((maxPC - 1 - minPC) >> FUNC_BUCKET_SHIFT) + 1;
+    if (count > FUNC_BUCKET_MAX_BUCKETS) { return; }
+    funcBuckets.resize(count);
+
+    // Each boundary points at the first record of its predecessor group.
+    // Walk starts once, even if many boundaries share a large duplicate group.
+    size_t cursor = 0;
+    U32 groupStart = 0;
+    Uptr offset = 0;
+    for (auto& bucket : funcBuckets) {
+        for (size_t s = 0; s < std::size(bucket.subbuckets); ++s) {
+            while (cursor + 1 < functionRanges.size() && functionRanges[cursor + 1].startPC - minPC <= offset) {
+                ++cursor;
+                if (functionRanges[cursor - 1].startPC != functionRanges[cursor].startPC) {
+                    groupStart = static_cast<U32>(cursor);
+                }
+            }
+            if (s == 0) { bucket.idx = groupStart; }
+            // Saturation keeps a lower bound. A dense page may need a binary search.
+            const U32 delta = groupStart - bucket.idx;
+            bucket.subbuckets[s] = static_cast<U8>(std::min(delta, 255u));
+            offset += 1u << FUNC_SUBBUCKET_SHIFT;
+        }
+    }
+}
+
+// Return the lowest descriptor in the last group starting at or before key.
+// Both callers inspect the whole group as needed, even if the next bucket
+// also points to its first record.
+ALWAYS_INLINE const ElfUnloadQuiescence::ImageAddressMap::FunctionRange*
+ElfUnloadQuiescence::ImageAddressMap::FindStartGroup(Uptr key) const
+{
+    if (functionRanges.empty() || key < functionRanges.front().startPC || key >= maxPC) { return nullptr; }
+    const auto* begin = functionRanges.data();
+    const auto* it = begin;
+    const auto* end = begin + functionRanges.size();
+    if (!funcBuckets.empty()) {
+        constexpr unsigned LINEAR_LIMIT = 8;
+        const Uptr offset = key - begin->startPC;
+        const size_t b = offset >> FUNC_BUCKET_SHIFT;
+        const auto& bucket = funcBuckets[b];
+        const size_t s = (offset >> FUNC_SUBBUCKET_SHIFT) & (std::size(bucket.subbuckets) - 1);
+        it += bucket.idx + bucket.subbuckets[s];
+        // Include the next anchor: its function may span the boundary.
+        if (b + 1 < funcBuckets.size()) { end = begin + funcBuckets[b + 1].idx + 1; }
+        for (unsigned step = 0; step < LINEAR_LIMIT && it + 1 < end && it[1].startPC <= key; ++step) {
+            ++it;
+        }
+    }
+    if (it + 1 < end && it[1].startPC <= key) {
+        it = std::upper_bound(it + 1, end, key,
+                              [](Uptr value, const FunctionRange& entry) { return value < entry.startPC; }) - 1;
+    }
+    while (it != begin && it[-1].startPC == it->startPC) { --it; }
+    return it;
+}
+
+ALWAYS_INLINE const ElfUnloadQuiescence::ImageAddressMap::FunctionRange*
 ElfUnloadQuiescence::ImageAddressMap::FindFunctionRange(Uptr key) const
 {
-    auto it = std::upper_bound(functionRanges.begin(), functionRanges.end(), key,
-                               [](Uptr value, const FunctionRange& entry) { return value < entry.startPC; });
-    const FunctionRange* found = nullptr;
-    const Uptr startPC = it != functionRanges.begin() ? (it - 1)->startPC : 0;
-    while (it != functionRanges.begin() && (it - 1)->startPC == startPC) {
-        --it;
-        if (key < it->endPC) { found = &*it; }
-    }
-    return found;
+    const auto* it = FindStartGroup(key);
+    if (it == nullptr) { return nullptr; }
+    const auto* end = functionRanges.data() + functionRanges.size();
+    const Uptr startPC = it->startPC;
+    do {
+        if (key < it->endPC) { return it; }
+        ++it;
+    } while (it != end && it->startPC == startPC);
+    return nullptr;
 }
 
-Uptr ElfUnloadQuiescence::ImageAddressMap::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor) const
+ALWAYS_INLINE Uptr ElfUnloadQuiescence::ImageAddressMap::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor) const
 {
-    return LookupExactDescriptor(functionRanges, startPC, hintDescriptor);
+    const auto* first = FindStartGroup(startPC);
+    if (first == nullptr || first->startPC != startPC) { return 0; }
+    if (hintDescriptor != 0) {
+        const auto* end = functionRanges.data() + functionRanges.size();
+        for (auto* it = first; it != end && it->startPC == startPC; ++it) {
+            if (it->descriptor == hintDescriptor) { return hintDescriptor; }
+        }
+    }
+    return first->descriptor;
 }
 
 Uptr ElfUnloadQuiescence::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor)

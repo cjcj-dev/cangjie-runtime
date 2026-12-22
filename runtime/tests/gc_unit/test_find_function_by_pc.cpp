@@ -7,11 +7,15 @@
 // Interior-PC lookup over the {startPC, descriptor} map: the containing function
 // is found from the PC and codeSize alone, never from a stack slot.
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <random>
 #include <thread>
+#include <vector>
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -443,4 +447,149 @@ GC_TEST(FindFunctionByPC, ConcurrentLookupDuringRegistrationAndUnlink)
     }
     reader.join();
     GC_EXPECT_TRUE(valid);
+}
+
+namespace {
+using ImageMap = ElfUnloadQuiescence::ImageAddressMap;
+using FunctionRange = ImageMap::FunctionRange;
+
+// Build real ranges from readable descriptors. Synthetic PCs are never dereferenced.
+struct SyntheticFunctions {
+    static constexpr Uptr BASE = 0x10008;
+    ImageMap image;
+    std::vector<Descriptor> descriptors;
+    std::vector<Function> functions;
+
+    SyntheticFunctions(size_t count, size_t span) : descriptors(count)
+    {
+        image.ranges.push_back({ BASE, span, true, false });
+        image.ranges.push_back({ descriptors.front().Address(), count * sizeof(Descriptor), false });
+    }
+
+    void Add(Uptr offset, U32 size)
+    {
+        auto& descriptor = descriptors[functions.size()];
+        descriptor.words[1] = size;
+        functions.push_back({ BASE + offset, descriptor.Address() });
+    }
+};
+
+const FunctionRange* Oracle(const ImageMap& image, Uptr pc)
+{
+    const auto& entries = image.functionRanges;
+    auto it = std::upper_bound(entries.begin(), entries.end(), pc,
+                               [](Uptr key, const FunctionRange& range) { return key < range.startPC; });
+    if (it == entries.begin()) { return nullptr; }
+    const Uptr start = (it - 1)->startPC;
+    const FunctionRange* result = nullptr;
+    while (it != entries.begin() && (it - 1)->startPC == start) {
+        --it;
+        if (pc < it->endPC) { result = &*it; }
+    }
+    return result;
+}
+} // namespace
+
+GC_TEST(FindFunctionByPC, DenseBucketClampsAndFallsBack)
+{
+    SyntheticFunctions fixture(300, 4096);
+    for (unsigned i = 0; i < 300; ++i) { fixture.Add(i * 8, 8); }
+    auto& image = fixture.image;
+    image.BuildFunctionRanges(fixture.functions);
+    GC_EXPECT_EQ(image.funcBuckets.size(), 1u);
+    // Truncation would still be a lower bound, but would rescan most of the page.
+    GC_EXPECT_EQ(image.funcBuckets[0].subbuckets[8], 255u);
+    GC_EXPECT_EQ(image.funcBuckets[0].subbuckets[9], 255u);
+    for (Uptr offset = 0; offset < 4096; ++offset) {
+        const Uptr pc = fixture.BASE + offset;
+        const auto* expected = Oracle(image, pc);
+        GC_EXPECT_TRUE(image.FindFunctionRange(pc) == expected);
+        GC_EXPECT_EQ(image.FindFunctionDescriptor(pc),
+                     expected != nullptr && pc == expected->startPC ? expected->descriptor : 0);
+    }
+    GC_EXPECT_TRUE(image.FindFunctionRange(fixture.BASE - 1) == nullptr);
+}
+
+GC_TEST(FindFunctionByPC, DuplicateGroupAcrossBucketBoundaries)
+{
+    SyntheticFunctions fixture(32, 0x3000);
+    for (unsigned i = 0; i < 15; ++i) { fixture.Add(i * 16, 16); }
+    // The group straddles both 4 KiB and 256 B boundaries. A short lowest
+    // descriptor covers the start but a different descriptor covers the tail.
+    fixture.Add(0xff8, 8);
+    for (unsigned i = 0; i < 15; ++i) { fixture.Add(0xff8, 0x310); }
+    fixture.Add(0x2000, 16);
+    auto& image = fixture.image;
+    image.BuildFunctionRanges(fixture.functions);
+    GC_EXPECT_EQ(image.funcBuckets.size(), 3u);
+    GC_EXPECT_EQ(image.funcBuckets[1].idx, 15u);
+    GC_EXPECT_EQ(image.funcBuckets[1].subbuckets[1], 0u);
+    const Uptr start = fixture.BASE + 0xff8;
+    for (Uptr pc = start - 1; pc <= fixture.BASE + 0x2010; ++pc) {
+        GC_EXPECT_TRUE(image.FindFunctionRange(pc) == Oracle(image, pc));
+    }
+    const Uptr lowest = fixture.descriptors[15].Address();
+    GC_EXPECT_EQ(image.FindFunctionDescriptor(start), lowest);
+    GC_EXPECT_EQ(image.FindFunctionDescriptor(start, fixture.descriptors[0].Address()), lowest);
+    for (unsigned i = 15; i < 31; ++i) {
+        const Uptr hint = fixture.descriptors[i].Address();
+        GC_EXPECT_EQ(image.FindFunctionDescriptor(start, hint), hint);
+    }
+    GC_EXPECT_EQ(image.FindFunctionDescriptor(start + 1), 0u);
+}
+
+GC_TEST(FindFunctionByPC, SparseAndSmallMapsUseBinarySearch)
+{
+    SyntheticFunctions fixture(16, 4096);
+    for (unsigned i = 0; i < 16; ++i) { fixture.Add(i * 16, 16); }
+    auto& image = fixture.image;
+    image.BuildFunctionRanges(fixture.functions);
+    GC_EXPECT_FALSE(image.funcBuckets.empty());
+    fixture.functions.pop_back();
+    image.BuildFunctionRanges(fixture.functions);
+    GC_EXPECT_TRUE(image.funcBuckets.empty());
+    GC_EXPECT_EQ(image.FindFunctionDescriptor(fixture.BASE), fixture.descriptors.front().Address());
+    if (sizeof(Uptr) > 4) {
+        const Uptr farPC = ~static_cast<Uptr>(0) - 16;
+        image.ranges.push_back({ farPC, 16, true });
+        fixture.functions.push_back({ farPC, fixture.descriptors.back().Address() });
+        image.BuildFunctionRanges(fixture.functions);
+        GC_EXPECT_TRUE(image.funcBuckets.empty());
+        GC_EXPECT_TRUE(image.FindFunctionRange(farPC + 15) == &image.functionRanges.back());
+        GC_EXPECT_EQ(image.FindFunctionDescriptor(farPC), fixture.descriptors.back().Address());
+    }
+}
+
+GC_TEST(FindFunctionByPC, RandomLookupBenchmark)
+{
+    constexpr size_t COUNT = 50000;
+    constexpr size_t SPAN = 16u << 20;
+    constexpr size_t LOOKUPS = 1000000;
+    SyntheticFunctions fixture(COUNT, SPAN);
+    for (size_t i = 0; i < COUNT; ++i) {
+        fixture.Add(static_cast<Uptr>(static_cast<U64>(i) * SPAN / COUNT), 320);
+    }
+    auto& image = fixture.image;
+    image.BuildFunctionRanges(fixture.functions);
+    GC_EXPECT_EQ(image.functionRanges.size(), COUNT);
+    GC_EXPECT_EQ(image.funcBuckets.size(), 4096u);
+    std::mt19937 random(99);
+    std::vector<Uptr> pcs(LOOKUPS);
+    for (auto& pc : pcs) { pc = fixture.BASE + (random() & (SPAN - 1)); }
+
+    // Time both paths in the same optimized runtime, even when the gc_unit
+    // driver is built at -O0. Check every returned record outside the timer.
+    std::vector<const FunctionRange*> results(LOOKUPS);
+    auto measure = [&] {
+        const auto begin = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < LOOKUPS; ++i) { results[i] = image.FindFunctionRange(pcs[i]); }
+        const auto elapsed = std::chrono::steady_clock::now() - begin;
+        for (size_t i = 0; i < LOOKUPS; ++i) { GC_EXPECT_TRUE(results[i] == Oracle(image, pcs[i])); }
+        return std::chrono::duration<double, std::nano>(elapsed).count() / LOOKUPS;
+    };
+    const double bucketNs = measure();
+    image.funcBuckets.clear();
+    const double binaryNs = measure();
+    std::fprintf(stderr, "FUNCTION_LOOKUP functions=%zu lookups=%zu bucket=%.2f ns binary=%.2f ns speedup=%.2fx\n",
+                 COUNT, LOOKUPS, bucketNs, binaryNs, binaryNs / bucketNs);
 }

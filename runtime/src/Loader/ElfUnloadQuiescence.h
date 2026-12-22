@@ -66,6 +66,15 @@ public:
         struct FunctionRange { Uptr startPC; Uptr endPC; Uptr descriptor; };
         std::vector<FunctionRange> functionRanges;
         Uptr maxPC { 0 };
+
+        static constexpr unsigned FUNC_BUCKET_SHIFT = 12;
+        static constexpr unsigned FUNC_SUBBUCKET_SHIFT = 8;
+        static constexpr size_t FUNC_BUCKET_MIN_FUNCS = 16;
+        static constexpr size_t FUNC_BUCKET_MAX_BUCKETS = 1u << 20;
+        struct FuncBucket { U32 idx; U8 subbuckets[16]; };
+        static_assert(sizeof(FuncBucket) == 20, "function index bucket size");
+        std::vector<FuncBucket> funcBuckets;
+
         void BuildFunctionRanges(std::vector<Function>& functions);
         bool ContainsRange(Uptr address, size_t size, bool codeOnly = false, bool requireRead = true) const;
         // The range containing key, or nullptr. Records sharing one startPC
@@ -73,6 +82,10 @@ public:
         const FunctionRange* FindFunctionRange(Uptr key) const;
         Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0) const;
         bool Contains(Uptr address, bool codeOnly = false) const;
+
+    private:
+        void BuildFunctionBuckets();
+        const FunctionRange* FindStartGroup(Uptr key) const;
     };
     enum class ReaderKind : U8 {
         GENERIC,

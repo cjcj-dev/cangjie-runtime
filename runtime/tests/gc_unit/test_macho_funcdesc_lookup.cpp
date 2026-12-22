@@ -103,6 +103,7 @@ GC_TEST(MachOFuncDescLookup, ImageAddressMapFindFunctionDescriptorDelegatesHint)
     for (const auto& entry : BuildSortedDuplicateTable()) {
         map.functionRanges.push_back({ entry.startPC, entry.startPC + 16, entry.descriptor });
     }
+    map.maxPC = map.functionRanges.back().endPC;
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0x20020), static_cast<Uptr>(0x20020));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0x20030), static_cast<Uptr>(0x20030));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0), static_cast<Uptr>(0x20010));
