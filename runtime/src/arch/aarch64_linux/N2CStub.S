@@ -593,11 +593,12 @@ ApplyCangjieMethodStubFloat64:
     mov  x23, x2
     mov  x24, x3
     mov  x25, x8
-    stp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
+    // sp is still lowered by the outgoing stack arguments; address the frame through x29.
+    stp  d0, d1, [x29, #StubCalleeSaveAreaSize+0x60]
     cfi_rel_offset (d0, StubCalleeSaveAreaSize+0x60)
     cfi_rel_offset (d1, StubCalleeSaveAreaSize+0x68)
 
-    stp  d2, d3, [sp, #StubCalleeSaveAreaSize+0x70]
+    stp  d2, d3, [x29, #StubCalleeSaveAreaSize+0x70]
     cfi_rel_offset (d2, StubCalleeSaveAreaSize+0x70)
     cfi_rel_offset (d3, StubCalleeSaveAreaSize+0x78)
 
@@ -608,11 +609,11 @@ ApplyCangjieMethodStubFloat64:
     mov  x3, x24
     mov  x8, x25
 
-    ldp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
+    ldp  d0, d1, [x29, #StubCalleeSaveAreaSize+0x60]
     cfi_restore (d0)
     cfi_restore (d1)
 
-    ldp  d2, d3, [sp, #StubCalleeSaveAreaSize+0x70]
+    ldp  d2, d3, [x29, #StubCalleeSaveAreaSize+0x70]
     cfi_restore (d2)
     cfi_restore (d3)
 

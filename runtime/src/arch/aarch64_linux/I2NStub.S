@@ -9,7 +9,8 @@
 #define cfi_restore(reg)                .cfi_restore reg
 #define cfi_def_cfa_register(reg)       .cfi_def_cfa_register reg
 
-#define I2NStubFrameSize                (8 * 24)
+#define I2NStubFrameSize                (8 * 26)
+#define SafeStateOffset                 0xC0
 
 // Frame layout after
 //     stp x29, x30, [sp, #-I2NStubFrameSize]!
@@ -35,6 +36,8 @@
 //                  | q5 save area              |
 //                  | q6 save area              | [x29 + 0xA0]
 //                  | q7 save area              |
+//                  | EnterSaferegion result    | [x29 + 0xC0]
+//                  | padding                   | [x29 + 0xC8]
 //   stub sp -->    | ...                       |
 
     .text
@@ -80,6 +83,8 @@ CJ_MCC_I2NStub:
     // EnterSaferegion(false).
     mov  x0, #0
     bl   MRT_EnterSaferegion
+    and  x0, x0, #0xff
+    str  x0, [sp, #SafeStateOffset]
 
     // Restore argument registers.
     ldp  x0, x1, [sp, #0x20]
@@ -102,11 +107,14 @@ CJ_MCC_I2NStub:
     stp  d0, d1, [sp, #0x40]
     stp  d2, d3, [sp, #0x50]
 
-    // LeaveSaferegion().
+    // LeaveSaferegion() only if EnterSaferegion changed the state.
+    ldr  x9, [sp, #SafeStateOffset]
+    cbz  x9, .L_no_leave_saferegion
     bl   MRT_LeaveNative
+.L_no_leave_saferegion:
 
-    // DeleteC2NContext(threadLocalData). x28 carries current thread-local data.
-    mov  x0, x28
+    // DeleteC2NContext(threadLocalData). The callee may have switched threads, so reload it.
+    bl   MRT_GetThreadLocalData
     bl   MRT_DeleteC2NContext
 
     // ThrowPendingException(nullptr).

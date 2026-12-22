@@ -297,6 +297,13 @@ unwindPCForExclusiveStubEnd:
 //                                 x3            x4
 //
 // Update x28 with threadData before executing closure, sret in x8
+//
+// Frame layout, relative to x29 (== sp):
+//   0x00 x29, x30
+//   0x10 N2CSlotData {pc, fa, status}, written by MRT_SaveTopManagedContextToN2CStub
+//   0x28 padding
+//   0x30 closureObj    0x38 executeClosure    0x40 sret
+//   0x48 x19, x20      0x58 x21               0x60 x27, x28
 
     .text
     .align 2
@@ -307,19 +314,21 @@ ExecuteExclusiveCangjieStub:
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
     paciasp
 #endif
-    stp     x29, x30, [sp, #-96]!
-    cfi_adjust_cfa_offset(96)
+    stp     x29, x30, [sp, #-112]!
+    cfi_adjust_cfa_offset(112)
     cfi_rel_offset(x29, 0)
     cfi_rel_offset(x30, 8)
     mov     x29, sp
     cfi_def_cfa_register(x29)
 
-    stp     x19, x20, [sp, #0x10]
-    cfi_rel_offset(x19, 0x10)
-    cfi_rel_offset(x20, 0x18)
-    stp     x27, x28, [sp, #0x20]
-    cfi_rel_offset(x27, 0x20)
-    cfi_rel_offset(x28, 0x28)
+    stp     x19, x20, [sp, #0x48]
+    cfi_rel_offset(x19, 0x48)
+    cfi_rel_offset(x20, 0x50)
+    str     x21, [sp, #0x58]
+    cfi_rel_offset(x21, 0x58)
+    stp     x27, x28, [sp, #0x60]
+    cfi_rel_offset(x27, 0x60)
+    cfi_rel_offset(x28, 0x68)
 
     // Save object references to stack for GC scanning
     str     x0, [sp, #0x30]     // closureObj
@@ -348,15 +357,17 @@ unwindPCForExclusiveStubFull:
     bl      MRT_RestoreTopManagedContextFromN2CStub
     mov     x0, x19
 
-    ldp     x19, x20, [sp, #0x10]
+    ldp     x19, x20, [sp, #0x48]
     cfi_restore(x19)
     cfi_restore(x20)
-    ldp     x27, x28, [sp, #0x20]
+    ldr     x21, [sp, #0x58]
+    cfi_restore(x21)
+    ldp     x27, x28, [sp, #0x60]
     cfi_restore(x27)
     cfi_restore(x28)
 
-    ldp     x29, x30, [sp], #96
-    cfi_adjust_cfa_offset(-96)
+    ldp     x29, x30, [sp], #112
+    cfi_adjust_cfa_offset(-112)
     cfi_restore(x29)
     cfi_restore(x30)
 

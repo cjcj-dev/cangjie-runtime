@@ -64,7 +64,12 @@ uintptr_t FrameInfo::CallerSP() const
                          GetStartProc(), mFrame.GetIP());
             const FramePrologue prologue(desc->GetStackMap());
             const size_t saved = prologue.GetSavedRegistersAboveFrameHead();
-            return fp + sizeof(FrameAddress) + ((saved + 1) & ~size_t(1)) * sizeof(uintptr_t);
+#if defined(__APPLE__)
+            constexpr bool savedBelowRecord = true; // Same caller SP as ManagedFrameEnd().
+#else
+            constexpr bool savedBelowRecord = false;
+#endif
+            return AArch64ManagedCallerSP(fp, saved, savedBelowRecord);
         }
         default: return 0;
     }

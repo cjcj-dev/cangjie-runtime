@@ -15,7 +15,11 @@ __CJ_Init_Start:                        // @__CJ_Init_Start
     adrp    x0, L_CJMetadataHeader@PAGE
     add     x0, x0, L_CJMetadataHeader@PAGEOFF
     mov     w1, #1
-    bl      _MRT_LibraryOnLoad
+    // GOT-indirect call, as in aarch64_ios: bl cannot reach the runtime under code-model=large,
+    // and x16 (IP0) is free here.
+    adrp    x16, _MRT_LibraryOnLoad@GOTPAGE
+    ldr     x16, [x16, _MRT_LibraryOnLoad@GOTPAGEOFF]
+    blr     x16
     ldr     x30, [sp], #16          // 8-byte Folded Reload
     ret
 Lfunc_end12:
@@ -31,7 +35,9 @@ __CJ_Fini_End:                        // @__CJ_Fini_End
     .cfi_offset w30, -16
     adrp    x0, L_CJMetadataHeader@PAGE
     add     x0, x0, L_CJMetadataHeader@PAGEOFF
-    bl      _MRT_LibraryUnLoad
+    adrp    x16, _MRT_LibraryUnLoad@GOTPAGE
+    ldr     x16, [x16, _MRT_LibraryUnLoad@GOTPAGEOFF]
+    blr     x16
     ldr     x30, [sp], #16          // 8-byte Folded Reload
     ret
 Lfunc_end:

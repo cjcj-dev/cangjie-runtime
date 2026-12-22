@@ -8,6 +8,7 @@
 #ifndef MRT_STACK_MAP_TABLE_H
 #define MRT_STACK_MAP_TABLE_H
 
+#include "StackMap/AArch64FrameLayout.h"
 #include "StackMap/StackMapTypeDef.h"
 #include "CangjieRuntime.h"
 #include "Base/LogFile.h"
@@ -196,9 +197,14 @@ struct PrologueRegisterClosure {
     {
         size_t size = calleeSaved.size();
         for (size_t i = 0; i < size; ++i) {
+#if defined(__aarch64__)
+            const intptr_t byteOffset = AArch64CalleeSavedByteOffset(calleeSaved[i], offset[i], COEF);
+#else
+            const intptr_t byteOffset = static_cast<intptr_t>(offset[i] * COEF);
+#endif
             regSlotsMap.Insert(
                 Register::ResolveCalleeSaved(calleeSaved[i]),
-                reinterpret_cast<SlotAddress>(static_cast<intptr_t>(base) + (static_cast<intptr_t>(offset[i] * COEF))));
+                reinterpret_cast<SlotAddress>(static_cast<intptr_t>(base) + byteOffset));
         }
     }
 

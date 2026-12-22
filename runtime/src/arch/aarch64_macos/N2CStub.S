@@ -225,22 +225,23 @@ L_copy_end:
     blr  x9
 L_unwindPCForN2CStub:
 
-    // Restore the value od rsp before copy arg8, arg9, arg10...
-    add  sp, sp, x19
-
     // keep potential return value
     mov  x21, x0
     mov  x22, x1
     mov  x23, x2
     mov  x24, x3
     mov  x25, x8
-    stp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
+    stp  d0, d1, [x29, #StubCalleeSaveAreaSize+0x60]
     cfi_rel_offset (d0, StubCalleeSaveAreaSize+0x60)
     cfi_rel_offset (d1, StubCalleeSaveAreaSize+0x68)
 
-    stp  d2, d3, [sp, #StubCalleeSaveAreaSize+0x70]
+    stp  d2, d3, [x29, #StubCalleeSaveAreaSize+0x70]
     cfi_rel_offset (d2, StubCalleeSaveAreaSize+0x70)
     cfi_rel_offset (d3, StubCalleeSaveAreaSize+0x78)
+
+    // Drop the outgoing stack arguments. After an EH resume x19 holds the caller's
+    // value, not the argument size, so sp must come from x29.
+    mov  sp, x29
 
     mov  x0, #0x1
     bl   _MRT_SetStackGrow
@@ -437,11 +438,12 @@ L_copy_args_end:
     mov  x23, x2
     mov  x24, x3
     mov  x25, x8
-    stp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
+    // sp is still lowered by the outgoing stack arguments; address the frame through x29.
+    stp  d0, d1, [x29, #StubCalleeSaveAreaSize+0x60]
     cfi_rel_offset (d0, StubCalleeSaveAreaSize+0x60)
     cfi_rel_offset (d1, StubCalleeSaveAreaSize+0x68)
 
-    stp  d2, d3, [sp, #StubCalleeSaveAreaSize+0x70]
+    stp  d2, d3, [x29, #StubCalleeSaveAreaSize+0x70]
     cfi_rel_offset (d2, StubCalleeSaveAreaSize+0x70)
     cfi_rel_offset (d3, StubCalleeSaveAreaSize+0x78)
 
@@ -452,11 +454,11 @@ L_copy_args_end:
     mov  x3, x24
     mov  x8, x25
 
-    ldp  d0, d1, [sp, #StubCalleeSaveAreaSize+0x60]
+    ldp  d0, d1, [x29, #StubCalleeSaveAreaSize+0x60]
     cfi_restore (d0)
     cfi_restore (d1)
 
-    ldp  d2, d3, [sp, #StubCalleeSaveAreaSize+0x70]
+    ldp  d2, d3, [x29, #StubCalleeSaveAreaSize+0x70]
     cfi_restore (d2)
     cfi_restore (d3)
 
@@ -488,32 +490,34 @@ L_copy_args_end:
     ret
     .cfi_endproc
 
-    .p2align 4, 0x90
+    .p2align 4
     .globl ___cj_personality_v0$
 ___cj_personality_v0$:
 Lfunc_begina:
     .cfi_startproc
-    stp x29, x30, [sp, #-16]
+    stp x29, x30, [sp, #-16]!
     .cfi_def_cfa_offset 16
-    .cfi_offset %rbp, -16
+    .cfi_offset x29, -16
+    .cfi_offset x30, -8
     mov x29, sp
-    .cfi_def_cfa_register %rbp
+    .cfi_def_cfa_register x29
     mov x0, #0
     ldp x29, x30, [sp], #16
     ret
 Lfunc_enda:
     .cfi_endproc
 
-    .p2align 4, 0x90
+    .p2align 4
     .globl l___cj_personality_v0$
 l___cj_personality_v0$:
 Lfunc_beginb:
     .cfi_startproc
-    stp x29, x30, [sp, #-16]
+    stp x29, x30, [sp, #-16]!
     .cfi_def_cfa_offset 16
-    .cfi_offset %rbp, -16
+    .cfi_offset x29, -16
+    .cfi_offset x30, -8
     mov x29, sp
-    .cfi_def_cfa_register %rbp
+    .cfi_def_cfa_register x29
     mov x0, #0
     ldp x29, x30, [sp], #16
     ret

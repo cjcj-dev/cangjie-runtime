@@ -41,6 +41,7 @@ set(GC_UNIT_SOURCES
     test_handshake_filter_queue.cpp
     test_handshake_native_transition.cpp
     test_stackmap_base_capture.cpp
+    test_aarch64_frame_layout.cpp
     test_empty_stackmap.cpp
     test_forward_managed_pc.cpp
     test_gcflags_stackmap.cpp

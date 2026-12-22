@@ -14,6 +14,7 @@
 #include "EhTable.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "ObjectModel/MFuncdesc.inline.h"
+#include "StackMap/AArch64FrameLayout.h"
 #include "StackMap/StackMapTable.h"
 
 #if defined(CANGJIE_SANITIZER_SUPPORT)
@@ -127,21 +128,14 @@ public:
                 context.SetXMMValueByIdx(idx - calleeSaveXMMIdxStart, slotAddr);
             }
 #elif defined(__aarch64__)
-#if defined(__APPLE__)
-            if (offset == 0 || offset == 1) {
-                uint64_t* slotAddr = reinterpret_cast<uint64_t*>(calleeFrameAddress - SLOT_SIZE_FACTOR * offset);
-                context.SetValueByIdx(idx, *slotAddr);
-            } else {
-                uint64_t* slotAddr = reinterpret_cast<uint64_t*>(calleeFrameAddress + SLOT_SIZE_FACTOR * offset);
-                context.SetValueByIdx(idx, *slotAddr);
-            }
-#else // __APPLE__
+#if !defined(__APPLE__)
             if (offset != 0 && offset != 1) {
                 ++calleeCount;
             }
-            uint64_t* slotAddr = reinterpret_cast<uint64_t*>(calleeFrameAddress + SLOT_SIZE_FACTOR * offset);
+#endif
+            const uint64_t* slotAddr = reinterpret_cast<const uint64_t*>(
+                calleeFrameAddress + AArch64CalleeSavedByteOffset(idx, offset, SLOT_SIZE_FACTOR));
             context.SetValueByIdx(idx, *slotAddr);
-#endif // __APPLE__
 #elif defined(__arm__)
             constexpr uint32_t gprCount = 9; // r4-r11 and lr
             const auto* slotAddr = reinterpret_cast<const uint32_t*>(
