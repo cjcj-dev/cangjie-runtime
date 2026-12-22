@@ -40,9 +40,7 @@ const entries = ['MCC_ThrowException', 'MCC_ThrowStackOverflowError', 'MCC_LoadP
   'MCC_SetReferenceMethods', 'MRT_PreInitializePackage'];
 function inspect(object) {
   const nm = run('nm', ['--defined-only', '-an', object]);
-  const customText = /^(?:aarch64_(?:macos|ios)|x86_64_ios)-.*-C2NStub/.test(path.basename(object));
-  const dis = run('objdump', [customText ? '-Dr' : '-dr', ...(customText ? ['--section=__cjrt_text'] : []),
-    ...(path.basename(object).startsWith('aarch64_') ? ['--mattr=+v8.3a'] : []), object]);
+  const dis = run('objdump', ['-dr', ...(path.basename(object).startsWith('aarch64_') ? ['--mattr=+v8.3a'] : []), object]);
   fs.writeFileSync(object + '.nm', nm);
   fs.writeFileSync(object + '.dis', dis);
   const symbols = new Map();
@@ -92,6 +90,19 @@ function verify(data, arch, name) {
     }
     for (const stem of ['FillInStackTrace', 'StringDedupCanonical']) {
       assert.equal(symbol(`CJ_MCC_${stem}Impl`), symbol(`CJ_MCC_${stem}`), 'Impl compatibility alias must use saving wrapper');
+    }
+    if (arch.startsWith('aarch64_')) {
+      // Managed code calls the allocation slow path directly from its own frame,
+      // so every allocation entry must leave the caller's stack untouched.
+      const body = entry => {
+        const pc = symbol(entry);
+        const next = Math.min(bounds[1], ...[...symbols.values()].filter(p => p > pc));
+        return instructions.filter(i => i.pc >= pc && i.pc < next)
+          .map(i => call(i) ? i.op : `${i.op} ${i.operands}`.trim());
+      };
+      const array = body('CJ_MCC_NewArray');
+      assert.ok(array.length > 1, 'no allocation wrapper instructions');
+      assert.deepEqual(body('CJ_MCC_NewObject'), array, `${arch}: CJ_MCC_NewObject must use the common saving wrapper`);
     }
   } else {
     if (name === 'ExclusiveScope' && arch === 'x86_64_macos') {
