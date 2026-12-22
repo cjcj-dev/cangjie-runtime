@@ -315,7 +315,12 @@ public:
     // The caller holds its metadata read scope until both map views have been visited.
     static FuncDescRef GetFrameDescriptor(const FrameInfo& frame)
     {
-        return LookupDescriptor(reinterpret_cast<Uptr>(frame.GetStartProc()), reinterpret_cast<Uptr>(frame.mFrame.GetFA()));
+        // A recorded frame can outlive the scope that resolved it. Reacquire
+        // its descriptor on loaders that can actually unmap an image.
+        if (ElfUnloadQuiescence::RetainsNativeImages() && frame.GetFuncDesc() != nullptr) {
+            return frame.GetFuncDesc();
+        }
+        return MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetStartProc()));
     }
 
     static StackMapEntry GetFrameEntry(const FrameInfo& frame, FuncDescRef descriptor,
@@ -330,15 +335,6 @@ public:
     }
 
 private:
-    static FuncDescRef LookupDescriptor(Uptr start, Uptr base)
-    {
-#ifdef __APPLE__
-        return MFuncDesc::GetFuncDesc(reinterpret_cast<FrameAddress*>(base));
-#else
-        return MFuncDesc::GetFuncDesc(start);
-#endif
-    }
-
     static StackMapEntry DecodeEntry(const FramePrologue& prologue, Uptr start, Uptr pc, bool countDerivedRows,
                                      StackPtrSlotRow* stackSlots)
     {
@@ -364,7 +360,7 @@ public:
     {
         ElfUnloadQuiescence::ReadScope metadataReader;
         const auto desc = funcDesc != nullptr ? reinterpret_cast<FuncDescRef>(funcDesc) :
-            LookupDescriptor(startPC, stackBase);
+            MFuncDesc::GetFuncDesc(startPC);
         CHECK_DETAIL(desc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                      reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(framePC));
         const auto table = desc->GetStackMap();
@@ -382,11 +378,7 @@ public:
     StackMapInvalidReason GetInvalidReason() const
     {
         ElfUnloadQuiescence::ReadScope metadataReader;
-#ifdef __APPLE__
-        auto head = CompressedStackMapHead::GetStackMapHead(stackBase, funcDesc, framePC);
-#else
         auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
-#endif
         return head.GetInvalidReason(startPC, framePC);
     }
 
@@ -403,11 +395,7 @@ template<>
 inline HeapReferenceMap StackMapBuilder::Build<HeapReferenceMap>(bool countDerivedRows) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
-#ifdef __APPLE__
-    auto head = CompressedStackMapHead::GetStackMapHead(stackBase, funcDesc, framePC);
-#else
     auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
-#endif
     auto entry = head.GetStackMapEntry(startPC, framePC, countDerivedRows);
     return entry.IsValid() ? HeapReferenceMap(true, stackBase, entry) : HeapReferenceMap(stackBase);
 }
@@ -418,11 +406,7 @@ inline MethodMap StackMapBuilder::Build<MethodMap>(bool countDerivedRows) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
     (void)countDerivedRows;
-#ifdef __APPLE__
-    auto head = CompressedStackMapHead::GetStackMapHead(stackBase, funcDesc, framePC);
-#else
     auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
-#endif
     auto entry = head.GetStackMapEntry(startPC, framePC);
     if (!entry.IsValid()) {
         return MethodMap(stackBase);

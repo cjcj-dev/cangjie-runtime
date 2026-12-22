@@ -23,9 +23,17 @@ namespace MapleRuntime {
 // through this class when printing the call stack.
 class StackMetadataHelper {
 public:
-    explicit StackMetadataHelper(const uint32_t* ip, const uint32_t* startPC, uint64_t* funcDesc)
-        : funcPC(ip), funcStartAddress(reinterpret_cast<uintptr_t>(startPC)), funcDesc(funcDesc)
+    explicit StackMetadataHelper(const uint32_t* ip, const uint32_t* startPC, uint64_t* savedDescriptor)
+        : funcPC(ip), funcStartAddress(reinterpret_cast<uintptr_t>(startPC)), funcDesc(savedDescriptor)
     {
+        // Lite traces can be decoded long after their image was unloaded.
+        // Revalidate under this helper's reader before dereferencing the saved address.
+        if constexpr (!ElfUnloadQuiescence::RetainsNativeImages()) {
+            if (ElfUnloadQuiescence::FindFunctionDescriptor(funcStartAddress, reinterpret_cast<Uptr>(funcDesc)) !=
+                reinterpret_cast<Uptr>(funcDesc)) {
+                funcDesc = nullptr;
+            }
+        }
         FuncDescRef tmpFuncDesc = reinterpret_cast<FuncDescRef>(funcDesc);
         if (tmpFuncDesc != nullptr) {
             mangleNameHelper =
@@ -114,12 +122,11 @@ public:
     // Caller holds a metadata read scope when retaining the result for capture.
     static uint64_t* ResolveFuncDesc(const FrameInfo& frameInfo)
     {
-#ifdef __APPLE__
-        return reinterpret_cast<uint64_t*>(MFuncDesc::GetFuncDesc(frameInfo.mFrame.GetFA()));
-#else
+        if constexpr (ElfUnloadQuiescence::RetainsNativeImages()) {
+            return reinterpret_cast<uint64_t*>(frameInfo.GetFuncDesc());
+        }
         return reinterpret_cast<uint64_t*>(
-            MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frameInfo.GetFuncStartPC())));
-#endif
+            ElfUnloadQuiescence::FindFunctionDescriptor(reinterpret_cast<Uptr>(frameInfo.GetFuncStartPC())));
     }
 
 private:

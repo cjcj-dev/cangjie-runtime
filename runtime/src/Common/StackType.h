@@ -258,6 +258,7 @@ public:
         this->mFrame = frame.mFrame;
         this->startProc = frame.startProc;
         this->lsdaStart = frame.lsdaStart;
+        this->funcDesc = frame.funcDesc;
         this->fType = frame.fType;
     }
 
@@ -267,6 +268,7 @@ public:
             this->mFrame = frame.mFrame;
             this->startProc = frame.startProc;
             this->lsdaStart = frame.lsdaStart;
+            this->funcDesc = frame.funcDesc;
             this->fType = frame.fType;
         }
         return *this;
@@ -279,6 +281,7 @@ public:
         mFrame.Reset();
         startProc = nullptr;
         lsdaStart = nullptr;
+        funcDesc = nullptr;
         fType = FrameType::UNKNOWN;
     }
 
@@ -292,8 +295,9 @@ public:
 
     MachineFrame GetMachineFrame() const { return mFrame; }
 
-    // Get startProc and lsdaStart by parsing the ip.
-    void ResolveProcInfo();
+    // Get startProc, funcDesc and lsdaStart by looking up the ip. Every unwound ip
+    // is a return address; pass false only for an exact interrupted instruction.
+    void ResolveProcInfo(bool isReturnAddress = true);
     uintptr_t CallerSP() const;
     // Upper bound of the stack a managed frame owns: its caller's SP after the
     // call returns, or 0 when this is not a managed frame or no contract exists.
@@ -313,36 +317,12 @@ public:
     uint32_t GetLineNum() const;
     uint32_t GetFramePc() const;
 
-    // On the x86 architecture, at the entry of each function, a fixed offset
-    // address of the starting position of the function is pushed onto the
-    // stack at the fixed offset position of fp.
-    // start_pc:   push   %rbp
-    //             mov    %rsp,%rbp
-    //             callq  0x401a8d <start_pc+9>
-    // start_pc+9: sub    $0x18,%rsp
-    //             ...
-    // stack layout
-    // high address   caller ip
-    //                rbp       ===>  FrameAddress fa
-    //                start_pc+9
-    // low address    ...
-    static uint32_t* GetFuncStartPCFromFrameAddress(FrameAddress* fa)
-    {
-        return reinterpret_cast<uint32_t*>(*(reinterpret_cast<uint64_t*>(fa) - 1) - START_PC_OFFSET_IN_STACK);
-    }
+    // Entry PC cached by ResolveProcInfo; null until then, or when the frame's
+    // PC is not in a registered managed function.
+    const uint32_t* GetFuncStartPC() const { return startProc; }
 
-    const uint32_t* GetFuncStartPC() const
-    {
-#if defined(_WIN64)
-        return startProc;
-#else
-        if (mFrame.fa == nullptr) {
-            return nullptr;
-        }
-        return reinterpret_cast<const uint32_t*>(*(reinterpret_cast<ArchUInt*>(mFrame.fa) - 1) -
-                                                 START_PC_OFFSET_IN_STACK);
-#endif
-    }
+    // Descriptor cached together with the entry PC.
+    FuncDescRef GetFuncDesc() const { return funcDesc; }
 
     // Basic ip and fa information data structure.
     MachineFrame mFrame;
@@ -351,16 +331,7 @@ protected:
     const uint32_t* startProc;
     const uint8_t* lsdaStart;
     FrameType fType;
-
-#if defined(__x86_64__)
-    static constexpr uint32_t START_PC_OFFSET_IN_STACK = 9;
-#elif defined(__arm__)
-    // 12 means: After execute stmdb sp!,{pc}, the difference between the pc stored by sp
-    // and the pc of the function entry
-    static constexpr uint32_t START_PC_OFFSET_IN_STACK = 12;
-#else
-    static constexpr uint32_t START_PC_OFFSET_IN_STACK = 0;
-#endif
+    FuncDescRef funcDesc = nullptr;
 };
 
 class SigHandlerFrameinfo : public FrameInfo {
@@ -378,6 +349,7 @@ public:
             this->mFrame = frame.GetMachineFrame();
             this->startProc = frame.GetStartProc();
             this->lsdaStart = frame.GetLsdaProc();
+            this->funcDesc = frame.GetFuncDesc();
             this->fType = frame.GetFrameType();
         }
         return *this;
@@ -388,6 +360,7 @@ public:
             this->mFrame = frame.GetMachineFrame();
             this->startProc = frame.GetStartProc();
             this->lsdaStart = frame.GetLsdaProc();
+            this->funcDesc = frame.GetFuncDesc();
             this->fType = frame.GetFrameType();
         }
         return *this;
@@ -397,7 +370,6 @@ public:
     void PrintFrameInfo(uint32_t frameIdx = 0) const override;
 
 private:
-    FuncDescRef GetFuncDescForSignal() const;
     void PrintManagedFrame(char* methodName, char* fileName, char* outputStr, uint32_t& lineNumber) const;
     void PrintNativeFrame(char* methodName, char* fileName, char* outputStr) const;
 };

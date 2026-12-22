@@ -94,10 +94,15 @@ void StackManager::PrintStackTrace(UnwindContext* uwContext)
 
 void StackManager::PrintSignalStackTrace(UnwindContext* uwContext, uintptr_t pc, uintptr_t fa)
 {
+    ElfUnloadQuiescence::ReadScope metadataReader;
     PrintSignalStackInfo printSignalStackInfo(uwContext);
     if (uwContext->GetUnwindContextStatus() == UnwindContextStatus::RISKY) {
-        printSignalStackInfo.GetSignalStack()[printSignalStackInfo.GetStackIndex()] = SigHandlerFrameinfo(
+        SigHandlerFrameinfo faultFrame(
             MachineFrame(reinterpret_cast<FrameAddress*>(fa), reinterpret_cast<uint32_t*>(pc)), FrameType::NATIVE);
+        // pc is the interrupted instruction itself, not a return address.
+        faultFrame.ResolveProcInfo(false);
+        if (faultFrame.GetFuncDesc() != nullptr) { faultFrame.SetFrameType(FrameType::MANAGED); }
+        printSignalStackInfo.GetSignalStack()[printSignalStackInfo.GetStackIndex()] = faultFrame;
         printSignalStackInfo.SetStackIndex(printSignalStackInfo.GetStackIndex() + 1);
     }
     printSignalStackInfo.FillInStackTrace();
@@ -115,11 +120,7 @@ void StackManager::PrintStackTraceForCpuProfile(UnwindContext* unContext, unsign
     std::vector<FrameType> frameTypes;
     std::vector<uint32_t> lineNumbers;
     for (const auto& frame : stacks) {
-#ifdef __APPLE__
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(frame.mFrame.GetFA());
-#else
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frame.GetFuncStartPC()));
-#endif
+        FuncDescRef funcDesc = frame.GetFuncDesc();
         if (funcDesc == nullptr) { continue; }
         StackMapBuilder stackMapBuild(reinterpret_cast<uintptr_t>(frame.GetFuncStartPC()),
             reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()), 0, reinterpret_cast<uint64_t*>(funcDesc));

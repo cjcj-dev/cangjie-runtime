@@ -8,6 +8,8 @@
 // Remap space is four one-hots; a flip is xor, so a colour published at N is
 // load-good again at N+2 unless roots are remapped between young flips.
 
+#include "Common/Aarch64StubLayout.h"
+#include "Common/X86StubLayout.h"
 #include "Heap/z/zStackWatermark.hpp"
 #include "gc_unittest.hpp"
 #include "gc_managed_code_fixture.hpp"
@@ -56,7 +58,6 @@ private:
 
 
 struct EmptyFuncDesc {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -65,7 +66,6 @@ struct EmptyFuncDesc {
 };
 
 struct ReturnFuncDesc {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -74,7 +74,6 @@ struct ReturnFuncDesc {
 };
 
 struct ChainNode {
-    uintptr_t before;
     FrameAddress fa;
 };
 
@@ -89,13 +88,9 @@ void EnsureImages()
     }
     std::memset(&gEmptyDesc, 0, sizeof(gEmptyDesc));
     gEmptyDesc.returnPollFlag = 1; // This fixture models return-barrier frames.
-    gEmptyDesc.descriptorOffset = static_cast<int32_t>(reinterpret_cast<char*>(&gEmptyDesc.stackMapOffset) -
-        reinterpret_cast<char*>(&gEmptyDesc.descriptorOffset));
     gEmptyDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gEmptyDesc.bits) -
         reinterpret_cast<char*>(&gEmptyDesc.stackMapOffset));
     std::memset(&gReturnDesc, 0, sizeof(gReturnDesc));
-    gReturnDesc.descriptorOffset = static_cast<int32_t>(reinterpret_cast<char*>(&gReturnDesc.stackMapOffset) -
-        reinterpret_cast<char*>(&gReturnDesc.descriptorOffset));
     gReturnDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gReturnDesc.bits) -
         reinterpret_cast<char*>(&gReturnDesc.stackMapOffset));
     size_t bit = 0;
@@ -164,15 +159,6 @@ const uint32_t* ManagedFrameIp()
 
 void LinkManaged(ChainNode& node, FrameAddress* caller, const uint32_t* ip)
 {
-#if defined(__x86_64__)
-    // FrameInfo::GetFuncStartPC subtracts the x86 prologue call offset.
-    node.before = EmptyStartPC() + 9;
-#elif defined(__arm__)
-    node.before = EmptyStartPC() + 12;
-#else
-    // AArch64 stores the function entry itself in the slot preceding FA.
-    node.before = EmptyStartPC();
-#endif
     node.fa.callerFrameAddress = caller;
     node.fa.returnAddress = ip;
 
@@ -181,12 +167,12 @@ void LinkManaged(ChainNode& node, FrameAddress* caller, const uint32_t* ip)
     machine.SetFA(&node.fa);
     machine.SetIP(ip);
     FrameInfo frame(machine, FrameType::MANAGED);
+    frame.ResolveProcInfo();
     const uintptr_t actualPC = reinterpret_cast<uintptr_t>(frame.GetFuncStartPC());
     std::fprintf(stderr, "MANAGED_FRAME_IDENTITY actual=%zx expected=%zx\n", actualPC, EmptyStartPC());
     GC_EXPECT_EQ(actualPC, EmptyStartPC());
-    frame.ResolveProcInfo();
     GC_EXPECT_EQ(reinterpret_cast<uintptr_t>(frame.GetStartProc()), EmptyStartPC());
-    const auto descriptor = MFuncDesc::GetFuncDesc(actualPC);
+    const auto descriptor = frame.GetFuncDesc();
     GC_EXPECT_EQ(reinterpret_cast<uintptr_t>(descriptor), reinterpret_cast<uintptr_t>(&gEmptyDesc.stackMapOffset));
     GC_EXPECT_TRUE(descriptor->HasReturnPoll());
     std::fprintf(stderr, "MANAGED_FRAME_QUALIFIED start=%zx return_poll=1\n", actualPC);
@@ -473,9 +459,17 @@ GC_TEST(StackWatermark, ReturnRootIdentityAcrossRequest)
     tls->SetMutator(&owner);
     const uint32_t first = savedEpoch == 7 ? 8 : 7;
     *epoch = first;
-    alignas(16) uint64_t raw[48];
-    std::memset(raw, 0, sizeof(raw));
-    FrameAddress* stub = reinterpret_cast<FrameAddress*>(&raw[8]);
+    // The stub saves registers below FP on x86 and above the frame record on ARM.
+    struct alignas(16) ReturnStub {
+#if defined(__x86_64__)
+        uint64_t saves[-MRT_X86_STUB_XMM_BASE / sizeof(uint64_t)];
+        FrameAddress frame;
+#else
+        FrameAddress frame;
+        uint64_t saves[(MRT_AARCH64_STUB_FRAME_BYTES - sizeof(FrameAddress)) / sizeof(uint64_t)];
+#endif
+    } storage {};
+    FrameAddress* stub = &storage.frame;
     ChainNode caller;
     ChainNode anchor;
     std::memset(&caller, 0, sizeof(caller));
@@ -487,6 +481,7 @@ GC_TEST(StackWatermark, ReturnRootIdentityAcrossRequest)
     const uintptr_t startPC = reinterpret_cast<uintptr_t>(gReturnDesc.pc);
     *StubSlot(stub, kStartSlot) = startPC;
     *StubSlot(stub, kSiteSlot) = startPC + 16;
+    GC_EXPECT_TRUE(caller.fa.returnAddress == ManagedFrameIp());
     StorePlain(RootSlotAt(StubSlot(stub, kReturnSlot)), from_object(original));
     UnwindContext& context = owner.GetUnwindContext();
     context.frameInfo.mFrame.SetFA(stub);

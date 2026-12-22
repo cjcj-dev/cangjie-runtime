@@ -18,8 +18,8 @@ __attribute__((noinline)) void NativeEntry() {}
 struct ImageFixture {
     // Separate, always-zero MFuncDesc: its codeSize (offset sizeof(U32)) is 0
     // independent of where the image is loaded, unlike any word adjacent to map[].
-    alignas(Uptr) unsigned char zeroSizeDescriptor[8] {};
-    alignas(Uptr) unsigned char descriptor[8] {};
+    alignas(Uptr) unsigned char zeroSizeDescriptor[32] {};
+    alignas(Uptr) unsigned char descriptor[32] {};
     ElfUnloadQuiescence::ImageAddressMap::Function map[1] {};
     CJFileHeaderV2 header {};
     TableRangeV2 managedCodeMap {};
@@ -73,6 +73,12 @@ GC_TEST(ForwardManagedPc, MapDescriptorPairingIsExact)
     ElfUnloadQuiescence::LinkImage(exactMetadata);
     GC_EXPECT_TRUE(ElfUnloadQuiescence::IsManagedAddress(managedPc));
     GC_EXPECT_FALSE(ElfUnloadQuiescence::IsManagedAddress(managedPc + 1));
+    {
+        ElfUnloadQuiescence::ReadScope reader;
+        const auto result = ElfUnloadQuiescence::FindFunctionByPC(managedPc + 1);
+        GC_EXPECT_EQ(result.startPC, managedPc);
+        GC_EXPECT_EQ(result.descriptor, reinterpret_cast<Uptr>(exact.descriptor));
+    }
     ElfUnloadQuiescence::UnlinkImage(exactMetadata);
 
     const Uptr zeroSizeMetadata = reinterpret_cast<Uptr>(&zeroSize.header);

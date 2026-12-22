@@ -930,7 +930,6 @@ void IncomingAbortWitness(int)
 #if defined(__x86_64__) && defined(__linux__)
 namespace {
 struct DerivedBaseMapImage {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t descriptorRest[6];
@@ -943,8 +942,6 @@ void InitializeDerivedBaseMap(bool tagged)
 {
     auto& image = derivedBaseMapImage;
     std::memset(&image, 0, sizeof(image));
-    image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
-        reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
     image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
@@ -961,7 +958,7 @@ void InitializeDerivedBaseMap(bool tagged)
     var(1); var(0); var(2); var(0); var(1); // one PC, reg/slot/line/derived index widths
     if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0); // tagged reg/slot widths, padding
-    put(0, 32); put(tagged ? 0 : 1, 2); put(1, 1); put(tagged ? 1 : 0, 1);
+    put(4, 32); put(tagged ? 0 : 1, 2); put(1, 1); put(tagged ? 1 : 0, 1);
     var(0); var(0); // empty register table
     var(2); var(8); var(1); // two slot rows: base at fp-24, derived at fp-16
     put(232, 8); put(1, 1); put(240, 8); put(1, 1);
@@ -1014,10 +1011,9 @@ void RunDerivedBaseProducer(bool tagged, bool moving = false, bool expectFailClo
     uintptr_t frame[8] = {};
     frame[0] = base;
     frame[1] = base + 8;
-    frame[2] = reinterpret_cast<uintptr_t>(image.pc) + 9;
     Mutator mutator;
     auto& context = mutator.GetUnwindContext();
-    context.frameInfo.mFrame.SetIP(image.pc);
+    context.frameInfo.mFrame.SetIP(image.pc + 1);
     context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frame[3]));
     context.anchorFA = nullptr;
     std::fprintf(stderr, "DERIVED_BASE_INPUT tagged=%d moving=%d base=%zx derived=%zx\n",
@@ -1258,9 +1254,8 @@ void RunMajorRawRemap(bool promoted, bool managed, bool oldPending = false, bool
         InitializeDerivedBaseMap(false);
         frame[0] = reinterpret_cast<uintptr_t>(forwarding.from);
         frame[1] = frame[0] + 8;
-        frame[2] = reinterpret_cast<uintptr_t>(derivedBaseMapImage.pc) + 9;
         auto& context = mutator->GetUnwindContext();
-        context.frameInfo.mFrame.SetIP(derivedBaseMapImage.pc);
+        context.frameInfo.mFrame.SetIP(derivedBaseMapImage.pc + 1);
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frame[3]));
         context.anchorFA = nullptr;
         mutator->SetManagedContext(true);
@@ -1428,8 +1423,6 @@ void InitializeAliasLeafMap(unsigned offset, unsigned width, unsigned bitmap,
     DerivedBaseMapImage& image = aliasLeafMapImage)
 {
     std::memset(&image, 0, sizeof(image));
-    image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
-        reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
     image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
@@ -1446,7 +1439,7 @@ void InitializeAliasLeafMap(unsigned offset, unsigned width, unsigned bitmap,
     var(1); var(0); var(2); var(0); var(1);
     if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0);
-    put(0, 32); put(1, 2); put(0, 1); put(0, 1); // slot row 1, no derived entry, untagged
+    put(4, 32); put(1, 2); put(0, 1); put(0, 1); // slot row 1, no derived entry, untagged
     var(0); var(0);
     // The product decodes bit i of a row as offset - 8*i (r7 ALIAS_LEAF_FRAME:
     // the former fp-64 row 0b10111 named frame[0], [-1], [-2], [-4]). Row 1 at
@@ -1566,18 +1559,16 @@ void RunAliasLeaf(bool inPlace, unsigned shape)
     frame[1] = reinterpret_cast<uintptr_t>(stackObject);
     frame[2] = reinterpret_cast<uintptr_t>(other);
     frame[leafIndex] = reinterpret_cast<uintptr_t>(from);
-    frame[7] = reinterpret_cast<uintptr_t>(aliasLeafMapImage.pc) + 9;
     if (twoFrame) {
         frame[8] = reinterpret_cast<uintptr_t>(&frame[18]);
-        frame[9] = reinterpret_cast<uintptr_t>(aliasLeafCallerMapImage.pc);
-        frame[17] = reinterpret_cast<uintptr_t>(aliasLeafCallerMapImage.pc) + 9;
+        frame[9] = reinterpret_cast<uintptr_t>(aliasLeafCallerMapImage.pc + 1);
         if (shape == 3) {
             frame[10] = reinterpret_cast<uintptr_t>(stackObject);
             frame[11] = reinterpret_cast<uintptr_t>(stackObject);
         }
     }
     auto& context = mutator->GetUnwindContext();
-    context.frameInfo.mFrame.SetIP(aliasLeafMapImage.pc);
+    context.frameInfo.mFrame.SetIP(aliasLeafMapImage.pc + 1);
     context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frame[8]));
     context.anchorFA = nullptr;
     mutator->SetManagedContext(true);
@@ -1709,8 +1700,6 @@ DerivedBaseMapImage ownerChainImages[5];
 void InitializeOwnerDerivedMap(DerivedBaseMapImage& image)
 {
     std::memset(&image, 0, sizeof(image));
-    image.descriptorOffset = reinterpret_cast<char*>(&image.stackMapOffset) -
-        reinterpret_cast<char*>(&image.descriptorOffset);
     image.stackMapOffset = reinterpret_cast<char*>(image.bits) - reinterpret_cast<char*>(&image.stackMapOffset);
     image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
     size_t bit = 0;
@@ -1728,7 +1717,7 @@ void InitializeOwnerDerivedMap(DerivedBaseMapImage& image)
     var(1); var(0); var(2); var(0); var(1);
     if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0); var(1); var(0);
-    put(0, 32); put(1, 2); put(1, 1); put(0, 1);
+    put(4, 32); put(1, 2); put(1, 1); put(0, 1);
     var(0); var(0);
     var(2); var(8); var(1);
     put(232, 8); put(1, 1); put(240, 8); put(1, 1);
@@ -1789,10 +1778,9 @@ void RunOwnerOrder(bool inPlace, unsigned kind)
     // links to the next managed caller (MachineFrame::UnwindToCallerMachineFrame).
     alignas(16) uintptr_t frame[50] = {};
     for (size_t k = 0; k < count; ++k) {
-        frame[10 * k + 7] = reinterpret_cast<uintptr_t>(images[k]->pc) + 9;
         if (k + 1 < count) {
             frame[10 * k + 8] = reinterpret_cast<uintptr_t>(&frame[10 * (k + 1) + 8]);
-            frame[10 * k + 9] = reinterpret_cast<uintptr_t>(images[k + 1]->pc);
+            frame[10 * k + 9] = reinterpret_cast<uintptr_t>(images[k + 1]->pc + 1);
         }
     }
     BaseObject* owned = nullptr;  // S (R1) or Y (R2): the stack object of the oldest frame
@@ -1820,7 +1808,7 @@ void RunOwnerOrder(bool inPlace, unsigned kind)
         if (kind == 2) { frame[1] = reinterpret_cast<uintptr_t>(nested); }
     }
     auto& context = mutator->GetUnwindContext();
-    context.frameInfo.mFrame.SetIP(images[0]->pc);
+    context.frameInfo.mFrame.SetIP(images[0]->pc + 1);
     context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frame[8]));
     context.anchorFA = nullptr;
     mutator->SetManagedContext(true);

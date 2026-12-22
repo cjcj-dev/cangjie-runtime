@@ -59,7 +59,6 @@ using namespace MapleRuntime::GcUnit;
 namespace {
 
 struct Descriptor {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -86,8 +85,6 @@ struct Bits {
 void InitDescriptor(Descriptor& desc, uint64_t mask)
 {
     std::memset(&desc, 0, sizeof(desc));
-    desc.descriptorOffset = static_cast<int32_t>(reinterpret_cast<char*>(&desc.stackMapOffset) -
-        reinterpret_cast<char*>(&desc.descriptorOffset));
     desc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(desc.bits) -
         reinterpret_cast<char*>(&desc.stackMapOffset));
     Bits bits {desc.bits};
@@ -146,22 +143,19 @@ struct PointerChain {
         std::memset(&descStorage, 0, sizeof(descStorage));
         desc.returnPollFlag = 1;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        desc.descriptorOffset = reinterpret_cast<char*>(&desc.stackMapOffset) -
-            reinterpret_cast<char*>(&desc.descriptorOffset);
         desc.stackMapOffset = reinterpret_cast<char*>(desc.bits) - reinterpret_cast<char*>(&desc.stackMapOffset);
         Bits bits {desc.bits};
-        // R13's prologue slot is fp-24. PC0 has no incoming stack pointer;
+        // R13's prologue slot is fp-24. PC4 has no incoming stack pointer;
         // PC16 names R13. GC roots are only the zero-valued fp-16 slots.
         bits.Var(0); bits.Var(0); bits.Var(4); bits.Var(3);
         bits.Var(2); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0);
-        bits.Put(0, 32); bits.Put(1, 1); bits.Put(0, 1);
+        bits.Put(4, 32); bits.Put(1, 1); bits.Put(0, 1);
         bits.Put(16, 32); bits.Put(1, 1); bits.Put(1, 1);
         bits.Var(1); bits.Var(16); bits.Put(1u << R13, 16);
         bits.Var(1); bits.Var(8); bits.Var(1); bits.Put(0xf0, 8); bits.Put(1, 1);
         bits.Var(0); bits.Var(0); bits.Var(0);
         desc.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&desc.stackMapOffset);
         for (unsigned i = 1; i < 14; ++i) {
-            frames[i][55] = reinterpret_cast<uintptr_t>(desc.pc) + 9;
             frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
             frames[i][57] = reinterpret_cast<uintptr_t>(desc.pc + 4);
         }
@@ -172,7 +166,7 @@ struct PointerChain {
             stub[0] = reinterpret_cast<uintptr_t>(&frames[1][56]);
             stub[1] = reinterpret_cast<uintptr_t>(desc.pc + 4);
             *StubSlot(stub, R10) = reinterpret_cast<uintptr_t>(desc.pc);
-            *StubSlot(stub, R11) = reinterpret_cast<uintptr_t>(desc.pc);
+            *StubSlot(stub, R11) = reinterpret_cast<uintptr_t>(desc.pc + 1);
             expectedSlot = StubSlot(stub, R13);
             // A consumer that overwrites the incoming map with this prologue
             // first will resolve a different slot and miss the distant frame.
@@ -182,7 +176,7 @@ struct PointerChain {
         } else {
             expectedSlot = &frames[1][53];
             context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[1][56]));
-            context.frameInfo.mFrame.SetIP(desc.pc);
+            context.frameInfo.mFrame.SetIP(desc.pc + 1);
         }
         *expectedSlot = target;
         // The save is readable through the incoming map, but is below SP and
@@ -367,7 +361,6 @@ InvokeLiveEHThrow:
  retq
 .size InvokeLiveEHThrow,.-InvokeLiveEHThrow
 .p2align 4
-.long LiveEHDescriptor-.
 .global LiveEHManagedEntry
 .hidden LiveEHManagedEntry
 .type LiveEHManagedEntry,@function
@@ -375,8 +368,6 @@ LiveEHManagedEntry:
  pushq %rbp
  movq %rsp,%rbp
  subq $32,%rsp
- leaq LiveEHManagedEntry+9(%rip),%rax
- movq %rax,-8(%rbp)
  movq %rbx,-16(%rbp)
  leaq -16(%rbp),%r13
  movq %r13,8(%r12)

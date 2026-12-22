@@ -32,7 +32,6 @@
 using namespace MapleRuntime;
 namespace {
 struct Descriptor {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -56,7 +55,6 @@ struct Bits {
 void InitDescriptor(Descriptor& d, uint64_t mask)
 {
     std::memset(&d, 0, sizeof(d));
-    d.descriptorOffset = reinterpret_cast<char*>(&d.stackMapOffset) - reinterpret_cast<char*>(&d.descriptorOffset);
     d.stackMapOffset = reinterpret_cast<char*>(d.bits) - reinterpret_cast<char*>(&d.stackMapOffset);
     Bits b {d.bits};
     b.Var(0); b.Var(0); b.Var(0); // stack size, format, prologue

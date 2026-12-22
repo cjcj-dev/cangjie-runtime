@@ -111,7 +111,6 @@ struct MapBits {
 };
 
 struct WatermarkDescriptor {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -151,21 +150,18 @@ struct GcRegOnlyWatermarkChain {
         std::memset(&descStorage, 0, sizeof(descStorage));
         descStorage.returnPollFlag = flags;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        descStorage.descriptorOffset = static_cast<int32_t>(
-            reinterpret_cast<char*>(&descStorage.stackMapOffset) -
-            reinterpret_cast<char*>(&descStorage.descriptorOffset));
         descStorage.stackMapOffset = static_cast<int32_t>(
             reinterpret_cast<char*>(descStorage.bits) -
             reinterpret_cast<char*>(&descStorage.stackMapOffset));
 
-        // PC 0 is an ordinary caller with a slot at fp-16. PC 16 is the
+        // PC 4 is an ordinary caller with a slot at fp-16. PC 16 is the
         // stub sender. Its null base at fp-16 has a derived word at fp-24.
         MapBits bits;
         bits.Var(0); bits.Var(0); bits.Var(0); // prologue
         bits.Var(2); bits.Var(1); bits.Var(2); bits.Var(0); bits.Var(1);
         if (CangjieRuntime::HasStackPointerMap()) { bits.Var(1); bits.Var(0); }
         bits.Var(0); // padding
-        for (U32 pc : {0u, 16u}) {
+        for (U32 pc : {4u, 16u}) {
             bits.Put(pc, 32);
             bits.Put(pc == 16 && root == SenderRoot::GcRegister, 1);
             bits.Put(1, 2);
@@ -185,10 +181,9 @@ struct GcRegOnlyWatermarkChain {
         descStorage.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&descStorage.stackMapOffset);
 
         for (unsigned i = 1; i < 14; ++i) {
-            frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;
             frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
-            // Caller frames sit at PC offset 0 (ordinary call, regIdx=0).
-            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc);
+            // Caller frames sit at PC offset 4 (ordinary call, regIdx=0).
+            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc + 1);
         }
 
         // Place a valid headered stack object with ZERO reference fields at frames[8][54],
@@ -205,7 +200,7 @@ struct GcRegOnlyWatermarkChain {
         target = reinterpret_cast<uintptr_t>(&frames[8][54]);
 
         // Default to a full-save safepoint. With no sender root, use the ordinary
-        // call at PC 0 instead of the row for the selected root at PC 16.
+        // call at PC 4 instead of the row for the selected root at PC 16.
         const auto* stubBytes = reinterpret_cast<const uint8_t*>(&CJ_MCC_HandleSafepoint);
         const uint32_t* safepointUnwindPC = nullptr;
         for (size_t off = 0; off < 512; ++off) {
@@ -220,9 +215,9 @@ struct GcRegOnlyWatermarkChain {
 
         auto* stub = &frames[0][56];
         stub[0] = reinterpret_cast<uintptr_t>(&frames[1][56]);
-        stub[1] = reinterpret_cast<uintptr_t>(root == SenderRoot::None ? descStorage.pc : descStorage.pc + 4);
+        stub[1] = reinterpret_cast<uintptr_t>(root == SenderRoot::None ? descStorage.pc + 1 : descStorage.pc + 4);
         *StubSavedSlot(stub, Register::R10) = reinterpret_cast<uintptr_t>(descStorage.pc);
-        *StubSavedSlot(stub, Register::R11) = reinterpret_cast<uintptr_t>(descStorage.pc);
+        *StubSavedSlot(stub, Register::R11) = reinterpret_cast<uintptr_t>(descStorage.pc + 1);
         if (root == SenderRoot::DerivedSlot) {
             frames[1][53] = target;
         } else if (root != SenderRoot::None) {
@@ -757,7 +752,7 @@ GC_TEST(StackWatermarkRawOutPointer, StoreThroughRawRegisterSurvivesCalleeReturn
     for (unsigned k = 1; k <= 8; ++k) {
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&chain.frames[k][56]));
         // Each exposed sender sits at an ordinary call (row 0): no register roots.
-        context.frameInfo.mFrame.SetIP(GcRegOnlyWatermarkChain::descStorage.pc);
+        context.frameInfo.mFrame.SetIP(GcRegOnlyWatermarkChain::descStorage.pc + 1);
         context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&chain.frames[k - 1][58]));
         StackWatermarkSet::after_unwind(chain.owner);
     }
@@ -813,9 +808,6 @@ struct SlotWatermarkChain {
         std::memset(&descStorage, 0, sizeof(descStorage));
         descStorage.returnPollFlag = 1;
         ThreadLocal::GetThreadLocalData()->SetMutator(&owner);
-        descStorage.descriptorOffset = static_cast<int32_t>(
-            reinterpret_cast<char*>(&descStorage.stackMapOffset) -
-            reinterpret_cast<char*>(&descStorage.descriptorOffset));
         descStorage.stackMapOffset = static_cast<int32_t>(
             reinterpret_cast<char*>(descStorage.bits) -
             reinterpret_cast<char*>(&descStorage.stackMapOffset));
@@ -823,13 +815,13 @@ struct SlotWatermarkChain {
         // FramePrologue: frameSize=0, format=0, optionally save RBX at fp-24.
         // StackMapTable (with stack-pointer columns): RECORD_NUM=1, REG_BITS=0, SLOT_BITS=1,
         // LINE_BITS=0, DERIVE_BITS=0, STACK_REG_BITS=0, STACK_SLOT_BITS=0, PAD=0.
-        // Row 0 (PC=0): slotIdx=1.
+        // Row 0 (PC=4): slotIdx=1.
         // SlotTable: 1 entry, baseOffset=-16 (0xf0, fp-16 down to fp-136), 16-bit mask=slotMask.
         MapBits bits;
         bits.Var(0); bits.Var(0); bits.Var(saveRegister ? 1 : 0);
         if (saveRegister) { bits.Var(3); }
         bits.Var(1); bits.Var(0); bits.Var(1); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0); bits.Var(0);
-        bits.Put(0, 32); bits.Put(1, 1);
+        bits.Put(4, 32); bits.Put(1, 1);
         bits.Var(0); bits.Var(0); // empty RegTable
         bits.Var(1); bits.Var(8); bits.Var(16); bits.Put(0xf0, 8); bits.Put(slotMask, 16);
         bits.Var(0); bits.Var(0); bits.Var(0); // empty LineNumTable & DerivedPtrTable
@@ -837,14 +829,13 @@ struct SlotWatermarkChain {
         descStorage.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&descStorage.stackMapOffset);
 
         for (unsigned i = 1; i < 14; ++i) {
-            frames[i][55] = reinterpret_cast<uintptr_t>(descStorage.pc) + 9;
             frames[i][56] = i + 1 < 14 ? reinterpret_cast<uintptr_t>(&frames[i + 1][56]) : 0;
-            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc);
+            frames[i][57] = reinterpret_cast<uintptr_t>(descStorage.pc + 1);
         }
 
         auto& context = owner.GetUnwindContext();
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[1][56]));
-        context.frameInfo.mFrame.SetIP(descStorage.pc);
+        context.frameInfo.mFrame.SetIP(descStorage.pc + 1);
         // The stack's lower bound is exclusive; leave one word below the managed SP.
         context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
         context.SetUnwindContextStatus(UnwindContextStatus::RISKY);

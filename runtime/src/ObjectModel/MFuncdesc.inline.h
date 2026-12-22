@@ -59,21 +59,10 @@ inline int8_t MFuncDesc::GetStackTraceFormat() const
     return *(reinterpret_cast<const int8_t*>(dictOffsets + base - 1));
 }
 
-inline FuncDescRef MFuncDesc::GetFuncDesc(FrameAddress* fa)
-{
-    ElfUnloadQuiescence::ReadScope reader;
-    FuncDescRef desc = reinterpret_cast<FuncDescRef>(
-        *reinterpret_cast<U64*>(reinterpret_cast<uintptr_t>(fa) - STACK_OFFSET_IN_APPLE));
-    return ElfUnloadQuiescence::IsLinkedAddress(reinterpret_cast<Uptr>(desc)) ? desc : nullptr;
-}
-
 inline FuncDescRef MFuncDesc::GetFuncDesc(Uptr startPC, Uptr hintDescriptor)
 {
     ElfUnloadQuiescence::ReadScope reader;
-    if (ElfUnloadQuiescence::IsManagedAddress(startPC)) {
-        return reinterpret_cast<FuncDescRef>(ElfUnloadQuiescence::FindFunctionDescriptor(startPC, hintDescriptor));
-    }
-    return nullptr;
+    return reinterpret_cast<FuncDescRef>(ElfUnloadQuiescence::FindFunctionDescriptor(startPC, hintDescriptor));
 }
 } // namespace MapleRuntime
 #endif // MRT_MFUNC_DESC_INLINE_H

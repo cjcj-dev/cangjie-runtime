@@ -35,7 +35,6 @@ using namespace MapleRuntime::GcUnit;
 namespace {
 
 struct ReturnPointFuncDesc {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t rest[6];
@@ -109,8 +108,6 @@ uintptr_t ReturnPointStartPC()
 {
     if (!gImageLinked) {
         std::memset(&gReturnSlotDesc, 0, sizeof(gReturnSlotDesc));
-        gReturnSlotDesc.descriptorOffset = static_cast<int32_t>(reinterpret_cast<char*>(&gReturnSlotDesc.stackMapOffset) -
-            reinterpret_cast<char*>(&gReturnSlotDesc.descriptorOffset));
         gReturnSlotDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gReturnSlotDesc.bits) -
             reinterpret_cast<char*>(&gReturnSlotDesc.stackMapOffset));
         BuildReturnPointBits(gReturnSlotDesc.bits);

@@ -97,15 +97,15 @@ GC_TEST(MachOFuncDescLookup, FallsBackToFirstAndRejectsForeignOrMissingHints)
     GC_EXPECT_EQ(ElfUnloadQuiescence::ImageAddressMap::LookupFunctionDescriptor(entries, 0x1000, descB), descBefore);
 }
 
-#ifdef __APPLE__
 GC_TEST(MachOFuncDescLookup, ImageAddressMapFindFunctionDescriptorDelegatesHint)
 {
     ElfUnloadQuiescence::ImageAddressMap map;
-    map.functions = BuildSortedDuplicateTable();
+    for (const auto& entry : BuildSortedDuplicateTable()) {
+        map.functionRanges.push_back({ entry.startPC, entry.startPC + 16, entry.descriptor });
+    }
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0x20020), static_cast<Uptr>(0x20020));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0x20030), static_cast<Uptr>(0x20030));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0), static_cast<Uptr>(0x20010));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x2000, 0xdeadbeef), static_cast<Uptr>(0x20010));
     GC_EXPECT_EQ(map.FindFunctionDescriptor(0x9999, 0x20020), static_cast<Uptr>(0));
 }
-#endif

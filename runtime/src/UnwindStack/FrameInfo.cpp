@@ -20,6 +20,10 @@
 #include "UnwindWin.h"
 #endif
 
+#ifdef CANGJIE_HWASAN_SUPPORT
+#include "Sanitizer/SanitizerInterface.h"
+#endif
+
 #include <cstdarg>
 #include <cstring>
 
@@ -54,7 +58,7 @@ uintptr_t FrameInfo::CallerSP() const
         case FrameType::C2N_STUB: return fp + 8 * 32;
         case FrameType::MANAGED: {
             ElfUnloadQuiescence::ReadScope reader;
-            FuncDescRef desc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(GetStartProc()));
+            FuncDescRef desc = StackMapBuilder::GetFrameDescriptor(*this);
             if (desc == nullptr) { return 0; }
             CHECK_DETAIL(desc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                          GetStartProc(), mFrame.GetIP());
@@ -88,19 +92,27 @@ uintptr_t FrameInfo::ManagedFrameEnd() const
 #endif
 }
 
-void FrameInfo::ResolveProcInfo()
+void FrameInfo::ResolveProcInfo(bool isReturnAddress)
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
-    startProc = GetFuncStartPC();
-    if (startProc == nullptr) {
-        lsdaStart = nullptr;
-        return;
-    }
-#ifdef __APPLE__
-    FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(mFrame.GetFA());
-#else
-    FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
+    Uptr pc = reinterpret_cast<Uptr>(mFrame.GetIP());
+#if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
+    pc = PtrauthStripInstPointer(pc);
 #endif
+#ifdef CANGJIE_HWASAN_SUPPORT
+    pc = Sanitizer::UntagAddr(pc);
+#endif
+    const auto function = ElfUnloadQuiescence::FindFunctionByPC(pc, isReturnAddress);
+#if defined(_WIN64)
+    // The Windows unwinder already took the entry from .pdata, which also covers
+    // functions that have no managed-code map record.
+    if (function.startPC != 0) {
+        startProc = reinterpret_cast<const uint32_t*>(function.startPC);
+    }
+#else
+    startProc = reinterpret_cast<const uint32_t*>(function.startPC);
+#endif
+    funcDesc = reinterpret_cast<FuncDescRef>(function.descriptor);
     if (funcDesc == nullptr) {
         // The frame does not start at a valid function entry (e.g. a corrupted stack
         // while dumping a crash): no exception table can be resolved for it.
@@ -200,15 +212,6 @@ CString FrameInfo::GetFrameInfo(uint32_t frameIdx) const
 }
 #endif
 
-FuncDescRef SigHandlerFrameinfo::GetFuncDescForSignal() const
-{
-#ifdef __APPLE__
-    return MFuncDesc::GetFuncDesc(mFrame.GetFA());
-#else
-    return MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(GetFuncStartPC()));
-#endif
-}
-
 void SigHandlerFrameinfo::PrintFrameInfo(uint32_t frameIdx) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
@@ -235,7 +238,7 @@ void SigHandlerFrameinfo::PrintManagedFrame(char* methodName, char* fileName, ch
     uint32_t& lineNumber) const
 {
     constexpr size_t maxPrcessSize = 1024;
-    FuncDescRef funcDesc = GetFuncDescForSignal();
+    FuncDescRef funcDesc = GetFuncDesc();
     if (funcDesc == nullptr) {
         return;
     }
@@ -251,7 +254,8 @@ void SigHandlerFrameinfo::PrintManagedFrame(char* methodName, char* fileName, ch
 #endif
     }
     StackMapBuilder stackMapBuild(reinterpret_cast<uintptr_t>(GetFuncStartPC()),
-        reinterpret_cast<uintptr_t>(mFrame.GetIP()), reinterpret_cast<uintptr_t>(mFrame.GetFA()));
+        reinterpret_cast<uintptr_t>(mFrame.GetIP()), reinterpret_cast<uintptr_t>(mFrame.GetFA()),
+        reinterpret_cast<uint64_t*>(funcDesc));
     MethodMap methodMap = stackMapBuild.Build<MethodMap>();
     lineNumber = methodMap.IsValid() ? methodMap.GetLineNum() : 0;
     SigAppend(outputStr, maxPrcessSize, " in %s", *methodName == '\0' ? "?" : methodName);

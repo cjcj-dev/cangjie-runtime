@@ -48,7 +48,7 @@ public:
     static void SetSlotObserverForTest(SlotObserver observer);
 #endif
     struct ImageAddressMap {
-        struct Range { Uptr start; size_t size; bool executable; };
+        struct Range { Uptr start; size_t size; bool executable; bool readable { true }; };
         // LLVM __CJ_METADATA,__cjfuncmap: relocated address pairs, sorted on load.
         struct Function { Uptr startPC; Uptr descriptor; };
         static void SortFunctionDescriptors(std::vector<Function>& entries);
@@ -58,12 +58,19 @@ public:
         Uptr identity { 0 };
         U64 generation { 0 };
         bool retained { false };
-        bool hasManagedCodeMap { false };
         // Apple keeps a native reference as well as NODELETE: mapping lifetime
         // alone does not prevent native fini/registry removal at refcount zero.
         void* nativeReference { nullptr };
         std::vector<Range> ranges;
-        std::vector<Function> functions;
+        // Sorted by {startPC, descriptor}. Only validated records are published.
+        struct FunctionRange { Uptr startPC; Uptr endPC; Uptr descriptor; };
+        std::vector<FunctionRange> functionRanges;
+        Uptr maxPC { 0 };
+        void BuildFunctionRanges(std::vector<Function>& functions);
+        bool ContainsRange(Uptr address, size_t size, bool codeOnly = false, bool requireRead = true) const;
+        // The range containing key, or nullptr. Records sharing one startPC
+        // (uncoalesced Mach-O) resolve to the lowest descriptor address.
+        const FunctionRange* FindFunctionRange(Uptr key) const;
         Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0) const;
         bool Contains(Uptr address, bool codeOnly = false) const;
     };
@@ -227,11 +234,19 @@ public:
     static std::shared_ptr<const ImageAddressMap> LinkImage(Uptr imageAddress, NativeImageRetainerV1 retainer);
     static void UnlinkImage(Uptr imageAddress);
     static bool IsLinkedAddress(Uptr address);
-    // Lock-free exact managed-code recognition. Images emitted before the
-    // managed-code map existed use their executable image range as a fallback.
+    // Lock-free exact managed-code recognition. Never dereferences image storage.
     static bool IsManagedAddress(Uptr address);
     static U64 UnlinkGeneration();
+    // On reclaiming platforms callers must hold ReadScope through the last
+    // use of either lookup's descriptor. Neither lookup admits a reader.
+    // Descriptor of the function that starts exactly at startPC, or 0. Lock-free.
     static Uptr FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor = 0);
+    struct ResolvedFunction { Uptr startPC; Uptr descriptor; };
+    // Function containing pc, or {0, 0}. Lock-free, allocation-free and
+    // signal-safe. A return address may equal the end of a function whose last
+    // instruction is a call, so it is looked up as pc - 1; pass false for the
+    // address of an instruction that has not executed (a faulting PC).
+    static ResolvedFunction FindFunctionByPC(Uptr pc, bool isReturnAddress = true);
     static bool IsAddressInImage(Uptr address, Uptr imageAddress);
     static bool IsPurgeAuthorized(Uptr imageAddress);
     static bool HasCallerPurgeProtection();

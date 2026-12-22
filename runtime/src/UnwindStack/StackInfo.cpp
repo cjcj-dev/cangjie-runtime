@@ -37,9 +37,7 @@ void InitPtrAuthRAMod(FrameInfo& callerFrameInfo, FrameInfo& calleeFrameInfo)
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
     if (calleeFrameInfo.GetFrameType() == FrameType::MANAGED) {
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(
-            reinterpret_cast<Uptr>(FrameInfo::GetFuncStartPCFromFrameAddress(
-                reinterpret_cast<FrameAddress*>(calleeFrameInfo.mFrame.GetFA()))));
+        FuncDescRef funcDesc = calleeFrameInfo.GetFuncDesc();
         CHECK_DETAIL(funcDesc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                      reinterpret_cast<const void*>(calleeFrameInfo.GetStartProc()), reinterpret_cast<const void*>(calleeFrameInfo.mFrame.GetIP()));
         CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
@@ -153,15 +151,9 @@ void StackFrameStream::AnalyseAndSetFrameType(UnwindContext& uwContext)
         // be directly identified by the runtime library address.
         if (isReliableN2CStub) {
             frameInfo.SetFrameType(FrameType::RUNTIME);
-        } else if (ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(mFrame.GetIP()))) {
-            frameInfo.SetFrameType(FrameType::MANAGED);
-            isReliableN2CStub = false;
-            frameInfo.ResolveProcInfo();
         } else {
-            // C++ / runtime-transition frames are not managed. GetFuncStartPC
-            // loads fa-1 and faults when that slot is not a function entry.
-            frameInfo.SetFrameType(FrameType::NATIVE);
-            isReliableN2CStub = false;
+            frameInfo.ResolveProcInfo();
+            frameInfo.SetFrameType(frameInfo.GetFuncDesc() != nullptr ? FrameType::MANAGED : FrameType::NATIVE);
         }
         return;
     }
@@ -219,17 +211,15 @@ void StackFrameStream::UpdateRegisterMap(const FrameInfo& frame)
     switch (frame.GetFrameType()) {
         case FrameType::MANAGED: {
             const uintptr_t startIP = reinterpret_cast<uintptr_t>(frame.GetStartProc());
-#ifdef __APPLE__
-            if (MFuncDesc::GetFuncDesc(frame.mFrame.GetFA()) == nullptr) {
-#else
-            if (MFuncDesc::GetFuncDesc(startIP) == nullptr) {
-#endif
+            const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+            if (descriptor == nullptr) {
                 regSlotsMap = RegSlotsMap();
                 return;
             }
             const uintptr_t frameIP = reinterpret_cast<uintptr_t>(frame.mFrame.GetIP());
             StackPtrMap pointers = StackMapBuilder(startIP, frameIP,
-                reinterpret_cast<uintptr_t>(frame.mFrame.GetFA())).Build<StackPtrMap>();
+                reinterpret_cast<uintptr_t>(frame.mFrame.GetFA()), reinterpret_cast<uint64_t*>(descriptor))
+                .Build<StackPtrMap>();
             pointers.RecordCalleeSaved(regSlotsMap);
             regSlotsMap.allRegistersSaved = false;
             break;
@@ -282,13 +272,12 @@ void StackFrameStream::CheckRegisterRoots() const
     if (!updateMap || frame.GetFrameType() != FrameType::MANAGED || regSlotsMap.allRegistersSaved) { return; }
     const uintptr_t startIP = reinterpret_cast<uintptr_t>(frame.GetStartProc());
     const uintptr_t frameIP = reinterpret_cast<uintptr_t>(frame.mFrame.GetIP());
-#ifdef __APPLE__
-    if (MFuncDesc::GetFuncDesc(frame.mFrame.GetFA()) == nullptr) { return; }
-#else
-    if (MFuncDesc::GetFuncDesc(startIP) == nullptr) { return; }
-#endif
+    ElfUnloadQuiescence::ReadScope metadataReader;
+    const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+    if (descriptor == nullptr) { return; }
     HeapReferenceMap roots = StackMapBuilder(startIP, frameIP,
-        reinterpret_cast<uintptr_t>(frame.mFrame.GetFA())).Build<HeapReferenceMap>(true);
+        reinterpret_cast<uintptr_t>(frame.mFrame.GetFA()), reinterpret_cast<uint64_t*>(descriptor))
+        .Build<HeapReferenceMap>(true);
     if (roots.IsValid() && roots.HasRegisterRoots()) {
         LOG(RTLOG_FATAL, "GC register root at ordinary statepoint, start ip: %p frame pc: %p",
             reinterpret_cast<void*>(startIP), reinterpret_cast<void*>(frameIP));
@@ -365,11 +354,7 @@ void StackInfo::ExtractLiteFrameInfoFromStack(std::vector<uint64_t>& liteFrameIn
             case FrameType::MANAGED: {
                 liteFrameInfos.push_back(reinterpret_cast<uint64_t>(frameInfo.mFrame.GetIP()));
                 liteFrameInfos.push_back(reinterpret_cast<uint64_t>(frameInfo.GetFuncStartPC()));
-#ifdef __APPLE__
-                FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(frameInfo.mFrame.GetFA());
-#else
-                FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(frameInfo.GetFuncStartPC()));
-#endif
+                FuncDescRef funcDesc = frameInfo.GetFuncDesc();
                 liteFrameInfos.push_back(reinterpret_cast<uint64_t>(funcDesc));
                 break;
             }

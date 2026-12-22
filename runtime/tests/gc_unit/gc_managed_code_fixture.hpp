@@ -87,7 +87,9 @@ inline void LinkManagedFunctionLocked(SyntheticManagedImage& image, MapleRuntime
                              reinterpret_cast<Uptr>(&image.functions[image.count]) };
     ElfUnloadQuiescence::LinkImage(metadata);
     image.linked = true;
-    if (!ElfUnloadQuiescence::IsManagedAddress(startPC)) { __builtin_trap(); }
+    ElfUnloadQuiescence::ReadScope reader;
+    const auto function = ElfUnloadQuiescence::FindFunctionByPC(startPC, false);
+    if (function.startPC != startPC || function.descriptor != descriptor) { __builtin_trap(); }
 }
 
 // Registers a real (hand-written) managed function whose descriptor already

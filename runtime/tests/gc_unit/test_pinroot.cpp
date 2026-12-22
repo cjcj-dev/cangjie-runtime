@@ -364,11 +364,9 @@ GC_COMPONENT_OTHER_VM_TEST(RelocationTargets, RunningWorldCopiesOnlyRequestedObj
 
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
 namespace {
-struct FrameRootInput : FrameInfo {
-    using FrameInfo::START_PC_OFFSET_IN_STACK;
-};
+// Top-frame return address: a call can never return to the function entry.
+constexpr uint32_t FRAME_TOP_PC_OFFSET = 4;
 struct FrameRootMapImage {
-    int32_t descriptorOffset;
     uint32_t* pc; // synthetic managed start PC (GcUnitManagedCode::LinkSyntheticManagedCode)
     int32_t stackMapOffset;
     uint32_t descriptorRest[6];
@@ -384,8 +382,6 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
     auto& image = frameRootMapImage;
     std::memset(&image, 0, sizeof(image));
     image.returnPollFlag = 1;
-    image.descriptorOffset = static_cast<int32_t>(reinterpret_cast<char*>(&image.stackMapOffset) -
-        reinterpret_cast<char*>(&image.descriptorOffset));
     image.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(image.bits) -
         reinterpret_cast<char*>(&image.stackMapOffset));
     image.pc = GcUnitManagedCode::LinkSyntheticManagedCode(&image.stackMapOffset);
@@ -400,7 +396,7 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
         else { put(12, 4); put(value, 8); }
     };
     if (sret && registerPointer) {
-        // The entry PC has no incoming pointer. PC 16 reads the preceding
+        // The top PC has no incoming pointer. PC 16 reads the preceding
         // frame's register save, one FrameRootChain away from its FP.
 #if defined(__aarch64__)
         var(0); var(0); var(1); var(registerSaveWords); // X19, above FP
@@ -408,7 +404,7 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
         var(0); var(0); var(4); var(registerSaveWords); // R13, below FP
 #endif
         var(2); var(0); var(1); var(0); var(0); var(1); var(0); var(0);
-        put(0, 32); put(1, 1); put(0, 1);
+        put(FRAME_TOP_PC_OFFSET, 32); put(1, 1); put(0, 1);
         put(16, 32); put(1, 1); put(1, 1);
 #if defined(__aarch64__)
         var(1); var(20); put(1u << 19, 20);
@@ -439,7 +435,7 @@ void InitializeFrameRootMap(bool sret = false, bool registerPointer = false, boo
     var(2); var(1); var(1); var(1); var(1);
     if (CangjieRuntime::HasStackPointerMap()) { var(0); var(0); }
     var(0);
-    put(0, 32); put(0, 1); put(1, 1); put(0, 1); put(0, 1);
+    put(FRAME_TOP_PC_OFFSET, 32); put(0, 1); put(1, 1); put(0, 1); put(0, 1);
     put(16, 32); put(0, 1); put(everyCallRoot ? 1 : 0, 1); put(0, 1); put(0, 1);
     var(0); var(0);
     var(1); var(8); var(1); put(0xf0, 8); put(1, 1);
@@ -530,14 +526,11 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
                                                      : StackGrowConfig::STACK_GROW_OFF);
     InitializeFrameRootMap(sret, registerPointer, ((requestEntry >= 5 && requestEntry <= 7) || requestEntry == 9));
     const uintptr_t startIP = reinterpret_cast<uintptr_t>(frameRootMapImage.pc);
-    const uintptr_t frameStartIP = startIP + FrameRootInput::START_PC_OFFSET_IN_STACK;
     uintptr_t younger[8] = {};
     uintptr_t caller[8] = {};
     younger[2] = reinterpret_cast<uintptr_t>(objects[0][0]);
-    younger[3] = frameStartIP;
     younger[4] = reinterpret_cast<uintptr_t>(&caller[4]);
     younger[5] = startIP + 16;
-    caller[3] = frameStartIP;
     // Only the frame bank belongs to the owner's stack. Each register save is backed
     // by a real word, but neither conservative scan can discover it.
     FrameRootChain storageBanks[2] = {};
@@ -553,7 +546,6 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
     };
     if (sret || ((requestEntry >= 5 && requestEntry <= 7) || requestEntry == 9)) {
         for (size_t i = 0; i < 12; ++i) {
-            frames[i][3] = frameStartIP;
             frames[i][4] = i + 1 < 12 ? reinterpret_cast<uintptr_t>(&frames[i + 1][4]) : 0;
             frames[i][5] = startIP + 16;
         }
@@ -578,13 +570,13 @@ static void CheckRelocateStartExitRemapsFrameRoot(bool sret = false, bool hasPoi
         parked->GetGCData().InstallMasks(ThreadGCData::PublishedMasks());
     }
     auto& context = parked->GetUnwindContext();
-    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP));
+    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP + FRAME_TOP_PC_OFFSET));
     context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&younger[4]));
     context.anchorFA = nullptr;
     if (sret || ((requestEntry >= 5 && requestEntry <= 7) || requestEntry == 9)) {
         parked->SetStackTopAddr(reinterpret_cast<uintptr_t>(frames));
         parked->SetStackSize(sizeof(frames));
-        context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP + (registerPointer ? 0 : 16)));
+        context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP + (registerPointer ? FRAME_TOP_PC_OFFSET : 16)));
         context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&frames[0][4]));
         context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&frames[0][1]));
     }
@@ -907,12 +899,10 @@ static void GrowCopyBody()
     uintptr_t younger[8] = {};
     uintptr_t caller[8] = {};
     younger[2] = reinterpret_cast<uintptr_t>(g_growObject);
-    younger[3] = startIP + 9;
     younger[4] = reinterpret_cast<uintptr_t>(&caller[4]);
     younger[5] = startIP + 16;
-    caller[3] = startIP + 9;
     auto& context = g_growMutator->GetUnwindContext();
-    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP));
+    context.frameInfo.mFrame.SetIP(reinterpret_cast<const uint32_t*>(startIP + FRAME_TOP_PC_OFFSET));
     context.frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(&younger[4]));
     context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&younger[0]));
     context.anchorFA = nullptr;

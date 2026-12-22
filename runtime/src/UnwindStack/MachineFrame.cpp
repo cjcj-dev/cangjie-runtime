@@ -94,7 +94,9 @@ bool MachineFrame::IsExclusiveStubFrame() const
 
 bool MachineFrame::IsRuntimeFrame() const
 {
-    return StackManager::IsRuntimeFrame(reinterpret_cast<uintptr_t>(ip));
+    // A saved return address can be just outside the managed code range.
+    const auto pc = reinterpret_cast<uintptr_t>(ip);
+    return StackManager::IsRuntimeFrame(pc == 0 ? 0 : pc - 1);
 }
 
 #ifdef INTERPRETER_ENABLED

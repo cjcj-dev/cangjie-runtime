@@ -90,12 +90,11 @@ FrameInfo GetCurFrameInfo(WinModuleManager& winModuleManager, Uptr pc, Uptr sp)
     FrameInfo frameInfo(reinterpret_cast<uint32_t*>(startProc));
     frameInfo.mFrame.SetIP(reinterpret_cast<uint32_t*>(pc));
 
-    const bool managed = ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(pc));
-    if (!managed) {
+    if (!ElfUnloadQuiescence::IsManagedAddress(pc)) {
         // 8: the first slot is pushed rbp
         frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(sp + stackOffset - 8));
     } else {
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
+        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(startProc);
         CHECK_DETAIL(funcDesc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                      reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(pc));
         CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
@@ -118,13 +117,16 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
     ElfUnloadQuiescence::ReadScope metadataReader;
     Uptr callerPC = reinterpret_cast<Uptr>(curFrame.GetFA()->returnAddress);
 
-    WinModule* module = winModuleManager.GetWinModuleByPc(callerPC);
+    // Use the calling instruction for .pdata too, but keep the unmodified
+    // return address for stub recognition, stack maps and resumption.
+    const Uptr lookupPC = callerPC == 0 ? 0 : callerPC - 1;
+    WinModule* module = winModuleManager.GetWinModuleByPc(lookupPC);
     if (module == nullptr) {
         winModuleManager.ReadWinModuleAtRunning();
-        module = winModuleManager.GetWinModuleByPc(callerPC);
+        module = winModuleManager.GetWinModuleByPc(lookupPC);
     }
     CHECK(module != nullptr);
-    RuntimeFunction* runtimeFunc = module->GetRuntimeFunction(callerPC);
+    RuntimeFunction* runtimeFunc = module->GetRuntimeFunction(lookupPC);
     CHECK(runtimeFunc != nullptr);
 
     Uptr startProc = module->GetImageBaseStart() + runtimeFunc->startAddress;
@@ -155,14 +157,12 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
         frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(
             reinterpret_cast<Uptr>(curFrame.GetFA()) + mutator->GetStackGrowFrameSize()));
     } else {
-        const bool managed = ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(callerPC));
-        if (status != UnwindContextStatus::RISKY &&
-            managed) {
-            FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
+        if (status != UnwindContextStatus::RISKY && ElfUnloadQuiescence::IsManagedAddress(lookupPC)) {
+            FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(startProc);
             CHECK_DETAIL(funcDesc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
-                         reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(curFrame.GetIP()));
+                         reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(callerPC));
             CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
-                         reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(curFrame.GetIP()));
+                         reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(callerPC));
             uint32_t stackOffset = FramePrologue(funcDesc->GetStackMap()).GetFrameSize();
             Uptr callerRbp = reinterpret_cast<Uptr>(curFrame.GetFA()->callerFrameAddress);
             frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(callerRbp + stackOffset));

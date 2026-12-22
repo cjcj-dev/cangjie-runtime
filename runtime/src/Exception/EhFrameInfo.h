@@ -105,11 +105,10 @@ public:
 #endif
             return;
         }
-#ifdef __APPLE__
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(mFrame.GetFA());
-#else
-        FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
-#endif
+        FuncDescRef funcDesc = GetFuncDesc();
+        if (!ElfUnloadQuiescence::RetainsNativeImages() || funcDesc == nullptr) {
+            funcDesc = MFuncDesc::GetFuncDesc(reinterpret_cast<Uptr>(startProc));
+        }
         CHECK_DETAIL(funcDesc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                      reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(mFrame.GetIP()));
         CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",

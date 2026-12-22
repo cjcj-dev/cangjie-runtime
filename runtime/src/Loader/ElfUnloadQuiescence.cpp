@@ -21,6 +21,7 @@
 #include "Common/ScopedObjectAccess.h"
 #include "Loader/BinaryFile/CjFile/CjFileMeta.h"
 #include "Mutator/MutatorManager.h"
+#include "ObjectModel/MFuncdesc.h"
 #include "RuntimeConfig.h"
 #include "schedule.h"
 #include "waitqueue.h"
@@ -77,54 +78,56 @@ ImageDirectory& ImageMaps()
 }
 
 struct ManagedCodeIndex {
-    struct Range { Uptr start; Uptr end; };
-    // One globally sorted, coalesced list of half-open [start, end) ranges
-    // across every registered image. Lookups are a single binary search.
-    std::vector<Range> ranges;
+    using ImageMap = ElfUnloadQuiescence::ImageAddressMap;
+    struct ImageSpan {
+        Uptr minPC;
+        Uptr maxPC;
+        // Largest maxPC in imageSpans[0..this] bounds the search across overlapping spans.
+        Uptr prefixMaxPC;
+        std::shared_ptr<const ImageMap> image;
+    };
+    // Sorted by minPC. Each function table stays owned by its image.
+    std::vector<ImageSpan> imageSpans;
+
+    // Visits images whose span covers key in ascending minPC order until
+    // visitor returns true.
+    template<typename Visitor>
+    bool VisitImages(Uptr key, Visitor&& visitor) const
+    {
+        const auto last = std::upper_bound(imageSpans.begin(), imageSpans.end(), key,
+                                           [](Uptr value, const ImageSpan& span) { return value < span.minPC; });
+        auto first = std::upper_bound(imageSpans.begin(), last, key,
+                                      [](Uptr value, const ImageSpan& span) { return value < span.prefixMaxPC; });
+        for (; first != last; ++first) {
+            if (key < first->maxPC && visitor(*first->image)) { return true; }
+        }
+        return false;
+    }
 };
 
 // Published snapshots are immutable and intentionally retained for the
-// process lifetime. Queries therefore perform one acquire load and a binary
-// search over plain memory, which is safe from signal handlers, never
-// allocates and never takes the image-directory mutex.
+// process lifetime. Readers borrow the image tables without copying a
+// shared_ptr or touching mapped descriptors. Only writers allocate and lock.
 std::atomic<const ManagedCodeIndex*> managedCodeIndex { nullptr };
+static_assert(decltype(managedCodeIndex)::is_always_lock_free, "signal handlers require lock-free publication");
 
 void PublishManagedCodeIndexLocked(const std::vector<std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap>>& images)
 {
-    using Range = ManagedCodeIndex::Range;
+    using ImageSpan = ManagedCodeIndex::ImageSpan;
     auto* next = new ManagedCodeIndex();
-    std::vector<Range> ranges;
+    next->imageSpans.reserve(images.size());
     for (const auto& image : images) {
-        if (image->hasManagedCodeMap) {
-            for (const auto& function : image->functions) {
-                // MFuncDesc::codeSize (offset sizeof(U32)) is the exact
-                // .Lfunc_end - .Lfunc_begin emitted for every gc "cangjie"
-                // function. Without it the extent is unknown: never bridge to
-                // the next map entry, which may sit after native code.
-                if (function.startPC == 0 || function.descriptor == 0 ||
-                    !image->Contains(function.descriptor + sizeof(U32))) {
-                    continue;
-                }
-                U32 size = 0;
-                std::memcpy(&size, reinterpret_cast<const void*>(function.descriptor + sizeof(U32)), sizeof(size));
-                if (size == 0 || function.startPC > ~static_cast<Uptr>(0) - size) {
-                    continue;
-                }
-                ranges.push_back({ function.startPC, function.startPC + size });
-            }
+        if (!image->functionRanges.empty()) {
+            next->imageSpans.push_back({ image->functionRanges.front().startPC, image->maxPC, 0, image });
         }
     }
-    std::sort(ranges.begin(), ranges.end(),
-              [](const Range& lhs, const Range& rhs) { return lhs.start < rhs.start; });
-    next->ranges.reserve(ranges.size());
-    for (const auto& range : ranges) {
-        if (!next->ranges.empty() && range.start <= next->ranges.back().end) {
-            next->ranges.back().end = std::max(next->ranges.back().end, range.end);
-        } else {
-            next->ranges.push_back(range);
-        }
+    std::stable_sort(next->imageSpans.begin(), next->imageSpans.end(),
+                     [](const ImageSpan& lhs, const ImageSpan& rhs) { return lhs.minPC < rhs.minPC; });
+    Uptr prefixMaxPC = 0;
+    for (auto& span : next->imageSpans) {
+        prefixMaxPC = std::max(prefixMaxPC, span.maxPC);
+        span.prefixMaxPC = prefixMaxPC;
     }
-    next->ranges.shrink_to_fit();
     managedCodeIndex.store(next, std::memory_order_release);
 }
 thread_local U32 readerDepth = 0;
@@ -514,8 +517,16 @@ Uptr ElfUnloadQuiescence::ResolveImageIdentity(Uptr address)
 
 bool ElfUnloadQuiescence::ImageAddressMap::Contains(Uptr address, bool codeOnly) const
 {
+    return ContainsRange(address, 1, codeOnly, false);
+}
+
+bool ElfUnloadQuiescence::ImageAddressMap::ContainsRange(Uptr address, size_t size, bool codeOnly,
+                                                        bool requireRead) const
+{
     for (const auto& range : ranges) {
-        if ((!codeOnly || range.executable) && address >= range.start && address - range.start < range.size) {
+        if ((codeOnly && !range.executable) || (requireRead && !range.readable)) { continue; }
+        if (address >= range.start && size <= range.size &&
+            address - range.start <= range.size - size) {
             return true;
         }
     }
@@ -553,12 +564,14 @@ void ElfUnloadQuiescence::ImageAddressMap::SortFunctionDescriptors(std::vector<F
               });
 }
 
-Uptr ElfUnloadQuiescence::ImageAddressMap::LookupFunctionDescriptor(
-    const std::vector<Function>& entries, Uptr startPC, Uptr hintDescriptor)
+template<typename Entry>
+static Uptr LookupExactDescriptor(const std::vector<Entry>& entries, Uptr startPC, Uptr hintDescriptor)
 {
+    Entry key {};
+    key.startPC = startPC;
     const auto range = std::equal_range(
-        entries.begin(), entries.end(), Function { startPC, 0 },
-        [](const Function& a, const Function& b) { return a.startPC < b.startPC; });
+        entries.begin(), entries.end(), key,
+        [](const Entry& a, const Entry& b) { return a.startPC < b.startPC; });
     if (range.first == range.second) {
         return 0;
     }
@@ -572,19 +585,95 @@ Uptr ElfUnloadQuiescence::ImageAddressMap::LookupFunctionDescriptor(
     return range.first->descriptor;
 }
 
+Uptr ElfUnloadQuiescence::ImageAddressMap::LookupFunctionDescriptor(
+    const std::vector<Function>& entries, Uptr startPC, Uptr hintDescriptor)
+{
+    return LookupExactDescriptor(entries, startPC, hintDescriptor);
+}
+
+void ElfUnloadQuiescence::ImageAddressMap::BuildFunctionRanges(std::vector<Function>& functions)
+{
+    SortFunctionDescriptors(functions);
+    functionRanges.clear();
+    maxPC = 0;
+    functionRanges.reserve(functions.size());
+    for (const auto& function : functions) {
+        // MFuncDesc::codeSize (offset sizeof(U32)) is the exact
+        // .Lfunc_end - .Lfunc_begin emitted for every gc "cangjie"
+        // function. Without it the extent is unknown: never bridge to
+        // the next map entry, which may sit after native code.
+        if (function.startPC == 0 || function.descriptor == 0 ||
+            !ContainsRange(function.descriptor, sizeof(MFuncDesc))) {
+            continue;
+        }
+        U32 size = 0;
+        std::memcpy(&size, reinterpret_cast<const void*>(function.descriptor + sizeof(U32)), sizeof(size));
+        if (size == 0 || function.startPC > ~static_cast<Uptr>(0) - size ||
+            !ContainsRange(function.startPC, size, true, false)) {
+            continue;
+        }
+        if (!functionRanges.empty() && functionRanges.back().startPC == function.startPC &&
+            functionRanges.back().descriptor == function.descriptor) {
+            continue;
+        }
+        functionRanges.push_back({ function.startPC, function.startPC + size, function.descriptor });
+        maxPC = std::max(maxPC, function.startPC + size);
+    }
+    functionRanges.shrink_to_fit();
+}
+
+const ElfUnloadQuiescence::ImageAddressMap::FunctionRange*
+ElfUnloadQuiescence::ImageAddressMap::FindFunctionRange(Uptr key) const
+{
+    auto it = std::upper_bound(functionRanges.begin(), functionRanges.end(), key,
+                               [](Uptr value, const FunctionRange& entry) { return value < entry.startPC; });
+    const FunctionRange* found = nullptr;
+    const Uptr startPC = it != functionRanges.begin() ? (it - 1)->startPC : 0;
+    while (it != functionRanges.begin() && (it - 1)->startPC == startPC) {
+        --it;
+        if (key < it->endPC) { found = &*it; }
+    }
+    return found;
+}
+
 Uptr ElfUnloadQuiescence::ImageAddressMap::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor) const
 {
-    return LookupFunctionDescriptor(functions, startPC, hintDescriptor);
+    return LookupExactDescriptor(functionRanges, startPC, hintDescriptor);
 }
 
 Uptr ElfUnloadQuiescence::FindFunctionDescriptor(Uptr startPC, Uptr hintDescriptor)
 {
-    // CodeCache::find_blob selects the owning heap, then delegates its lookup.
     if constexpr (!RetainsNativeImages()) {
         AssertReaderActive();
     }
-    const auto image = RegisteredImageForAddress(startPC);
-    return image != nullptr ? image->FindFunctionDescriptor(startPC, hintDescriptor) : 0;
+    const ManagedCodeIndex* index = managedCodeIndex.load(std::memory_order_acquire);
+    Uptr descriptor = 0;
+    if (index != nullptr) {
+        index->VisitImages(startPC, [&](const ImageAddressMap& image) {
+            descriptor = image.FindFunctionDescriptor(startPC, hintDescriptor);
+            return descriptor != 0;
+        });
+    }
+    return descriptor;
+}
+
+ElfUnloadQuiescence::ResolvedFunction ElfUnloadQuiescence::FindFunctionByPC(Uptr pc, bool isReturnAddress)
+{
+    if constexpr (!RetainsNativeImages()) {
+        AssertReaderActive();
+    }
+    const Uptr key = (isReturnAddress && pc > 0) ? pc - 1 : pc;
+    const ManagedCodeIndex* index = managedCodeIndex.load(std::memory_order_acquire);
+    ResolvedFunction resolved { 0, 0 };
+    if (index != nullptr) {
+        index->VisitImages(key, [&](const ImageAddressMap& image) {
+            const auto* range = image.FindFunctionRange(key);
+            if (range == nullptr) { return false; }
+            resolved = { range->startPC, range->descriptor };
+            return true;
+        });
+    }
+    return resolved;
 }
 
 Uptr ElfUnloadQuiescence::RegisteredIdentity(Uptr metadata)
@@ -1004,6 +1093,7 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     // Dependency Begin and pending checks must not call into the platform
     // loader while dlclose is waiting in an image's fini callback.
     auto image = std::make_shared<ImageAddressMap>();
+    std::vector<ImageAddressMap::Function> functions;
     image->metadata = imageAddress;
     if (RetainsNativeImages()) {
         image->retained = RetainNativeImage(imageAddress, retainer, image->nativeReference);
@@ -1021,7 +1111,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
            reinterpret_cast<Uptr>(info.AllocationBase) == image->identity) {
         if (info.State == MEM_COMMIT) {
             image->ranges.push_back({ reinterpret_cast<Uptr>(info.BaseAddress), info.RegionSize,
-                                      (info.Protect & executable) != 0 });
+                                      (info.Protect & executable) != 0,
+                                      (info.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_EXECUTE)) == 0 });
         }
         cursor = reinterpret_cast<Uptr>(info.BaseAddress) + info.RegionSize;
     }
@@ -1036,7 +1127,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
                 auto* segment = reinterpret_cast<const segment_command_64*>(command);
                 if (segment->initprot != 0 && segment->vmsize != 0) {
                     image->ranges.push_back({ static_cast<Uptr>(segment->vmaddr + slide),
-                        static_cast<size_t>(segment->vmsize), (segment->initprot & VM_PROT_EXECUTE) != 0 });
+                        static_cast<size_t>(segment->vmsize), (segment->initprot & VM_PROT_EXECUTE) != 0,
+                        (segment->initprot & VM_PROT_READ) != 0 });
                 }
                 const auto* sections = reinterpret_cast<const section_64*>(segment + 1);
                 for (uint32_t j = 0; j != segment->nsects; ++j) {
@@ -1048,15 +1140,11 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
                     using Function = ImageAddressMap::Function;
                     static_assert(sizeof(Function) == 16, "MachO function map ABI");
                     const auto* records = reinterpret_cast<const Function*>(section.addr + slide);
-                    image->functions.assign(records, records + section.size / sizeof(Function));
+                    functions.assign(records, records + section.size / sizeof(Function));
                 }
             }
             command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
         }
-        // CodeCache::find_blob (codeCache.cpp:750-759): publish a PC index,
-        // never recover return-site metadata from an already removed frame.
-        ImageAddressMap::SortFunctionDescriptors(image->functions);
-        image->hasManagedCodeMap = !image->functions.empty();
         break;
     }
 #else
@@ -1074,7 +1162,8 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
             const auto& segment = loaded->dlpi_phdr[i];
             if (segment.p_type == PT_LOAD && segment.p_memsz != 0) {
                 map.ranges.push_back({ static_cast<Uptr>(loaded->dlpi_addr + segment.p_vaddr),
-                    static_cast<size_t>(segment.p_memsz), (segment.p_flags & PF_X) != 0 });
+                    static_cast<size_t>(segment.p_memsz), (segment.p_flags & PF_X) != 0,
+                    (segment.p_flags & PF_R) != 0 });
             }
         }
         return 1;
@@ -1084,36 +1173,33 @@ std::shared_ptr<const ElfUnloadQuiescence::ImageAddressMap> ElfUnloadQuiescence:
     // range. This works for ELF, COFF, and Mach-O without section-name or
     // file-header parsing in the signal-time lookup path.
     const auto* header = reinterpret_cast<const CJFileHeaderV2*>(imageAddress);
-    if (image->functions.empty() && (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) != 0 &&
+    if (functions.empty() && (header->flags & CJ_HEADER_FLAG_MANAGED_CODE_MAP) != 0 &&
         header->magic == CJ_METADATA_MAGIC &&
         header->version == CJ_METADATA_VERSION_V2) {
         // New startup objects append this range after the V2 header,
         // preserving the legacy CJFileHeaderV2 layout for older images/files.
         const Uptr mapAddress = imageAddress + sizeof(CJFileHeaderV2);
-        if (mapAddress >= imageAddress && image->Contains(mapAddress) &&
-            mapAddress <= ~static_cast<Uptr>(0) - sizeof(TableRangeV2) + 1 &&
-            image->Contains(mapAddress + sizeof(TableRangeV2) - 1)) {
+        if (mapAddress >= imageAddress && image->ContainsRange(mapAddress, sizeof(TableRangeV2))) {
             const auto* managedCodeMap = reinterpret_cast<const TableRangeV2*>(mapAddress);
             const auto mapBegin = managedCodeMap->begin;
             const auto mapEnd = managedCodeMap->end;
             const size_t recordSize = sizeof(Uptr) * 2;
-            if (mapBegin != 0 && mapEnd > mapBegin && image->Contains(mapBegin) &&
+            if (mapBegin != 0 && mapEnd > mapBegin && image->ContainsRange(mapBegin, mapEnd - mapBegin) &&
                 mapEnd - mapBegin >= recordSize && (mapEnd - mapBegin) % recordSize == 0) {
                 const auto* records = reinterpret_cast<const Uptr*>(mapBegin);
-                image->functions.reserve((mapEnd - mapBegin) / recordSize);
+                functions.reserve((mapEnd - mapBegin) / recordSize);
                 for (size_t i = 0; i < (mapEnd - mapBegin) / recordSize; ++i) {
                     const Uptr startPC = records[i * 2];
                     const Uptr descriptor = records[i * 2 + 1];
                     if (startPC != 0 && descriptor != 0 && image->Contains(startPC, true)) {
-                        image->functions.push_back({ startPC, descriptor });
+                        functions.push_back({ startPC, descriptor });
                     }
                 }
-                ImageAddressMap::SortFunctionDescriptors(image->functions);
-                image->hasManagedCodeMap = !image->functions.empty();
             }
         }
     }
     CHECK_DETAIL(image->Contains(imageAddress), "registered image must contain its metadata");
+    image->BuildFunctionRanges(functions);
     auto& maps = ImageMaps();
     std::lock_guard<std::mutex> lock(maps.mutex);
     // Concurrent native registration may have retained the same immutable
@@ -1194,15 +1280,9 @@ bool ElfUnloadQuiescence::IsManagedAddress(Uptr address)
 {
     if (address == 0) { return false; }
     const ManagedCodeIndex* index = managedCodeIndex.load(std::memory_order_acquire);
-    if (index == nullptr) { return false; }
-    const auto& ranges = index->ranges;
-    // First range whose start is strictly above address; its predecessor is
-    // the only candidate because ranges are sorted and non-overlapping.
-    auto it = std::upper_bound(ranges.begin(), ranges.end(), address,
-                               [](Uptr value, const ManagedCodeIndex::Range& range) { return value < range.start; });
-    if (it == ranges.begin()) { return false; }
-    --it;
-    return address < it->end;
+    return index != nullptr && index->VisitImages(address, [address](const ImageAddressMap& image) {
+        return image.FindFunctionRange(address) != nullptr;
+    });
 }
 
 bool ElfUnloadQuiescence::IsAddressInImage(Uptr address, Uptr imageAddress)

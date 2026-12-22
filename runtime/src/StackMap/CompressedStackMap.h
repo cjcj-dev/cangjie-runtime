@@ -135,11 +135,7 @@ public:
         if (funcDesc)
             stackmapStart = reinterpret_cast<U8*>(reinterpret_cast<FuncDescRef>(funcDesc)->GetStackMap());
         else {
-#if defined(__APPLE__)
-            FuncDescRef desc = MFuncDesc::GetFuncDesc(reinterpret_cast<FrameAddress*>(addr));
-#else
             FuncDescRef desc = MFuncDesc::GetFuncDesc(addr);
-#endif
             CHECK_DETAIL(desc != nullptr, "managed frame missing funcdesc startPC=%p ip=%p",
                          reinterpret_cast<const void*>(addr), reinterpret_cast<const void*>(framePC));
             stackmapStart = reinterpret_cast<U8*>(desc->GetStackMap());

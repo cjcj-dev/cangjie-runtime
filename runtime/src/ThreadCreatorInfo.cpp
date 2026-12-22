@@ -175,14 +175,14 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
 #endif
     if (caller.GetFA() == nullptr || caller.GetIP() == nullptr) { return true; }
     // Apply the same special-frame and linked-image checks as the full walk
-    // before reading the managed function entry slot.
+    // before resolving the managed function that contains the caller PC.
     if (caller.IsN2CStubFrame() || caller.IsReturnSafepointHandlerStubFrame() ||
         caller.IsSafepointHandlerStubFrame() || caller.IsC2RStubFrame() || caller.IsC2NStubFrame() ||
-        caller.IsStackGrowStubFrame() || caller.IsExclusiveStubFrame() || caller.IsRuntimeFrame() ||
+        caller.IsStackGrowStubFrame() || caller.IsExclusiveStubFrame() ||
 #ifdef INTERPRETER_ENABLED
         caller.IsInterpreterFrame() ||
 #endif
-        !ElfUnloadQuiescence::IsManagedAddress(reinterpret_cast<Uptr>(caller.GetIP()))) {
+        caller.IsRuntimeFrame()) {
         return false;
     }
     FrameInfo frame(caller, FrameType::MANAGED);
@@ -193,6 +193,7 @@ bool TryCaptureCreator(FrameAddress* entryFA, CreatorFrameInfo& result)
     }
     frame.SetFrameType(FrameType::MANAGED);
 #endif
+    frame.ResolveProcInfo();
     if (!frame.mFrame.IsAnchorFrame(mutator->GetUnwindContext().anchorFA)) {
         if (auto* descriptor = StackMetadataHelper::ResolveFuncDesc(frame)) {
             result = {reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()),

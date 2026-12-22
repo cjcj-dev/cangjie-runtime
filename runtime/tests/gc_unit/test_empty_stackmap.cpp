@@ -38,7 +38,6 @@ public:
     void SetGCThreshold(uint64_t) override {}
 };
 struct Metadata {
-    int32_t slot = 0;
     uint32_t unmappedCode[4] = {};
     int32_t descriptor[8] = {};
     alignas(Uptr) uint8_t stackmap[64] = {};
@@ -60,9 +59,6 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
         close(output[1]);
         signal(SIGABRT, SIG_DFL);
         static Metadata image;
-        if (descriptorPresent) {
-            image.slot = reinterpret_cast<char*>(image.descriptor) - reinterpret_cast<char*>(&image.slot);
-        }
         if (stackmapPresent) {
             image.descriptor[0] = reinterpret_cast<char*>(image.stackmap) - reinterpret_cast<char*>(image.descriptor);
         }
@@ -99,12 +95,11 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             eh.RestoreToCallerContext(context);
         } else if (entry == Entry::PROFILE || entry == Entry::PROFILE_EMPTY) {
 #if defined(__x86_64__)
-            struct { uintptr_t start; FrameAddress frame; FrameAddress anchor; } stack {};
-            stack.start = pc + 9; // compiler frame ABI: startPC at fa[-1] minus 9
+            struct { FrameAddress frame; FrameAddress anchor; } stack {};
             stack.frame.callerFrameAddress = &stack.anchor;
             UnwindContext context;
             context.frameInfo.mFrame.SetFA(&stack.frame);
-            context.frameInfo.mFrame.SetIP(image.code);
+            context.frameInfo.mFrame.SetIP(image.code + 1);
             context.anchorFA = reinterpret_cast<uint32_t*>(entry == Entry::PROFILE ? &stack.anchor : &stack.frame);
             MutatorManager manager;
             ProfileRuntime runtime(manager);
@@ -196,6 +191,7 @@ GC_TEST(ManagedMetadata, CallerSpNative) { CheckMetadata(Entry::CALLER_SP, false
 #endif
 
 #if defined(_WIN64)
+#include "Loader/BinaryFile/CjFile/CjFileMeta.h"
 #include "os/Windows/UnwindWin.h"
 #include <windows.h>
 #include <cstdlib>
@@ -203,6 +199,8 @@ using namespace MapleRuntime;
 extern "C" void MetadataNoDescriptor();
 extern "C" void MetadataNoMap();
 extern "C" void MetadataPresent();
+extern "C" U32 MetadataNoMapDesc[];
+extern "C" U32 MetadataPresentDesc[];
 namespace {
 void CheckWindowsMetadata(bool caller, int kind)
 {
@@ -210,10 +208,24 @@ void CheckWindowsMetadata(bool caller, int kind)
     // synthetic managed code: the product's PE lookup consumes it as input.
     auto function = kind == 0 ? MetadataNoDescriptor : kind == 1 ? MetadataNoMap : MetadataPresent;
     const Uptr pc = reinterpret_cast<Uptr>(function);
-    const Uptr ip = pc + 1;
+    const Uptr ip = pc + 2;
+    // For the missing descriptor case the IP is managed but there is no
+    // record at the .pdata entry. Both exact and return IPs are in range.
+    static struct {
+        CJFileHeaderV2 header {};
+        TableRangeV2 codeMap {};
+        ElfUnloadQuiescence::ImageAddressMap::Function record {};
+        U32 interiorDesc[8] { 0, 2 };
+    } image;
+    image.header.magic = CJ_METADATA_MAGIC;
+    image.header.version = CJ_METADATA_VERSION_V2;
+    image.header.flags = CJ_HEADER_FLAG_MANAGED_CODE_MAP;
+    image.codeMap = { reinterpret_cast<Uptr>(&image.record), reinterpret_cast<Uptr>(&image.record + 1) };
+    image.record = { kind == 0 ? pc + 1 : pc, reinterpret_cast<Uptr>(
+        kind == 0 ? image.interiorDesc : kind == 1 ? MetadataNoMapDesc : MetadataPresentDesc) };
     WinModuleManager modules;
     modules.Init();
-    ElfUnloadQuiescence::LinkImage(pc);
+    ElfUnloadQuiescence::LinkImage(reinterpret_cast<Uptr>(&image.header));
     alignas(16) Uptr storage[16] {};
     FrameAddress callerFrame {};
     FrameAddress currentFrame {};

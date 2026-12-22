@@ -29,7 +29,6 @@ public:
     inline int8_t GetStackTraceFormat() const;
     CString GetStringFromDict(U32 offset) const;
 
-    static FuncDescRef GetFuncDesc(FrameAddress *fa);
     static FuncDescRef GetFuncDesc(Uptr startPC, Uptr hintDescriptor = 0);
 
 private:
@@ -49,9 +48,6 @@ private:
 
     DISABLE_CLASS_IMPLICIT_CONSTRUCTORS(MFuncDesc);
     DISABLE_CLASS_IMPLICIT_DESTRUCTION(MFuncDesc);
-
-    static constexpr U32 STACK_OFFSET_IN_APPLE = 16u;
-    static constexpr uint32_t START_PC_OFFSET = 4u;
 };
 } // namespace MapleRuntime
 #endif // MRT_MFUNC_DESC_H
