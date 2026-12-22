@@ -14,6 +14,7 @@ mkdir -p "$OUT"; cd "$OUT" || exit 99
 # Same compile options as the product library (runtime/src/wasm/CMakeLists.txt), including wasm EH.
 FLAGS="--target=wasm32-wasi --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh -I$SRC"
 FAILS=0
+unset CJ_WASM_GC_POISON CJ_WASM_HEAP_REDZONE CJ_WASM_GOGC CJ_WASM_GC_EVERY
 "$CC" $FLAGS -std=c++17 -fexceptions -fwasm-exceptions -c "$SRC/CjWasmCleanup.cpp" -o cleanup.o || exit 99
 COMMON=(cleanup.o)
 for name in CjWasmThreads CjWasmJspi CjWasmHandles; do
@@ -30,6 +31,26 @@ sha256sum heap_test.wasm; echo "node=$("$NODE" --version) flags=$NODE_FLAGS"
 cat all.out
 grep -q '^HEAP_UNIT_FAILS=0$' all.out && [ $r -eq 0 ] || FAILS=$((FAILS+1))
 echo "mode all rc=$r"
+run_positive() {
+  local label=$1 mode=$2 marker=$3
+  shift 3
+  if env "$@" "$NODE" $NODE_FLAGS "$RUN" heap_test.wasm "$mode" > "$label.out" 2> "$label.err" &&
+      grep -q "^$marker$" "$label.out"; then
+    echo "PASS $label $*"
+  else
+    cat "$label.out" "$label.err"
+    echo "FAIL $label $*"
+    FAILS=$((FAILS+1))
+  fi
+}
+run_positive poison all HEAP_UNIT_FAILS=0 CJ_WASM_GC_POISON=1
+run_positive coalesce coalesce "PASS large_coalesce"
+run_positive coalesce_poison coalesce "PASS large_coalesce" CJ_WASM_GC_POISON=1
+run_positive coalesce_redzone coalesce "PASS large_coalesce" CJ_WASM_HEAP_REDZONE=1
+run_positive pacer_default pacer16 "PASS gogc_pacer"
+run_positive pacer_floor pacer8 "PASS gogc_pacer" CJ_WASM_GOGC=25
+run_positive pacer_scaled pacer24 "PASS gogc_pacer" CJ_WASM_GOGC=150
+run_positive pacer_off pacer_off "PASS gogc_pacer" CJ_WASM_GOGC=off
 # mode expected_rc expected_stderr_fragment
 while read -r mode want frag; do
   "$NODE" $NODE_FLAGS "$RUN" heap_test.wasm "$mode" > "$mode.out" 2> "$mode.err"; r=$?
@@ -46,6 +67,7 @@ wild_ti 139 outside linear memory
 tib_beyond 139 beyond its
 array_bounds 139 exceeds its
 negative_length 139 negative length -9223372036854775808
+negative_leaf_length 139 negative length -1
 frame_order 139 is not below its caller frame
 null_slot 139 entry 0 (0) is NULL
 table_in_heap 139 is NULL or inside the managed heap

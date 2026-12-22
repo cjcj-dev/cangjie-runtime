@@ -26,7 +26,7 @@ for mode in default wasi-threads js-threads; do
         if [[ $mode == js-threads ]]; then modeflags+=(-DCJW_JS=1); fi
         lib="$sr/lib/wasm32-wasi-threads"
         testfile=CjWasmThreadsTest
-        exports=(_initialize threads_test browser_wait_test threads_finish spawn_throw_test after_throw_test wasi_thread_start)
+        exports=(_initialize tlab_test tlab_finish threads_test browser_wait_test threads_finish spawn_throw_test after_throw_test wasi_thread_start)
         linkflags=(--shared-memory --import-memory --initial-memory=2097152 --max-memory=33554432)
     fi
     objects=()
@@ -48,7 +48,10 @@ for mode in default wasi-threads js-threads; do
     "$ld" --no-entry --export-memory "${linkflags[@]}" "${objects[@]}" -L"$lib" -lc -o "$dir/test.wasm"
     if [[ $mode == default ]]; then
         "$node" --experimental-wasm-jspi "$here/reactor_test.mjs" "$dir/test.wasm"
+        echo "Running reactor with CJ_WASM_GC_EVERY=1"
+        CJ_WASM_GC_EVERY=1 "$node" --experimental-wasm-jspi "$here/reactor_test.mjs" "$dir/test.wasm"
     else
+        timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" tlab
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode"
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" parked
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" throw

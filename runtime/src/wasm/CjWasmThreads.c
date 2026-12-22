@@ -150,6 +150,9 @@ void cjw_world_stop(void)
         if (!c) { break; }
         UnlockRegistry();
     }
+    // Includes parked owners. Flush before the begin hook or verifier can
+    // observe the heap, and before any bitmap pointers change.
+    for (CjwExecContext* c = contexts; c; c = c->next) { cjw_tlab_return(c); }
 #endif
 }
 
@@ -168,8 +171,6 @@ void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root)
         root(c->inFlightException, &c->inFlightException);
         root(c->currentThreadObj, &c->currentThreadObj);
         root(c->taskRoot, &c->taskRoot);
-        // Sweep reconstructs every free list, including these unused cells.
-        c->tlab = NULL;
     }
 }
 

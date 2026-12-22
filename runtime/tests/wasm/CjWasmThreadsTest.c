@@ -22,6 +22,73 @@ static void* New(size_t n)
     return p;
 }
 
+// Run without GC_EVERY so all twelve classes stay resident together.
+enum { CLASSES = 12, ROUNDS = 8 };
+static uintptr_t blocks[N][CLASSES];
+static _Atomic unsigned nextWorker, flushed;
+
+static void TlabWorker(void* unit, void* arg, void* type)
+{
+    (void)unit;
+    (void)arg;
+    (void)type;
+    unsigned id = atomic_fetch_add(&nextWorker, 1);
+    CjwExecContext* ctx = cjw_context();
+    const unsigned cells[CLASSES] = {16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128};
+    for (unsigned round = 0; round < ROUNDS; ++round) {
+        for (unsigned i = 0; i < CLASSES; ++i) {
+            uint8_t* p = New(cells[i] - 1);
+            if (!round) { blocks[id][i] = (uintptr_t)p; }
+            assert((uintptr_t)p == blocks[id][i] + cells[i] * round);
+            assert(ctx->tlab[i].base == blocks[id][i] && ctx->tlab[i].block);
+            assert(!p[8]);
+            p[8] = 1;
+        }
+    }
+    assert(ctx->pendingBytes);
+    atomic_fetch_add(&arrived, 1);
+    while (!atomic_load(&flushed)) { cjw_safepoint(); }
+    assert(!ctx->pendingBytes);
+    for (unsigned i = 0; i < CLASSES; ++i) { assert(!ctx->tlab[i].block); }
+    // Leave pending bytes and partially used blocks for detach.
+    (void)New(15);
+    (void)New(15);
+}
+
+static CjwGcStats beforeTlab;
+void tlab_test(void)
+{
+    cjw_reactor_check_ready();
+    cjw_gc_get_stats(&beforeTlab);
+    for (unsigned i = 0; i < N; ++i) {
+        assert(CJ_MCC_NewCJThreadNoReturn(TlabWorker, NULL, NULL, ti));
+    }
+    while (atomic_load(&arrived) < N) { cjw_safepoint(); }
+    for (unsigned i = 0; i < N; ++i) {
+        for (unsigned j = 0; j < i; ++j) {
+            for (unsigned k = 0; k < CLASSES; ++k) { assert(blocks[i][k] != blocks[j][k]); }
+        }
+    }
+    CjwGcStats s;
+    cjw_gc_get_stats(&s);
+    assert(s.collections == beforeTlab.collections);
+    assert(s.liveBytes - beforeTlab.liveBytes == N * ROUNDS * 768);
+    atomic_store(&flushed, 1);
+    cjw_reactor_leave();
+}
+
+void tlab_finish(void)
+{
+    cjw_reactor_check_ready();
+    CjwGcStats s;
+    cjw_gc_get_stats(&s);
+    assert(s.allocatedBytesTotal - beforeTlab.allocatedBytesTotal == N * (ROUNDS * 768 + 32));
+    cjw_collect();
+    cjw_gc_get_stats(&s);
+    assert(s.liveBytes <= beforeTlab.liveBytes);
+    cjw_reactor_leave();
+}
+
 static void Worker(void* unit, void* future, void* type)
 {
     (void)unit;

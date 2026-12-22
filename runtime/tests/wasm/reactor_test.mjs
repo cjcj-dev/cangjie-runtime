@@ -4,7 +4,7 @@ import { WASI } from 'node:wasi';
 
 const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 async function instance(init = () => {}) {
-  const wasi = new WASI({ version: 'preview1' });
+  const wasi = new WASI({ version: 'preview1', env: { CJ_WASM_GC_EVERY: process.env.CJ_WASM_GC_EVERY ?? '0' } });
   let settle;
   const suspend = new WebAssembly.Suspending(() => new Promise((resolve, reject) => { settle = { resolve, reject }; }));
   const { exports: e } = await WebAssembly.instantiate(module, {

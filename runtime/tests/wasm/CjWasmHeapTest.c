@@ -178,6 +178,13 @@ static void TestAtomicAlignment(void)
     Report("object_array_alignment", ok);
 }
 
+static int PoisonEnabled(void)
+{
+    const char* poison = getenv("CJ_WASM_GC_POISON");
+    const char* redzone = getenv("CJ_WASM_HEAP_REDZONE");
+    return (poison && *poison == '1') || (redzone && *redzone == '1');
+}
+
 static void TestUnrootedReclaimed(void)
 {
     int ok = 1;
@@ -185,6 +192,7 @@ static void TestUnrootedReclaimed(void)
     enum { N = 1000 };
     static void* objs[N];
     for (int i = 0; i < N; ++i) { objs[i] = NewObj(&tiLeaf); }
+    ((uint8_t*)objs[N / 2])[8] = 0x55;
     FrameStore fs; CjwRootFrame* f = Frame(&fs, 1);
     void* kept = NewObj(&tiLeaf);
     f->slots[0] = kept;
@@ -195,7 +203,7 @@ static void TestUnrootedReclaimed(void)
     for (int i = 0; i < N; ++i) { alive += Alive(objs[i]); }
     CHECK(alive == 0);
     CHECK(freed >= N * 16u);
-    CHECK(((uint8_t*)objs[N / 2])[8] == 0xDB);   // poisoned
+    CHECK(((uint8_t*)objs[N / 2])[8] == (PoisonEnabled() ? 0xDB : 0x55));
     CHECK(Alive(kept));                           // positive control in the same cycle
     Report("unrooted_reclaimed", ok);
 }
@@ -424,6 +432,115 @@ static void TestLargeReuse(void)
     Report("large_reuse", ok);
 }
 
+// Start with a single chunk. Free separated runs, then release their
+// intervening neighbour. Only a merge on both sides can fit the request.
+static int TestCoalesce(void)
+{
+    int ok = 1;
+    enum { QUARTER = 256 * 1024 };
+    FrameStore fs;
+    CjwRootFrame* f = Frame(&fs, 2);
+    TestLinkFrame(f);
+    f->slots[0] = NewBlob(QUARTER - 1);
+    uint8_t* hole = NewBlob(QUARTER - 1);
+    f->slots[1] = NewBlob(QUARTER - 1);
+    uint8_t* end = NewBlob(QUARTER - 1);
+    hole[8] = end[8] = 0x77;
+    CHECK(cjw_gc_collect() == 2 * QUARTER);
+    CHECK(hole[8] == (PoisonEnabled() ? 0xDB : 0x77));
+    f->slots[1] = NULL;
+    CHECK(cjw_gc_collect() == QUARTER);
+    uint8_t* joined = NewBlob(3 * QUARTER - 1);
+    CHECK(joined == hole && Stats().chunks == 1);
+    CHECK(joined[8] == 0 && joined[2 * QUARTER + 8] == 0);
+    TestUnlinkFrame(f);
+    Report("large_coalesce", ok);
+    return !ok;
+}
+
+static int TestPacer(unsigned expectedMiB)
+{
+    int ok = 1;
+    enum { MIB = 1 << 20 };
+    static void* live[16];
+    TestRegisterSlots(live, 16);
+    for (unsigned i = 0; i < 16; ++i) { live[i] = NewBlob(MIB - 1); }
+    (void)cjw_gc_collect();
+    CjwGcStats base = Stats();
+    CHECK(base.liveBytes == 16 * MIB);
+    unsigned limit = expectedMiB ? expectedMiB : 32;
+    for (unsigned i = 0; i < limit; ++i) { (void)NewBlob(MIB - 1); }
+    CHECK(Stats().collections == base.collections);
+    (void)NewObj(&tiLeaf);
+    CHECK(Stats().collections == base.collections + (expectedMiB != 0));
+    cjw_gc_set_auto_threshold(32);
+    (void)cjw_gc_collect();
+    base = Stats();
+    (void)NewBlob(31);
+    (void)NewBlob(31);
+    CHECK(Stats().collections == base.collections + 1);
+    Report("gogc_pacer", ok);
+    return !ok;
+}
+
+static void TestBitmapSwap(void)
+{
+    static const unsigned cells[] = {16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 144, 160, 192,
+        224, 256, 288, 320, 384, 448, 512, 576, 640, 768, 896, 1024, 1360, 2048};
+    int ok = 1;
+    (void)cjw_gc_collect();
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t count; void* slots[256]; } frame = {0};
+    TestLinkFrame((CjwRootFrame*)&frame);
+    for (unsigned cls = 0; cls < sizeof(cells) / sizeof(*cells); ++cls) {
+        unsigned cell = cells[cls];
+        unsigned n = 4096 / cell;
+        uint8_t* objects[256];
+        frame.count = n;
+        for (unsigned i = 0; i < n; ++i) {
+            objects[i] = NewBlob(cell - 1);
+            CHECK(cjw_heap_object_bytes(objects[i]) == cell);
+            objects[i][8] = 73;
+            // Last byte of the cell is the one-past address (I-SLACK).
+            frame.slots[i] = objects[i] + cell - 1;
+        }
+        (void)cjw_gc_collect();
+        CHECK(Stats().lastMarkedObjects == n);
+        for (unsigned i = 0; i < n; i += 2) { frame.slots[i] = NULL; }
+        CHECK(cjw_gc_collect() == ((n + 1) / 2) * cell);
+        for (unsigned i = 0; i < n; ++i) { CHECK(Alive(objects[i]) == (int)(i & 1)); }
+        for (unsigned i = 0; i < n; i += 2) {
+            uint8_t* recycled = NewBlob(cell - 1);
+            CHECK(recycled == objects[i] && recycled[8] == 0);
+            frame.slots[i] = recycled;
+        }
+        CHECK(cjw_gc_collect() == 0 && Stats().lastMarkedBytes == n * cell);
+        frame.count = 0;
+        CHECK(cjw_gc_collect() == n * cell);
+    }
+    TestUnlinkFrame((CjwRootFrame*)&frame);
+    Report("bitmap_swap_all_classes", ok);
+}
+
+static void TestLeafMark(void)
+{
+    int ok = 1;
+    (void)cjw_gc_collect();
+    FrameStore fs;
+    CjwRootFrame* f = Frame(&fs, 3);
+    TestLinkFrame(f);
+    f->slots[0] = f->slots[1] = NewObj(&tiLeaf);
+    f->slots[2] = NewArr(&tiU32Arr, 4, 4);
+    void* garbage = NewObj(&tiLeaf);
+    *Slot(f->slots[0], 0) = garbage;
+    *ArrSlot(f->slots[2], 0) = garbage;
+    (void)cjw_gc_collect();
+    CjwGcStats s = Stats();
+    CHECK(s.lastMarkedObjects == 2 && s.lastMarkedBytes == 24 + 40);
+    CHECK(!Alive(garbage) && Alive(f->slots[0]) && Alive(f->slots[2]));
+    TestUnlinkFrame(f);
+    Report("leaf_fast_mark", ok);
+}
+
 static void TestAutoThreshold(void)
 {
     int ok = 1;
@@ -634,7 +751,13 @@ int main(int argc, char** argv)
         return cjw_heap_is_object(o) && Stats().collections == 0 ? 0 : 1;
     }
     cjw_gc_enable();
+    if (strcmp(mode, "coalesce") == 0) { return TestCoalesce(); }
+    if (strcmp(mode, "pacer8") == 0) { return TestPacer(8); }
+    if (strcmp(mode, "pacer16") == 0) { return TestPacer(16); }
+    if (strcmp(mode, "pacer24") == 0) { return TestPacer(24); }
+    if (strcmp(mode, "pacer_off") == 0) { return TestPacer(0); }
     if (strcmp(mode, "all") == 0) {
+        TestBitmapSwap(); TestLeafMark();
         TestAllocBasic(); TestAtomicAlignment(); TestUnrootedReclaimed(); TestFrameRoot(); TestGctibFields(); TestRefArray();
         TestStructArray(); TestRuntimeStructArray(); TestPrimArray(); TestCycles(); TestStaticRoots(); TestStaticRootTable(); TestInternalRoots();
         TestDeepChain(); TestLargeReuse(); TestAutoThreshold(); TestMallocCoexist(); TestHooks(); TestM0Boundary(); TestVerifyHeap(); TestRuntimeTypeInfoTib(); TestCompleteFrame();
@@ -664,6 +787,10 @@ int main(int argc, char** argv)
         f->slots[0] = NewObj(&tiNoTib);
     } else if (strcmp(mode, "tib_beyond") == 0) {
         f->slots[0] = NewObj(&tiBeyond);
+    } else if (strcmp(mode, "negative_leaf_length") == 0) {
+        void* arr = NewArr(&tiU32Arr, 2, 4);
+        *(int64_t*)((uint8_t*)arr + CJW_ARRAY_LENGTH_OFFSET) = -1;
+        f->slots[0] = arr;
     } else if (strcmp(mode, "array_bounds") == 0 || strcmp(mode, "negative_length") == 0) {
         void* arr = NewArr(&tiRefArr, 2, 4);
         *(int64_t*)((uint8_t*)arr + CJW_ARRAY_LENGTH_OFFSET) = strcmp(mode, "negative_length") == 0 ? INT64_MIN : 100000;

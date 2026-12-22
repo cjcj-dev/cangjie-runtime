@@ -100,8 +100,11 @@ int cjw_heap_contains(const void* p);
 // collects and an explicit collection does nothing.
 void cjw_gc_enable(void);
 int cjw_gc_enabled(void);
-// Bytes allocated since the last collection that trigger an automatic
-// collection (only once collection is enabled). 0 disables automatic collection.
+// By default collect after allocating CJ_WASM_GOGC percent of the previous
+// live bytes (default 100, minimum 8 MiB, "off" disables the threshold).
+// This setter overrides pacing permanently, including across collections.
+// Zero disables threshold collections. Exhaustion can still trigger GC.
+// CJ_WASM_GC_POISON=1 or CJ_WASM_HEAP_REDZONE=1 poisons reclaimed cells.
 void cjw_gc_set_auto_threshold(size_t bytes);
 #define CJW_GC_DEFAULT_AUTO_THRESHOLD (8u << 20)
 // Runs one full collection and returns the number of bytes reclaimed (0 and

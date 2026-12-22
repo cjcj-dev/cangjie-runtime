@@ -7,13 +7,14 @@ const { module, memory, tid, arg } = workerData ?? {
   module: await WebAssembly.compile(readFileSync(process.argv[2])),
   memory: new WebAssembly.Memory({ initial: 32, maximum: 512, shared: true })
 };
-const wasi = new WASI({ version: 'preview1', env: { CJ_WASM_GC_EVERY: '1' } });
+const tlab = workerData?.tlab ?? (process.argv[4] === 'tlab');
+const wasi = new WASI({ version: 'preview1', env: tlab ? {} : { CJ_WASM_GC_EVERY: '1' } });
 const workers = [];
 const taskThrows = process.argv[4] === 'throw';
 let next = 1;
 function spawn(arg) {
   const tid = ++next;
-  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, tid, arg, taskThrows } });
+  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, tid, arg, taskThrows, tlab } });
   workers.push(new Promise((resolve, reject) => {
     worker.on('error', reject);
     worker.on('exit', code => code ? reject(new Error('worker exit ' + code)) : resolve());
@@ -37,6 +38,12 @@ if (workerData) {
     writeSync(2, `worker ${tid}: ${error.stack}\n`);
     throw error;
   }
+} else if (tlab) {
+  e.tlab_test();
+  assert.equal(workers.length, 4);
+  await Promise.all(workers);
+  e.tlab_finish();
+  console.log('PASS multi-class TLAB ownership, stats flush and detach');
 } else if (taskThrows) {
   e.spawn_throw_test();
   assert.equal(workers.length, 1);

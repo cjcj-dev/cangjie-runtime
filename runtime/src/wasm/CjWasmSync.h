@@ -6,6 +6,18 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 
+#define CJW_NCLASSES 29u
+
+// One owner per small block. No two cursors write the same bitmap word.
+typedef struct {
+    struct CjwBlock* block;
+    uint64_t* bits;
+    uintptr_t base;
+    uint32_t word;
+    uint64_t freeCache;
+    bool fresh;
+} CjwAllocCursor;
+
 // The collector reads rootTop only after the owning mutator has acknowledged
 // the stop request. The compiler updates the TLS slot directly.
 typedef struct CjwExecContext {
@@ -19,8 +31,10 @@ typedef struct CjwExecContext {
     char name[32]; // CJTHREAD_NAME_SIZE, including the terminator
     unsigned activeDepth;
     unsigned exclusiveDepth;
-    void* tlab;
-    unsigned tlabClass;
+#ifdef __wasm_atomics__
+    CjwAllocCursor tlab[CJW_NCLASSES];
+    size_t pendingBytes;
+#endif
 } CjwExecContext;
 
 // std.core.ThreadSnapshotInfo returned indirectly on wasm32.
