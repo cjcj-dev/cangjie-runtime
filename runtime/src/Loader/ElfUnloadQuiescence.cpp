@@ -670,6 +670,10 @@ void ElfUnloadQuiescence::ReleaseCountedAdmission()
     U64 previous = State().fetch_sub(1, std::memory_order_release);
     CHECK_DETAIL((previous & READER_MASK) != 0, "ELF unload reader counter underflow");
     if ((previous & READER_MASK) == 1 && (previous & WRITER_BIT) != 0) {
+        // Serialize the last reader's wakeup with Synchronize's transition
+        // from checking the count to waiting. Otherwise a wakeup in that
+        // window leaves the writer asleep after all readers have exited.
+        std::lock_guard<std::mutex> lock(DrainMutex());
         DrainCondition().notify_all();
     }
 }
