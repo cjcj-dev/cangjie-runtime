@@ -4,7 +4,14 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-# toolchain for linux12_x86_64
+# On Linux this is also the toolchain for project() and try_compile().
+# The flags below are specific to CJThread's include after project().
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_C_COMPILER_LOADED)
+    set(CMAKE_SYSTEM_PROCESSOR x86_64)
+    set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "macOS target architecture")
+    include("${CMAKE_CURRENT_LIST_DIR}/macos_cross.cmake")
+    return()
+endif()
 
 # platform
 set(PLATFORM_NAME "mac_x86_64_cangjie")
@@ -24,8 +31,11 @@ set(CMAKE_ASM_COMPILER_WORKS 1)
 set(CMAKE_ASM_ABI_COMPILED 1)
 
 # build tools
-set(CMAKE_C_COMPILER "clang")
-set(CMAKE_CXX_COMPILER "clang++")
+if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(CMAKE_C_COMPILER "clang")
+    set(CMAKE_CXX_COMPILER "clang++")
+    set(MACOS_ARCH_FLAG "-m64")
+endif()
 
 # compile flags for common
 option(CANGJIE_ENABLE_WERROR "Enable -Wall -Wextra warnings" ON)
@@ -46,7 +56,7 @@ set(CMAKE_C_FLAGS
     -Wundef \
     -Wcast-qual \
     -Wstrict-prototypes \
-    -m64 \
+    ${MACOS_ARCH_FLAG} \
     -std=c11 \
     -fno-strict-aliasing \
     -fno-omit-frame-pointer \
@@ -74,7 +84,7 @@ set(CMAKE_CXX_FLAGS
     -Woverloaded-virtual \
     -Wnon-virtual-dtor \
     -Wdelete-non-virtual-dtor \
-    -m64 \
+    ${MACOS_ARCH_FLAG} \
     -std=c++17 \
     -fno-strict-aliasing \
     -fno-omit-frame-pointer \
@@ -151,7 +161,7 @@ add_compile_definitions(
 
 # link flags
 set(CMAKE_SHARED_LINKER_FLAGS
-    "-m64 \
+    "${CMAKE_SHARED_LINKER_FLAGS} ${MACOS_ARCH_FLAG} \
     -rdynamic \
     -lpthread"
 )

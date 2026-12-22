@@ -98,7 +98,8 @@ cj_runtime_require_single_config_generator("${_runtime_multi_config}")
 # Use a compiler cache when one is on PATH. Rebuilds of this tree are dominated by recompiling
 # translation units that did not change, which is exactly what the cache removes. Set
 # CANGJIE_DISABLE_COMPILER_CACHE=ON to build without it.
-if(NOT CANGJIE_DISABLE_COMPILER_CACHE)
+if(NOT CANGJIE_DISABLE_COMPILER_CACHE AND NOT (MACOS_FLAG AND CMAKE_CROSSCOMPILING AND
+    (CMAKE_C_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER)))
     include(${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/RuntimeCompilerCache.cmake)
     cj_runtime_resolve_compiler_cache(_runtime_compiler_cache)
     if(NOT _runtime_compiler_cache STREQUAL "")
@@ -207,6 +208,20 @@ if (BUILD_DEMANGLE)
     add_subdirectory(src)
 endif() # BUILD_DEMANGLE
 
+# The configure-time and static-library builds must use the same host tools.
+if (MACOS_FLAG MATCHES 1)
+    set(_macos_cjthread "${CMAKE_COMMAND}" -E env)
+    foreach(tool CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_C_COMPILER_LAUNCHER
+            CMAKE_CXX_COMPILER_LAUNCHER CMAKE_AR CMAKE_RANLIB CMAKE_STRIP CMAKE_OSX_SYSROOT
+            CMAKE_INSTALL_NAME_TOOL)
+        string(REPLACE ";" "\;" value "${${tool}}")
+        list(APPEND _macos_cjthread "${tool}=${value}")
+    endforeach()
+    list(APPEND _macos_cjthread bash "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh"
+        -p "macos_${CMAKE_SYSTEM_PROCESSOR}" "${CMAKE_BUILD_TYPE}" STATIC "${CJTHREAD_SAN_PRARM}"
+        "${OTHER_DEFINITIONS}" "${CMAKE_INSTALL_PREFIX}" "${TARGET_ARCH}")
+endif()
+
 if (BUILD_CJTHREAD) # BUILD_CJTHREAD
 unset(_cjthread_result)
 set(_cjthread_previous_build_path "$ENV{CJTHREAD_BUILD_PATH}")
@@ -281,15 +296,8 @@ elseif (ANDROID_FLAG MATCHES 3) # for android-armv7a
     execute_process(COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p android_arm_cangjie ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH}
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
 elseif (MACOS_FLAG MATCHES 1)
-    if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
-        message("build cjthread for macos x86_64")
-        execute_process(COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p macos_x86_64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH}
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
-    else()
-        message("build cjthread for macos aarch64")
-        execute_process(COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p macos_aarch64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH}
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
-    endif()
+    execute_process(COMMAND ${_macos_cjthread}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
 elseif (IOS_FLAG MATCHES 1)
     message("build cjthread for ios")
     execute_process(COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p ios_cangjie ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH}
@@ -443,10 +451,21 @@ elseif (ANDROID_FLAG MATCHES 3)
     link_directories(${CLANG_LIB_PARENT_DIR})
     set(CMAKE_SYSTEM_PROCESSOR "arm")
 elseif (MACOS_FLAG MATCHES 1)
-    execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE output OUTPUT_STRIP_TRAILING_WHITESPACE)
-    # set(output "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
-    link_directories(${output}/usr/lib)
-    link_directories(/usr/local/lib)
+    if (CMAKE_OSX_SYSROOT)
+        set(macos_sdk "${CMAKE_OSX_SYSROOT}")
+    elseif (DEFINED ENV{SDKROOT} AND NOT "$ENV{SDKROOT}" STREQUAL "")
+        set(macos_sdk "$ENV{SDKROOT}")
+    else()
+        execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE macos_sdk OUTPUT_STRIP_TRAILING_WHITESPACE)
+    endif()
+    link_directories("${macos_sdk}/usr/lib")
+    if (NOT CMAKE_CROSSCOMPILING)
+        link_directories(/usr/local/lib)
+    elseif (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        # Darwin.cmake normally enables @rpath based on sw_vers, unavailable on Linux.
+        set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG "-Wl,-rpath,")
+        set(CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG "-Wl,-rpath,")
+    endif()
     set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0.0)
 elseif (IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
     set(IOS_PLATFORM "SIMULATOR")
@@ -731,9 +750,13 @@ function(install_runtime_postprocess component program relative_path)
         COMPONENT ${component})
 endfunction()
 
+set(STRIP_PROGRAM "${CMAKE_STRIP}")
+if (NOT STRIP_PROGRAM)
+    set(STRIP_PROGRAM strip)
+endif()
+
 if (CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
     message("strip: ${CMAKE_INSTALL_PREFIX}")
-    set(STRIP_PROGRAM strip)
     if(OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
         # System installed `strip` may not support aarch64 targets. We use llvm-strip in OHOS toolchain.
         if (OHOS_PUBLIC_SDK)
@@ -764,6 +787,13 @@ if (CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         install_runtime_postprocess(cangjie-trace "${STRIP_PROGRAM}"
             "runtime/lib/${TARGET_ARCH}/libcangjie-trace.dll" -p)
         endif()
+    elseif (MACOS_FLAG MATCHES 1 AND CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        # Strip before ld64.lld signs arm64 images. Installation must not rewrite them.
+        foreach(image cangjie-runtime cangjie-trace cjfilt)
+            if (TARGET ${image})
+                target_link_options(${image} PRIVATE "-Wl,-x,-S")
+            endif()
+        endforeach()
     elseif (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
         install_runtime_postprocess(cangjie-runtime "${STRIP_PROGRAM}"
             "runtime/lib/${TARGET_ARCH}/libcangjie-runtime.dylib" -x)
@@ -871,22 +901,13 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
             VERBATIM
         )
     elseif (MACOS_FLAG MATCHES 1)
-        if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
-            add_custom_command(TARGET cangjie-runtime-static POST_BUILD
-                COMMAND sh ${CMAKE_SOURCE_DIR}/build/build_cjthread.sh -p macos_x86_64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH} "apple_static_lib" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                VERBATIM
-            )
-        else()
-            add_custom_command(TARGET cangjie-runtime-static POST_BUILD
-                COMMAND sh ${CMAKE_SOURCE_DIR}/build/build_cjthread.sh -p macos_aarch64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} ${OTHER_DEFINITIONS} ${CMAKE_INSTALL_PREFIX} ${TARGET_ARCH} "apple_static_lib" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                VERBATIM
-            )
-        endif()
+        add_custom_command(TARGET cangjie-runtime-static POST_BUILD
+            COMMAND ${_macos_cjthread} apple_static_lib
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
     endif()
     install(TARGETS cangjie-runtime-static ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
     set_target_properties(cangjie-runtime-static PROPERTIES OUTPUT_NAME "cangjie-runtime")
 
-    set(STRIP_PROGRAM strip)
     if((CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel") AND NOT (WINDOWS_FLAG MATCHES 1))
         if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
         install_runtime_postprocess(cangjie-runtime "${STRIP_PROGRAM}"

@@ -17,6 +17,7 @@ import argparse
 
 # Get the directory where the script is located as the execution directory
 script_path = os.path.dirname(os.path.abspath(__file__))
+DARWIN_TARGETS = ("darwin-aarch64", "darwin-x86_64")
 
 
 def nonnegative_jobs(value):
@@ -129,6 +130,29 @@ def do_clean(args):
     print("Cleaned successfully.")
     sys.exit(0)
 
+def darwin_cross_options(args, arch):
+    sysroot = os.path.abspath(args.target_sysroot)
+    os.environ["SDKROOT"] = sysroot
+    if args.target_toolchain:
+        tools = os.path.abspath(args.target_toolchain)
+        if os.path.isdir(os.path.join(tools, "bin")):
+            tools = os.path.join(tools, "bin")
+        os.environ["PATH"] = tools + os.pathsep + os.environ["PATH"]
+
+    options = [
+        "-DCMAKE_SYSTEM_NAME=Darwin",
+        f"-DCMAKE_SYSTEM_PROCESSOR={arch}",
+        f"-DCMAKE_OSX_SYSROOT={sysroot}",
+        f"-DCMAKE_TOOLCHAIN_FILE={script_path}/build/cmake/toolchain/macos_{arch}.cmake",
+    ]
+    for name in ("CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_C_COMPILER_LAUNCHER",
+                 "CMAKE_CXX_COMPILER_LAUNCHER", "CMAKE_AR", "CMAKE_RANLIB", "CMAKE_STRIP",
+                 "CMAKE_INSTALL_NAME_TOOL"):
+        if os.getenv(name):
+            options.append(f"-D{name}={os.environ[name]}")
+    return options
+
+
 def do_build(args):
     # Get script arguments
     target_args = args.target
@@ -151,6 +175,13 @@ def do_build(args):
     # Define paths
     host_arch = platform.machine()
     host_os_name = platform.system().lower()
+    darwin_cross = target_args in DARWIN_TARGETS
+    if darwin_cross:
+        if host_os_name != "linux":
+            sys.exit("Explicit Darwin targets require a Linux host. Use --target native on macOS.")
+        args.target_sysroot = args.target_sysroot or os.getenv("MACOS_SDK_ROOT") or os.getenv("SDKROOT")
+        if not args.target_sysroot:
+            sys.exit("Darwin cross-compilation requires --target-sysroot, MACOS_SDK_ROOT or SDKROOT")
 
     # Adjust CMAKE_INSTALL_PREFIX based on target_args
     # Android API 23 is the baseline (no version suffix); 26/31 carry the suffix; ARM keeps 23.
@@ -183,15 +214,7 @@ def do_build(args):
         print(f"Error removing {cmakebuild_dir} directory: {e}")
         sys.exit(1)
 
-    if target_args in ('native'):
-        target_arch = host_arch
-    elif target_args in ('ohos-x86_64', 'ohos-aarch64', 'ohos-arm', 'windows-x86_64',
-                         'android-x86_64', 'android-aarch64', 'android23-aarch64', 'android26-aarch64', 'android31-aarch64', 'android23-arm',
-                         'ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'):
-        target_arch = target_args.rsplit('-', 1)[1]
-    else:
-        target_arch = None
-
+    target_arch = host_arch if target_args == 'native' else target_args.rsplit('-', 1)[1]
     target_arch = target_arch.lower()
     if target_arch == "arm64":
         target_arch = "aarch64"
@@ -224,13 +247,23 @@ def do_build(args):
         exe_linker_flags = "-Wl,--no-insert-timestamp"
 
     mode = mode.capitalize()
-    macos_flag = 1 if platform.system().lower() == 'darwin' else 0
+    macos_flag = 1 if host_os_name == 'darwin' or darwin_cross else 0
     if macos_flag:
         os.environ["ZERO_AR_DATE"] = "1"
     hwasan_flag = 1 if args.hwasan == True else 0
     euler_flag = 1 if args.euler_flag == True else 0
     # Perform different build actions based on the target_args
-    if target_args == "native":
+    if target_args == "native" or darwin_cross:
+        if darwin_cross:
+            toolchain_options = darwin_cross_options(args, target_arch)
+        else:
+            toolchain_options = [
+                "-DCMAKE_C_COMPILER=clang",
+                "-DCMAKE_CXX_COMPILER=clang++",
+                "-DCMAKE_AR_PATH=ar",
+                "-DCMAKE_SHARED_LINKER_FLAGS={}".format(shared_linker_flags),
+                "-DCMAKE_EXE_LINKER_FLAGS={}".format(exe_linker_flags),
+            ]
         cmake_command = [
             "cmake",
             "-DCMAKE_INSTALL_PREFIX={}_{}".format(install_prefix, target_arch),
@@ -253,11 +286,7 @@ def do_build(args):
             "-DDUMPADDRESS_FLAG=0",
             "-DCJ_SDK_VERSION={}".format(version),
             "-DDISABLE_VERSION_CHECK=1",
-            "-DCMAKE_C_COMPILER=clang",
-            "-DCMAKE_CXX_COMPILER=clang++",
-            "-DCMAKE_AR_PATH=ar",
-            "-DCMAKE_SHARED_LINKER_FLAGS={}".format(shared_linker_flags),
-            "-DCMAKE_EXE_LINKER_FLAGS={}".format(exe_linker_flags),
+            *toolchain_options,
             "-S", ".", "-B", "CMakebuild"
         ]
         build_target(cmake_command, args)
@@ -435,7 +464,7 @@ def do_build(args):
         build_target(cmake_command, args)
 
     else:
-        print("Invalid build target, build targets include: native, windows-x86_64, ohos-aarch64, ohos-x86_64, \
+        print("Invalid build target, build targets include: native, darwin-aarch64, darwin-x86_64, windows-x86_64, ohos-aarch64, ohos-x86_64, \
                ohos-arm, android-aarch64, android23-aarch64, android26-aarch64, android31-aarch64, android-x86_64, android23-arm, \
                ios-aarch64, ios-simulator-aarch64, ios-simulator-x86_64")
         sys.exit(1)
@@ -511,6 +540,7 @@ if __name__ == "__main__":
         "--target",
         choices=[
             "native",
+            *DARWIN_TARGETS,
             "windows-x86_64",
             "ohos-aarch64",
             "ohos-x86_64",
@@ -527,7 +557,7 @@ if __name__ == "__main__":
         ],
         metavar="TARGET",
         default="native",
-        help="Target platform: native, windows-x86_64, ohos-aarch64, ohos-x86_64, ohos-arm, ios-simulator-aarch64, ios-simulator-x86_64, \
+        help="Target platform: native, darwin-aarch64, darwin-x86_64, windows-x86_64, ohos-aarch64, ohos-x86_64, ohos-arm, ios-simulator-aarch64, ios-simulator-x86_64, \
               ios-aarch64, android-aarch64, android23-aarch64, android26-aarch64, android31-aarch64, android-x86_64, android23-arm"
     )
     b.add_argument("--testable-internals", action="store_true", help="Enable native runtime internal test hooks.")
