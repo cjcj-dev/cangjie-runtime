@@ -18,6 +18,12 @@ import argparse
 # Get the directory where the script is located as the execution directory
 script_path = os.path.dirname(os.path.abspath(__file__))
 DARWIN_TARGETS = ("darwin-aarch64", "darwin-x86_64")
+# iOS target: (SDK environment variable, toolchain file), used when cross-compiling from Linux.
+IOS_TARGETS = {
+    "ios-aarch64": ("IPHONEOS_SDK_ROOT", "ios_cangjie"),
+    "ios-simulator-aarch64": ("IPHONESIMULATOR_SDK_ROOT", "ios_simulator_aarch64_cangjie"),
+    "ios-simulator-x86_64": ("IPHONESIMULATOR_SDK_ROOT", "ios_simulator_x86_64_cangjie"),
+}
 
 
 def nonnegative_jobs(value):
@@ -130,7 +136,7 @@ def do_clean(args):
     print("Cleaned successfully.")
     sys.exit(0)
 
-def darwin_cross_options(args, arch):
+def apple_cross_options(args, system_name, arch, toolchain):
     sysroot = os.path.abspath(args.target_sysroot)
     os.environ["SDKROOT"] = sysroot
     if args.target_toolchain:
@@ -140,10 +146,10 @@ def darwin_cross_options(args, arch):
         os.environ["PATH"] = tools + os.pathsep + os.environ["PATH"]
 
     options = [
-        "-DCMAKE_SYSTEM_NAME=Darwin",
+        f"-DCMAKE_SYSTEM_NAME={system_name}",
         f"-DCMAKE_SYSTEM_PROCESSOR={arch}",
         f"-DCMAKE_OSX_SYSROOT={sysroot}",
-        f"-DCMAKE_TOOLCHAIN_FILE={script_path}/build/cmake/toolchain/macos_{arch}.cmake",
+        f"-DCMAKE_TOOLCHAIN_FILE={script_path}/build/cmake/toolchain/{toolchain}.cmake",
     ]
     for name in ("CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_C_COMPILER_LAUNCHER",
                  "CMAKE_CXX_COMPILER_LAUNCHER", "CMAKE_AR", "CMAKE_RANLIB", "CMAKE_STRIP",
@@ -182,6 +188,12 @@ def do_build(args):
         args.target_sysroot = args.target_sysroot or os.getenv("MACOS_SDK_ROOT") or os.getenv("SDKROOT")
         if not args.target_sysroot:
             sys.exit("Darwin cross-compilation requires --target-sysroot, MACOS_SDK_ROOT or SDKROOT")
+    ios_cross = host_os_name == "linux" and target_args in IOS_TARGETS
+    if ios_cross:
+        sdk_variable = IOS_TARGETS[target_args][0]
+        args.target_sysroot = args.target_sysroot or os.getenv(sdk_variable)
+        if not args.target_sysroot:
+            sys.exit(f"{target_args} cross-compilation requires --target-sysroot or {sdk_variable}")
 
     # Adjust CMAKE_INSTALL_PREFIX based on target_args
     # Android API 23 is the baseline (no version suffix); 26/31 carry the suffix; ARM keeps 23.
@@ -248,14 +260,14 @@ def do_build(args):
 
     mode = mode.capitalize()
     macos_flag = 1 if host_os_name == 'darwin' or darwin_cross else 0
-    if macos_flag:
+    if macos_flag or ios_cross:
         os.environ["ZERO_AR_DATE"] = "1"
     hwasan_flag = 1 if args.hwasan == True else 0
     euler_flag = 1 if args.euler_flag == True else 0
     # Perform different build actions based on the target_args
     if target_args == "native" or darwin_cross:
         if darwin_cross:
-            toolchain_options = darwin_cross_options(args, target_arch)
+            toolchain_options = apple_cross_options(args, "Darwin", target_arch, f"macos_{target_arch}")
         else:
             toolchain_options = [
                 "-DCMAKE_C_COMPILER=clang",
@@ -416,15 +428,16 @@ def do_build(args):
         ]
         build_target(cmake_command, args)
 
-    elif target_args in ["ios-aarch64", "ios-simulator-aarch64", "ios-simulator-x86_64"]:
-        if args.target_toolchain == None:
+    elif target_args in IOS_TARGETS:
+        if args.target_toolchain == None and not ios_cross:
             print("Please configure ios toolchain, for example '/root/workspace/ios_dep_files/'")
             sys.exit(1)
         if args.target_sysroot == None:
             print("Please configure ios sysroot, for example from 'xcrun --sdk iphoneos --show-sdk-path'")
             sys.exit(1)
-        os.environ["PATH"] = os.path.join(args.target_toolchain, "bin") + ":" + os.environ["PATH"]
-        os.environ["SDKROOT"] = os.path.join(args.target_sysroot)
+        if not ios_cross:
+            os.environ["PATH"] = os.path.join(args.target_toolchain, "bin") + ":" + os.environ["PATH"]
+            os.environ["SDKROOT"] = os.path.join(args.target_sysroot)
         # ios_flag: 1 means ios-aarch64 real device; 0 means ios simulator or non-ios.
         # ios_simulator_flag: 1 means aarch64 simulator; 2 means x86_64 simulator; 0 means not simulator.
         ios_flag = "1" if target_args == "ios-aarch64" else "0"
@@ -456,11 +469,13 @@ def do_build(args):
             "-DDUMPADDRESS_FLAG=0",
             "-DCJ_SDK_VERSION={}".format(version),
             "-DDISABLE_VERSION_CHECK=1",
-            "-DCMAKE_SYSTEM_NAME=iOS",
-            "-DCMAKE_OSX_SYSROOT={}".format(args.target_sysroot),
             "-DCMAKE_OSX_ARCHITECTURES={}".format("arm64" if target_arch == "aarch64" else target_arch),
             "-S", ".", "-B", "CMakebuild"
         ]
+        if ios_cross:
+            cmake_command[1:1] = apple_cross_options(args, "iOS", target_arch, IOS_TARGETS[target_args][1])
+        else:
+            cmake_command[1:1] = ["-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT={}".format(args.target_sysroot)]
         build_target(cmake_command, args)
 
     else:

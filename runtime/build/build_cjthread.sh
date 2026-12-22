@@ -58,13 +58,13 @@ elif [ "$1" = "-p" ];then
         -DCMAKE_C_COMPILER_LAUNCHER="${CJTHREAD_C_LAUNCHER}" \
         -DCMAKE_CXX_COMPILER_LAUNCHER="${CJTHREAD_CXX_LAUNCHER}" \
         -DCMAKE_ASM_COMPILER_LAUNCHER="${CJTHREAD_ASM_LAUNCHER}" "${CJTHREAD_PATH}"
-    elif [ "${2#macos_}" != "$2" ]; then
+    elif [ "${2#macos_}" != "$2" ] || { [ "$(uname -s)" = Linux ] && [ "${2#ios_}" != "$2" ]; }; then
       if [ "$(uname -s)" = Linux ]; then
-        macos_toolchain="${PROJECT_PATH}/build/cmake/toolchain/$2.cmake"
+        apple_toolchain="${PROJECT_PATH}/build/cmake/toolchain/$2.cmake"
       fi
       cmake -DTARGET="$2" -DCMAKE_BUILD_TYPE="$3" -DLIBTYPE="$4" -DBUILDING_STAGE="$5" $6 \
         -DCMAKE_INSTALL_PREFIX="$7" -DTARGET_ARCH="$8" -DBUILD_APPLE_STATIC="$9" \
-        ${macos_toolchain:+"-DCMAKE_TOOLCHAIN_FILE=$macos_toolchain"} \
+        ${apple_toolchain:+"-DCMAKE_TOOLCHAIN_FILE=$apple_toolchain"} \
         ${CMAKE_C_COMPILER:+"-DCMAKE_C_COMPILER=$CMAKE_C_COMPILER"} \
         ${CMAKE_CXX_COMPILER:+"-DCMAKE_CXX_COMPILER=$CMAKE_CXX_COMPILER"} \
         ${CMAKE_C_COMPILER_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$CMAKE_C_COMPILER_LAUNCHER"} \

@@ -6,6 +6,14 @@
 
 # toolchain for ios_simulator_x86_64
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_C_COMPILER_LOADED)
+    set(CMAKE_SYSTEM_PROCESSOR x86_64)
+    set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "iOS target architecture")
+    set(IOS_TARGET_TRIPLE x86_64-apple-ios11.0-simulator)
+    include("${CMAKE_CURRENT_LIST_DIR}/ios_cross.cmake")
+    return()
+endif()
+
 # Platform
 set(PLATFORM_NAME "ios_simulator_x86_64_cangjie")
 
@@ -24,8 +32,10 @@ set(CMAKE_ASM_COMPILER_WORKS 1)
 set(CMAKE_ASM_ABI_COMPILED 1)
 
 # The build tools
-set(CMAKE_C_COMPILER "clang")
-set(CMAKE_CXX_COMPILER "clang++")
+if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(CMAKE_C_COMPILER "clang")
+    set(CMAKE_CXX_COMPILER "clang++")
+endif()
 
 # The compile flags for common
 option(CANGJIE_ENABLE_WERROR "Enable -Wall -Wextra warnings" ON)
@@ -152,8 +162,11 @@ add_compile_definitions(
 )
 
 # The link flags
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(_cross_linker_flags "${CMAKE_SHARED_LINKER_FLAGS}")
+endif()
 set(CMAKE_SHARED_LINKER_FLAGS
-    "-m64 \
+    "${_cross_linker_flags} -m64 \
     -rdynamic \
     -lpthread"
 )
