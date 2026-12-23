@@ -74,6 +74,9 @@ bool UnwindContext::UnwindToCallerContext(UnwindContext& caller, UnwindContextSt
             n2cSlotData->status == UnwindContextStatus::UNKNOWN) {
             caller.frameInfo.mFrame.SetFA(n2cSlotData->fa);
             caller.frameInfo.mFrame.SetIP(n2cSlotData->pc);
+            // Jumping directly to the saved C2N/Exclusive stub bypasses
+            // GetCallerFrameInfo(&CJ_MCC_C2NStub), so reset uwCtxStatus here.
+            uwCtxStatus = UnwindContextStatus::RELIABLE;
         } else if (n2cSlotData->status == UnwindContextStatus::RELIABLE) {
             frameInfo.mFrame.UnwindToCallerMachineFrame(caller.frameInfo, uwCtxStatus);
         }

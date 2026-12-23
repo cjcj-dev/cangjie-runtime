@@ -85,7 +85,13 @@ void StackFrameStream::CheckTopUnwindContextAndInit(UnwindContext& uwContext)
     }
 
 #ifdef _WIN64
-    uwCtxStatus = uwContext.GetUnwindContextStatus();
+    // GoIntoNativeCode marks a saved C2N/Exclusive stub context RISKY so top-of-stack
+    // initialization uses it instead of live native frames; unwinding starts at that
+    // stub boundary whose caller is managed (mirroring UnwindWin.cpp:104-106).
+    uwCtxStatus = (uwContext.frameInfo.mFrame.IsC2NStubFrame() ||
+                   uwContext.frameInfo.mFrame.IsExclusiveStubFrame())
+        ? UnwindContextStatus::RELIABLE
+        : uwContext.GetUnwindContextStatus();
 #endif
 }
 

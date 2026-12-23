@@ -317,4 +317,30 @@ GC_TEST(UnwindRegress, WindowsC2NPrivateCallerSP)
                      sizeof(FrameAddress) + (test.type == FrameType::C2N_STUB ? 16 : 0));
     }
 }
+
+GC_TEST(UnwindRegress, WindowsN2CStubJumpResetsUwCtxStatus)
+{
+    struct {
+        N2CSlotData slot;
+        FrameAddress fa;
+    } n2cFrame{};
+    FrameAddress savedC2NFA{};
+    uint32_t savedC2NPC = 0;
+    for (UnwindContextStatus slotStatus :
+         {UnwindContextStatus::RISKY, UnwindContextStatus::SIGNAL_STATUS, UnwindContextStatus::UNKNOWN}) {
+        n2cFrame.slot.fa = &savedC2NFA;
+        n2cFrame.slot.pc = &savedC2NPC;
+        n2cFrame.slot.status = slotStatus;
+        UnwindContext n2cCtx;
+        n2cCtx.frameInfo.SetFrameType(FrameType::N2C_STUB);
+        n2cCtx.frameInfo.mFrame.SetFA(&n2cFrame.fa);
+        UnwindContext caller;
+        UnwindContextStatus uwCtxStatus = UnwindContextStatus::RISKY;
+        GC_EXPECT_TRUE(n2cCtx.UnwindToCallerContext(caller, uwCtxStatus));
+        GC_EXPECT_EQ(caller.frameInfo.mFrame.GetFA(), &savedC2NFA);
+        GC_EXPECT_EQ(caller.frameInfo.mFrame.GetIP(), &savedC2NPC);
+        GC_EXPECT_EQ(caller.GetUnwindContextStatus(), UnwindContextStatus::RELIABLE);
+        GC_EXPECT_EQ(uwCtxStatus, UnwindContextStatus::RELIABLE);
+    }
+}
 #endif

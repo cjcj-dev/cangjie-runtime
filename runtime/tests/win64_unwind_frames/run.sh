@@ -7,6 +7,9 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -I"$src/os/Windows" "$here/unwind_info_test.cpp" -o "$out/unwind_info_test"
 "$out/unwind_info_test"
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -D_WIN64 -I"$src" -I"$src/../include" \
+    "$here/n2c_unwind_status_test.cpp" "$src/UnwindStack/UnwindContext.cpp" -o "$out/n2c_unwind_status_test"
+"$out/n2c_unwind_status_test"
 [ $# -ge 1 ] || { echo "SKIP local region stub: no llvm-mingw given"; exit 0; }
 # Only the macros and one stub: the full file references the whole runtime.
 {
