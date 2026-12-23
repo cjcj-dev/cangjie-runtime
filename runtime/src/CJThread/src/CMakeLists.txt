@@ -81,7 +81,11 @@ if (NOT STRIP_PROGRAM)
     set(STRIP_PROGRAM strip)
 endif()
 
-if(CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel")
+# The OHOS toolchains compile with -flto, so the archive holds LLVM bitcode, which strip cannot read.
+set(CJTHREAD_LTO_REGEX "(^|[ \t])-flto([= \t]|$)")
+if(CMAKE_C_FLAGS MATCHES "${CJTHREAD_LTO_REGEX}" OR CMAKE_CXX_FLAGS MATCHES "${CJTHREAD_LTO_REGEX}")
+    message(STATUS "Not stripping libcangjie-thread.a: LTO bitcode archive")
+elseif(CMAKE_BUILD_TYPE MATCHES "Release" OR CMAKE_BUILD_TYPE MATCHES "MinSizeRel")
     if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     install_cjthread_postprocess("${STRIP_PROGRAM}" -x)
     else()

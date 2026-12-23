@@ -26,7 +26,9 @@ foreach(host wasi js)
     set_target_properties(${target} PROPERTIES OUTPUT_NAME cangjie-runtime
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/js")
   endif()
-  target_compile_options(${target} PRIVATE --target=wasm32-wasi --sysroot=${WASI_SYSROOT}
+  # wasm32-wasip1 is the current name of wasm32-wasi. Clang searches <sysroot>/include for both, and
+  # nothing is linked here, so sysroots that only provide lib/wasm32-wasi work too.
+  target_compile_options(${target} PRIVATE --target=wasm32-wasip1 --sysroot=${WASI_SYSROOT}
     -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh)
   if(CJW_THREADS)
     # Clang driver spelling of the LLVM features -mattr=+atomics,+bulk-memory.
