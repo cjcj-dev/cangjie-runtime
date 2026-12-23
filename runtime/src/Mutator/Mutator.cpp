@@ -818,8 +818,13 @@ intptr_t Mutator::FixExtendedStack(intptr_t frameBase, uint32_t adjustedSize, vo
                          reinterpret_cast<const void*>(caller.frameInfo.GetFuncStartPC()), reinterpret_cast<const void*>(caller.frameInfo.mFrame.GetIP()));
             CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                          reinterpret_cast<const void*>(caller.frameInfo.GetFuncStartPC()), reinterpret_cast<const void*>(caller.frameInfo.mFrame.GetIP()));
+#if defined(_WIN64)
+            uint64_t callerSp = GetStackGrowCallerLowSP(Runtime::Current().GetWinModuleManager(),
+                                                        static_cast<uintptr_t>(frameBase), adjustedSize);
+#else
             const uint32_t frameSize = FramePrologue(funcDesc->GetStackMap()).GetFrameSize();
-#if defined(__x86_64__)
+#endif
+#if defined(__x86_64__) && !defined(_WIN64)
             // 8 is the slot length of returnaddr.
             uint64_t callerSp = *reinterpret_cast<intptr_t*>(frameBase) - frameSize + 8;
 #elif defined(__aarch64__)

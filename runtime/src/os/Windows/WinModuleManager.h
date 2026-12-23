@@ -37,14 +37,9 @@ this build needs -DNOMINMAX (see runtime/src/os/Windows/WinModuleManager.h)"
 #include "Base/CString.h"
 #include "Base/Types.h"
 #include "Common/StackType.h"
+#include "Win64UnwindInfo.h"
 
 namespace MapleRuntime {
-struct RuntimeFunction {
-    uint32_t startAddress;
-    uint32_t endAddress;
-    uint32_t unwindInfoOffset;
-};
-
 // windows module means dll or exe loaded in memory.
 class WinModule {
 public:

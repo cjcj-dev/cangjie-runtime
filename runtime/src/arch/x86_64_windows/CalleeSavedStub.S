@@ -179,7 +179,10 @@
     .seh_savereg %rbx, CalleeSavedRegistersStubFrameSize - 56
     .seh_endprologue
 
-    movq    0(%rbp), %rcx
+    // The caller's RBP is not its frame address on Win64; ask the unwinder.
+    movq    %rbp, %rcx
+    callq   MRT_GetStubCallerFrameAddress
+    movq    %rax, %rcx
     callq   \funcName
 
     callq   MRT_GetThreadLocalData

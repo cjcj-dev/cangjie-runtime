@@ -191,3 +191,4 @@ wasm                                      manual     wasm32-wasi heap/GC unit te
 wave2_diagnostics manual Linux: run.sh <runtime/bounds SO directory> <private output directory>; builds C++ loader/dump controls against the supplied product.
 spawn_creator_frame.cj                    manual     paired Cangjie compiler and runtime; compile with -g -O2 and verify the creator frame at both future and no-return spawn entries
 aarch64_stub_frames                       manual     run.sh; needs clang, aarch64-linux-gnu-gcc and qemu-aarch64 (or an AArch64 host with QEMU=); runs the Linux, macOS and iOS N2C, exclusive-scope and I2N stubs against fake callbacks and checks callee-saved registers
+win64_unwind_frames manual run.sh [llvm-mingw bin directory]; decodes multi-allocation and chained UNWIND_INFO, checks Win64 frame address and stack growth arithmetic, and with wine runs the real local region stub

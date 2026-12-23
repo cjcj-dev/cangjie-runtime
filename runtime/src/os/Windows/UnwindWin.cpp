@@ -9,6 +9,7 @@
 #include "Loader/ElfUnloadQuiescence.h"
 
 #include "Base/Log.h"
+#include "Common/Runtime.h"
 #include "Common/StackType.h"
 #include "Mutator/Mutator.h"
 
@@ -18,56 +19,15 @@ extern uintptr_t CJ_MCC_N2CStub;
 extern uintptr_t unwindPCForN2CStub;
 
 namespace MapleRuntime {
-static uint32_t GetSlotsNum(const UnwindCode& unwindCode)
+static uint32_t GetStackOffset(const WinModule& module, const RuntimeFunction& runtimeFunc)
 {
-    switch (unwindCode.GetUnwindOp()) {
-        case PUSH_NON_VOL:
-        case ALLOC_SMALL:
-        case SET_FP_REG:
-        case PUSH_MACH_FRAME:
-            return 1;
-        case SAVE_NON_VOL:
-        case SAVE_XMM128:
-            return 2; // 2: unwindCode sizes
-        case SAVE_NON_VOL_FAR:
-        case SAVE_XMM128_FAR:
-            return 3; // 3: unwindCode sizes
-        case ALLOC_LARGE:
-            return (unwindCode.GetOpInfo() == 0) ? 2 : 3; // 2: 3: unwindCode sizes
-        default:
-            LOG(RTLOG_FATAL, "UnwindCode is invalid");
-            return -1;
+    const Uptr imageBase = module.GetImageBaseStart();
+    uint32_t stackOffset = 0;
+    if (!DecodeStackOffset(*reinterpret_cast<const UnwindInfo*>(imageBase + runtimeFunc.unwindInfoOffset), imageBase,
+                           stackOffset)) {
+        LOG(RTLOG_FATAL, "Unwind info is invalid");
     }
-}
-
-uint32_t GetStackOffset(UnwindInfo& unwindInfo)
-{
-    uint32_t pushRegOffset = 0;
-    uint32_t allocSize = 0;
-    constexpr uint32_t slotSize = 8;
-
-    for (int i = 0; i < unwindInfo.codesCount; i += GetSlotsNum(unwindInfo.unwindCodes[i])) {
-        switch (unwindInfo.unwindCodes[i].GetUnwindOp()) {
-            case PUSH_NON_VOL:
-                pushRegOffset += slotSize;
-                break;
-            case ALLOC_SMALL:
-                allocSize = (unwindInfo.unwindCodes[i].GetOpInfo() + 1) * slotSize;
-                break;
-            case ALLOC_LARGE:
-                if (unwindInfo.unwindCodes[i].GetOpInfo() == 0) {
-                    allocSize = unwindInfo.unwindCodes[i + 1].frameOffset * slotSize;
-                } else {
-                    allocSize = unwindInfo.unwindCodes[i + 1].frameOffset;
-                    allocSize +=
-                        (static_cast<uint32_t>(unwindInfo.unwindCodes[i + 2].frameOffset) << 16); // 2: idx, 16: high 16
-                }
-                break;
-            default:
-                break;
-        }
-    }
-    return allocSize + pushRegOffset;
+    return stackOffset;
 }
 
 FrameInfo GetCurFrameInfo(WinModuleManager& winModuleManager, Uptr pc, Uptr sp)
@@ -81,11 +41,10 @@ FrameInfo GetCurFrameInfo(WinModuleManager& winModuleManager, Uptr pc, Uptr sp)
     CHECK(module != nullptr);
     RuntimeFunction* runtimeFunc = module->GetRuntimeFunction(pc);
     CHECK(runtimeFunc != nullptr);
-    UnwindInfo* unwindInfo = reinterpret_cast<UnwindInfo*>(module->GetImageBaseStart() + runtimeFunc->unwindInfoOffset);
 
     Uptr startProc = module->GetImageBaseStart() + runtimeFunc->startAddress;
     // calculate stackOffset = calleesaved size + allocstack size
-    uint32_t stackOffset = GetStackOffset(*unwindInfo);
+    uint32_t stackOffset = GetStackOffset(*module, *runtimeFunc);
 
     FrameInfo frameInfo(reinterpret_cast<uint32_t*>(startProc));
     frameInfo.mFrame.SetIP(reinterpret_cast<uint32_t*>(pc));
@@ -102,7 +61,7 @@ FrameInfo GetCurFrameInfo(WinModuleManager& winModuleManager, Uptr pc, Uptr sp)
         stackOffset = FramePrologue(funcDesc->GetStackMap()).GetFrameSize();
         Uptr* calleeFA = reinterpret_cast<Uptr*>(sp - 0x10);
         Uptr winRbp = reinterpret_cast<Uptr>(*calleeFA);
-        frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(winRbp + stackOffset));
+        frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(Win64ManagedFrameAddress(winRbp, stackOffset)));
     }
 
     return frameInfo;
@@ -154,8 +113,8 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
         if (mutator == nullptr) {
             LOG(RTLOG_FATAL, "Mutator is invalid");
         }
-        frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(
-            reinterpret_cast<Uptr>(curFrame.GetFA()) + mutator->GetStackGrowFrameSize()));
+        frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(Win64StackGrowCallerFrameAddress(
+            reinterpret_cast<Uptr>(curFrame.GetFA()), mutator->GetStackGrowFrameSize())));
     } else {
         if (status != UnwindContextStatus::RISKY && ElfUnloadQuiescence::IsManagedAddress(lookupPC)) {
             FuncDescRef funcDesc = MFuncDesc::GetFuncDesc(startProc);
@@ -165,12 +124,10 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
                          reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(callerPC));
             uint32_t stackOffset = FramePrologue(funcDesc->GetStackMap()).GetFrameSize();
             Uptr callerRbp = reinterpret_cast<Uptr>(curFrame.GetFA()->callerFrameAddress);
-            frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(callerRbp + stackOffset));
+            frameInfo.mFrame.SetFA(reinterpret_cast<FrameAddress*>(Win64ManagedFrameAddress(callerRbp, stackOffset)));
         } else {
-            UnwindInfo* unwindInfo =
-                reinterpret_cast<UnwindInfo*>(module->GetImageBaseStart() + runtimeFunc->unwindInfoOffset);
             // calculate stackOffset = calleesaved size + allocstack size
-            uint32_t stackOffset = GetStackOffset(*unwindInfo);
+            uint32_t stackOffset = GetStackOffset(*module, *runtimeFunc);
 
             // |  callee-addr      |-> XXXStub need
             // |  param-stack-size |-> XXXStub need
@@ -188,6 +145,33 @@ FrameInfo GetCallerFrameInfo(WinModuleManager& winModuleManager, const MachineFr
     frameInfo.mFrame.SetIP(reinterpret_cast<uint32_t*>(callerPC));
 
     return frameInfo;
+}
+
+uintptr_t GetStackGrowCallerLowSP(WinModuleManager& winModuleManager, uintptr_t stubFrameAddress,
+                                  uint32_t allocatedSize)
+{
+    ElfUnloadQuiescence::ReadScope metadataReader;
+    const Uptr returnPC = reinterpret_cast<Uptr>(reinterpret_cast<FrameAddress*>(stubFrameAddress)->returnAddress);
+    const Uptr lookupPC = returnPC - 1;
+    WinModule* module = winModuleManager.GetWinModuleByPc(lookupPC);
+    if (module == nullptr) {
+        winModuleManager.ReadWinModuleAtRunning();
+        module = winModuleManager.GetWinModuleByPc(lookupPC);
+    }
+    CHECK(module != nullptr);
+    const RuntimeFunction* runtimeFunc = module->GetRuntimeFunction(lookupPC);
+    CHECK(runtimeFunc != nullptr);
+    return Win64FrameLowSP(Win64StackGrowCallerFrameAddress(stubFrameAddress, allocatedSize),
+                           GetStackOffset(*module, *runtimeFunc));
+}
+
+// LocalRegionStub calls this with its own frame. Local regions are keyed by the
+// frame address that exception unwinding reports, so resolve it the same way.
+extern "C" FrameAddress* MRT_GetStubCallerFrameAddress(FrameAddress* stubFrame)
+{
+    UnwindContextStatus status = UnwindContextStatus::RELIABLE;
+    return GetCallerFrameInfo(Runtime::Current().GetWinModuleManager(), MachineFrame(stubFrame, nullptr), status)
+        .mFrame.GetFA();
 }
 
 uintptr_t GetCallerRsp(WinModuleManager&, const MachineFrame& curFrame)
