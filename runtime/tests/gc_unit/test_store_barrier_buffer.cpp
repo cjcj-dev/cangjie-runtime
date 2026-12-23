@@ -31,6 +31,7 @@
 #include <thread>
 
 #include "gc_heap_fixture.hpp"
+#include "gc_worker_fixture.hpp"
 #include "reference_layout_fixture.hpp"
 #include "Concurrency/ConcurrencyModel.h"
 #include "gc_unittest.hpp"
@@ -2181,4 +2182,134 @@ GC_OTHER_VM_TEST(StoreBarrierBuffer, ExportLoadPreservesYoungMarkBarrier)
     ZBarrier::MarkBarrierOnYoungOopField(field);
     GC_EXPECT_TRUE(ZPointer::is_store_good(field.GetFieldValue(std::memory_order_relaxed)));
     GC_EXPECT_TRUE(heap.region1()->is_object_strongly_live(from_object(heap.obj1)));
+}
+
+// ZGC zRelocate.cpp:1065-1078, zRootsIterator.cpp:126-137, zStoreBarrierBuffer.cpp:104-120:
+// ZRelocateStoreBufferInstallBasePointersTask must iterate SMR-protected threads
+// without acquiring Mutator::lifecycleLock (preventing AB-BA deadlock against
+// mutators holding lifecycleLock during detach/reattach).
+GC_OTHER_VM_TEST(StoreBarrierBuffer, InstallBasePointersTaskDoesNotAcquireLifecycleLock)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture fx;
+    auto& young = Heap::GetHeap().young();
+    if (young.Workers() == nullptr) {
+        MapleRuntime::GcUnit::InitializeGenerationWorkers(young, 1);
+    } else {
+        young.Workers()->set_active_workers(1);
+    }
+
+    Mutator attached;
+    attached.AttachToGC();
+    ThreadsSMRSupport::add_thread(&attached);
+
+    // Parked mutator remains in ThreadsSMRSupport across multiple remap flips:
+    // OnDetach marks its buffer detached so ApplyUnlocked skips it cleanly
+    // without triggering remap-bit asserts in install_base_pointers_inner.
+    Mutator parked;
+    parked.AttachToGC();
+    ZBarrierSet::barrier_set()->on_thread_detach(parked.GetGCData());
+    const uintptr_t parkedColorBefore = parked.GetGCData().storeBarrierBuffer->lastInstalledColor;
+    ThreadsSMRSupport::add_thread(&parked);
+
+    // Flip old remap first, then re-sync attached, then flip young remap so
+    // parked is stale in BOTH young and old remap bits while attached is stale
+    // in young only.
+    ZGlobalsPointers::flip_old_relocate_start();
+    attached.GetGCData().storeBarrierBuffer->Initialize(::g_cjStoreGoodMask);
+    young.set_phase(ZGenerationPhase::Relocate);
+    ZGlobalsPointers::flip_young_relocate_start();
+    ZRelocate::StartRelocationTasks(young.id());
+    const uintptr_t expectedColor = ::g_cjStoreGoodMask;
+    GC_EXPECT_NE(attached.GetGCData().storeBarrierBuffer->lastInstalledColor, expectedColor);
+
+    std::atomic<bool> relocateDone{false};
+    std::thread relocator;
+    bool completedWhileLifecycleHeld = false;
+    {
+        auto lifecycle = attached.LockLifecycle();
+        relocator = std::thread([&] {
+            young.relocate().relocate(&young.relocation_set());
+            relocateDone.store(true, std::memory_order_release);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!relocateDone.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        completedWhileLifecycleHeld = relocateDone.load(std::memory_order_acquire);
+    }
+    relocator.join();
+    ThreadsSMRSupport::remove_thread(&parked);
+    ThreadsSMRSupport::remove_thread(&attached);
+
+    std::fprintf(stderr,
+                 "R120D_LIFECYCLE_LOCK_TEST completed_while_held=%d attached_installed=%#zx expected=%#zx "
+                 "parked_installed=%#zx parked_before=%#zx parked_detached=%d\n",
+                 static_cast<int>(completedWhileLifecycleHeld),
+                 attached.GetGCData().storeBarrierBuffer->lastInstalledColor, expectedColor,
+                 parked.GetGCData().storeBarrierBuffer->lastInstalledColor, parkedColorBefore,
+                 static_cast<int>(parked.GetGCData().storeBarrierBuffer->detached));
+    GC_EXPECT_TRUE(completedWhileLifecycleHeld);
+    GC_EXPECT_EQ(attached.GetGCData().storeBarrierBuffer->lastInstalledColor, expectedColor);
+    GC_EXPECT_EQ(parked.GetGCData().storeBarrierBuffer->lastInstalledColor, parkedColorBefore);
+    GC_EXPECT_TRUE(parked.GetGCData().storeBarrierBuffer->detached);
+}
+
+// Verify OnDetach -> install_base_pointers -> Initialize -> install_base_pointers
+// lifecycle transitions across both fast-empty and post-mark_flush detach paths.
+GC_OTHER_VM_TEST(StoreBarrierBuffer, OnDetachAndReinitializeLifecycle)
+{
+    B09RuntimeFixture runtime;
+    GcHeapFixture fx;
+    fx.region0()->reset(PageAge::old);
+    MarkPublicationFixture marking(MarkPublicationFixture::AtSafepoint{});
+
+    // 1. Fast-empty detach path (storeBarrierBuffer & markStacks all empty).
+    Mutator fastMutator;
+    fastMutator.AttachToGC();
+    StoreBarrierBuffer* fastBuf = fastMutator.GetGCData().storeBarrierBuffer;
+    GC_EXPECT_FALSE(fastBuf->detached);
+    const uintptr_t color0 = ::g_cjStoreGoodMask;
+    ZBarrierSet::barrier_set()->on_thread_detach(fastMutator.GetGCData());
+    GC_EXPECT_TRUE(fastBuf->detached);
+
+    // Flip both young and old remap bits; detached buffer must skip cleanly.
+    ZGlobalsPointers::flip_young_relocate_start();
+    ZGlobalsPointers::flip_old_relocate_start();
+    fastBuf->install_base_pointers();
+    GC_EXPECT_EQ(fastBuf->lastInstalledColor, color0);
+    GC_EXPECT_TRUE(fastBuf->detached);
+
+    // Re-attach via Initialize(color): clears detached and re-enables installs.
+    const uintptr_t color1 = ::g_cjStoreGoodMask;
+    fastBuf->Initialize(color1);
+    GC_EXPECT_FALSE(fastBuf->detached);
+    GC_EXPECT_EQ(fastBuf->lastProcessedColor, color1);
+    GC_EXPECT_EQ(fastBuf->lastInstalledColor, color1);
+
+    ZGlobalsPointers::flip_young_relocate_start();
+    const uintptr_t color2 = ::g_cjStoreGoodMask;
+    fastBuf->install_base_pointers();
+    GC_EXPECT_EQ(fastBuf->lastInstalledColor, color2);
+
+    // 2. Post-mark_flush detach path (non-empty storeBarrierBuffer).
+    Mutator flushMutator;
+    flushMutator.AttachToGC();
+    StoreBarrierBuffer* flushBuf = flushMutator.GetGCData().storeBarrierBuffer;
+    const MAddress slot = SlotAt(fx, 8);
+    flushBuf->add(reinterpret_cast<volatile zpointer*>(slot), zpointer::null);
+    GC_EXPECT_FALSE(flushBuf->IsEmpty());
+    GC_EXPECT_FALSE(flushBuf->detached);
+
+    ZBarrierSet::barrier_set()->on_thread_detach(flushMutator.GetGCData());
+    GC_EXPECT_TRUE(flushBuf->IsEmpty());
+    GC_EXPECT_TRUE(flushBuf->detached);
+    GC_EXPECT_TRUE(SlotPageRemembered(slot));
+
+    const uintptr_t flushColor = flushBuf->lastInstalledColor;
+    ZGlobalsPointers::flip_young_relocate_start();
+    ZGlobalsPointers::flip_old_relocate_start();
+    flushBuf->install_base_pointers();
+    GC_EXPECT_EQ(flushBuf->lastInstalledColor, flushColor);
 }

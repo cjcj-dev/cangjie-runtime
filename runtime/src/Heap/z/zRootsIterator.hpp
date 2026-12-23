@@ -93,6 +93,7 @@ public:
     explicit JavaThreadsIterator(ZGenerationIdOptional generation = ZGenerationIdOptional::none);
     uint32_t claim();
     void Apply(const std::function<void(Mutator&)>& visitor);
+    void ApplyUnlocked(const std::function<void(Mutator&)>& visitor);
 private:
     ThreadsListHandle threads;
     volatile uint32_t claimed;

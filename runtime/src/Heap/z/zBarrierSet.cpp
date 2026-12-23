@@ -127,8 +127,14 @@ void ZBarrierSet::on_thread_attach(ThreadGCData& data, Mutator* owner, ThreadLoc
 void ZBarrierSet::on_thread_detach(ThreadGCData& data)
 {
     if (data.managedOwner && data.storeBarrierBuffer->IsEmpty() &&
-        data.markStacks[0].IsEmpty() && data.markStacks[1].IsEmpty()) { return; }
+        data.markStacks[0].IsEmpty() && data.markStacks[1].IsEmpty()) {
+        data.storeBarrierBuffer->OnDetach();
+        return;
+    }
     Heap::GetHeap().mark_flush(data);
+    if (data.storeBarrierBuffer != nullptr) {
+        data.storeBarrierBuffer->OnDetach();
+    }
 }
 
 BaseObject* ZBarrierSetRuntime::load_barrier_on_oop_field_preloaded(BaseObject* o, volatile zpointer* p)

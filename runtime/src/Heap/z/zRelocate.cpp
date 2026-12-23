@@ -96,7 +96,10 @@ public:
 
     void work() override
     {
-        threads.Apply([](Mutator& mutator) { mutator.GetGCData().storeBarrierBuffer->install_base_pointers(); });
+        // ZGC zRelocate.cpp:1065-1078, zRootsIterator.cpp:126-137: iterate
+        // SMR-protected threads without Mutator::lifecycleLock; each buffer
+        // synchronizes under its leaf basePointerLock and skips detached owners.
+        threads.ApplyUnlocked([](Mutator& mutator) { mutator.GetGCData().storeBarrierBuffer->install_base_pointers(); });
     }
 };
 

@@ -32,6 +32,7 @@ class StoreBarrierBuffer {
 public:
     StoreBarrierBuffer();
     void Initialize(uintptr_t color);
+    void OnDetach();
 
     bool IsEmpty() const;
     size_t Current() const;
@@ -67,6 +68,7 @@ public:
     size_t current;
     // Kept after the compiler-visible byte cursor. Native buffers have no mutator.
     const Mutator* owner = nullptr;
+    bool detached = false;
 
 public:
     static constexpr size_t BufferSizeBytes = kStoreBarrierBufferLength * sizeof(StoreBarrierEntry);

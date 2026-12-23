@@ -191,6 +191,19 @@ void JavaThreadsIterator::Apply(const std::function<void(Mutator&)>& visitor)
     }
 }
 
+// ZGC zRootsIterator.cpp:126-137: claim each SMR-protected thread without
+// Mutator::lifecycleLock for leaf-locked tasks such as base-pointer install.
+void JavaThreadsIterator::ApplyUnlocked(const std::function<void(Mutator&)>& visitor)
+{
+    for (;;) {
+        const uint32_t index = claim();
+        if (index >= threads.length()) {
+            return;
+        }
+        visitor(*threads.thread_at(index));
+    }
+}
+
 void ZMark::VisitStaticRoots(const NativeSlotVisitor& visitor)
 {
     LoaderManager::GetInstance()->VisitStaticRoots(visitor);

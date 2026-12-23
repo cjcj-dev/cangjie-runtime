@@ -30,8 +30,17 @@ StoreBarrierBuffer::StoreBarrierBuffer()
 
 void StoreBarrierBuffer::Initialize(uintptr_t color)
 {
+    std::lock_guard<std::mutex> locker(basePointerLock);
     lastProcessedColor = color;
     lastInstalledColor = color;
+    detached = false;
+}
+
+void StoreBarrierBuffer::OnDetach()
+{
+    std::lock_guard<std::mutex> locker(basePointerLock);
+    CHECK(IsEmpty());
+    detached = true;
 }
 
 void StoreBarrierBuffer::clear()
@@ -84,6 +93,9 @@ void StoreBarrierBuffer::install_base_pointers()
         return;
     }
     std::lock_guard<std::mutex> locker(basePointerLock);
+    if (detached) {
+        return;
+    }
     // OpenJDK zStoreBarrierBuffer.cpp:109-119. Claim this remap exactly once.
     if (ZPointer::remap_bits(lastInstalledColor) != ZPointerRemapped) {
         install_base_pointers_inner();
