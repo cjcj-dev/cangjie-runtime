@@ -874,10 +874,25 @@ _Noreturn void CJ_MCC_PackageInitAbort(const void* pkg, const void* unit, uint32
 
 // ---------------------------------------------------------------------------
 // Exceptions (wasm exception handling, M1). Every Cangjie exception is thrown with the one wasm tag
-// at index 0 (the C++ tag the LLVM wasm backend defines weakly in each throwing object). Cangjie
-// handlers are catch_all funclets (llvm WebAssemblyCJLowerLandingPads), so the payload is never read
-// back from the wasm exception. The active context roots it throughout unwinding.
+// at index 0 (`__cpp_exception`). Pre-LLVM 22 backends emitted it weakly in each throwing object;
+// LLVM 22+ moved the canonical definition to libunwind (`libunwind/src/Unwind-wasm.c:72-85`), which
+// freestanding Cangjie wasm modules do not link. Define it weak+hidden here so standalone links
+// resolve without exporting it in reactor (`--export-dynamic`) mode, while still yielding to a
+// strong `.globl __cpp_exception` if libunwind is linked. Cangjie handlers are catch_all funclets
+// (llvm WebAssemblyCJLowerLandingPads), so the payload is never read back from the wasm exception.
+// The active context roots it throughout unwinding.
 void* cjw_inflight_exception(void) { return cjw_context()->inFlightException; }
+
+#if defined(__wasm__) && (!defined(__clang_major__) || __clang_major__ >= 22)
+__asm__(".weak __cpp_exception\n"
+        ".hidden __cpp_exception\n"
+#if defined(__wasm64__)
+        ".tagtype __cpp_exception i64\n"
+#else
+        ".tagtype __cpp_exception i32\n"
+#endif
+        "__cpp_exception:\n");
+#endif
 
 _Noreturn void CJ_MCC_ThrowException(void* exception)
 {
