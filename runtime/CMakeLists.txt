@@ -74,7 +74,20 @@ if (WINDOWS_FLAG MATCHES 1)
     set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -static -target x86_64-w64-mingw32 --rtlib=compiler-rt")
     if (NOT CMAKE_AR_PATH)
         set(CMAKE_AR_PATH "llvm-ar.exe")
+        set(WINDOWS_CALLER_AR "${CMAKE_AR}")
     endif()
+    # project() always fills in these tools. Record which ones the caller chose, across reconfigures.
+    foreach(tool C_COMPILER CXX_COMPILER ASM_COMPILER AR STRIP)
+        # CMake gives a cache entry this help string whenever the command line sets it, so a retry can select a tool.
+        get_property(help CACHE CMAKE_${tool} PROPERTY HELPSTRING)
+        if (NOT DEFINED WINDOWS_EXPLICIT_${tool} OR help STREQUAL "No help, variable specified on the command line.")
+            if (CMAKE_${tool})
+                set(WINDOWS_EXPLICIT_${tool} ON CACHE INTERNAL "Caller selected CMAKE_${tool}")
+            else()
+                set(WINDOWS_EXPLICIT_${tool} OFF CACHE INTERNAL "Caller selected CMAKE_${tool}")
+            endif()
+        endif()
+    endforeach()
 endif ()
 
 # Set the runtime's default prefix before CMake derives its system search
@@ -92,6 +105,18 @@ if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
     (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2))
     set(APPLE_CROSS_FROM_LINUX ON)
 endif()
+if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND WINDOWS_FLAG MATCHES 1)
+    set(WINDOWS_CROSS_FROM_LINUX ON)
+    if (NOT WINDOWS_EXPLICIT_STRIP)
+        # project() may have found the host strip, which may not understand PE images.
+        find_program(WINDOWS_STRIP NAMES llvm-strip x86_64-w64-mingw32-strip REQUIRED)
+        set(CMAKE_STRIP "${WINDOWS_STRIP}" CACHE FILEPATH "" FORCE)
+    endif()
+    if (WINDOWS_EXPLICIT_AR AND WINDOWS_CALLER_AR)
+        # config.cmake replaces CMAKE_AR with CMAKE_AR_PATH.
+        set(CMAKE_AR_PATH "${WINDOWS_CALLER_AR}")
+    endif()
+endif()
 # Resolve the host interpreter before any subdirectory or configure-time
 # generator. build.py supplies its own interpreter; direct CMake callers may
 # select Python3_EXECUTABLE through the standard FindPython3 interface.
@@ -103,7 +128,7 @@ cj_runtime_require_single_config_generator("${_runtime_multi_config}")
 # Use a compiler cache when one is on PATH. Rebuilds of this tree are dominated by recompiling
 # translation units that did not change, which is exactly what the cache removes. Set
 # CANGJIE_DISABLE_COMPILER_CACHE=ON to build without it.
-if(NOT CANGJIE_DISABLE_COMPILER_CACHE AND NOT (APPLE_CROSS_FROM_LINUX AND
+if(NOT CANGJIE_DISABLE_COMPILER_CACHE AND NOT ((APPLE_CROSS_FROM_LINUX OR WINDOWS_CROSS_FROM_LINUX) AND
     (CMAKE_C_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER)))
     include(${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/RuntimeCompilerCache.cmake)
     cj_runtime_resolve_compiler_cache(_runtime_compiler_cache)
@@ -254,7 +279,17 @@ if (WINDOWS_FLAG MATCHES 1)
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
     elseif (CMAKE_HOST_SYSTEM_NAME MATCHES "Linux")
         message("build cjthread for windows on linux")
-        execute_process(COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p cross_windows_x86_64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} "${OTHER_DEFINITIONS}" "${CMAKE_INSTALL_PREFIX}" ${TARGET_ARCH}
+        set(_windows_cjthread "${CMAKE_COMMAND}" -E env)
+        foreach(tool CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_ASM_COMPILER CMAKE_RC_COMPILER
+                CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_AR CMAKE_RANLIB CMAKE_STRIP CMAKE_LINKER_TYPE)
+            # An empty value hides an inherited variable; build_cjthread.sh ignores it. Never forward *-NOTFOUND.
+            set(value "")
+            if (${tool})
+                string(REPLACE ";" "\\;" value "${${tool}}")
+            endif()
+            list(APPEND _windows_cjthread "${tool}=${value}")
+        endforeach()
+        execute_process(COMMAND ${_windows_cjthread} bash "${CMAKE_CURRENT_SOURCE_DIR}/build/build_cjthread.sh" -p cross_windows_x86_64 ${CMAKE_BUILD_TYPE} STATIC ${CJTHREAD_SAN_PRARM} "${OTHER_DEFINITIONS}" "${CMAKE_INSTALL_PREFIX}" ${TARGET_ARCH}
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _cjthread_result)
     else ()
         message("Only the Windows and Linux platforms are supported.")

@@ -12,6 +12,13 @@ if(${TARGET} STREQUAL "android_arm_cangjie" OR ${TARGET} STREQUAL "android_aarch
     include(../../build/cmake/toolchain/${TARGET}.cmake)
 elseif(${TARGET} STREQUAL "windows_x86_64")
     include(../../build/cmake/toolchain/windows_x86_64.cmake)
+elseif(${TARGET} STREQUAL "cross_windows_x86_64")
+    # Detect the compilers and binutils for Windows, not for the Linux host. Only static
+    # libraries are built here, so detection must not need a linkable Windows executable.
+    set(CMAKE_SYSTEM_NAME "Windows")
+    set(CMAKE_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    include(../../build/cmake/toolchain/cross_windows_x86_64.cmake)
 elseif((${TARGET} STREQUAL "ohos_aarch64_cangjie" OR ${TARGET} STREQUAL "ohos_x86_64_cangjie")
        AND NOT "$ENV{OHOS_PUBLIC_SDK}" STREQUAL "")
     # Select the cross compiler before CMake detects languages and binutils.

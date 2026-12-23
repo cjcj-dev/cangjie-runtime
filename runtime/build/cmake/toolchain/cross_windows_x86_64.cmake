@@ -23,11 +23,19 @@ set(FWD_PLATFORM "MCCA")
 set(CMAKE_ASM_COMPILER_WORKS 1)
 set(CMAKE_ASM_ABI_COMPILED 1)
 
-# build tools
-set(CMAKE_C_COMPILER "clang")
-set(CMAKE_CXX_COMPILER "clang++")
-set(CMAKE_ASM_COMPILER "clang")
-set(CMAKE_LINKER "x86_64-w64-mingw32-ld")
+# build tools: defaults only, so explicit -DCMAKE_<TOOL> values take precedence
+if(NOT CMAKE_C_COMPILER)
+    set(CMAKE_C_COMPILER "clang")
+endif()
+if(NOT CMAKE_CXX_COMPILER)
+    set(CMAKE_CXX_COMPILER "clang++")
+endif()
+if(NOT CMAKE_ASM_COMPILER)
+    set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
+endif()
+if(NOT CMAKE_LINKER)
+    set(CMAKE_LINKER "x86_64-w64-mingw32-ld")
+endif()
 set(CMAKE_SHARED_LIBRARY_SUFFIX ".dll")
 
 # compile flags for common

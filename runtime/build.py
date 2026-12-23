@@ -159,6 +159,21 @@ def apple_cross_options(args, system_name, arch, toolchain):
     return options
 
 
+def windows_tool_options(host_os_name):
+    """Tools for a Windows target. A Linux host may select them through the environment."""
+    selected = os.environ if host_os_name == "linux" else {}
+    options = [
+        f"-DCMAKE_C_COMPILER={selected.get('CMAKE_C_COMPILER') or 'clang'}",
+        f"-DCMAKE_CXX_COMPILER={selected.get('CMAKE_CXX_COMPILER') or 'clang++'}",
+        f"-DCMAKE_AR_PATH={selected.get('CMAKE_AR_PATH') or selected.get('CMAKE_AR') or 'ar'}",
+    ]
+    for name in ("CMAKE_ASM_COMPILER", "CMAKE_AR", "CMAKE_RANLIB", "CMAKE_STRIP", "CMAKE_LINKER_TYPE",
+                 "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER", "WINDOWS_EXPORT_READOBJ"):
+        if selected.get(name):
+            options.append(f"-D{name}={selected[name]}")
+    return options
+
+
 def do_build(args):
     # Get script arguments
     target_args = args.target
@@ -335,9 +350,7 @@ def do_build(args):
             "-DDUMPADDRESS_FLAG=0",
             "-DCJ_SDK_VERSION={}".format(version),
             "-DDISABLE_VERSION_CHECK=1",
-            "-DCMAKE_C_COMPILER=clang",
-            "-DCMAKE_CXX_COMPILER=clang++",
-            "-DCMAKE_AR_PATH=ar",
+            *windows_tool_options(host_os_name),
             "-DCMAKE_SHARED_LINKER_FLAGS={}".format(shared_linker_flags),
             "-DCMAKE_EXE_LINKER_FLAGS={}".format(exe_linker_flags),
             "-S", ".", "-B", "CMakebuild"

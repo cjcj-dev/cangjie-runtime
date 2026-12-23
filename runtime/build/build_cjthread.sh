@@ -58,6 +58,20 @@ elif [ "$1" = "-p" ];then
         -DCMAKE_C_COMPILER_LAUNCHER="${CJTHREAD_C_LAUNCHER}" \
         -DCMAKE_CXX_COMPILER_LAUNCHER="${CJTHREAD_CXX_LAUNCHER}" \
         -DCMAKE_ASM_COMPILER_LAUNCHER="${CJTHREAD_ASM_LAUNCHER}" "${CJTHREAD_PATH}"
+    elif [ "$2" = cross_windows_x86_64 ]; then
+      # STRING keeps a bare tool name; CMake would resolve an untyped one against the build directory.
+      cmake -DTARGET="$2" -DCMAKE_BUILD_TYPE="$3" -DLIBTYPE="$4" -DBUILDING_STAGE="$5" $6 \
+        -DCMAKE_INSTALL_PREFIX="$7" -DTARGET_ARCH="$8" \
+        ${CMAKE_C_COMPILER:+"-DCMAKE_C_COMPILER=$CMAKE_C_COMPILER"} \
+        ${CMAKE_CXX_COMPILER:+"-DCMAKE_CXX_COMPILER=$CMAKE_CXX_COMPILER"} \
+        ${CMAKE_ASM_COMPILER:+"-DCMAKE_ASM_COMPILER=$CMAKE_ASM_COMPILER"} \
+        ${CMAKE_RC_COMPILER:+"-DCMAKE_RC_COMPILER:STRING=$CMAKE_RC_COMPILER"} \
+        ${CMAKE_C_COMPILER_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$CMAKE_C_COMPILER_LAUNCHER"} \
+        ${CMAKE_CXX_COMPILER_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$CMAKE_CXX_COMPILER_LAUNCHER"} \
+        ${CMAKE_AR:+"-DCMAKE_AR:STRING=$CMAKE_AR"} \
+        ${CMAKE_RANLIB:+"-DCMAKE_RANLIB:STRING=$CMAKE_RANLIB"} \
+        ${CMAKE_STRIP:+"-DCMAKE_STRIP:STRING=$CMAKE_STRIP"} \
+        ${CMAKE_LINKER_TYPE:+"-DCMAKE_LINKER_TYPE=$CMAKE_LINKER_TYPE"} "${CJTHREAD_PATH}"
     elif [ "${2#macos_}" != "$2" ] || { [ "$(uname -s)" = Linux ] && [ "${2#ios_}" != "$2" ]; }; then
       if [ "$(uname -s)" = Linux ]; then
         apple_toolchain="${PROJECT_PATH}/build/cmake/toolchain/$2.cmake"
