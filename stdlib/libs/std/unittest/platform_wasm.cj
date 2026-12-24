@@ -42,6 +42,8 @@ enum ProcessRedirect {
 // The benchmark report treats these as gnuplot and cjc not being installed.
 @When[wasm32_wasi]
 func execute(_: String, _: Array<String>, stdOut!: ProcessRedirect, stdErr!: ProcessRedirect): Int64 {
+    let _ = stdOut
+    let _ = stdErr
     noProcess()
 }
 
@@ -117,6 +119,7 @@ class TcpSocket {
     }
 
     func connect(timeout!: ?Duration): Unit {
+        let _ = timeout
         noProcess()
     }
 
@@ -139,7 +142,9 @@ class TcpSocket {
 
 @When[wasm32_wasi]
 class TcpServerSocket {
-    TcpServerSocket(bindAt!: UInt16) {}
+    TcpServerSocket(bindAt!: UInt16) {
+        let _ = bindAt
+    }
 
     prop localAddress: Any {
         get() { IPSocketAddress() }
@@ -150,6 +155,7 @@ class TcpServerSocket {
     }
 
     func accept(timeout!: ?Duration): TcpSocket {
+        let _ = timeout
         noProcess()
     }
 

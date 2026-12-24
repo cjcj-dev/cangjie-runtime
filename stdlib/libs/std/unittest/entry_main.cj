@@ -347,6 +347,7 @@ private func needStartWorker(tests: Array<TestSuite>, outputReporter: TestOutput
     isParallelEnabled() || deathAwareEnabled() || anyTimeout(tests) || outputReporter.capture
 }
 
+@When[!wasm32_wasi]
 private func isParallelEnabled(): Bool {
     let parallelInfo = ParallelInfo.fromDefaultConfiguration()
     match (parallelInfo) {
@@ -355,10 +356,12 @@ private func isParallelEnabled(): Bool {
     }
 }
 
+@When[!wasm32_wasi]
 private func deathAwareEnabled(): Bool {
     defaultConfiguration().get(KeyDeathAware.deathAware) ?? false
 }
 
+@When[!wasm32_wasi]
 private func anyTimeout(suites: Array<TestSuite>): Bool {
     if (defaultConfiguration().timeout.isSome()) {
         return true

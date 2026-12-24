@@ -9,7 +9,9 @@ package std.unittest
 
 @When[!wasm32_wasi]
 import std.process.*
+@When[!wasm32_wasi]
 import std.sync.AtomicOptionReference
+@When[!wasm32_wasi]
 import std.fs.*
 @When[os == "Windows"]
 import std.convert.Parsable
@@ -131,6 +133,7 @@ extend SubProcess {
     }
 }
 
+@When[!wasm32_wasi]
 private func removeFileSilent(path: Path): Unit {
     try {
         remove(path)
@@ -139,6 +142,7 @@ private func removeFileSilent(path: Path): Unit {
     }
 }
 
+@When[!wasm32_wasi]
 private func readCapturedFrom(path: ?Path): Array<Byte> {
     match (path) {
         case Some(path) where exists(path) =>
