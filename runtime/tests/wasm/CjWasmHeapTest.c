@@ -502,6 +502,31 @@ static int TestOomRecovery(void)
     return !ok;
 }
 
+// Linked with a small --max-memory. An explicit collection resets g_sinceGc to 0; dropping roots and allocating at
+// the memory limit must still run a last-ditch collection before reporting OOM.
+static int TestOomAfterGc(void)
+{
+    int ok = 1;
+    enum { BIG = (8u << 20) - 1, MED = (5u << 20) - 1, REPL_BIG = (7u << 20) - 1, SMALL = 100000, NSMALL = 8 };
+    static void* live[2 + NSMALL];
+    TestRegisterSlots(live, 2 + NSMALL);
+    cjw_gc_set_auto_threshold(0);
+    live[0] = NewBlob(BIG);
+    live[1] = NewBlob(MED);
+    (void)cjw_gc_collect(); // resets g_sinceGc to 0 while both chunks remain full
+    CjwGcStats base = Stats();
+    live[0] = NULL;
+    live[1] = NULL;
+    live[0] = NewBlob(MED); // g_sinceGc == 0 and --max-memory blocks growth; last-ditch GC must reclaim
+    live[1] = NewBlob(REPL_BIG);
+    for (unsigned i = 0; i < NSMALL; ++i) { live[2 + i] = NewBlob(SMALL); }
+    CHECK(Stats().collections == base.collections + 1);
+    CHECK(Stats().heapBytes == base.heapBytes);
+    for (unsigned i = 0; i < 2 + NSMALL; ++i) { CHECK(Alive(live[i])); }
+    Report("oom_after_gc", ok);
+    return !ok;
+}
+
 // Live data beyond the limit still ends in the out-of-memory diagnostic.
 static int TestOomExhausted(void)
 {
@@ -781,6 +806,7 @@ int main(int argc, char** argv)
     cjw_gc_enable();
     if (strcmp(mode, "coalesce") == 0) { return TestCoalesce(); }
     if (strcmp(mode, "oom_recovery") == 0) { return TestOomRecovery(); }
+    if (strcmp(mode, "oom_after_gc") == 0) { return TestOomAfterGc(); }
     if (strcmp(mode, "oom_exhausted") == 0) { return TestOomExhausted(); }
     if (strcmp(mode, "pacer8") == 0) { return TestPacer(8); }
     if (strcmp(mode, "pacer16") == 0) { return TestPacer(16); }

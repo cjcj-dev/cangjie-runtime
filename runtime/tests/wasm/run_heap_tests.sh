@@ -57,7 +57,7 @@ run_positive pacer_off pacer_off "PASS gogc_pacer" CJ_WASM_GOGC=off
 for pages in $(seq 256 271); do
   "$LD" -o heap_oom.wasm --max-memory=$((pages * 65536)) "$SR/lib/wasm32-wasi/crt1-command.o" heap.o heap_test.o \
     "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc || exit 99
-  for want in oom_recovery:0 oom_exhausted:135; do
+  for want in oom_recovery:0 oom_after_gc:0 oom_exhausted:135; do
     mode=${want%:*}
     "$NODE" $NODE_FLAGS "$RUN" heap_oom.wasm $mode > $mode.out 2> $mode.err; r=$?
     v=PASS; [ $r = ${want#*:} ] || v=FAIL

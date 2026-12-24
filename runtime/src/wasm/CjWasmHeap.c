@@ -524,17 +524,22 @@ static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
 #ifdef __wasm_atomics__
     FlushBytes(cjw_context());
 #endif
-    if (ShouldCollect(size)) { (void)cjw_gc_collect(); }
+    bool collected = false;
+    if (ShouldCollect(size)) {
+        (void)cjw_gc_collect();
+        collected = true;
+    }
     uint32_t blocks = cursor ? 1 : (size + CJW_BLOCK_BYTES) >> CJW_BLOCK_SHIFT;
     void* p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
     if (!p && g_collecting && g_sinceGc && !g_growFirst) {
         (void)cjw_gc_collect();
+        collected = true;
         p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
     }
     if (!p) {
         bool grown = NewChunk(blocks);
-        if (!grown && g_collecting && g_sinceGc) {
-            // g_growFirst skipped the collection above. The memory limit is reached, so reclaim before giving up.
+        if (!grown && g_collecting && !collected) {
+            // The memory limit is reached and this allocation has not collected yet; reclaim before giving up.
             (void)cjw_gc_collect();
             p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
             grown = !p && NewChunk(blocks);
