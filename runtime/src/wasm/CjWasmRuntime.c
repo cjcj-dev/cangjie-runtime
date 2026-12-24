@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <sys/types.h>
-#include <wasi/api.h>
 
 // ---------------------------------------------------------------------------
 // Shared, allocation-free stderr diagnostics (CjWasmHeap.c).
@@ -860,16 +859,9 @@ uint8_t CJ_MCC_IsTupleTypeOf(const void* obj, const void* typeInfo, const void* 
 void CJ_MRT_Sleep(int64_t ns)
 {
     if (ns <= 0) { return; }
-    // One relative CLOCK_MONOTONIC subscription, as wasi-libc clock_nanosleep does.
-    __wasi_subscription_t sub;
-    memset(&sub, 0, sizeof sub);
-    sub.u.tag = __WASI_EVENTTYPE_CLOCK;
-    sub.u.u.clock.id = __WASI_CLOCKID_MONOTONIC;
-    sub.u.u.clock.timeout = (__wasi_timestamp_t)ns;
-    __wasi_event_t ev;
-    __wasi_size_t n = 0;
+    struct timespec ts = { .tv_sec = ns / 1000000000LL, .tv_nsec = ns % 1000000000LL };
     unsigned depth = cjw_park_activity();
-    (void)__wasi_poll_oneoff(&sub, &ev, 1, &n);
+    (void)clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL);
     cjw_restore_activity(depth);
 }
 

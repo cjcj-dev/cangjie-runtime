@@ -6,13 +6,34 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#if defined(__wasi__)
+#define _DEFAULT_SOURCE // getentropy under -std=c11
+#endif
 #include <stdint.h>
 #if defined(__wasi__)
-#include <wasi/api.h>
+#include <errno.h>
+#include <stddef.h>
+#include <unistd.h>
+
+// POSIX limits one getentropy request to 256 bytes.
+#define ENTROPY_CHUNK 256
+
+static int32_t FillEntropy(uint8_t* bytes, size_t size)
+{
+    while (size > 0) {
+        size_t chunk = size < ENTROPY_CHUNK ? size : ENTROPY_CHUNK;
+        if (getentropy(bytes, chunk) != 0) {
+            return errno != 0 ? errno : EIO;
+        }
+        bytes += chunk;
+        size -= chunk;
+    }
+    return 0;
+}
 
 int32_t CJ_RANDOM_GetSeed(uint64_t* seed)
 {
-    return __wasi_random_get((uint8_t*)seed, sizeof(*seed));
+    return FillEntropy((uint8_t*)seed, sizeof(*seed));
 }
 #else
 #include <time.h>
