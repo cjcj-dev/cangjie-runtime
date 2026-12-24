@@ -11,6 +11,7 @@ import std.fs.*
 import std.convert.Formattable
 import std.collection.*
 import std.unittest.common.*
+@When[!wasm32_wasi]
 import std.process.*
 import std.math.*
 import std.env.*

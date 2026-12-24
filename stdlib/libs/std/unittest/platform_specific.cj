@@ -7,13 +7,16 @@
  */
 package std.unittest
 
+@When[!wasm32_wasi]
 import std.process.Process
 
 // Keep the process snapshot and its ProcessException behavior for the runner.
+@When[!wasm32_wasi]
 func runnerProcessSnapshot() { Process.current }
 
 // The runner's own options use the runtime argument vector, which can differ
 // from the OS command line used to relaunch a worker.
+@When[!wasm32_wasi]
 extend Process {
     static prop runtimeArgs: Array<String> {
         get() { runnerProcessSnapshot().arguments }
@@ -27,7 +30,7 @@ extend Process {
     }
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && !wasm32_wasi]
 extend Process {
     static prop currentArgs: Array<String> {
         get() {

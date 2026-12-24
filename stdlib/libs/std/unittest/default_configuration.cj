@@ -8,6 +8,7 @@
 package std.unittest
 
 import std.sync.AtomicOptionReference
+@When[!wasm32_wasi]
 import std.process.Process
 import std.unicode.*
 import std.unittest.common.*

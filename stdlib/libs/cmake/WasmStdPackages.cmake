@@ -14,7 +14,8 @@ set(CANGJIE_WASM_STD_PACKAGES
     unittest.common unittest.diff unittest.mock unittest.mock.internal unittest.prop_test
 )
 if(TRIPLE STREQUAL "wasm32-wasi")
-    list(APPEND CANGJIE_WASM_STD_PACKAGES fs)
+    # unittest writes its reports through std.fs.
+    list(APPEND CANGJIE_WASM_STD_PACKAGES fs unittest)
 endif()
 
 function(add_wasm_std_archive cjc_target package archive)

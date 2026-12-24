@@ -9,6 +9,7 @@
 package std.unittest
 
 import std.unittest.common.optionsInfo
+@When[!wasm32_wasi]
 import std.process.Process
 import std.collection.ArrayList
 import std.unittest.common.*

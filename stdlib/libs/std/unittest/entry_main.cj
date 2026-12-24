@@ -10,6 +10,7 @@ package std.unittest
 import std.unittest.common.*
 import std.collection.*
 import std.fs.*
+@When[!wasm32_wasi]
 import std.process.*
 import std.sync.Semaphore
 
@@ -334,6 +335,14 @@ private func errorCode(details: Details): Int64 {
     }
 }
 
+// WASI cannot start a process, so every test runs in this one. Parallelism, death awareness, per-test timeouts
+// and output capture need a worker and have no effect.
+@When[wasm32_wasi]
+private func needStartWorker(_: Array<TestSuite>, _: TestOutputReporter): Bool {
+    false
+}
+
+@When[!wasm32_wasi]
 private func needStartWorker(tests: Array<TestSuite>, outputReporter: TestOutputReporter): Bool {
     isParallelEnabled() || deathAwareEnabled() || anyTimeout(tests) || outputReporter.capture
 }

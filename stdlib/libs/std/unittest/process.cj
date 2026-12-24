@@ -7,14 +7,17 @@
  */
 package std.unittest
 
+@When[!wasm32_wasi]
 import std.process.*
 import std.sync.AtomicOptionReference
 import std.fs.*
 @When[os == "Windows"]
 import std.convert.Parsable
 
+@When[!wasm32_wasi]
 private let TEMP_DIR = TempDirectory()
 
+@When[!wasm32_wasi]
 struct WrappedProcess {
     WrappedProcess(
         private let process: SubProcess,
@@ -55,6 +58,7 @@ struct WrappedProcess {
     }
 }
 
+@When[!wasm32_wasi]
 private class CapturedProcessResult {
     CapturedProcessResult(
         let stdOut: Array<Byte>,
@@ -63,10 +67,12 @@ private class CapturedProcessResult {
 }
 
 // for tests only, Process.start can't be invoked from tests
+@When[!wasm32_wasi]
 func processStart(ctx: MainExecutionCtx): WrappedProcess {
     Process.start(ctx)
 }
 
+@When[!wasm32_wasi]
 extend Process {
     static func start(ctx: MainExecutionCtx): WrappedProcess {
         let stdout = captureFor(ctx)
@@ -105,6 +111,7 @@ extend Process {
     }
 }
 
+@When[!wasm32_wasi]
 extend SubProcess {
     
     func terminateSilent(force!: Bool): Unit {

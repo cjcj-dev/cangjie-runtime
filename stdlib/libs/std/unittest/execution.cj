@@ -10,6 +10,7 @@ package std.unittest
 import std.unittest.common.*
 import std.collection.*
 import std.collection.concurrent.ConcurrentLinkedQueue
+@When[!wasm32_wasi]
 import std.process.Process
 import std.sync.Semaphore
 import std.time.DateTime
