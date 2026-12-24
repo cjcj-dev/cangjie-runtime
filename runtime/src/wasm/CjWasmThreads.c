@@ -121,6 +121,35 @@ void cjw_restore_activity(unsigned depth)
 
 void cjw_resume(void) { cjw_restore_activity(1); }
 
+// The parked context stays registered, including its exception and TLAB.
+// Move the shadow chain out of TLS before giving that slot to the other
+// context. STW must see the depth change and the new root slots together.
+CjwExecContext* cjw_switch_context(CjwExecContext* next, bool finishing)
+{
+    CjwExecContext* prev = current;
+    if (finishing) { cjw_tlab_return(prev); }
+    LockRegistry();
+    if (finishing) {
+        UnregisterContext(prev);
+    } else {
+        prev->parkedTop = __cj_root_top;
+        prev->rootTop = &prev->parkedTop;
+        prev->parkedDepth = prev->activeDepth;
+        prev->activeDepth = 0;
+    }
+    if (!next->id) {
+        RegisterContext(next);
+        next->parkedDepth = 1;
+    }
+    __cj_root_top = next->parkedTop;
+    next->parkedTop = NULL;
+    next->rootTop = &__cj_root_top;
+    next->activeDepth = next->parkedDepth;
+    current = next;
+    UnlockRegistry();
+    return prev;
+}
+
 // The suspended task keeps `ownerTop`. Calls that enter meanwhile run in the host context, whose own frames
 // stay reachable through the returned slot. Returns NULL when the host context itself is suspending.
 CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop)

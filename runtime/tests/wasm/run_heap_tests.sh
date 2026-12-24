@@ -17,7 +17,8 @@ FAILS=0
 unset CJ_WASM_GC_POISON CJ_WASM_HEAP_REDZONE CJ_WASM_GOGC CJ_WASM_GC_EVERY
 "$CC" $FLAGS -std=c++17 -fexceptions -fwasm-exceptions -c "$SRC/CjWasmCleanup.cpp" -o cleanup.o || exit 99
 "$CC" $FLAGS -Wno-unused-command-line-argument -c "$SRC/CjWasmCatch.s" -o catch.o || exit 99
-COMMON=(cleanup.o catch.o)
+"$CC" $FLAGS -Wno-unused-command-line-argument -c "$SRC/CjWasmJspiAsm.s" -o jspi.o || exit 99
+COMMON=(cleanup.o catch.o jspi.o)
 for name in CjWasmThreads CjWasmJspi CjWasmHandles; do
   "$CC" $FLAGS -c "$SRC/$name.c" -o "$name.o" || exit 99
   COMMON+=("$name.o")

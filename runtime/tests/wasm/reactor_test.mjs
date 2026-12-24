@@ -121,16 +121,22 @@ async function overlap() {
     e._initialize();
     const first = WebAssembly.promising(start(e))();
     const { resolve } = settle();
-    await assert.rejects(WebAssembly.promising(e.overlap_test)(), WebAssembly.RuntimeError);
+    await assert.rejects(WebAssembly.promising(e.unwrapped_test)(), WebAssembly.RuntimeError);
     assert.equal(e.suspended_count(), 1, 'the refused call must not register a suspension');
+    const second = WebAssembly.promising(e.overlap_test)();
+    assert.notEqual(settle().resolve, resolve);
     resolve();
     await first;
-    assert.equal(e.suspended_count(), 0);
-    const again = WebAssembly.promising(e.overlap_test)();
+    assert.equal(e.suspended_count(), 0, 'the original host stack is reusable');
+    const { resolve: finishSecond } = settle();
+    const again = WebAssembly.promising(e.unwrapped_test)();
     settle().resolve();
     await again;
+    finishSecond();
+    await second;
+    e.cjw_reactor_dispose();
   }
-  console.log('PASS overlapping suspension traps, first call resumes, stack is reusable');
+  console.log('PASS JSPI fiber overlaps host/task, unwrapped host stack still protected and reusable');
 }
 
 const cases = { lifecycle, library, rejection, task, taskSuspend, overlap };

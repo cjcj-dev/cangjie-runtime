@@ -228,7 +228,9 @@ int host_during_suspend(void)
     __cj_root_top = NULL;
     return cjw_heap_is_object(f.root) && cjw_heap_is_object(parentFrame.root);
 }
-void overlap_test(void) { cjw_jspi_call(SuspendImport, NULL); }
+void unwrapped_test(void) { cjw_jspi_call(SuspendImport, NULL); }
+static void AsyncExport(void* arg) { cjw_reactor_call(Suspend, arg); }
+void overlap_test(void) { cjw_jspi_entry(AsyncExport, NULL); }
 
 int parent_restored(void)
 {

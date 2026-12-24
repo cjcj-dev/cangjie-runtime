@@ -1,4 +1,99 @@
 #include "CjWasmSync.h"
+#include "CjWasmRuntime.h"
+#include <stdlib.h>
+
+enum { STACK_BYTES = 1u << 20, GUARD_BYTES = 4096, CANARY = 0x434a5350 };
+
+typedef struct Fiber {
+    uintptr_t hostSP; // CjWasmJspiAsm.s reads this on both exits
+    struct Fiber* parent;
+    CjwExecContext* host;
+    CjwExecContext* owner; // may be a cooperative task running on this stack
+    CjwExecContext context;
+} Fiber;
+_Static_assert(offsetof(Fiber, hostSP) == 0, "JSPI trampoline ABI");
+
+typedef struct {
+    _Alignas(16) volatile uint32_t guard[GUARD_BYTES / sizeof(uint32_t)];
+    uint8_t stack[STACK_BYTES];
+    Fiber fiber;
+} Slab;
+_Static_assert(offsetof(Slab, fiber) % 16 == 0, "Wasm stack alignment");
+
+static CJW_TLS Fiber* activeFiber;
+extern void cjw_fiber_import(Fiber* fiber, CjwCall import, void* arg);
+
+static Slab* Storage(Fiber* fiber)
+{
+    return (Slab*)((uintptr_t)fiber - offsetof(Slab, fiber));
+}
+
+uintptr_t cjw_jspi_stack_limit(void)
+{
+    return activeFiber ? (uintptr_t)Storage(activeFiber)->stack : 0;
+}
+
+static void CheckStack(Fiber* fiber, uintptr_t sp)
+{
+    Slab* slab = Storage(fiber);
+    if (fiber != activeFiber || sp < (uintptr_t)slab->stack || sp > (uintptr_t)fiber || (sp & 15) ||
+        slab->guard[GUARD_BYTES / sizeof(uint32_t) - 1] != CANARY) {
+        __builtin_trap();
+    }
+}
+
+// Bind to the *current* caller on every resume. A nested promising export
+// can outlive the export that started it synchronously.
+static void Enter(Fiber* fiber, uintptr_t hostSP)
+{
+    (void)cjw_host_context();
+    CJW_HEAP_GUARD();
+    fiber->hostSP = hostSP;
+    fiber->parent = activeFiber;
+    fiber->host = cjw_switch_context(fiber->owner, false);
+    activeFiber = fiber;
+}
+
+Fiber* cjw_fiber_create(uintptr_t hostSP)
+{
+    Slab* slab = aligned_alloc(16, sizeof(Slab));
+    if (!slab) {
+        cjw_diag("cangjie wasm32 runtime: out of memory allocating %zu bytes for JSPI stack\n", sizeof(Slab));
+        exit(CJW_RC_UNSUPPORTED);
+    }
+    slab->guard[GUARD_BYTES / sizeof(uint32_t) - 1] = CANARY;
+    Fiber* fiber = &slab->fiber;
+    *fiber = (Fiber){ .owner = &fiber->context };
+    Enter(fiber, hostSP);
+    return fiber;
+}
+
+uintptr_t cjw_fiber_suspend(Fiber* fiber, uintptr_t sp)
+{
+    CheckStack(fiber, sp);
+    CJW_HEAP_GUARD();
+    fiber->owner = cjw_switch_context(fiber->host, false);
+    activeFiber = fiber->parent;
+    return fiber->hostSP;
+}
+
+void cjw_fiber_resume(Fiber* fiber, uintptr_t hostSP)
+{
+    Enter(fiber, hostSP);
+}
+
+void cjw_fiber_destroy(Fiber* fiber, uintptr_t sp)
+{
+    // Already back on the caller's linear stack. Unwound frames must be
+    // unlinked before the heap lock can poll a safepoint.
+    __cj_root_top = NULL;
+    CheckStack(fiber, sp);
+    cjw_heap_lock();
+    cjw_switch_context(fiber->host, true);
+    activeFiber = fiber->parent;
+    cjw_heap_unlock();
+    free(Storage(fiber));
+}
 
 typedef struct CjwJspiSuspension {
     struct CjwJspiSuspension* next;
@@ -11,25 +106,20 @@ typedef struct CjwJspiSuspension {
 
 static CjwJspiSuspension* g_suspendedList;
 
-// The suspension that owns the linear stack of this thread. JSPI switches the engine stack only: every call still
-// shares one __stack_pointer. If a second call suspended and the first resumed before it, the epilogues of the
-// first would raise __stack_pointer over the live frames (and this record) of the second.
-//
-// Overlapping suspensions need a compiler/export-glue ABI: each promising export must select its own linear stack
-// segment before its prologue runs and return the segment after its epilogue, with __stack_pointer saved and
-// restored around the suspending import, and segment bounds available to the stack overflow check. Until then a
-// second suspension traps, including one whose import would have completed synchronously.
-static CJW_TLS CjwJspiSuspension* g_stackSuspension;
+// Compatibility for old callers on the original thread stack. Without
+// an entry trampoline there is no way to move already-addressed frames.
+// Wrapped exports can overlap this call and each other.
+static CJW_TLS CjwJspiSuspension* g_hostSuspension;
 
 static void cjw_jspi_enter_suspend(CjwJspiSuspension* record)
 {
-    if (g_stackSuspension) {
-        cjw_diag("cangjie wasm32 runtime: overlapping JSPI suspension: another call is suspended on this stack\n");
+    if (g_hostSuspension) {
+        cjw_diag("cangjie wasm32 runtime: overlapping JSPI exports require cjw_jspi_entry\n");
         __builtin_trap();
     }
     CJW_HEAP_GUARD();
     CjwExecContext* ctx = cjw_context();
-    g_stackSuspension = record;
+    g_hostSuspension = record;
     record->owner = ctx;
     record->rootTop = __cj_root_top;
     record->inFlightException = ctx->inFlightException;
@@ -47,7 +137,7 @@ static void cjw_jspi_exit_suspend(CjwJspiSuspension* record)
     CjwExecContext* ctx = record->owner;
     CjwJspiSuspension** link = &g_suspendedList;
     while (*link && *link != record) { link = &(*link)->next; }
-    if (!*link || g_stackSuspension != record) {
+    if (!*link || g_hostSuspension != record) {
         cjw_heap_unlock();
         __builtin_trap();
     }
@@ -58,7 +148,7 @@ static void cjw_jspi_exit_suspend(CjwJspiSuspension* record)
     __cj_root_top = record->rootTop;
     if (!ctx->inFlightException) { ctx->inFlightException = record->inFlightException; }
     *record = (CjwJspiSuspension){0};
-    g_stackSuspension = NULL;
+    g_hostSuspension = NULL;
 }
 
 typedef struct {
@@ -81,6 +171,10 @@ static void FinishImport(void* data, bool unwinding)
 
 void cjw_jspi_call(CjwCall import, void* arg)
 {
+    if (activeFiber) {
+        cjw_fiber_import(activeFiber, import, arg);
+        return;
+    }
     SuspendedCall call = { .import = import, .arg = arg };
     cjw_jspi_enter_suspend(&call.record);
     cjw_call_with_cleanup(InvokeImport, &call, FinishImport);

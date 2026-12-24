@@ -1061,6 +1061,8 @@ static void MarkStrongRoot(void* value, const void* slot)
 
 static void MarkRoots(void)
 {
+    // Each JSPI fiber stays registered, with its own parked slot and exception.
+    // Calls on the original, unswitched host stack use a separate saved chain.
     cjw_trace_contexts(MarkChain, MarkStrongRoot);
     cjw_trace_suspended(MarkChain, MarkStrongRoot);
     cjw_trace_handles(MarkStrongRoot);

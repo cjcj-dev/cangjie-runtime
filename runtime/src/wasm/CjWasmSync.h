@@ -23,6 +23,8 @@ typedef struct {
 typedef struct CjwExecContext {
     struct CjwExecContext* next;
     CjwRootFrame** rootTop;
+    CjwRootFrame* parkedTop; // replaces the TLS slot while another JSPI stack is running
+    unsigned parkedDepth;
     void* inFlightException;
     void* currentThreadObj;
     void* taskRoot;
@@ -85,8 +87,13 @@ typedef void (*CjwVisitRoot)(void* value, const void* slot);
 void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root);
 void cjw_thread_counts(size_t* total, size_t* blocked);
 
-// Generated suspending imports use the protected call boundary.
+// JSPI export and import ABI: see JSPI.md. Both outer stubs must be frameless.
+void cjw_jspi_entry(CjwCall body, void* arg);
 void cjw_jspi_call(CjwCall import, void* arg);
+uintptr_t cjw_jspi_stack_limit(void);
+// Internal: caller holds the heap lock across the registry and TLS handoff.
+CjwExecContext* cjw_switch_context(CjwExecContext* next, bool finishing);
+// Extra roots only for calls sharing the original host stack.
 void cjw_trace_suspended(CjwVisitChain chain, CjwVisitRoot root);
 CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop);
 void cjw_leave_host(CjwExecContext* owner, CjwRootFrame** hostTop);
