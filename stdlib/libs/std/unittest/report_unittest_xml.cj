@@ -7,10 +7,14 @@
  */
 package std.unittest
 
+@When[!wasm32_js]
 import std.collection.ArrayList
+@When[!wasm32_js]
 import std.fs.*
+@When[!wasm32_js]
 import std.unittest.common.PrettyText
 
+@When[!wasm32_js]
 class XmlBuilder <: ToString {
     private var element_ = XmlElementBuilder()
     private var version_: ToString = "1.0"
@@ -42,6 +46,7 @@ ${element_}
     }
 }
 
+@When[!wasm32_js]
 class XmlElementBuilder <: ToString {
     private var name_: ToString = ""
     private var attributes_ = ArrayList<(ToString, ToString)>()
@@ -155,6 +160,7 @@ func swapOrgName(name: String): String {
 }
 
 extend String {
+    @When[!wasm32_js]
     func toXmlEscapedString() {
         this.replace("&", "&amp;")
         .replace("<", "&lt;")
@@ -188,6 +194,7 @@ interface ReportFormat {
      * @returns report format instance specified in `str` parameter.
      * @throws UnittestCliOptionsFormatException if report format could not be created from `str`
      */
+    @When[!wasm32_js]
     static func fromString(format: String, path: Path): ReportFormat {
         match (isBench) {
             case true => BenchReportFormat.fromString(format, path)
@@ -195,6 +202,7 @@ interface ReportFormat {
         }
     }
 
+    @When[!wasm32_js]
     static func default(path: Path): ReportFormat {
         match (isBench) {
             case true => BenchReportFormat.default(path)
@@ -202,6 +210,7 @@ interface ReportFormat {
         }
     }
 
+    @When[!wasm32_js]
     static func fromDefaultConfiguration(): ?ReportFormat {
         let reportDir = getReportDirectory(KeyReportPath.reportPath)
         if (let Some(explicitFormat) <- defaultConfiguration().get(KeyReportFormat.reportFormat)) {
@@ -214,9 +223,15 @@ interface ReportFormat {
         ReportFormat.default(reportDir ?? return None)
     }
 
+    @When[wasm32_js]
+    static func fromDefaultConfiguration(): ?ReportFormat {
+        None
+    }
+
     func report(testInfo: TestGroupResult): Unit
 }
 
+@When[!wasm32_js]
 enum UTestReportFormat <: ReportFormat {
     | XML(Path)
     | XMLPerPackage(Path)
@@ -250,6 +265,7 @@ enum UTestReportFormat <: ReportFormat {
  * @returns report directory path specified in default configuration.
  * Returns None if configuration value is not specified or the value is not a directory.
  */
+@When[!wasm32_js]
 func getReportDirectory<Key>(key: Key): ?Path where Key <: KeyFor<String> {
     let pathStr = defaultConfiguration().get<String>(key) ?? return None
     if (pathStr.isAsciiBlank()) {
@@ -261,14 +277,17 @@ func getReportDirectory<Key>(key: Key): ?Path where Key <: KeyFor<String> {
     Path(pathStr)
 }
 
+@When[!wasm32_js]
 private func timeFormat(time: Duration): Float64 { Float64(time.toNanoseconds()) / 1_000_000_000.0 }
 
+@When[!wasm32_js]
 extend TestSuiteId {
     func asClassName() {
         "${groupName}.${suiteName}"
     }
 }
 
+@When[!wasm32_js]
 private class SuiteXmlReport {
     var currentCaseId: TestCaseId
     var fakeId: TestCaseId
@@ -381,6 +400,7 @@ private class SuiteXmlReport {
     }
 }
 
+@When[!wasm32_js]
 extend TestGroupResult {
     func reportXml(dir: Path): Unit {
         Directory.ensureExists(dir)
@@ -410,6 +430,7 @@ extend TestGroupResult {
     }
 }
 
+@When[!wasm32_js]
 extend TestSuiteId {
     func reportFileName(isBench!: Bool, extension!: String): String {
         let prefix = if (isBench) { "bench" } else { "test" }

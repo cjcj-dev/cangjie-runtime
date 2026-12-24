@@ -7,6 +7,7 @@
  */
 package std.unittest
 
+@When[!wasm32_js]
 import std.fs.Path
 import std.collection.*
 import std.unittest.common.PrettyPrinter
@@ -14,18 +15,22 @@ import std.unittest.common.PrettyPrinter
 sealed interface Reporter<TReport, TReturn> {}
 
 // NOTE: our predefined reporters
+@When[!wasm32_js]
 public class CsvReporter <: Reporter<BenchReport, Unit> {
     public CsvReporter(let directory: Path) {}
 }
 
+@When[!wasm32_js]
 public class CsvRawReporter <: Reporter<BenchReport, Unit> {
     public CsvRawReporter(let directory: Path) {}
 }
 
+@When[!wasm32_js]
 public class XmlReporter <: Reporter<TestReport, Unit> {
     public XmlReporter(let directory: Path) {}
 }
 
+@When[!wasm32_js]
 public class XmlPerPackageReporter <: Reporter<TestReport, Unit> {
     public XmlPerPackageReporter(let directory: Path) {}
 }

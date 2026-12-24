@@ -8,7 +8,7 @@
 package std.unittest
 
 import std.sync.AtomicOptionReference
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.process.Process
 import std.unicode.*
 import std.unittest.common.*
@@ -284,7 +284,33 @@ func registerDeathAwareOption() {
 func registerDeathAwareOption() {
 }
 
+@When[!wasm32_js]
+func registerFileOptions() {
+    registerUnittestOption<String>(KeyInternalTestrunnerInputPath.internalTestrunnerInputPath)
+    registerUnittestOption<String>(KeyReportPath.reportPath,
+        typeDescription: ("String", "Path where to create report file"))
+    registerUnittestOption<String>(KeyReportFormat.reportFormat,
+        typeDescription: ("String", "Report format ('xml' for tests), ('csv', 'csw-raw', 'html' for benchmarks)"))
+    registerUnittestOption<String>(KeyBaselinePath.baselinePath,
+        typeDescription: ("String", "Path of previous benchmark report to which to compare"))
+}
+
+@When[wasm32_js]
+func registerFileOptions() {
+    // Validate CLI, inline JSON and programmatic settings without advertising file options in --help.
+    func unsupported(key: KeyFor<String>, option: String) {
+        registerOptionValidator(key.name) { _ =>
+            OptionValidity.InvalidOption("'--${option}' requires a filesystem and is not supported on wasm32-js.")
+        }
+    }
+    unsupported(KeyReportPath.reportPath, "report-path")
+    unsupported(KeyReportFormat.reportFormat, "report-format")
+    unsupported(KeyBaselinePath.baselinePath, "baseline-path")
+    unsupported(KeyInternalTestrunnerInputPath.internalTestrunnerInputPath, "internal-testrunner-input-path")
+}
+
 let _ = { =>
+    registerFileOptions()
     registerUnittestOption<Bool>(KeyHelp.help)
     registerUnittestOption<Bool>(KeyNoColor.noColor, typeDescription: ("Bool", "Print the output colorless"))
     registerUnittestOption<Int64>(KeyRandomSeed.randomSeed,
@@ -295,7 +321,6 @@ let _ = { =>
     registerUnittestOption<Int64>(KeyInternalNWorkers.internalNWorkers)
     registerUnittestOption<Int64>(KeyInternalWorkerSkipNTests.internalWorkerSkipNTests)
     registerUnittestOption<UInt16>(KeyInternalMainProcessPort.internalMainProcessPort)
-    registerUnittestOption<String>(KeyInternalTestrunnerInputPath.internalTestrunnerInputPath)
     registerUnittestOption<Duration>(KeyTimeout.timeout)
     registerTimeoutEachOption()
     registerUnittestOption<(TestCaseInfo) -> Unit>(KeyTimeoutHandler.timeoutHandler)
@@ -325,14 +350,8 @@ let _ = { =>
     registerUnittestOption<Int64>(KeyCoverageGuidedNewCoverageScore.coverageGuidedNewCoverageScore)
     registerUnittestOption<Int64>(KeyCoverageGuidedNewCoverageBonus.coverageGuidedNewCoverageBonus)
     registerDeathAwareOption()
-    registerUnittestOption<String>(KeyReportPath.reportPath,
-        typeDescription: ("String", "Path where to create report file"))
-    registerUnittestOption<String>(KeyReportFormat.reportFormat,
-        typeDescription: ("String", "Report format ('xml' for tests), ('csv', 'csw-raw', 'html' for benchmarks)"))
     registerUnittestOption<Bool>(KeyBench.bench,
         typeDescription: ("Bool", "Run only benchmarks (tests marked with @Bench)"))
-    registerUnittestOption<String>(KeyBaselinePath.baselinePath,
-        typeDescription: ("String", "Path of previous benchmark report to which to compare"))
     registerUnittestOption<String>(KeyBaseline.baseline)
     registerUnittestOption<Int64>(KeyBatchSize.batchSize)
     registerUnittestOption<Range<Int64>>(KeyBatchSize.batchSize)

@@ -7,9 +7,12 @@
  */
 package std.unittest
 
+@When[!wasm32_js]
 import std.fs.*
+@When[!wasm32_js]
 import std.convert.Formattable
 
+@When[!wasm32_js]
 enum BenchReportFormat <: ReportFormat {
     | CSV(Path)
     | CSV_RAW(Path)
@@ -43,6 +46,7 @@ enum BenchReportFormat <: ReportFormat {
     }
 }
 
+@When[!wasm32_js]
 extend TestGroupResult {
     func reportCsv(dir: Path, raw!: Bool): Unit {
         Directory.ensureExists(dir)
@@ -59,6 +63,7 @@ extend TestGroupResult {
     }
 }
 
+@When[!wasm32_js]
 extend TestSuiteResult {
     func reportBenchCsv(raw!: Bool): ToString {
         let header = match (raw) {
@@ -102,6 +107,7 @@ extend TestSuiteResult {
     }
 }
 
+@When[!wasm32_js]
 private func appendStatistics(
     sb: StringBuilder,
     benchStats: BenchmarkResult,
@@ -133,6 +139,7 @@ private func appendStatistics(
     sb.appendCsvCell(measurementName, last: true)
 }
 
+@When[!wasm32_js]
 extend StringBuilder {
     func appendCsvCell<T>(cellData: ?T, last!: Bool = false) where T <: ToString {
         let cell = if (let Some(data) <- cellData) {

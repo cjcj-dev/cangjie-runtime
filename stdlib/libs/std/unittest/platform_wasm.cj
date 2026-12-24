@@ -7,52 +7,52 @@
  */
 package std.unittest
 
-@When[wasm32_wasi]
+@When[wasm]
 import std.collection.*
-@When[wasm32_wasi]
+@When[wasm]
 import std.env.*
 
-// WASI has neither processes nor sockets for std.process and std.net to wrap. These declarations take their place:
+// WebAssembly has neither processes nor sockets for std.process and std.net to wrap. These declarations take their place:
 // the runner's own arguments and environment come from std.env, and the worker side always throws.
-@When[wasm32_wasi]
+@When[wasm]
 class ProcessException <: Exception {
     init(message: String) {
         super(message)
     }
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 class SocketTimeoutException <: Exception {}
 
-@When[wasm32_wasi]
+@When[wasm]
 private func noProcess(): Nothing {
-    throw ProcessException("Processes are not supported on wasm32-wasi.")
+    throw ProcessException("Processes are not supported on WebAssembly.")
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 private func registerAtExit(callback: () -> Unit): Unit {
     atExit(callback)
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 enum ProcessRedirect {
     | Discard
 }
 
 // The benchmark report treats these as gnuplot and cjc not being installed.
-@When[wasm32_wasi]
+@When[wasm]
 func execute(_: String, _: Array<String>, stdOut!: ProcessRedirect, stdErr!: ProcessRedirect): Int64 {
     let _ = stdOut
     let _ = stdErr
     noProcess()
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 func executeWithOutput(_: String, _: Array<String>): (Int64, Array<Byte>, Array<Byte>) {
     (1, [], [])
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 class Process {
     static prop runtimeArgs: Array<String> {
         get() { currentArgs }
@@ -82,12 +82,12 @@ class Process {
     }
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 func runnerProcessSnapshot(): Process {
     Process()
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 struct WrappedProcess {
     func wait(): Int64 {
         noProcess()
@@ -104,12 +104,12 @@ struct WrappedProcess {
     }
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 class IPSocketAddress {
     let port: UInt16 = 0
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 class TcpSocket {
     TcpSocket(_: String, _: UInt16) {}
 
@@ -140,7 +140,7 @@ class TcpSocket {
     }
 }
 
-@When[wasm32_wasi]
+@When[wasm]
 class TcpServerSocket {
     TcpServerSocket(bindAt!: UInt16) {
         let _ = bindAt

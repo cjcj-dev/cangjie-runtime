@@ -148,6 +148,7 @@ extend MeasurementUnitTable {
         }
     }
 
+    @When[!wasm32_js]
     func minToNonAdjustedPair(value: Float64): (Float64, String) {
         let (minK, minUnit) = if (this.isEmpty()) {
             (1.0, "")

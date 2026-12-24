@@ -7,13 +7,18 @@
  */
 package std.unittest
 
+@When[!wasm32_js]
 import std.sync.Mutex
+@When[!wasm32_js]
 import std.random.Random
+@When[!wasm32_js]
 import std.fs.*
+@When[!wasm32_js]
 import std.env.getTempDirectory
 
 // std.fs.File.createTempt can only create up to 26 files
 // so we have this to workaround it
+@When[!wasm32_js]
 class TempDirectory {
     private static const ID_SIZE: Int64 = 16
     private static const MAX_ATTEMPTS: Int64 = 100

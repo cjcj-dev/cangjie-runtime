@@ -420,6 +420,15 @@ public class TestReport <: Report {
         (doReport(reporter) as T).getOrThrow()
     }
 
+    @When[wasm32_js]
+    private func doReport<T>(reporter: Reporter<TestReport, T>): Any {
+        match (reporter) {
+            case printer: TextReporterBase<T> => printer.printReport(this)
+            case _ => throw Exception("Internal error: unsupported reporter type.")
+        }
+    }
+
+    @When[!wasm32_js]
     private func doReport<T>(reporter: Reporter<TestReport, T>): Any {
         match (reporter) {
             case printer: TextReporterBase<T> => return printer.printReport(this)
@@ -440,6 +449,16 @@ public class BenchReport <: Report {
         (doReport(reporter) as T).getOrThrow()
     }
 
+    @When[wasm32_js]
+    private func doReport<T>(reporter: Reporter<BenchReport, T>): Any {
+        match (reporter) {
+            case printer: TextReporterBase<T> => printer.printReport(this)
+            case rawStatsReporter: RawStatsReporter => rawStatsReporter.benchResultsAsMap(groupResult)
+            case _ => throw Exception("Internal error: unsupported reporter type.")
+        }
+    }
+
+    @When[!wasm32_js]
     private func doReport<T>(reporter: Reporter<BenchReport, T>): Any {
         match (reporter) {
             case printer: TextReporterBase<T> => printer.printReport(this)

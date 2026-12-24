@@ -9,6 +9,7 @@ package std.unittest
 
 import std.collection.*
 import std.unittest.common.*
+@When[!wasm32_js]
 import std.fs.*
 
 private let OP_SHOW_ALL_OUTPUT_NAME = camelCaseToKebabCase(KeyShowAllOutput().name)
@@ -179,6 +180,10 @@ class PackageTextReport {
         }
     }
 
+    @When[wasm32_js]
+    private func loadBaseline(_: String): Unit {}
+
+    @When[!wasm32_js]
     private func loadBaseline(groupName: String) {
         if (!defaultConfiguration().bench) { return }
 
@@ -201,6 +206,10 @@ class PackageTextReport {
         }
     }
 
+    @When[wasm32_js]
+    private func saveBaseline(_: String): Unit {}
+
+    @When[!wasm32_js]
     private func saveBaseline(groupName: String) {
         if (!defaultConfiguration().bench) { return }
 

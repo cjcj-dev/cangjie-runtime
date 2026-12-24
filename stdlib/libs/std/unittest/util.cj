@@ -8,10 +8,12 @@
 package std.unittest
 
 import std.collection.*
+@When[!wasm32_js]
 import std.fs.*
 import std.sync.Semaphore
 import std.unittest.common.*
 
+@When[!wasm32_js]
 foreign {
     func CJ_FS_IsFileORLinkToFile(path: CString): Int8 // -1: error, 0: false, 1: true
 
@@ -129,6 +131,7 @@ extend DataModel {
     }
 }
 
+@When[!wasm32_js]
 extend File {
     static func exists(path: String): Bool {
         if (path.contains("\0")) {
@@ -143,6 +146,7 @@ extend File {
     }
 }
 
+@When[!wasm32_js]
 extend Directory {
     static func exists(path: String): Bool {
         if (path.contains("\0")) {

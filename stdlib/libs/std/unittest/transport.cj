@@ -10,7 +10,7 @@ package std.unittest
 import std.binary.BigEndianOrder
 import std.collection.*
 import std.io.IOException
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.net.*
 import std.unittest.common.*
 import std.env.atExit

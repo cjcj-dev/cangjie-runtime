@@ -9,8 +9,9 @@ package std.unittest
 
 import std.unittest.common.*
 import std.collection.*
+@When[!wasm32_js]
 import std.fs.*
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.process.*
 import std.sync.Semaphore
 
@@ -123,6 +124,7 @@ private struct ExecutableTestProject <: Serializable<ExecutableTestProject> {
         )
     }
 
+    @When[!wasm32_js]
     static func fromJson(string: String): ExecutableTestProject {
         string |>
             JsonValue.fromStr |>
@@ -130,6 +132,12 @@ private struct ExecutableTestProject <: Serializable<ExecutableTestProject> {
             ExecutableTestProject.deserialize
     }
 
+    @When[wasm32_js]
+    static func fromDefaultConfiguration(): ExecutableTestProject {
+        throw UnittestCliOptionsFormatException("File-based test projects are not supported on wasm32-js.")
+    }
+
+    @When[!wasm32_js]
     static func fromDefaultConfiguration(): ExecutableTestProject {
         if (let Some(path) <- defaultConfiguration().get(KeyInternalTestrunnerInputPath.internalTestrunnerInputPath)) {
             Path(path) |> File.readFrom |> String.fromUtf8 |> ExecutableTestProject.fromJson
@@ -335,19 +343,19 @@ private func errorCode(details: Details): Int64 {
     }
 }
 
-// WASI cannot start a process, so every test runs in this one. Parallelism, death awareness, per-test timeouts
+// WebAssembly cannot start a process, so every test runs in this one. Parallelism, death awareness, per-test timeouts
 // and output capture need a worker and have no effect.
-@When[wasm32_wasi]
+@When[wasm]
 private func needStartWorker(_: Array<TestSuite>, _: TestOutputReporter): Bool {
     false
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func needStartWorker(tests: Array<TestSuite>, outputReporter: TestOutputReporter): Bool {
     isParallelEnabled() || deathAwareEnabled() || anyTimeout(tests) || outputReporter.capture
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func isParallelEnabled(): Bool {
     let parallelInfo = ParallelInfo.fromDefaultConfiguration()
     match (parallelInfo) {
@@ -356,12 +364,12 @@ private func isParallelEnabled(): Bool {
     }
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func deathAwareEnabled(): Bool {
     defaultConfiguration().get(KeyDeathAware.deathAware) ?? false
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func anyTimeout(suites: Array<TestSuite>): Bool {
     if (defaultConfiguration().timeout.isSome()) {
         return true

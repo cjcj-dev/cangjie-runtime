@@ -7,19 +7,19 @@
  */
 package std.unittest
 
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.process.*
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.sync.AtomicOptionReference
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.fs.*
 @When[os == "Windows"]
 import std.convert.Parsable
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private let TEMP_DIR = TempDirectory()
 
-@When[!wasm32_wasi]
+@When[!wasm]
 struct WrappedProcess {
     WrappedProcess(
         private let process: SubProcess,
@@ -60,7 +60,7 @@ struct WrappedProcess {
     }
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private class CapturedProcessResult {
     CapturedProcessResult(
         let stdOut: Array<Byte>,
@@ -69,12 +69,12 @@ private class CapturedProcessResult {
 }
 
 // for tests only, Process.start can't be invoked from tests
-@When[!wasm32_wasi]
+@When[!wasm]
 func processStart(ctx: MainExecutionCtx): WrappedProcess {
     Process.start(ctx)
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 extend Process {
     static func start(ctx: MainExecutionCtx): WrappedProcess {
         let stdout = captureFor(ctx)
@@ -113,7 +113,7 @@ extend Process {
     }
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 extend SubProcess {
     
     func terminateSilent(force!: Bool): Unit {
@@ -133,7 +133,7 @@ extend SubProcess {
     }
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func removeFileSilent(path: Path): Unit {
     try {
         remove(path)
@@ -142,7 +142,7 @@ private func removeFileSilent(path: Path): Unit {
     }
 }
 
-@When[!wasm32_wasi]
+@When[!wasm]
 private func readCapturedFrom(path: ?Path): Array<Byte> {
     match (path) {
         case Some(path) where exists(path) =>

@@ -7,17 +7,26 @@
  */
 package std.unittest
 
+@When[!wasm32_js]
 import std.fs.*
+@When[!wasm32_js]
 import std.convert.Formattable
+@When[!wasm32_js]
 import std.collection.*
+@When[!wasm32_js]
 import std.unittest.common.*
-@When[!wasm32_wasi]
+@When[!wasm]
 import std.process.*
+@When[!wasm32_js]
 import std.math.*
+@When[!wasm32_js]
 import std.env.*
+@When[!wasm32_js]
 import std.regex.Regex
+@When[!wasm32_js]
 import std.time.DateTime
 
+@When[!wasm32_js]
 let STYLES = """
 html {
     overflow-x: hidden;
@@ -367,6 +376,7 @@ code, .inline-code {
 }
 
 """
+@When[!wasm32_js]
 let CASE_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -699,6 +709,7 @@ function displayContainer(clicked, id) {
 </body>
 </html>
 """
+@When[!wasm32_js]
 let ROOT_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -755,8 +766,10 @@ ul li:last-child {
 </body>
 </html>
 """
+@When[!wasm32_js]
 var gnuplotAvailable: Bool = true
 
+@When[!wasm32_js]
 extend TestGroupResult {
     func reportHtml(dir: Path): Unit {
         let rc = try {
@@ -908,6 +921,7 @@ extend TestGroupResult {
     }
 }
 
+@When[!wasm32_js]
 func processPercentiles(step: BenchStepEntry, directory: Path): JsonObject {
     let measurementValue = JsonObject()
     let stats = step.result
@@ -945,6 +959,7 @@ func processPercentiles(step: BenchStepEntry, directory: Path): JsonObject {
 }
 
 // creates json model suitable for the Measurement subtemplate for one benchmark result
+@When[!wasm32_js]
 func measurementModel(step: BenchStepEntry, directory: Path, index: Int64): (Float64, JsonObject) {   
     let mName = step.measurementInfo.name
     let stats = step.result
@@ -1004,6 +1019,7 @@ func measurementModel(step: BenchStepEntry, directory: Path, index: Int64): (Flo
     (stats.mean, measurementValue)
 }
 
+@When[!wasm32_js]
 extend StatisticsSample {
     func createPercentilesRow(converter: MeasurementUnitTable): JsonObject {
         let result = JsonObject()
@@ -1113,6 +1129,7 @@ extend StatisticsSample {
     }
 }
 
+@When[!wasm32_js]
 extend BenchmarkResult {
     func writeDataToFile(folder: Path, upperBound: Float64): Path {
         let dataFile = File.createTemp(folder)
@@ -1188,6 +1205,7 @@ extend BenchmarkResult {
 // SVG stops being well-formed. Rewrite that one JS string literal so "]]>" no
 // longer appears verbatim (string concatenation yields the same value at
 // runtime). No-op when the bug is absent.
+@When[!wasm32_js]
 protected func fixGnuplotSvg(path: Path): Unit {
     if (!exists(path)) {
         return
@@ -1203,6 +1221,7 @@ protected func fixGnuplotSvg(path: Path): Unit {
     out.close()
 }
 
+@When[!wasm32_js]
 extend JsonObject {
     func arrayFieldAppend<T>(name: String, value: T): T where T <: JsonValue {
         let array = this.get(name)?.asArray() ?? JsonArray()
@@ -1286,12 +1305,14 @@ func getCpuName(): String {
     String.fromUtf8(stdout)
 }
 
+@When[!wasm32_js]
 func getCompilerVersion(): String {
     let (rc, stdout, _) = executeWithOutput("cjc", ["--version"])
     if (rc != 0) { return NO_INFO }
     String.fromUtf8(stdout).lines().next() ?? return NO_INFO
 }
 
+@When[!wasm32_js]
 func getTargetTriple(): String {
     let (rc, stdout, _) = executeWithOutput("cjc", ["--version"])
     if (rc != 0) { return NO_INFO }
@@ -1301,6 +1322,7 @@ func getTargetTriple(): String {
 
     matched?.matchString(1) ?? return NO_INFO
 }
+@When[!wasm32_js]
 extend<V> Iterator<V> {
     func into<R>(f: (Iterable<V>) -> R): R {
         f(this)
