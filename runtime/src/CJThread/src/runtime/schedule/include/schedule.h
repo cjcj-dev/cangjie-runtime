@@ -755,6 +755,14 @@ char* CJThreadGetName(void* cjthreadPtr);
 int CJThreadGetState(void* cjthreadPtr);
 
 /**
+ * @brief Set the state of the specified cjthread.
+ * @par Description: Sets the state of the specified cjthread. Invalid state values are ignored.
+ * @param cjthreadPtr [IN] Handle of the cjthread.
+ * @param state [IN] New CJThreadState value.
+ */
+void CJThreadSetState(void* cjthreadPtr, int state);
+
+/**
  * @brief Default scheduler parameter assignment.
  * @par Description: Assign a default value to the attrUser scheduler attribute.(The default
  * stack size is used. The number of processors is the same as the number of cores. Stack
@@ -1228,6 +1236,11 @@ void *CJThreadGetMutator(void);
  * @retval return mutator for success，NULL for fail.
  */
 void* GetCJThreadScheduler();
+
+/**
+ * @brief get the schedule type of the target scheduler.
+ */
+ScheduleType ScheduleGetType(ScheduleHandle schedule);
 
 /**
  * @brief rebind cjthread and the cjthread0 of scheduler.

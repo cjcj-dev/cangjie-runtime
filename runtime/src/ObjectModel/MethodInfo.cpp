@@ -339,7 +339,7 @@ bool MethodInfo::CheckGenericConstraint(GenericTypeInfo* genericTi, TypeInfo* ti
             genericConstraintTi =
                 GetActualTypeFromGenericType(reinterpret_cast<GenericTypeInfo*>(genericConstraintTi), genericArgsArray);
         }
-        if (genericConstraintTi == nullptr || !ti->IsSubType(genericConstraintTi)) {
+        if (genericConstraintTi == nullptr || !ti->IsGenericConstraintSatisfied(genericConstraintTi)) {
             return false;
         }
     }
@@ -366,6 +366,10 @@ bool MethodInfo::CheckMethodActualArgs(void* genericArgsArray, void* actualArgsA
             return false;
         }
         TypeInfo* ti = GetActualTypeFromGenericType(genericTi, genericArgsArray);
+        // Compiled methods require concrete types, not unbound generic metadata.
+        if (ti == nullptr || ti->IsGeneric()) {
+            return false;
+        }
         if (genericTi->GetGenericConstraintNum() > 0 && !CheckGenericConstraint(genericTi, ti, genericArgsArray)) {
             return false;
         }
@@ -506,16 +510,30 @@ MSize MethodInfo::ValueRecordSize(TypeInfo* argType)
     }
 }
 
+static bool HasUnknownReceiverSize(TypeInfo* type, U8 reflectVersion)
+{
+    // For backward compatibility, version 0 uses IsGenericTypeInfo() instead of IsUnknownSize().
+    return (reflectVersion == 0) ? type->IsGenericTypeInfo() : type->IsUnknownSize();
+}
+
+// Generic enum metadata lacks the receiver's unknown-size ABI flag. Except for tag-only enums, its
+// methods take the managed object, so their type-dependent layout can be read through the header.
+static bool HasKnownEnumReceiverLayout(TypeInfo* type, U8 reflectVersion)
+{
+    return (type->IsEnum() || type->IsTempEnum()) && !HasUnknownReceiverSize(type, reflectVersion) &&
+        (!type->IsGenericTypeInfo() || type->IsEnumKind0());
+}
+
 // The receiver branches of ApplyCJMethod.
 bool MethodInfo::PassesValueReceiver(U8 reflectVersion)
 {
     // When a struct is passed as 'this' parameter and its size is unknown at compile time,
     // passed 'this' is a struct object itself
-    // For backward compatibility, version 0 uses IsGenericTypeInfo() for judgment.
-    // This logic does not cover all scenarios, version > 0 fixes this issue.
-    return (declaringTi->IsStruct() &&
-        ((reflectVersion == 0) ? !declaringTi->IsGenericTypeInfo() : !declaringTi->IsUnknownSize())) ||
-        ((declaringTi->IsEnum() || declaringTi->IsTempEnum()) && !declaringTi->IsEnumKind1());
+    if (declaringTi->IsStruct()) {
+        return !HasUnknownReceiverSize(declaringTi, reflectVersion);
+    }
+    return HasKnownEnumReceiverLayout(declaringTi, reflectVersion) && !declaringTi->IsZeroSizedEnum() &&
+        !declaringTi->IsEnumKind0() && !declaringTi->IsOptionLikeRefEnum() && !declaringTi->IsEnumKind1();
 }
 
 bool MethodInfo::ConstructsValueReceiver(U8 reflectVersion)
@@ -703,8 +721,11 @@ void* MethodInfo::RetValueToAny(Value ret, void* sret, TypeInfo* retType)
     void* valueSnapshot = nullptr;
     if (retType->IsStruct() || retType->IsTuple() || retType->IsEnum() || retType->IsVArray()) {
         MAddress source = reinterpret_cast<MAddress>(ret.ref);
-        if (HasSRetNotGeneric()) { source = reinterpret_cast<MAddress>(sret); }
-        else if (retType->IsEnum() && !HasSRetWithKnowGenericStruct()) {
+        // A known-layout result is written through the sret buffer; the return
+        // register does not carry its address on every ABI.
+        if (HasSRetNotGeneric() || HasSRetWithKnowGenericStruct()) {
+            source = reinterpret_cast<MAddress>(sret);
+        } else if (retType->IsEnum()) {
             source = reinterpret_cast<MAddress>(&ret);
         }
         valueSnapshot = valueRoots.CopyNativeStruct(retType, source);
@@ -953,6 +974,17 @@ void* MethodInfo::ApplyCJMethod(ObjRef instanceObj, void* genericArgs, void* act
             } else {
                 argValues.AddInt64(reinterpret_cast<Uptr>(scopedAllocBuffer.StageValueRecord(declaringTi, instanceObj)));
             }
+            if (declaringTi->IsStruct() && (modifier & MODIFIER_MUT) != 0) {
+                // A mutable value receiver is followed by its base pointer; the record is not in a heap object.
+                argValues.AddReference(nullptr);
+            }
+        } else if (HasKnownEnumReceiverLayout(declaringTi, reflectVersion) && declaringTi->IsZeroSizedEnum()) {
+            argValues.AddInt64(0);
+        } else if (HasKnownEnumReceiverLayout(declaringTi, reflectVersion) && declaringTi->IsEnumKind0()) {
+            argValues.AddInt64(instanceObj->Load<I32>(TYPEINFO_PTR_SIZE));
+        } else if (HasKnownEnumReceiverLayout(declaringTi, reflectVersion) && declaringTi->IsOptionLikeRefEnum()) {
+            // The receiver is the object the enum refers to, not its box.
+            argValues.AddHandle(Handle(Mutator::GetMutator(), instanceObj->LoadRef(TYPEINFO_PTR_SIZE)));
         } else {
             argValues.AddHandle(receiver);
         }

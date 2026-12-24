@@ -1201,7 +1201,7 @@ public:
     void SetType(I8 kindType) { this->type = kindType; }
     void SetFlag(I8 f) { this->flag = f; }
     void SetFieldNum(U16 num) { this->fieldNum = num; }
-    void SetTypeArgNum(I8 num) { this->typeArgsNum = num; }
+    void SetTypeArgNum(U8 num) { this->typeArgsNum = num; }
     // Release: a reader that acquires a non-zero UUID also sees the table,
     // reflection and layout fields stored before it.
     void SetUUID(U32 id) { __atomic_store_n(&uuid, id, __ATOMIC_RELEASE); }
@@ -1228,6 +1228,7 @@ public:
         __atomic_store_n(&validInheritNum, inherit, __ATOMIC_RELEASE);
     }
     bool IsSubType(TypeInfo* superTypeInfo);
+    bool IsGenericConstraintSatisfied(TypeInfo* upperBound);
     void SetFlagHasRefField();
     void SetReflectInfo(ReflectInfo* info) { this->reflectInfo = info; }
     void SetvExtensionDataStart(ExtensionData **ptr) { this->vExtensionDataStart = ptr; }
@@ -1313,7 +1314,7 @@ private:
     GCTib gctib;
     U32 uuid;
     U8 align;
-    I8 typeArgsNum;
+    U8 typeArgsNum;
     // During initialization, it indicates the number of valid classes in the virtual table. During running, it is
     // updated to calculate the start position of the interface extensiondef search.
     // INVALID_INHERIT_NUM: invalid value.

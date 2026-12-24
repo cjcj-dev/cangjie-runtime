@@ -1104,6 +1104,38 @@ void TypeInfo::GetInterfaces(std::vector<TypeInfo*> &itfs)
     }
 }
 
+bool TypeInfo::IsGenericConstraintSatisfied(TypeInfo* upperBound)
+{
+    if (upperBound == nullptr || !IsSubType(upperBound)) {
+        return false;
+    }
+    if (!IsNothing() || (!upperBound->IsClass() && !upperBound->IsInterface())) {
+        return true;
+    }
+
+    // Nothing is a subtype of every type, but it cannot supply static members.
+    std::vector<TypeInfo*> bounds{upperBound};
+    std::unordered_set<TypeInfo*> visited;
+    while (!bounds.empty()) {
+        TypeInfo* bound = bounds.back();
+        bounds.pop_back();
+        if (!visited.insert(bound).second) {
+            continue;
+        }
+        // A missing reflection table cannot establish that the bound has no static methods.
+        if (bound->ReflectInfoIsNull() || !bound->ReflectIsEnable() ||
+            (bound->IsGenericTypeInfo() && !bound->GetSourceGeneric()->ReflectIsEnable()) ||
+            bound->GetNumOfStaticMethodInfos() != 0) {
+            return false;
+        }
+        if (auto* super = bound->GetSuperTypeInfo()) {
+            bounds.push_back(super);
+        }
+        bound->GetInterfaces(bounds);
+    }
+    return true;
+}
+
 ExtensionData* TypeInfo::FindExtensionDataRecursively(TypeInfo* itf)
 {
     const U32 selfUUID = GetUUID();
@@ -1452,8 +1484,100 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 ind
     return funcTable;
 }
 
+static bool IsVariantSubType(TypeInfo* source, TypeInfo* target)
+{
+    // Tuple elements and function signatures cannot rely on boxing a value as an interface.
+    if (target->IsInterface() && !source->IsClass() && !source->IsInterface()) {
+        return false;
+    }
+    return source->IsSubType(target);
+}
+
+static bool IsFunctionSubType(TypeInfo* source, TypeInfo* target)
+{
+    // A closure instance stores its function type in its super type.
+    TypeInfo* sourceFunc = source->IsFunc() ? source : source->GetSuperTypeInfo();
+    if (sourceFunc == nullptr || !sourceFunc->IsFunc()) {
+        return false;
+    }
+    // The first type argument of the function type holds the signature.
+    TypeInfo* sourceSignature = sourceFunc->GetTypeArgs()[0];
+    TypeInfo* targetSignature = target->GetTypeArgs()[0];
+    U16 typeArgNum = sourceSignature->GetTypeArgNum();
+    if (typeArgNum != targetSignature->GetTypeArgNum()) {
+        return false;
+    }
+    // The return type is covariant, and the parameters are contravariant.
+    constexpr U16 returnTypeIdx = 0;
+    if (!IsVariantSubType(sourceSignature->GetTypeArgs()[returnTypeIdx],
+                          targetSignature->GetTypeArgs()[returnTypeIdx])) {
+        return false;
+    }
+    for (U16 idx = returnTypeIdx + 1; idx < typeArgNum; ++idx) {
+        if (!IsVariantSubType(targetSignature->GetTypeArgs()[idx], sourceSignature->GetTypeArgs()[idx])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+namespace {
+bool IsOpenGenericInterfaceSubType(GenericTypeInfo* source, TypeInfo* target)
+{
+    if (!target->IsInterface()) {
+        return false;
+    }
+    TypeTemplate* typeTemplate = source->GetSourceGeneric();
+    if (typeTemplate == nullptr) {
+        return false;
+    }
+    auto* extensions = typeTemplate->GetvExtensionDataStart();
+    if (extensions == nullptr) {
+        return false;
+    }
+
+    // Scan the template's own records. The table can also contain records owned by other types.
+    for (auto** entry = extensions; *entry != nullptr; ++entry) {
+        auto* extension = *entry;
+        if (extension->TargetIsTypeInfo() || extension->GetTargetType() != typeTemplate) {
+            break;
+        }
+        // Open arguments cannot be passed to where-clause functions or interface factories.
+        if (extension->GetWhereCondFn() != nullptr) {
+            continue;
+        }
+        auto* interfaceType = extension->GetFixedInterfaceTypeInfo();
+        if (interfaceType != nullptr && interfaceType->IsSubType(target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsOpenGenericSubType(GenericTypeInfo* source, TypeInfo* target)
+{
+    if (target == TypeInfoManager::GetTypeInfoManager().GetAnyTypeInfo()) {
+        return true;
+    }
+    if (source->IsGenericCustom()) {
+        return IsOpenGenericInterfaceSubType(source, target);
+    }
+    // Only a formal type parameter stores declared upper bounds here.
+    for (U32 idx = 0; idx < source->GetGenericConstraintNum(); ++idx) {
+        TypeInfo* constraint = source->GetGenericConstraint(idx);
+        if (constraint != nullptr && constraint->IsSubType(target)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 {
+    if (UNLIKELY(typeInfo == nullptr)) {
+        return false;
+    }
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     const int cached = LookupSubTypeWithFallback(this, typeInfo);
     if (LIKELY(cached >= 0)) {
@@ -1489,51 +1613,27 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
         return true;
     }
     ElfUnloadQuiescence::ReadScope reader;
-    const U32 targetUUID = typeInfo->GetUUIDInReadScope();
-    if (GetUUIDInReadScope() == targetUUID) {
-        return true;
+    // Open generic descriptors do not have the concrete TypeInfo layout.
+    if (IsGeneric()) {
+        return IsOpenGenericSubType(reinterpret_cast<GenericTypeInfo*>(this), typeInfo);
     }
-    if (IsNothing()) {
+    // An open generic target has no concrete UUID. Nothing is still a subtype of it.
+    if (typeInfo->IsGeneric()) {
+        return IsNothing();
+    }
+    const U32 targetUUID = typeInfo->GetUUIDInReadScope();
+    if (GetUUIDInReadScope() == targetUUID || IsNothing()) {
         return true;
     }
     if ((IsTuple() && typeInfo->IsTuple()) && (GetFieldNum() == typeInfo->GetFieldNum())) {
         for (U16 idx = 0; idx < GetFieldNum(); ++idx) {
-            if (!GetFieldType(idx)->IsSubType(typeInfo->GetFieldType(idx))) {
+            if (!IsVariantSubType(GetFieldType(idx), typeInfo->GetFieldType(idx))) {
                 return false;
             }
         }
         return true;
     } else if (typeInfo->IsFunc()) {
-        // The function type information is stored in the `SuperClass` of the closure instance.
-        // Therefore, having SuperClass and SuperClass->IsFunc are prerequisites for the instance
-        // to be of the function type.
-        auto super = this->GetSuperTypeInfo();
-        if (!super || !super->IsFunc()) {
-            return false;
-        }
-        // Now, `super` and `typeInfo` both are Closure type.
-        // Get function type from Closure type, i.e., typeArgs[0]:
-        TypeInfo* thisFuncType = super->GetTypeArgs()[0];
-        TypeInfo* thatFuncType = typeInfo->GetTypeArgs()[0];
-        // In addition, it is necessary to have the same number of TypeArgNum.
-        U16 typeArgNum = thisFuncType->GetTypeArgNum();
-        if (typeArgNum != thatFuncType->GetTypeArgNum()) {
-            return false;
-        }
-        // Note: the first TypeArg is the return value type.
-        constexpr U16 returnTypeIdx = 0;
-        // The parameter type of a function is contra-variant, and the return type of a function is covariant.
-        // Assume that the type of the f1 function is S1 -> T1 and the type of the f2 function is S2 -> T2,
-        // f1 is a subtype of f2 if S2 <: S1 and T1 <: T2.
-        if (!thisFuncType->GetTypeArgs()[returnTypeIdx]->IsSubType(thatFuncType->GetTypeArgs()[returnTypeIdx])) {
-            return false;
-        }
-        for (U16 idx = returnTypeIdx + 1; idx < typeArgNum; ++idx) {
-            if (!thatFuncType->GetTypeArgs()[idx]->IsSubType(thisFuncType->GetTypeArgs()[idx])) {
-                return false;
-            }
-        }
-        return true;
+        return IsFunctionSubType(this, typeInfo);
     } else if (IsClass() && typeInfo->IsClass()) {
         TypeInfo* super = GetSuperTypeInfo();
         // closure instance's super class store the func type,
@@ -1544,7 +1644,8 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
         TypeInfo* objectTi = TypeInfoManager::GetTypeInfoManager().GetObjectTypeInfo();
         CHECK(objectTi != nullptr);
         if (typeInfo == objectTi) {
-            return true;
+            // Reference-backed enums still follow enum subtyping rules.
+            return !IsTempEnum();
         }
         while (super != nullptr) {
             if (super->GetUUIDInReadScope() == targetUUID) {
@@ -1706,6 +1807,10 @@ void* ReflectInfo::GetAnnotations(TypeInfo* arrayTi)
 
 U32 TypeInfo::GetModifier() const
 {
+    // Open generic descriptors do not contain the fields read below.
+    if (IsGeneric()) {
+        return MODIFIER_INVALID;
+    }
     if ((IsGenericTypeInfo() && !GetSourceGeneric()->ReflectIsEnable()) || !ReflectIsEnable()) {
         return MODIFIER_INVALID;
     }

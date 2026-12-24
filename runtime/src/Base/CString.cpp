@@ -7,6 +7,8 @@
 
 #include "CString.h"
 
+#include <cerrno>
+#include <cmath>
 #include <libgen.h>
 
 namespace MapleRuntime {

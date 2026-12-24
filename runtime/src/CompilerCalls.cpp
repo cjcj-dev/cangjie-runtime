@@ -1101,9 +1101,17 @@ static void CollectThreadSnapshots(std::vector<std::unique_ptr<RecordStackInfo>>
             threadName = CString(mutator.GetCJThreadName());
         }
 
+        // Skip the walk for contexts that are uninitialized or have no usable top frame. The record
+        // still takes this mutator's context: a null context means the current thread, and the VM
+        // thread that runs this operation has no mutator.
+        const UnwindContext& unwindContext = mutator.GetUnwindContext();
+        const bool canWalkStack = unwindContext.GetUnwindContextStatus() != UnwindContextStatus::UNKNOWN &&
+            unwindContext.frameInfo.mFrame.GetIP() != nullptr && unwindContext.frameInfo.mFrame.GetFA() != nullptr;
         auto record = std::make_unique<RecordStackInfo>(
-            RecordStackInfo(&(mutator.GetUnwindContext()), threadId, threadName, state));
-        record->FillInStackTrace();
+            RecordStackInfo(&unwindContext, threadId, threadName, state));
+        if (canWalkStack) {
+            record->FillInStackTrace();
+        }
         records.emplace_back(std::move(record));
     });
 
@@ -1735,7 +1743,7 @@ static bool CheckGenericConstraint(GenericTypeInfo* genericTi, TypeInfo* ti, voi
             constraintTi =
                 GetActualTypeFromGenericType(reinterpret_cast<GenericTypeInfo*>(constraintTi), args, genericArgs);
         }
-        if (constraintTi == nullptr || !ti->IsSubType(constraintTi)) {
+        if (ti == nullptr || !ti->IsGenericConstraintSatisfied(constraintTi)) {
             return false;
         }
     }
@@ -1763,12 +1771,15 @@ extern "C" TypeInfo* MCC_GetOrCreateTypeInfoForReflect(TypeTemplate* tt, void* a
         }
     }
 
+    ReflectInfo* reflectInfo = tt->GetReflectInfo();
+    if (reflectInfo == nullptr || reflectInfo->GetDeclaringGenericTypeInfo() == nullptr) {
+        return nullptr;
+    }
+    GenericTypeInfo* genericArgs = reinterpret_cast<GenericTypeInfo*>(reflectInfo->GetDeclaringGenericTypeInfo());
     Uptr base = reinterpret_cast<Uptr>(&(cjArray->rawPtr->data));
     void* mem = calloc(len, TYPEINFO_PTR_SIZE);
     TypeInfo** typeInfos = static_cast<TypeInfo**>(mem);
     CHECK_DETAIL(mem != nullptr, "MCC_GetOrCreateTypeInfoForReflect calloc failed");
-    GenericTypeInfo* genericArgs = reinterpret_cast<GenericTypeInfo*>(
-        tt->GetReflectInfo()->GetDeclaringGenericTypeInfo());
     for (U64 idx = 0; idx < len; ++idx) {
         typeInfos[idx] = *reinterpret_cast<TypeInfo**>(base + idx * TYPEINFO_PTR_SIZE);
         GenericTypeInfo* genericArg = static_cast<GenericTypeInfo*>(genericArgs->GetGenericArg(idx));
@@ -2309,6 +2320,9 @@ static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTyp
     if (ti == nullptr) {
         LOG(RTLOG_FATAL, "IsTupleTypeOf: get typeInfo failed");
     }
+    if (!ti->IsTuple()) {
+        return false;
+    }
     if (ti->GetUUID() == targetTypeInfo->GetUUID()) {
         return true;
     }
@@ -2322,7 +2336,8 @@ static bool IsTupleTypeOf(ObjectPtr obj, TypeInfo* typeInfo, TypeInfo* targetTyp
         U32 offset = ti->GetFieldOffset(idx) + base;
         ObjectPtr curObj = nullptr;
         if (fieldTargetTI->IsRef()) {
-            if (!fieldTypeInfo->IsClass() && !fieldTypeInfo->IsInterface()) {
+            if (!fieldTypeInfo->IsClass() && !fieldTypeInfo->IsInterface() &&
+                !(fieldTypeInfo->IsFunc() && fieldTargetTI->IsFunc())) {
                 return false;
             }
             if (payload == TuplePayload::UNCLASSIFIED) {

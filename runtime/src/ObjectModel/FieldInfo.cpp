@@ -48,14 +48,30 @@ TypeInfo* InstanceFieldInfo::GetFieldType(TypeInfo* declaringTypeInfo)
 void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
 {
     CHECK(fieldIdx < declaringTi->GetFieldNum());
-    Uptr fieldAddr = reinterpret_cast<Uptr>(instanceObj) + TYPEINFO_PTR_SIZE + GetOffset(declaringTi);
     TypeInfo* fieldTi = GetFieldType(declaringTi);
     if (fieldTi->IsRef()) {
         return HeapAccess<>::oop_load(&(instanceObj->GetRefField(GetOffset(declaringTi) + TYPEINFO_PTR_SIZE)));
-    } else if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
+    }
+
+    // Allocating the box can relocate the receiver, so reload it and derive the
+    // field address only after the allocation.
+    auto* mutator = Mutator::GetMutator();
+    HandleMark handleMark(*mutator);
+    Handle receiver(mutator, instanceObj);
+    const Uptr fieldOffset = TYPEINFO_PTR_SIZE + GetOffset(declaringTi);
+    auto reloadFieldAddr = [&instanceObj, &receiver, fieldOffset]() {
+        instanceObj = static_cast<ObjRef>(receiver());
+        return reinterpret_cast<Uptr>(instanceObj) + fieldOffset;
+    };
+
+    if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
         MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
         MSize fieldSize = fieldTi->GetInstanceSize();
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
+        if (obj == nullptr) {
+            return nullptr;
+        }
+        const Uptr fieldAddr = reloadFieldAddr();
         if (fieldSize == 0) {
             return obj;
         }
@@ -73,6 +89,10 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
     } else if (fieldTi->IsPrimitiveType()) {
         MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
+        if (obj == nullptr) {
+            return nullptr;
+        }
+        const Uptr fieldAddr = reloadFieldAddr();
         if (memcpy_s(reinterpret_cast<void*>(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE),
                      fieldTi->GetInstanceSize(),
                      reinterpret_cast<void*>(fieldAddr),
@@ -85,6 +105,10 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
         MSize vArraySize = fieldTi->GetInstanceSize();
         MSize size = MRT_ALIGN(vArraySize + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
+        if (obj == nullptr) {
+            return nullptr;
+        }
+        const Uptr fieldAddr = reloadFieldAddr();
         if (vArraySize == 0) {
             return obj;
         }

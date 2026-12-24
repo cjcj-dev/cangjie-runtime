@@ -28,6 +28,7 @@
 #include "Mutator/Mutator.h"
 #include "Mutator/MutatorManager.h"
 #include "ObjectModel/MObject.h"
+#include "Cangjie.h"
 #include "CjScheduler.h"
 #include "ObjectModel/MReference.h"
 #include "Common/Handle.h"
@@ -599,6 +600,23 @@ BaseObject* FinalizerProcessor::WaitPending()
     return SwapPendingList(nullptr);
 }
 
+// The service CJThread is bound to its native thread without going through the scheduler, so it
+// stays READY. Report RUNNING while a finalizer body executes and restore the state afterwards.
+class FinalizerCJThreadStateGuard {
+public:
+    explicit FinalizerCJThreadStateGuard(void* cjthread)
+        : cjthread(cjthread), previousState(CJThreadGetState(cjthread))
+    {
+        CJThreadSetState(cjthread, CJTHREAD_RUNNING);
+    }
+
+    ~FinalizerCJThreadStateGuard() { CJThreadSetState(cjthread, previousState); }
+
+private:
+    void* cjthread;
+    int previousState;
+};
+
 void FinalizerProcessor::InvokeFinalize(BaseObject* object)
 {
     {
@@ -611,8 +629,11 @@ void FinalizerProcessor::InvokeFinalize(BaseObject* object)
         CHECK_DETAIL(method != nullptr, "FinalReference referent has no finalize method");
         const bool wasManaged = mutator->IsManagedContext();
         mutator->SetManagedContext(true);
-        ExecuteCangjieStub(handle(), klass, 0, reinterpret_cast<void*>(method),
-                           reinterpret_cast<void*>(MRT_GetThreadLocalData()), 0);
+        {
+            FinalizerCJThreadStateGuard stateGuard(ThreadLocal::GetForeignCJThread());
+            ExecuteCangjieStub(handle(), klass, 0, reinterpret_cast<void*>(method),
+                               reinterpret_cast<void*>(MRT_GetThreadLocalData()), 0);
+        }
         mutator->SetManagedContext(wasManaged);
     }
     if (ExceptionManager::HasPendingException()) {
