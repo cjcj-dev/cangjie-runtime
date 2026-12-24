@@ -52,6 +52,20 @@ run_positive pacer_floor pacer8 "PASS gogc_pacer" CJ_WASM_GOGC=25
 run_positive pacer_scaled pacer24 "PASS gogc_pacer" CJ_WASM_GOGC=150
 run_positive pacer_off pacer_off "PASS gogc_pacer" CJ_WASM_GOGC=off
 # mode expected_rc expected_stderr_fragment
+# Sweep the limit by one page over a whole chunk: depending on what is left, either memory.grow or the chunk
+# metadata allocation is the first to fail.
+for pages in $(seq 256 271); do
+  "$LD" -o heap_oom.wasm --max-memory=$((pages * 65536)) "$SR/lib/wasm32-wasi/crt1-command.o" heap.o heap_test.o \
+    "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc || exit 99
+  for want in oom_recovery:0 oom_exhausted:135; do
+    mode=${want%:*}
+    "$NODE" $NODE_FLAGS "$RUN" heap_oom.wasm $mode > $mode.out 2> $mode.err; r=$?
+    v=PASS; [ $r = ${want#*:} ] || v=FAIL
+    [ $r = 0 ] || grep -q 'out of memory allocating' $mode.err || v=FAIL
+    [ $v = PASS ] || FAILS=$((FAILS+1))
+    echo "$v mode=$mode max_pages=$pages rc=$r want=${want#*:}"
+  done
+done
 while read -r mode want frag; do
   "$NODE" $NODE_FLAGS "$RUN" heap_test.wasm "$mode" > "$mode.out" 2> "$mode.err"; r=$?
   msg=$(grep -v -i 'experimentalwarning\|trace-warnings' "$mode.err" | head -c 220 | tr '\n' '|')

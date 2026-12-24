@@ -483,6 +483,34 @@ static int TestPacer(unsigned expectedMiB)
     return !ok;
 }
 
+// Linked with a small --max-memory. Most of the arena is live, so allocation prefers growth over collection and
+// garbage alone drives it into the limit.
+static int TestOomRecovery(void)
+{
+    int ok = 1;
+    enum { BLOB = 100000, LIVE = 80, GARBAGE = 640 };
+    static void* live[LIVE];
+    TestRegisterSlots(live, LIVE);
+    cjw_gc_set_auto_threshold(0);
+    for (unsigned i = 0; i < LIVE; ++i) { live[i] = NewBlob(BLOB); }
+    CjwGcStats base = Stats();
+    for (unsigned i = 0; i < GARBAGE; ++i) { (void)NewBlob(BLOB); }
+    CHECK(Stats().collections > base.collections);
+    CHECK(Stats().heapBytes < 18u << 20);
+    for (unsigned i = 0; i < LIVE; ++i) { CHECK(Alive(live[i])); }
+    Report("oom_recovery", ok);
+    return !ok;
+}
+
+// Live data beyond the limit still ends in the out-of-memory diagnostic.
+static int TestOomExhausted(void)
+{
+    static void* live[512];
+    TestRegisterSlots(live, 512);
+    for (unsigned i = 0; i < 512; ++i) { live[i] = NewBlob(100000); }
+    return 0;
+}
+
 static void TestBitmapSwap(void)
 {
     static const unsigned cells[] = {16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 144, 160, 192,
@@ -752,6 +780,8 @@ int main(int argc, char** argv)
     }
     cjw_gc_enable();
     if (strcmp(mode, "coalesce") == 0) { return TestCoalesce(); }
+    if (strcmp(mode, "oom_recovery") == 0) { return TestOomRecovery(); }
+    if (strcmp(mode, "oom_exhausted") == 0) { return TestOomExhausted(); }
     if (strcmp(mode, "pacer8") == 0) { return TestPacer(8); }
     if (strcmp(mode, "pacer16") == 0) { return TestPacer(16); }
     if (strcmp(mode, "pacer24") == 0) { return TestPacer(24); }

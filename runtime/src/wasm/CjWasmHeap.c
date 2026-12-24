@@ -352,6 +352,7 @@ static void InitClasses(void)
     }
 }
 
+// Returns NULL when either the metadata or the pages cannot be allocated. The caller decides whether that is fatal.
 static CjwChunk* NewChunk(uint32_t minBlocks)
 {
     uint32_t bytes = minBlocks << CJW_BLOCK_SHIFT;
@@ -359,14 +360,15 @@ static CjwChunk* NewChunk(uint32_t minBlocks)
     uint32_t pages = (bytes + CJW_WASM_PAGE - 1) / CJW_WASM_PAGE;
     uint32_t n = pages * (CJW_WASM_PAGE / CJW_BLOCK_BYTES);
     if (n > g_runCapacity) {
-        g_freeRuns = XRealloc(g_freeRuns, n * sizeof(*g_freeRuns));
+        void* runs = realloc(g_freeRuns, n * sizeof(*g_freeRuns));
+        if (!runs) { return NULL; }
+        g_freeRuns = runs;
         memset(g_freeRuns + g_runCapacity, 0, (n - g_runCapacity) * sizeof(*g_freeRuns));
         g_runCapacity = n;
     }
     CjwChunk* c = calloc(1, sizeof(*c) + n * sizeof(CjwBlock));
     uint64_t* bits = calloc(2 * n * CJW_BITMAP_WORDS, sizeof(*bits));
-    if (!c || !bits) { OutOfMemory(bytes); }
-    size_t old = __builtin_wasm_memory_grow(0, pages);
+    size_t old = c && bits ? __builtin_wasm_memory_grow(0, pages) : (size_t)-1;
     if (old == (size_t)-1) {
         free(c);
         free(bits);
@@ -530,7 +532,16 @@ static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
         p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
     }
     if (!p) {
-        if (!NewChunk(blocks)) { OutOfMemory(size); }
+        bool grown = NewChunk(blocks);
+        if (!grown && g_collecting && g_sinceGc) {
+            // g_growFirst skipped the collection above. The memory limit is reached, so reclaim before giving up.
+            (void)cjw_gc_collect();
+            p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
+            grown = !p && NewChunk(blocks);
+        }
+        if (!p && !grown) { OutOfMemory(size); }
+    }
+    if (!p) {
         // Include allocations still pending in other threads' TLABs.
         g_growFirst = g_stats.lastMarkedBytes + g_sinceGc > g_stats.heapBytes / 2;
         p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
