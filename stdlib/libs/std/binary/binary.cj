@@ -61,55 +61,71 @@ public interface SwapEndianOrder<T> {
     func swapBytes(): T
 }
 
+// Instantiate the byte loops in the caller for the unsigned integer width.
+// Check the entire range before the first store. Byte access also works
+// for unaligned slices, and single-byte operations keep their exception type.
+@Frozen
+@OverflowWrapping
+internal func readEndian<T>(buffer: Array<Byte>, little: Bool): UInt64 where T <: CType {
+    let width = Int64(sizeOf<T>())
+    if (buffer.size < width) {
+        if (width == 1) {
+            throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        }
+        throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least ${width} bytes.")
+    }
+    var value = 0u64
+    var i = 0i64
+    while (i < width) {
+        let byteIndex = if (little) { i } else { width - 1 - i }
+        value |= UInt64(buffer[i]) << (byteIndex * 8)
+        i++
+    }
+    return value
+}
+
+@Frozen
+@OverflowWrapping
+internal func writeEndian<T>(buffer: Array<Byte>, value: UInt64, little: Bool): Int64 where T <: CType {
+    let width = Int64(sizeOf<T>())
+    if (buffer.size < width) {
+        if (width == 1) {
+            throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        }
+        throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least ${width} bytes.")
+    }
+    var i = 0i64
+    while (i < width) {
+        let byteIndex = if (little) { i } else { width - 1 - i }
+        buffer[i] = UInt8(value >> (byteIndex * 8))
+        i++
+    }
+    return width
+}
+
 extend UInt64 <: BigEndianOrder<UInt64> & LittleEndianOrder<UInt64> & SwapEndianOrder<UInt64> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        buffer[0] = UInt8(this)
-        buffer[1] = UInt8(this >> 8)
-        buffer[2] = UInt8(this >> 16)
-        buffer[3] = UInt8(this >> 24)
-        buffer[4] = UInt8(this >> 32)
-        buffer[5] = UInt8(this >> 40)
-        buffer[6] = UInt8(this >> 48)
-        buffer[7] = UInt8(this >> 56)
-        return 8
+        writeEndian<UInt64>(buffer, this, true)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        buffer[0] = UInt8(this >> 56)
-        buffer[1] = UInt8(this >> 48)
-        buffer[2] = UInt8(this >> 40)
-        buffer[3] = UInt8(this >> 32)
-        buffer[4] = UInt8(this >> 24)
-        buffer[5] = UInt8(this >> 16)
-        buffer[6] = UInt8(this >> 8)
-        buffer[7] = UInt8(this)
-        return 8
+        writeEndian<UInt64>(buffer, this, false)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): UInt64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        return UInt64(buffer[7]) | UInt64(buffer[6]) << 8 | UInt64(buffer[5]) << 16 | UInt64(buffer[4]) << 24 |
-            UInt64(buffer[3]) << 32 | UInt64(buffer[2]) << 40 | UInt64(buffer[1]) << 48 | UInt64(buffer[0]) << 56
+        readEndian<UInt64>(buffer, false)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): UInt64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        return UInt64(buffer[0]) | UInt64(buffer[1]) << 8 | UInt64(buffer[2]) << 16 | UInt64(buffer[3]) << 24 |
-            UInt64(buffer[4]) << 32 | UInt64(buffer[5]) << 40 | UInt64(buffer[6]) << 48 | UInt64(buffer[7]) << 56
+        readEndian<UInt64>(buffer, true)
     }
 
     public func swapBytes(): UInt64 {
@@ -118,32 +134,28 @@ extend UInt64 <: BigEndianOrder<UInt64> & LittleEndianOrder<UInt64> & SwapEndian
 }
 
 extend Int64 <: BigEndianOrder<Int64> & LittleEndianOrder<Int64> & SwapEndianOrder<Int64> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         UInt64(this).writeLittleEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         UInt64(this).writeBigEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        return Int64(buffer[7]) | Int64(buffer[6]) << 8 | Int64(buffer[5]) << 16 | Int64(buffer[4]) << 24 |
-            Int64(buffer[3]) << 32 | Int64(buffer[2]) << 40 | Int64(buffer[1]) << 48 | Int64(buffer[0]) << 56
+        Int64(UInt64.readBigEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 8) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 8 bytes.")
-        }
-        return Int64(buffer[0]) | Int64(buffer[1]) << 8 | Int64(buffer[2]) << 16 | Int64(buffer[3]) << 24 |
-            Int64(buffer[4]) << 32 | Int64(buffer[5]) << 40 | Int64(buffer[6]) << 48 | Int64(buffer[7]) << 56
+        Int64(UInt64.readLittleEndian(buffer))
     }
 
     @OverflowWrapping
@@ -154,75 +166,58 @@ extend Int64 <: BigEndianOrder<Int64> & LittleEndianOrder<Int64> & SwapEndianOrd
 }
 
 extend UInt32 <: BigEndianOrder<UInt32> & LittleEndianOrder<UInt32> & SwapEndianOrder<UInt32> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        buffer[0] = UInt8(this)
-        buffer[1] = UInt8(this >> 8)
-        buffer[2] = UInt8(this >> 16)
-        buffer[3] = UInt8(this >> 24)
-        return 4
+        writeEndian<UInt32>(buffer, UInt64(this), true)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        buffer[0] = UInt8(this >> 24)
-        buffer[1] = UInt8(this >> 16)
-        buffer[2] = UInt8(this >> 8)
-        buffer[3] = UInt8(this)
-        return 4
+        writeEndian<UInt32>(buffer, UInt64(this), false)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): UInt32 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        return UInt32(buffer[3]) | UInt32(buffer[2]) << 8 | UInt32(buffer[1]) << 16 | UInt32(buffer[0]) << 24
+        UInt32(readEndian<UInt32>(buffer, false))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): UInt32 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        return UInt32(buffer[0]) | UInt32(buffer[1]) << 8 | UInt32(buffer[2]) << 16 | UInt32(buffer[3]) << 24
+        UInt32(readEndian<UInt32>(buffer, true))
     }
+
     public func swapBytes(): UInt32 {
         return unsafe { CJ_Bswap32(this) }
     }
 }
 
 extend Int32 <: BigEndianOrder<Int32> & LittleEndianOrder<Int32> & SwapEndianOrder<Int32> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         UInt32(this).writeLittleEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         UInt32(this).writeBigEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): Int32 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        return Int32(buffer[3]) | Int32(buffer[2]) << 8 | Int32(buffer[1]) << 16 | Int32(buffer[0]) << 24
+        Int32(UInt32.readBigEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): Int32 {
-        if (buffer.size < 4) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 4 bytes.")
-        }
-        return Int32(buffer[0]) | Int32(buffer[1]) << 8 | Int32(buffer[2]) << 16 | Int32(buffer[3]) << 24
+        Int32(UInt32.readLittleEndian(buffer))
     }
 
     @OverflowWrapping
@@ -233,71 +228,58 @@ extend Int32 <: BigEndianOrder<Int32> & LittleEndianOrder<Int32> & SwapEndianOrd
 }
 
 extend UInt16 <: BigEndianOrder<UInt16> & LittleEndianOrder<UInt16> & SwapEndianOrder<UInt16> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        buffer[0] = UInt8(this)
-        buffer[1] = UInt8(this >> 8)
-        return 2
+        writeEndian<UInt16>(buffer, UInt64(this), true)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        buffer[0] = UInt8(this >> 8)
-        buffer[1] = UInt8(this)
-        return 2
+        writeEndian<UInt16>(buffer, UInt64(this), false)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): UInt16 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        return UInt16(buffer[1]) | UInt16(buffer[0]) << 8
+        UInt16(readEndian<UInt16>(buffer, false))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): UInt16 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        return UInt16(buffer[0]) | UInt16(buffer[1]) << 8
+        UInt16(readEndian<UInt16>(buffer, true))
     }
+
     public func swapBytes(): UInt16 {
         return unsafe { CJ_Bswap16(this) }
     }
 }
 
 extend Int16 <: BigEndianOrder<Int16> & LittleEndianOrder<Int16> & SwapEndianOrder<Int16> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         UInt16(this).writeLittleEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         UInt16(this).writeBigEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): Int16 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        return Int16(buffer[1]) | Int16(buffer[0]) << 8
+        Int16(UInt16.readBigEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): Int16 {
-        if (buffer.size < 2) {
-            throw IndexOutOfBoundsException("Buffer size ${buffer.size} is too small, need at least 2 bytes.")
-        }
-        return Int16(buffer[0]) | Int16(buffer[1]) << 8
+        Int16(UInt16.readLittleEndian(buffer))
     }
 
     @OverflowWrapping
@@ -308,31 +290,24 @@ extend Int16 <: BigEndianOrder<Int16> & LittleEndianOrder<Int16> & SwapEndianOrd
 }
 
 extend UInt8 <: BigEndianOrder<UInt8> & LittleEndianOrder<UInt8> & SwapEndianOrder<UInt8> {
+    @Frozen
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = this
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        writeEndian<UInt8>(buffer, UInt64(this), true)
     }
+
+    @Frozen
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = this
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        writeEndian<UInt8>(buffer, UInt64(this), false)
     }
+
+    @Frozen
     public static func readBigEndian(buffer: Array<Byte>): UInt8 {
-        if (!buffer.isEmpty()) {
-            return buffer[0]
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8(readEndian<UInt8>(buffer, false))
     }
+
+    @Frozen
     public static func readLittleEndian(buffer: Array<Byte>): UInt8 {
-        if (!buffer.isEmpty()) {
-            return buffer[0]
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8(readEndian<UInt8>(buffer, true))
     }
 
     public func swapBytes(): UInt8 {
@@ -341,38 +316,28 @@ extend UInt8 <: BigEndianOrder<UInt8> & LittleEndianOrder<UInt8> & SwapEndianOrd
 }
 
 extend Int8 <: BigEndianOrder<Int8> & LittleEndianOrder<Int8> & SwapEndianOrder<Int8> {
+    @Frozen
     @OverflowWrapping
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = UInt8(this)
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8(this).writeLittleEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = UInt8(this)
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8(this).writeBigEndian(buffer)
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readBigEndian(buffer: Array<Byte>): Int8 {
-        if (!buffer.isEmpty()) {
-            return Int8(buffer[0])
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        Int8(UInt8.readBigEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public static func readLittleEndian(buffer: Array<Byte>): Int8 {
-        if (!buffer.isEmpty()) {
-            return Int8(buffer[0])
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        Int8(UInt8.readLittleEndian(buffer))
     }
 
     public func swapBytes(): Int8 {
@@ -381,20 +346,25 @@ extend Int8 <: BigEndianOrder<Int8> & LittleEndianOrder<Int8> & SwapEndianOrder<
 }
 
 extend Float64 <: BigEndianOrder<Float64> & LittleEndianOrder<Float64> {
+    @Frozen
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeLittleEndian(buffer)
     }
+
+    @Frozen
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeBigEndian(buffer)
     }
 
+    @Frozen
     public static func readBigEndian(buffer: Array<Byte>): Float64 {
         let bits = UInt64.readBigEndian(buffer)
         return Float64.fromBits(bits)
     }
 
+    @Frozen
     public static func readLittleEndian(buffer: Array<Byte>): Float64 {
         let bits = UInt64.readLittleEndian(buffer)
         return Float64.fromBits(bits)
@@ -402,20 +372,25 @@ extend Float64 <: BigEndianOrder<Float64> & LittleEndianOrder<Float64> {
 }
 
 extend Float32 <: BigEndianOrder<Float32> & LittleEndianOrder<Float32> {
+    @Frozen
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeLittleEndian(buffer)
     }
+
+    @Frozen
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeBigEndian(buffer)
     }
 
+    @Frozen
     public static func readBigEndian(buffer: Array<Byte>): Float32 {
         let bits = UInt32.readBigEndian(buffer)
         return Float32.fromBits(bits)
     }
 
+    @Frozen
     public static func readLittleEndian(buffer: Array<Byte>): Float32 {
         let bits = UInt32.readLittleEndian(buffer)
         return Float32.fromBits(bits)
@@ -423,21 +398,25 @@ extend Float32 <: BigEndianOrder<Float32> & LittleEndianOrder<Float32> {
 }
 
 extend Float16 <: BigEndianOrder<Float16> & LittleEndianOrder<Float16> {
+    @Frozen
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeLittleEndian(buffer)
     }
 
+    @Frozen
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
         let bits = this.toBits()
         bits.writeBigEndian(buffer)
     }
 
+    @Frozen
     public static func readBigEndian(buffer: Array<Byte>): Float16 {
         let bits = UInt16.readBigEndian(buffer)
         return Float16.fromBits(bits)
     }
 
+    @Frozen
     public static func readLittleEndian(buffer: Array<Byte>): Float16 {
         let bits = UInt16.readLittleEndian(buffer)
         return Float16.fromBits(bits)
@@ -445,39 +424,26 @@ extend Float16 <: BigEndianOrder<Float16> & LittleEndianOrder<Float16> {
 }
 
 extend Bool <: BigEndianOrder<Bool> & LittleEndianOrder<Bool> {
+    @Frozen
     public func writeLittleEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = if (this) {
-                1
-            } else {
-                0
-            }
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        let byte: UInt8 = if (this) { 1 } else { 0 }
+        byte.writeLittleEndian(buffer)
     }
+
+    @Frozen
     public func writeBigEndian(buffer: Array<Byte>): Int64 {
-        if (!buffer.isEmpty()) {
-            buffer[0] = if (this) {
-                1
-            } else {
-                0
-            }
-            return 1
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        let byte: UInt8 = if (this) { 1 } else { 0 }
+        byte.writeBigEndian(buffer)
     }
+
+    @Frozen
     public static func readBigEndian(buffer: Array<Byte>): Bool {
-        if (!buffer.isEmpty()) {
-            return buffer[0] != 0
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8.readBigEndian(buffer) != 0
     }
+
+    @Frozen
     public static func readLittleEndian(buffer: Array<Byte>): Bool {
-        if (!buffer.isEmpty()) {
-            return buffer[0] != 0
-        }
-        throw IllegalArgumentException("Buffer size is 0, need at least 1 byte.")
+        UInt8.readLittleEndian(buffer) != 0
     }
 }
 
