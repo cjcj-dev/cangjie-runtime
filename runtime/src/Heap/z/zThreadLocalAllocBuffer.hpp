@@ -137,11 +137,15 @@ public:
 
     MAddress Allocate(size_t size, AllocType allocType);
     ZPage* GetRegion() const;
-    size_t TLABSize() const { return tlab.end - tlab.start; }
-    // gc/shared/threadLocalAllocBuffer.hpp:141 free().
-    size_t TLABFree() const { return tlab.end - tlab.top; }
+    size_t TLABSize() const { return tlab.hardEnd - tlab.start; }
+    // gc/shared/threadLocalAllocBuffer.hpp:141 free(), up to the real end.
+    size_t TLABFree() const { return tlab.hardEnd - tlab.top; }
+    // Leading part of the TLAB that allocation can use without the slow path.
+    size_t TLABReadySize() const { return tlab.end - tlab.start; }
     void FillTLAB(uintptr_t start, size_t size);
     void ClearRegion();
+    // Move the unused tail, including its uncleared part, to an empty buffer.
+    void PassTail(AllocBuffer& next);
 
     size_t RefillWasteLimit() const { return refillWasteLimit; }
     size_t InitialRefillWasteLimit() const;
@@ -163,16 +167,26 @@ private:
     // Ordinary callers can install an uninitialized slice. Only the allocator
     // that cleared the owned extent can publish precleared=true.
     friend class ThreadLocalMemAllocator;
-    void FillTLAB(uintptr_t start, size_t size, bool precleared);
+    // readySize bytes at start are allocatable now; the rest needs ExtendTLAB.
+    void FillTLAB(uintptr_t start, size_t size, size_t readySize, bool precleared);
+    // Clear past end, so that size more bytes fit. Requires size <= TLABFree().
+    void ExtendTLAB(size_t size);
+    static constexpr size_t ZeroingStep = 8 * 1024;
     void RetireSlice(bool gcWaste);
     bool IsTLABPrecleared() const { return tlabPrecleared; }
 
     // Inline TLAB bounds, as in HotSpot ThreadLocalAllocBuffer.
     // Compiler offsets are checked by check-cangjie-tlab-layout.py.
+    // Compiled code bumps top up to end and never clears the object, so a
+    // precleared TLAB keeps [top, end) zero. hardEnd is the real end, as
+    // _allocation_end is behind a lowered _end in
+    // gc/shared/threadLocalAllocBuffer.hpp:40-52; [end, hardEnd) is uncleared.
+    // A TLAB that is not precleared has end == hardEnd.
     struct TLAB {
         uintptr_t top = 0;
         uintptr_t end = 0;
         uintptr_t start = 0;
+        uintptr_t hardEnd = 0;
     };
     TLAB tlab;
     bool initialized = false;

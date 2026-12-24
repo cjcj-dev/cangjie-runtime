@@ -3,6 +3,7 @@
 // with Runtime Library Exception.
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include "Heap/z/zPageAllocator.hpp"
 #include "Base/TimeUtils.h"
@@ -150,20 +151,45 @@ void AllocBuffer::Fini()
 // ThreadLocalAllocBuffer::fill (threadLocalAllocBuffer.cpp:201).
 void AllocBuffer::FillTLAB(uintptr_t start, size_t size)
 {
-    FillTLAB(start, size, false);
+    FillTLAB(start, size, size, false);
 }
 
-void AllocBuffer::FillTLAB(uintptr_t start, size_t size, bool precleared)
+void AllocBuffer::FillTLAB(uintptr_t start, size_t size, size_t readySize, bool precleared)
 {
+    CHECK(readySize <= size && (precleared || readySize == size));
     initialSliceBytes = 0;
     tlabPrecleared = precleared;
     tlab.start = start;
     tlab.top = start;
-    tlab.end = start + size;
+    tlab.end = start + readySize;
+    tlab.hardEnd = start + size;
     // The same owner records both values until the watermark takes its snapshot.
     tlabStatistics.allocatedSize += size;
     ++tlabStatistics.refills;
     refillWasteLimit = InitialRefillWasteLimit();
+}
+
+// memAllocator.cpp:311-313 clears the whole TLAB on refill. Clear it in steps
+// instead, and move end only over cleared bytes. The slow path that finds end
+// below the real end follows memAllocator.cpp:257-272.
+void AllocBuffer::ExtendTLAB(size_t size)
+{
+    CHECK(tlabPrecleared && size <= TLABFree());
+    const size_t spare = TLABFree() - size;
+    // Do not leave a short last step.
+    const size_t ahead = spare < ZeroingStep + ZeroingStep / 2 ? spare : ZeroingStep;
+    const uintptr_t newEnd = tlab.top + size + ahead;
+    if (newEnd <= tlab.end) { return; }
+    std::memset(reinterpret_cast<void*>(tlab.end), 0, newEnd - tlab.end);
+    tlab.end = newEnd;
+}
+
+void AllocBuffer::PassTail(AllocBuffer& next)
+{
+    next.FillTLAB(tlab.top, TLABFree(), tlab.end - tlab.top, tlabPrecleared);
+    // The donor accounts the tail as used and retires with no filler to write.
+    tlab.top = tlab.hardEnd;
+    tlab.end = tlab.hardEnd;
 }
 
 ZPage* AllocBuffer::GetRegion() const
@@ -195,13 +221,14 @@ void AllocBuffer::RetireSlice(bool gcWaste)
 {
     if (tlab.start == 0) { return; }
     // A donor that passed its tail to the next task has no filler to write.
-    if (tlab.top < tlab.end) {
-        const size_t waste = tlab.end - tlab.top;
-        // The tail was cleared on refill. Only debug builds zap it again.
+    if (tlab.top < tlab.hardEnd) {
+        const size_t waste = tlab.hardEnd - tlab.top;
+        // The filler is a byte array, so its uncleared payload is never traced.
+        // Only debug builds zap it.
 #ifndef NDEBUG
-        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.end, true);
+        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.hardEnd, true);
 #else
-        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.end, false);
+        CollectedHeap::fill_with_dummy_object(tlab.top, tlab.hardEnd, false);
 #endif
         if (gcWaste) { tlabStatistics.gcWaste += waste; }
         else { tlabStatistics.refillWaste += waste; }

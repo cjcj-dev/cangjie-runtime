@@ -473,7 +473,7 @@ void* AllocateFromDirtyCache(void*)
     } else {
         object = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
     }
-    const size_t initialized = small ? buffer->TLABSize() : bytes;
+    const size_t initialized = small ? buffer->TLABReadySize() : bytes;
     const size_t header = isArray ? MArray::GetContentOffset() : sizeof(BaseObject);
     const bool zero = object != 0 && BytesAre(object + header, object + initialized, 0);
     const bool suffix = object != 0 && dirtyWitness && initialized <= witness &&
@@ -491,6 +491,60 @@ GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, CachedPagePreservesPayload)
 GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, RefillClearsOnlyTLAB)
 {
     RunAllocatorCase(AllocateFromDirtyCache<ZeroCase::TLAB>);
+}
+namespace {
+// Use one whole TLAB from a dirty cached page through the product entry. After
+// each allocation everything up to the inline end is zero, as compiled code needs.
+void* AllocateAcrossZeroingSteps(void*)
+{
+    auto* buffer = AllocBuffer::GetAllocBuffer();
+    buffer->RetireTLAB(false);
+    {
+        ScopedEnterSaferegion saferegion(false);
+        ScopedStopTheWorld stopped("allocation zeroing fixture retirement");
+        Heap::GetHeap().object_allocator().retire_pages(kPageAgeRangeEden);
+    }
+    ZPage* seed = Heap::alloc_page(ZPageSizeSmall, ZPageType::small, PageAge::eden,
+                                   MapleRuntime::GcUnit::NonBlockingAllocationFlags());
+    if (seed == nullptr) { return reinterpret_cast<void*>(1); }
+    const uintptr_t base = seed->GetRegionStart();
+    std::memset(reinterpret_cast<void*>(base), 0xa5, ZPageSizeSmall);
+    Heap::free_page(seed);
+
+    constexpr size_t bytes = 256;
+    alignas(TypeInfo) static unsigned char storage[sizeof(TypeInfo)]{};
+    auto* type = reinterpret_cast<TypeInfo*>(storage);
+    type->SetType(TypeKind::TYPE_KIND_CLASS);
+    type->SetInstanceSize(bytes - TYPEINFO_PTR_SIZE);
+    TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(reinterpret_cast<uintptr_t>(storage), sizeof(storage));
+    // Ask for 32 KiB TLABs. A fresh task otherwise gets one of a single step.
+    buffer->ResizeTLAB(size_t{1} << 30, 1.0, ZObjectSizeLimitSmall);
+    size_t steps = 0;
+    size_t ready = 0;
+    size_t size = 0;
+    uintptr_t next = 0;
+    for (size_t used = 0; used == 0 || used + bytes <= size; used += bytes) {
+        const auto object = reinterpret_cast<uintptr_t>(MCC_NewObject(type, bytes));
+        if (used == 0) {
+            size = buffer->TLABSize();
+            next = object;
+            if (object != base || size < 4 * bytes) { return reinterpret_cast<void*>(2); }
+        }
+        if (object != next || buffer->TLABSize() != size) { return reinterpret_cast<void*>(3); }
+        if (!BytesAre(object + sizeof(BaseObject), base + buffer->TLABReadySize(), 0)) {
+            return reinterpret_cast<void*>(4);
+        }
+        steps += buffer->TLABReadySize() > ready;
+        ready = buffer->TLABReadySize();
+        next += bytes;
+    }
+    std::fprintf(stderr, "PROGRESSIVE_ZERO_TARGET size=%zu steps=%zu\n", size, steps);
+    return reinterpret_cast<void*>(uintptr_t(size == 32 * 1024 && steps >= 3 ? 0 : 5));
+}
+}
+GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, TLABClearsInSteps)
+{
+    RunAllocatorCase(AllocateAcrossZeroingSteps);
 }
 GC_RUNTIME_OTHER_VM_TEST(AllocationZeroing, MediumObjectClearsOnlyObject)
 {

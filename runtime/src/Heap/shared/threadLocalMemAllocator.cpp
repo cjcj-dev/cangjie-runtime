@@ -4,7 +4,6 @@
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zCollectedHeap.hpp"
 #include "Mutator/Mutator.inline.h"
-#include <cstring>
 #include "schedule_rename.h"
 #if defined(CANGJIE_TSAN_SUPPORT)
 #include "Sanitizer/SanitizerInterface.h"
@@ -16,6 +15,12 @@ namespace MapleRuntime {
 // basic operations it calls; the TLAB class has no allocation dispatch.
 MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow(AllocBuffer* tlab) const
 {
+    // memAllocator.cpp:257-272: end can be below the real end. Then the TLAB is
+    // not full; move end and retry before the retain/retire decision.
+    if (_size <= tlab->TLABFree()) {
+        tlab->ExtendTLAB(_size);
+        return tlab->Allocate(_size, _type);
+    }
     // Retain the tlab and allocate the object outside it when the free amount
     // is too large to discard.
     if (tlab->TLABFree() > tlab->RefillWasteLimit()) {
@@ -32,13 +37,11 @@ MAddress ThreadLocalMemAllocator::mem_allocate_inside_tlab_slow(AllocBuffer* tla
     const uintptr_t start = ZCollectedHeap::heap()->allocate_new_tlab(_size, tlabSize, &actualSize);
     CJThreadPreemptOffCntSub();
     if (start == 0) { return 0; }
-    // Clear the new TLAB before its bounds are published.
-    // allocate_new_tlab returned exactly actualSize owned bytes at start, so
-    // the checked memset_s bound is redundant here.
-    if (!Heap::page(to_zaddress_unsafe(start))->has_zeroed_tail()) {
-        std::memset(reinterpret_cast<void*>(start), 0, actualSize);
-    }
-    tlab->FillTLAB(start, actualSize, true);
+    // Clear only the first step of the new TLAB. The rest is cleared on demand,
+    // so an early retirement does not pay for the unused tail.
+    const bool zeroed = Heap::page(to_zaddress_unsafe(start))->has_zeroed_tail();
+    tlab->FillTLAB(start, actualSize, zeroed ? actualSize : 0, true);
+    tlab->ExtendTLAB(_size);
     return tlab->Allocate(_size, _type);
 }
 MAddress ThreadLocalMemAllocator::mem_allocate_outside_tlab() const

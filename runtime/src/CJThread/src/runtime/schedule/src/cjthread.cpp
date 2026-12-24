@@ -63,12 +63,8 @@ bool MutatorManager::PassAllocationTail(Mutator& donor)
     // Skip a child still awaiting GC retirement, or one that has ever run.
     if (next->awaitingFirstDispatch && next->mutator->GetStackWatermark().processing_started() &&
         next->mutator->tlab()->TLABSize() == 0) {
-        // Reserve the unused suffix before installing it in the child's
-        // distinct TLAB. Fini now retires the donor with no filler to write.
-        auto* buffer = donor.tlab();
-        const size_t bytes = buffer->TLABFree();
-        const auto start = buffer->Allocate(bytes, AllocType::MOVEABLE_OBJECT);
-        next->mutator->tlab()->FillTLAB(start, bytes);
+        // Fini now retires the donor with no filler to write.
+        donor.tlab()->PassTail(*next->mutator->tlab());
     }
     CJThread* empty = nullptr;
     if (!processor->cjthreadNext.compare_exchange_strong(empty, next)) {

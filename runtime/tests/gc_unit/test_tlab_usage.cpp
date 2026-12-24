@@ -7,6 +7,7 @@
 // implementation). The ZGC test directory has no dedicated TLAB sizing test.
 // History is produced only by MCC_NewObject and a real young collection.
 #define MRT_USE_CJTHREAD_RENAME 1
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <fstream>
@@ -39,7 +40,11 @@ extern "C" ObjRef MCC_NewObject(const TypeInfo* klass, MSize size);
 
 class AllocBufferTest {
 public:
+    static constexpr size_t Step = AllocBuffer::ZeroingStep;
     static bool HasRefillHistory(const AllocBuffer& buffer) { return buffer.refillRate.HasHistory(); }
+    // A new TLAB as the refill path installs it, before its first step.
+    static void FillUncleared(AllocBuffer& buffer, uintptr_t start, size_t size) { buffer.FillTLAB(start, size, 0, true); }
+    static void Extend(AllocBuffer& buffer, size_t size) { buffer.ExtendTLAB(size); }
 };
 }
 
@@ -82,6 +87,123 @@ GC_TEST(TLABUsage, ExitRetiresSliceWithoutStartingRefillWindow)
     buffer.Init();
     GC_EXPECT_FALSE(AllocBufferTest::HasRefillHistory(buffer));
     buffer.Fini();
+}
+
+namespace {
+constexpr size_t DirtySize = 64 * 1024;
+alignas(16) unsigned char dirtyStorage[DirtySize];
+
+uintptr_t DirtyTLAB(AllocBuffer& buffer)
+{
+    std::memset(dirtyStorage, 0xa5, sizeof(dirtyStorage));
+    const auto start = reinterpret_cast<uintptr_t>(dirtyStorage);
+    buffer.Init();
+    AllocBufferTest::FillUncleared(buffer, start, sizeof(dirtyStorage));
+    return start;
+}
+
+bool AllBytes(uintptr_t begin, uintptr_t end, unsigned char value)
+{
+    const auto* first = reinterpret_cast<const unsigned char*>(begin);
+    return std::all_of(first, first + (end - begin), [value](unsigned char byte) { return byte == value; });
+}
+} // namespace
+
+// Compiled code allocates while top + size <= end and never clears. Everything
+// below end must therefore be zero, and nothing beyond it is touched early.
+GC_TEST(TLABUsage, ProgressiveZeroingStaysAheadOfAllocation)
+{
+    AllocBuffer buffer;
+    const uintptr_t start = DirtyTLAB(buffer);
+    constexpr size_t bytes = 256;
+    GC_EXPECT_EQ(buffer.TLABSize(), DirtySize);
+    GC_EXPECT_EQ(buffer.TLABReadySize(), size_t{0});
+    size_t steps = 0;
+    size_t wrong = 0;
+    for (size_t used = 0; used < DirtySize; used += bytes) {
+        uintptr_t object = buffer.Allocate(bytes, AllocType::MOVEABLE_OBJECT);
+        if (object == 0) {
+            const size_t before = buffer.TLABReadySize();
+            AllocBufferTest::Extend(buffer, bytes);
+            const size_t cleared = buffer.TLABReadySize() - before;
+            wrong += cleared < bytes || cleared > bytes + AllocBufferTest::Step + AllocBufferTest::Step / 2;
+            ++steps;
+            object = buffer.Allocate(bytes, AllocType::MOVEABLE_OBJECT);
+        }
+        const uintptr_t ready = start + buffer.TLABReadySize();
+        wrong += object != start + used;
+        wrong += !AllBytes(start + used, ready, 0);
+        wrong += !AllBytes(ready, start + DirtySize, 0xa5);
+        wrong += buffer.TLABFree() != DirtySize - used - bytes;
+        std::memset(reinterpret_cast<void*>(start + used), 0x5a, bytes);
+    }
+    GC_EXPECT_EQ(wrong, size_t{0});
+    GC_EXPECT_TRUE(steps > 4);
+    GC_EXPECT_EQ(buffer.TLABReadySize(), DirtySize);
+    buffer.Fini();
+
+    // One object larger than a step is cleared completely.
+    AllocBuffer large;
+    GC_EXPECT_EQ(DirtyTLAB(large), start);
+    constexpr size_t largeBytes = 5 * AllocBufferTest::Step + 8;
+    AllocBufferTest::Extend(large, largeBytes);
+    GC_EXPECT_EQ(large.Allocate(largeBytes, AllocType::MOVEABLE_OBJECT), start);
+    GC_EXPECT_TRUE(AllBytes(start, start + large.TLABReadySize(), 0));
+    large.Fini();
+}
+
+GC_TEST(TLABUsage, EarlyRetirementFillsUnclearedTail)
+{
+    AllocBuffer buffer;
+    const uintptr_t start = DirtyTLAB(buffer);
+    constexpr size_t bytes = 256;
+    AllocBufferTest::Extend(buffer, bytes);
+    GC_EXPECT_EQ(buffer.Allocate(bytes, AllocType::MOVEABLE_OBJECT), start);
+    const size_t ready = buffer.TLABReadySize();
+    buffer.RetireTLAB(true);
+    // One filler covers the tail up to the real end, not up to the ready end.
+    auto* filler = reinterpret_cast<BaseObject*>(start + bytes);
+    GC_EXPECT_TRUE(CollectedHeap::is_filler_object(filler));
+    GC_EXPECT_EQ(filler->GetSize(), DirtySize - bytes);
+#ifdef NDEBUG
+    GC_EXPECT_TRUE(AllBytes(start + ready, start + DirtySize, 0xa5));
+#else
+    (void)ready;
+#endif
+    TLABStatistics stats;
+    buffer.AccumulateTLABStatistics(stats, 0, DirtySize);
+    GC_EXPECT_EQ(stats.Used(), bytes);
+    GC_EXPECT_EQ(stats.gcWaste, DirtySize - bytes);
+    buffer.Fini();
+}
+
+// MutatorManager::PassAllocationTail: the next task inherits both ends.
+GC_TEST(TLABUsage, PassedTailKeepsUnclearedPartUnreachable)
+{
+    AllocBuffer donor;
+    AllocBuffer next;
+    const uintptr_t start = DirtyTLAB(donor);
+    next.Init();
+    constexpr size_t bytes = 256;
+    AllocBufferTest::Extend(donor, bytes);
+    GC_EXPECT_EQ(donor.Allocate(bytes, AllocType::MOVEABLE_OBJECT), start);
+    const uintptr_t ready = start + donor.TLABReadySize();
+    donor.PassTail(next);
+    GC_EXPECT_EQ(donor.TLABFree(), size_t{0});
+    GC_EXPECT_EQ(donor.Allocate(8, AllocType::MOVEABLE_OBJECT), uintptr_t{0});
+    GC_EXPECT_EQ(next.TLABSize(), DirtySize - bytes);
+    GC_EXPECT_EQ(start + bytes + next.TLABReadySize(), ready);
+    GC_EXPECT_TRUE(AllBytes(start + bytes, ready, 0));
+
+    const size_t rest = ready - (start + bytes);
+    GC_EXPECT_EQ(next.Allocate(rest + 8, AllocType::MOVEABLE_OBJECT), uintptr_t{0});
+    GC_EXPECT_EQ(next.Allocate(rest, AllocType::MOVEABLE_OBJECT), start + bytes);
+    GC_EXPECT_EQ(next.Allocate(8, AllocType::MOVEABLE_OBJECT), uintptr_t{0});
+    AllocBufferTest::Extend(next, bytes);
+    GC_EXPECT_EQ(next.Allocate(bytes, AllocType::MOVEABLE_OBJECT), ready);
+    GC_EXPECT_TRUE(AllBytes(ready, start + bytes + next.TLABReadySize(), 0));
+    donor.Fini();
+    next.Fini();
 }
 
 GC_TEST(TLABUsage, BoundsAndDemand)
