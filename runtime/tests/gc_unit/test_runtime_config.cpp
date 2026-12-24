@@ -17,6 +17,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstdio>
@@ -535,5 +536,24 @@ GC_RUNTIME_OTHER_VM_TEST(SignalManager, GuardStackRestoresPriorAltStackAndUnmaps
     const stack_t restore = MapleRuntime::SignalManager::NormalizeRestoreAltStack(saved);
     GC_EXPECT_EQ(sigaltstack(&restore, nullptr), 0);
     GC_EXPECT_EQ(munmap(prior.ss_sp, bytes), 0);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(SignalManager, ThreadAltStackIsReleasedAtThreadExit)
+{
+    stack_t installed{};
+    stack_t repeated{};
+    std::thread carrier([&installed, &repeated] {
+        MapleRuntime::SignalManager::InstallThreadAltStack();
+        (void)sigaltstack(nullptr, &installed);
+        MapleRuntime::SignalManager::InstallThreadAltStack();
+        (void)sigaltstack(nullptr, &repeated);
+    });
+    carrier.join();
+    GC_EXPECT_TRUE(installed.ss_sp != nullptr);
+    GC_EXPECT_EQ(installed.ss_flags, 0);
+    GC_EXPECT_TRUE(repeated.ss_sp == installed.ss_sp);
+    unsigned char resident;
+    GC_EXPECT_EQ(mincore(installed.ss_sp, MapleRuntime::MRT_PAGE_SIZE, &resident), -1);
+    GC_EXPECT_EQ(errno, ENOMEM);
 }
 #endif

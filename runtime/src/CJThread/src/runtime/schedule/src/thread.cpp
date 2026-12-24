@@ -9,6 +9,9 @@
 #include <unistd.h>
 #include "schedule_impl.h"
 #include "log.h"
+#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
+#include "SignalManager.h"
+#endif
 #if defined(CANGJIE_ASAN_SUPPORT)
 #include "Sanitizer/SanitizerInterface.h"
 #endif
@@ -78,6 +81,9 @@ void *ThreadEntry(void *arg)
     thread = (struct Thread *)arg;
     // This function must be invoked by CJThread, so set "IsCJProcessor" flag be true in ThreadLocalData
     MapleRuntime::ThreadLocal::SetCJProcessorFlag(true);
+#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
+    MapleRuntime::SignalManager::InstallThreadAltStack();
+#endif
     // Waiting for semaphore.
     int error = SemaphoreWaitNoIntr(&thread->sem);
     if (error != 0) {

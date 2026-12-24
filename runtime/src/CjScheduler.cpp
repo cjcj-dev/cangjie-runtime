@@ -42,6 +42,7 @@
 #include "CpuProfiler/CpuProfiler.h"
 #ifndef _WIN64
 #include "Signal/SignalStack.h"
+#include "SignalManager.h"
 #endif
 namespace MapleRuntime {
 #ifdef __cplusplus
@@ -875,6 +876,9 @@ void* MRT_StartSubScheduler(void* args)
     data->inited->store(true);
     data->conditionVar->notify_all();
     ThreadLocal::SetCJProcessorFlag(true);
+#if defined(__linux__) || defined(hongmeng) || defined(__APPLE__)
+    SignalManager::InstallThreadAltStack();
+#endif
     ScheduleStart();
     return nullptr;
 }

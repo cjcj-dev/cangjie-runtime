@@ -49,6 +49,8 @@ public:
         mapping = stack;
     }
 
+    bool installed() const { return mapping.ss_sp != nullptr; }
+
     void release()
     {
         if (mapping.ss_sp == nullptr) { return; }
@@ -69,6 +71,17 @@ private:
     stack_t previous{};
 };
 thread_local SignalAltStack signalAltStack;
+
+size_t AltStackSize(bool stackGuardCheck)
+{
+    size_t size = 4 * SIGSTKSZ;
+#if !defined(__OHOS__) && !defined(__ANDROID__) && !defined(__IOS__)
+    if (stackGuardCheck) {
+        size = std::max(AlignUp(static_cast<size_t>(MINSIGSTKSZ), MRT_PAGE_SIZE), 16 * MRT_PAGE_SIZE);
+    }
+#endif
+    return size;
+}
 
 // AS-safe stderr write for signal-handler diagnostic path only.
 void WriteSigDiag(const char* buf, size_t len)
@@ -255,13 +268,7 @@ stack_t SignalManager::NormalizeRestoreAltStack(stack_t restore)
 
 void SignalManager::Init(bool stackGuardCheck)
 {
-    size_t size = 4 * SIGSTKSZ;
-#if !defined(__OHOS__) && !defined(__ANDROID__) && !defined(__IOS__)
-    if (stackGuardCheck) {
-        size = std::max(AlignUp(static_cast<size_t>(MINSIGSTKSZ), MRT_PAGE_SIZE), 16 * MRT_PAGE_SIZE);
-    }
-#endif
-    signalAltStack.install(size);
+    signalAltStack.install(AltStackSize(stackGuardCheck));
     // Block some ignored signals
     BlockSignals();
 #if !defined(__OHOS__) && !defined(__ANDROID__) && !defined(__IOS__)
@@ -276,6 +283,13 @@ void SignalManager::Init(bool stackGuardCheck)
     // Install sigusr2 handler
     InstallSIGUSR2Handlers();
 #endif
+}
+
+void SignalManager::InstallThreadAltStack()
+{
+    if (signalAltStack.installed()) { return; }
+    // Carriers can start before Init has seen the guard flag, so take the size that suits both settings.
+    signalAltStack.install(std::max(AltStackSize(false), AltStackSize(true)));
 }
 
 void SignalManager::Fini()

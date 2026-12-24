@@ -17,6 +17,7 @@
 #include "ObjectModel/MObject.h"
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -168,6 +169,32 @@ void CheckNativeFinalPublication(bool detach)
 }
 GC_RUNTIME_OTHER_VM_TEST(NativeOwner1286, FinalPublication) { CheckNativeFinalPublication(true); }
 GC_RUNTIME_OTHER_VM_TEST(NativeOwner1286, AttachedPublication) { CheckNativeFinalPublication(false); }
+
+#if defined(__linux__)
+GC_RUNTIME_OTHER_VM_TEST(SignalManager, CarrierThreadHasAltStack)
+{
+    InitNativeRuntime();
+    struct Query {
+        pid_t tid;
+        stack_t stack;
+    } carrier{};
+    auto task = RunCJTask([](void* arg) -> void* {
+        auto* query = static_cast<Query*>(arg);
+        query->tid = static_cast<pid_t>(syscall(SYS_gettid));
+        (void)sigaltstack(nullptr, &query->stack);
+        return nullptr;
+    }, &carrier);
+    GC_EXPECT_TRUE(task != nullptr);
+    void* ret = nullptr;
+    GC_EXPECT_EQ(GetTaskRet(task, &ret), E_OK);
+    ReleaseHandle(task);
+    stack_t own{};
+    GC_EXPECT_EQ(sigaltstack(nullptr, &own), 0);
+    GC_EXPECT_TRUE(carrier.tid != static_cast<pid_t>(syscall(SYS_gettid)));
+    GC_EXPECT_EQ(carrier.stack.ss_flags & SS_DISABLE, 0);
+    GC_EXPECT_TRUE(carrier.stack.ss_sp != nullptr && carrier.stack.ss_sp != own.ss_sp);
+}
+#endif
 
 GC_RUNTIME_OTHER_VM_TEST(NativeOwner1286, IteratorGracePeriod)
 {

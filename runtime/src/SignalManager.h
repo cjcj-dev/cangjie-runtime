@@ -28,6 +28,8 @@ public:
     void Init(bool stackGuardCheck);
     // Fini the signal manager
     void Fini();
+    // sigaltstack is per pthread. Scheduler carriers call this on entry; the stack is released at thread exit.
+    static void InstallThreadAltStack();
 
     static stack_t NormalizeRestoreAltStack(stack_t restore);
 
