@@ -412,8 +412,8 @@ void* CJ_MCC_GetOrCreateTypeInfo(const void* typeTemplate, uint32_t argSize, voi
 
 static int ImplementsInterface(const CjwTI* t, const CjwTI* itf); // interface dispatch section below
 
-// TypeInfo::IsSubType: class inheritance from the super chain; interface conformance from the
-// ExtensionData tables (FindExtensionData), Any always; function and tuple subtyping still trap.
+// TypeInfo::IsSubType (runtime/src/ObjectModel/MClass.cpp:1475-1568): Nothing, tuples, functions,
+// class inheritance from the super chain, and interface conformance from ExtensionData tables.
 uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
 {
     CJW_HEAP_GUARD();
@@ -421,6 +421,37 @@ uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
     const CjwTI* sup = (const CjwTI*)superTypeInfo;
     if (SameType(t, sup)) { return 1; }
     if (t == NULL || sup == NULL) { return 0; }
+    if (t->kind == K_NOTHING) { return 1; }
+    if (sup->kind == K_TUPLE) {
+        if (t->kind != K_TUPLE || t->fieldsNum != sup->fieldsNum) { return 0; }
+        if (t->fieldsNum > 0 && (t->fields == NULL || sup->fields == NULL)) { return 0; }
+        for (uint16_t idx = 0; idx < t->fieldsNum; ++idx) {
+            if (!CJ_MCC_IsSubType(t->fields[idx], sup->fields[idx])) { return 0; }
+        }
+        return 1;
+    }
+    if (sup->kind == K_FUNC) {
+        const CjwTI* tClosure = (t->kind == K_FUNC) ? t : t->super;
+        if (tClosure == NULL || tClosure->kind != K_FUNC) { return 0; }
+        if (tClosure->typeArgNum < 1 || sup->typeArgNum < 1 ||
+            tClosure->typeArgs == NULL || sup->typeArgs == NULL) {
+            return 0;
+        }
+        const CjwTI* thisFuncType = tClosure->typeArgs[0];
+        const CjwTI* thatFuncType = sup->typeArgs[0];
+        if (thisFuncType == NULL || thatFuncType == NULL) { return 0; }
+        uint8_t typeArgNum = thisFuncType->typeArgNum;
+        if (typeArgNum == 0 || typeArgNum != thatFuncType->typeArgNum ||
+            thisFuncType->typeArgs == NULL || thatFuncType->typeArgs == NULL) {
+            return 0;
+        }
+        // Return type (index 0) is covariant; parameter types (1..n-1) are contravariant.
+        if (!CJ_MCC_IsSubType(thisFuncType->typeArgs[0], thatFuncType->typeArgs[0])) { return 0; }
+        for (uint8_t idx = 1; idx < typeArgNum; ++idx) {
+            if (!CJ_MCC_IsSubType(thatFuncType->typeArgs[idx], thisFuncType->typeArgs[idx])) { return 0; }
+        }
+        return 1;
+    }
     if (IsClassLike(sup->kind)) {
         if (!IsClassLike(t->kind)) {
             if (t->kind == K_INTERFACE || t->kind == -1 || t->kind == -2 || t->kind >= K_MAX) {
@@ -433,9 +464,6 @@ uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
         }
         return 0;
     }
-    if (sup->kind >= 0 && sup->kind < K_MAX && sup->kind != K_TUPLE && sup->kind != K_VARRAY) {
-        return 0; // value types have no proper subtypes (tuples: CJ_MCC_IsTupleTypeOf)
-    }
     if (sup->kind == K_INTERFACE) {
         if (t->kind == K_TEMP_ENUM && t->super != NULL) { return CJ_MCC_IsSubType(t->super, sup); }
         if (sup->name != NULL && strcmp(sup->name, "std.core:Any") == 0) { return 1; }
@@ -446,7 +474,10 @@ uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
         // TypeInfo::IsSubType does through the loader: a miss in both is a proof of `false`.
         return ImplementsInterface(t, sup) ? 1 : 0;
     }
-    cjw_unsupported("function or tuple subtype query (CJ_MCC_IsSubType)", CJW_RC_TYPEQUERY);
+    if (sup->kind == -1 || sup->kind == -2 || sup->kind >= K_MAX) {
+        cjw_unsupported("subtype query against a non-concrete TypeInfo (CJ_MCC_IsSubType)", CJW_RC_TYPEQUERY);
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -501,6 +532,20 @@ static CjwExtData** ExtDataList(const CjwTI* ti, uint32_t* classChain)
     return NULL;
 }
 
+static int EdMatchesWhere(const CjwExtData* ed, const CjwTI* cur)
+{
+    if (ed->whereCondFn == NULL) { return 1; }
+    CjwTI** args = NULL;
+    uint32_t argc = EdTypeArgs(cur, &args);
+    return (((uintptr_t(*)(int32_t, CjwTI**))ed->whereCondFn)((int32_t)argc, args) & 0x1u) != 0;
+}
+
+static const CjwTI* EdInterface(const CjwExtData* ed, uint32_t argc, CjwTI** args)
+{
+    return ed->isInterfaceTypeInfo ? (const CjwTI*)ed->interface
+                                   : ((CjwGenericFn)ed->interface)((int32_t)argc, args);
+}
+
 // Does `ed` give `cur` (with type arguments args[0..argc)) the interface `itf`? The loop body of native
 // FindExtensionData / VisitExtensionData: where-condition on the type arguments, then the interface is
 // either a TypeInfo or computed from the type arguments.
@@ -510,8 +555,7 @@ static int EdProvides(const CjwExtData* ed, uint32_t argc, CjwTI** args, const C
         (((uintptr_t(*)(int32_t, CjwTI**))ed->whereCondFn)((int32_t)argc, args) & 0x1u) == 0) {
         return 0;
     }
-    const CjwTI* edItf = ed->isInterfaceTypeInfo ? (const CjwTI*)ed->interface
-                                                 : ((CjwGenericFn)ed->interface)((int32_t)argc, args);
+    const CjwTI* edItf = EdInterface(ed, argc, args);
     return edItf == itf || SameType(edItf, itf);
 }
 
@@ -576,18 +620,90 @@ static CjwExtData* FindExtData(const CjwTI* ti, const CjwTI* itf)
 
 static int ImplementsInterface(const CjwTI* t, const CjwTI* itf) { return FindExtData(t, itf) != NULL; }
 
+// Port of TypeInfo::TryUpdateExtensionData / UpdateOwnedExtensionData (ObjectModel/MClass.cpp:686-799).
 static void TryUpdateExtData(const CjwTI* ti, const CjwTI* itf, CjwExtData* ed)
 {
     if ((ed->flag & CJW_ED_FT_UPDATED) == CJW_ED_FT_UPDATED || ti == itf) { return; }
+    // Inherited entries share their owner's table; update through the owner first (MClass.cpp:697).
+    if (!EdTargetsType(ed, ti)) {
+        for (const CjwTI* s = IsClassLike(ti->kind) ? ti->super : NULL;
+             s != NULL; s = IsClassLike(s->kind) ? s->super : NULL) {
+            if (EdTargetsType(ed, s)) {
+                TryUpdateExtData(s, itf, ed);
+                return;
+            }
+        }
+    }
     uint32_t itfChain = 0;
     CjwExtData** iv = ExtDataList(itf, &itfChain);
-    if (iv == NULL) { cjw_unsupported("interface TypeInfo without extension data", CJW_RC_TYPEQUERY); }
-    const CjwExtData* itfEd = itf->kind == K_INTERFACE ? iv[0] : iv[itfChain - 1];
-    if (itfEd->funcTableSize == ed->funcTableSize) {
-        ed->flag |= CJW_ED_FT_UPDATED;
-        return;
+    if (iv == NULL || (itf->kind != K_INTERFACE && itfChain == 0)) {
+        cjw_unsupported("interface TypeInfo without extension data", CJW_RC_TYPEQUERY);
     }
-    cjw_unsupported("incremental interface function table (default methods from a super type)", CJW_RC_TYPEQUERY);
+    const CjwExtData* itfEd = itf->kind == K_INTERFACE ? iv[0] : iv[itfChain - 1];
+    uint16_t ftSize = ed->funcTableSize;
+    uint16_t itfFtSize = itfEd->funcTableSize;
+    if (ftSize > itfFtSize) {
+        cjw_unsupported("incompatible interface function table size", CJW_RC_TYPEQUERY);
+    }
+    if (ftSize < itfFtSize) {
+        const CjwExtData* source = itfEd;
+        for (const CjwTI* s = IsClassLike(ti->kind) ? ti->super : NULL;
+             s != NULL; s = IsClassLike(s->kind) ? s->super : NULL) {
+            if (SameType(s, ti) || SameType(s, itf)) { continue; }
+            CjwExtData* edOfSuper = FindExtData(s, itf);
+            if (edOfSuper == NULL || edOfSuper == ed) { continue; }
+            if ((edOfSuper->flag & CJW_ED_FT_UPDATED) != CJW_ED_FT_UPDATED) {
+                TryUpdateExtData(s, itf, edOfSuper);
+            }
+            source = edOfSuper;
+            break;
+        }
+        // Also check direct super-interfaces in ti's ExtensionData list (MClass.cpp:752-769).
+        if (source == itfEd) {
+            uint32_t classChain = 0;
+            CjwExtData** v = ExtDataList(ti, &classChain);
+            CjwTI** args = NULL;
+            uint32_t argc = EdTypeArgs(ti, &args);
+            if (v != NULL) {
+                for (uint32_t i = 0; v[i] != NULL; ++i) {
+                    CjwExtData* superEd = v[i];
+                    if (i >= classChain && !EdTargetsType(superEd, ti)) { break; }
+                    if ((superEd->flag & 0x80u) == 0) { continue; } // ExtensionData::IsDirect
+                    if (!EdMatchesWhere(superEd, ti)) { continue; }
+                    const CjwTI* superTi = EdInterface(superEd, argc, args);
+                    if (superTi == NULL || SameType(superTi, ti) || SameType(superTi, itf)) { continue; }
+                    CjwExtData* edOfSuper = FindExtData(superTi, itf);
+                    if (edOfSuper == NULL || edOfSuper == ed) { continue; }
+                    if ((edOfSuper->flag & CJW_ED_FT_UPDATED) != CJW_ED_FT_UPDATED) {
+                        TryUpdateExtData(superTi, itf, edOfSuper);
+                    }
+                    source = edOfSuper;
+                    break;
+                }
+            }
+        }
+        if (source->funcTableSize < itfFtSize) {
+            cjw_unsupported("incomplete super interface function table", CJW_RC_TYPEQUERY);
+        }
+        int hasOuterTiFast = (ed->flag & 0x1u) != 0;
+        size_t tableSlots = hasOuterTiFast ? (size_t)itfFtSize * 2u : (size_t)itfFtSize;
+        void** newFt = (void**)calloc(tableSlots ? tableSlots : 1u, sizeof(void*));
+        if (newFt == NULL) {
+            cjw_unsupported("memory for updated interface function table", CJW_RC_UNSUPPORTED);
+        }
+        void** oldFt = ed->funcTable;
+        if (ftSize > 0) {
+            memcpy(newFt, oldFt, (size_t)ftSize * sizeof(void*));
+        }
+        memcpy(newFt + ftSize, source->funcTable + ftSize, (size_t)(itfFtSize - ftSize) * sizeof(void*));
+        if (hasOuterTiFast && ftSize > 0) {
+            // OuterTiUnion prefix follows oldFt[0..ftSize); suffix slots stay zeroed by calloc.
+            memcpy(newFt + itfFtSize, oldFt + ftSize, (size_t)ftSize * sizeof(void*));
+        }
+        ed->funcTable = newFt;
+        ed->funcTableSize = itfFtSize;
+    }
+    ed->flag |= CJW_ED_FT_UPDATED;
 }
 
 void CJ_MCC_UpdateVMT(void* ti, void* itf, void* extensionData)
@@ -644,20 +760,31 @@ void* CJ_MCC_GetMethodOuterTI(const void* ti, const void* itf, uint64_t index)
     if (ed == NULL) { cjw_unsupported("interface method outer TypeInfo: no extension data (CJ_MCC_GetMethodOuterTI)", CJW_RC_TYPEQUERY); }
     TryUpdateExtData(t, (const CjwTI*)itf, ed);
     if (index >= ed->funcTableSize) { cjw_unsupported("interface method index out of the function table", CJW_RC_TYPEQUERY); }
-    if (ed->flag & 0x1u) { // ExtensionData::GetOuterTi
+    if (ed->flag & 0x1u) { // ExtensionData::GetOuterTi (ObjectModel/ExtensionData.h:80-105)
+        const CjwTI* owner = t;
+        if (!EdTargetsType(ed, owner)) {
+            for (const CjwTI* s = IsClassLike(t->kind) ? t->super : NULL;
+                 s != NULL; s = IsClassLike(s->kind) ? s->super : NULL) {
+                if (EdTargetsType(ed, s) && EdMatchesWhere(ed, s)) {
+                    owner = s;
+                    break;
+                }
+            }
+        }
         void* const* outer = (void* const*)(ed->funcTable + ed->funcTableSize);
-        if (t->typeArgNum == 0) {
-            if (outer[index] != NULL) { return outer[index]; }
-        } else if (outer[index] != NULL) {
-            if (!EdTargetsType(ed, t)) { cjw_unsupported("generic outer TypeInfo via a super type (CJ_MCC_GetMethodOuterTI)", CJW_RC_TYPEQUERY); }
-            return ((CjwTI*(*)(const CjwTI*))outer[index])(t);
+        if (outer[index] != NULL) {
+            if (owner->typeArgNum == 0) { return outer[index]; }
+            return ((CjwTI*(*)(const CjwTI*))outer[index])(owner);
         }
     }
     void* fn = ed->funcTable[index];
     for (const CjwTI* s = IsClassLike(t->kind) ? t->super : NULL; s != NULL; s = IsClassLike(s->kind) ? s->super : NULL) {
         CjwExtData* sed = FindExtData(s, (const CjwTI*)itf);
-        if (sed != NULL && index < sed->funcTableSize && sed->funcTable[index] == fn) {
-            return CJ_MCC_GetMethodOuterTI(s, itf, index);
+        if (sed != NULL) {
+            TryUpdateExtData(s, (const CjwTI*)itf, sed);
+            if (index < sed->funcTableSize && sed->funcTable[index] == fn) {
+                return CJ_MCC_GetMethodOuterTI(s, itf, index);
+            }
         }
     }
     return (void*)ti;
@@ -672,12 +799,52 @@ void* CJ_MCC_GetMTableAndOuterTI(const void* ti, const void* itf, uint64_t index
     return funcTable;
 }
 
+// Port of IsTupleTypeOf (runtime/src/CompilerCalls.cpp:2296-2361) with plain Wasm memory loads.
+static uint8_t IsTupleTypeOfImpl(const void* obj, const CjwTI* typeInfo, const CjwTI* targetTypeInfo)
+{
+    if (targetTypeInfo->kind != K_TUPLE) { return 0; }
+    const CjwTI* ti = typeInfo;
+    uint32_t base = 0;
+    if (ti == NULL) {
+        ti = (const CjwTI*)cjw_obj_ti(obj);
+        base = CJW_OBJECT_HEADER_SIZE;
+    }
+    if (ti == NULL || ti->kind != K_TUPLE) { return 0; }
+    if (SameType(ti, targetTypeInfo)) { return 1; }
+    uint16_t fieldNum = ti->fieldsNum;
+    if (fieldNum != targetTypeInfo->fieldsNum) { return 0; }
+    if (fieldNum > 0 && (ti->fields == NULL || targetTypeInfo->fields == NULL || ti->offsets == NULL)) {
+        return 0;
+    }
+    for (uint16_t idx = 0; idx < fieldNum; ++idx) {
+        const CjwTI* fieldTypeInfo = ti->fields[idx];
+        const CjwTI* fieldTargetTI = targetTypeInfo->fields[idx];
+        uint32_t offset = ti->offsets[idx] + base;
+        if (fieldTargetTI->kind < 0) {
+            if (!IsClassLike(fieldTypeInfo->kind) && fieldTypeInfo->kind != K_TEMP_ENUM &&
+                fieldTypeInfo->kind != K_INTERFACE && fieldTypeInfo->kind != K_FUNC) {
+                return 0;
+            }
+            void* curObj = *(void* const*)((const uint8_t*)obj + offset);
+            if (curObj == NULL) { return 0; }
+            const CjwTI* curti = (const CjwTI*)cjw_obj_ti(curObj);
+            if (!CJ_MCC_IsSubType(curti, fieldTargetTI)) { return 0; }
+        } else if (fieldTargetTI->kind == K_TUPLE) {
+            if (fieldTypeInfo->kind != K_TUPLE) { return 0; }
+            const void* curObj = (const uint8_t*)obj + offset;
+            if (!IsTupleTypeOfImpl(curObj, fieldTypeInfo, fieldTargetTI)) { return 0; }
+        } else if (!CJ_MCC_IsSubType(fieldTypeInfo, fieldTargetTI)) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 uint8_t CJ_MCC_IsTupleTypeOf(const void* obj, const void* typeInfo, const void* targetTypeInfo)
 {
-    (void)typeInfo;
+    CJW_HEAP_GUARD();
     if (obj == NULL || targetTypeInfo == NULL) { return 0; }
-    cjw_unsupported("tuple type test (CJ_MCC_IsTupleTypeOf)", CJW_RC_TYPEQUERY);
+    return IsTupleTypeOfImpl(obj, (const CjwTI*)typeInfo, (const CjwTI*)targetTypeInfo);
 }
 
 // ---------------------------------------------------------------------------

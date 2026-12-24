@@ -95,5 +95,11 @@ r=NA; [ $c4 -eq 0 ] && { "$NODE" $NODE_FLAGS "$RUN" rt_root_test.wasm > rt_root.
 v=FAIL; [ "$r" = 0 ] && grep -q '^THREAD_ROOT_FAILS=0$' rt_root.out && v=PASS
 [ $v = PASS ] || FAILS=$((FAILS+1))
 echo "$v mode=rt_thread_root rc=$r want=0 build=$c4 out=$(tr '\n' '|' < rt_root.out 2>/dev/null)"
+"$CC" $FLAGS -c "$HERE/CjWasmTypeQueryTest.c" -o type_query_test.o && \
+  "$LD" -o type_query_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o type_query_test.o start.o reactor.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c5=$?
+r=NA; [ $c5 -eq 0 ] && { "$NODE" $NODE_FLAGS "$RUN" type_query_test.wasm > type_query.out 2> type_query.err; r=$?; }
+v=FAIL; [ "$r" = 0 ] && grep -q '^TYPE_QUERY_FAILS=0$' type_query.out && v=PASS
+[ $v = PASS ] || FAILS=$((FAILS+1))
+echo "$v mode=type_query rc=$r want=0 build=$c5 out=$(tr '\n' '|' < type_query.out 2>/dev/null)"
 echo "HEAP_TEST_FAILS=$FAILS"
 exit $FAILS
