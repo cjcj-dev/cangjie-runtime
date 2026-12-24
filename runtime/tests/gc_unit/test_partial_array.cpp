@@ -519,17 +519,27 @@ GC_TEST(MarkConsumer1328, PartialDoesNotWakeWithoutFullStack)
     while (stripes.StripeForAddress(start) == context.Stripe()) start += MarkPartialArray::MIN_SIZE;
     constexpr size_t length = 3 * MarkPartialArray::MIN_LENGTH + 17;
     std::memset(reinterpret_cast<void*>(start), 0, length * sizeof(MAddress));
+    const auto partial = MarkPartialArray::Encode(reinterpret_cast<zpointer*>(start), length);
     domain.Terminate().Leave();
-    domain.MarkAndFollow(context, MarkPartialArray::Encode(reinterpret_cast<zpointer*>(start), length));
+    domain.MarkAndFollow(context, partial);
     auto* target = stripes.StripeForAddress(start + MarkPartialArray::MIN_SIZE);
     auto* local = stacks.StealLocal(stripes, target);
     const size_t count = local == nullptr ? 0 : local->Size();
     const size_t wake = domain.Terminate().awakening.load(std::memory_order_relaxed);
-    if (local != nullptr) MarkStripeStack::Destroy(local);
     std::fprintf(stderr, "PARTIAL1328_WAKE entries=1 local=%zu wake=%zu\n", count, wake);
-    GC_EXPECT_TRUE(count > 0 && target->published.IsEmpty() && wake == 0);
-    // Positive control: the same terminate state responds to a real wake.
-    domain.Terminate().Wake();
+    GC_EXPECT_TRUE(count > 0 && target->IsEmpty() && wake == 0);
+
+    // ZGC zMarkStack.inline.hpp:119-145. Repeat the split with a full
+    // target stack so publication, not a direct test call, wakes the worker.
+    while (!local->IsFull()) {
+        local->Push(partial);
+    }
+    stacks.Install(stripes, target, local);
+    domain.MarkAndFollow(context, partial);
+    GC_EXPECT_TRUE(target->published.IsEmpty());
+    auto* overflow = target->overflowed.Pop(domain.Smr(), 0);
+    GC_EXPECT_TRUE(overflow == local);
+    MarkStripeStack::Destroy(overflow);
     GC_EXPECT_EQ(domain.Terminate().awakening.load(std::memory_order_relaxed), 1u);
 }
 
