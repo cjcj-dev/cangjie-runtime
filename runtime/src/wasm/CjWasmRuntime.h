@@ -78,6 +78,7 @@ void CJ_MCC_PackageInitComplete(void* token);
 void CJ_MCC_PackageInitFail(void* token, uint32_t code);
 void CJ_MRT_PreInitializePackage(uint32_t header);
 void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count);
+void cjw_init_static_generic_tis(void* const* tis, size_t count);
 // check_ready enters one export. Glue balances it with leave, or wraps
 // an export with reactor_call to cover exception unwinding as well.
 void cjw_reactor_check_ready(void);

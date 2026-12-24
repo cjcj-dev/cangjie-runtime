@@ -401,6 +401,24 @@ static void TestRuntimeStatsAndGc(void)
     cjw_remove_root(&weakRoot);
 }
 
+static void TestInitStaticGenericTIs(void)
+{
+    static void* fakeExtList[2] = { NULL, NULL };
+    TestTT tt = { .name = "GenericBox", .kind = TK_CLASS, .typeArgsNum = 1, .extensionDefPtr = fakeExtList };
+    TestTI staticGeneric = {
+        .name = "GenericBox<Int64>", .kind = TK_CLASS, .typeArgNum = 1,
+        .sourceGeneric = &tt, .extensionDefPtr = NULL
+    };
+    TestTI nonGenericWithFinalizer = {
+        .name = "PlainFinalizer", .kind = TK_CLASS, .typeArgNum = 0,
+        .sourceGeneric = (const void*)(uintptr_t)0x1234, .extensionDefPtr = NULL
+    };
+    void* const list[2] = { &staticGeneric, &nonGenericWithFinalizer };
+    cjw_init_static_generic_tis(list, 2);
+    CHECK(staticGeneric.extensionDefPtr == fakeExtList, "static_generic_ti_extdef");
+    CHECK(nonGenericWithFinalizer.extensionDefPtr == NULL, "nongeneric_ti_finalizer_untouched");
+}
+
 static int Entry(void)
 {
     TestIsSubTypeNothingTupleFunc();
@@ -408,6 +426,7 @@ static int Entry(void)
     TestTryUpdateExtData();
     TestGenericOuterTiViaSuper();
     TestRuntimeStatsAndGc();
+    TestInitStaticGenericTIs();
     printf("TYPE_QUERY_FAILS=%d\n", g_fails);
     fflush(stdout);
     return g_fails;

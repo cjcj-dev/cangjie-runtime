@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
 #include "CjWasmObjectModel.h"
 #include "CjWasmSync.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +78,7 @@ void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size)
 // The arena never moves objects, so pinning is the default.
 void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
 void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
-// Finalizers are never run in M0 (no collector); registration keeps the object as is.
+// Register an object with ~init() so the collector schedules its finalizer when unreachable.
 void* CJ_MCC_OnFinalizerCreated(void* obj)
 {
     cjw_finalizer_register(obj);
@@ -596,6 +597,24 @@ void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count)
     ++g_extDefTableNum;
 }
 
+// Mirror CJFileLoader::RegisterTypeInfoCreatedByFE (CjFileLoader.cpp:270-273): compiler-emitted
+// static generic TypeInfos start with extensionDefPtr == NULL; direct virtual dispatch
+// (llvm.cj.get.vtable.func, e.g. inlined Iterator chains at -O2) loads ti->extensionDefPtr
+// directly before calling CJ_MCC_UpdateVMT.
+void cjw_init_static_generic_tis(void* const* tis, size_t count)
+{
+    CJW_HEAP_GUARD();
+    if (tis == NULL || count == 0) { return; }
+    for (size_t i = 0; i < count; ++i) {
+        CjwTI* ti = (CjwTI*)tis[i];
+        if (ti == NULL || ti->extensionDefPtr != NULL) { continue; }
+        int isGeneric = ti->typeArgNum != 0 || ti->kind == K_RAWARRAY || ti->kind == K_VARRAY || ti->kind == K_CPOINTER;
+        if (!isGeneric || ti->sourceGeneric == NULL) { continue; }
+        const CjwTT* tt = (const CjwTT*)ti->sourceGeneric;
+        ti->extensionDefPtr = tt->extensionDefPtr;
+    }
+}
+
 static CjwExtData* FindOuterExtData(const CjwTI* cur, uint32_t argc, CjwTI** args, const CjwTI* itf)
 {
     for (uint32_t t = 0; t < g_extDefTableNum; ++t) {
@@ -870,12 +889,13 @@ void CJ_MRT_Sleep(int64_t ns)
     if (ns <= 0) { return; }
     struct timespec ts = { .tv_sec = ns / 1000000000LL, .tv_nsec = ns % 1000000000LL };
     unsigned depth = cjw_park_activity();
-    (void)clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL);
+    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {}
     cjw_restore_activity(depth);
 }
 
 // ---------------------------------------------------------------------------
-// Reference processing / finalization: no collector, so nothing is ever pending.
+// Reference processing / finalization: the collector clears WeakRefs and drains finalizers directly;
+// there is no background reference thread.
 void CJ_MCC_SetReferenceMethods(void* a, void* b, void* c) { (void)a; (void)b; (void)c; }
 void CJ_MCC_RegisterImplicitExceptionRaisers(void* raisers) { (void)raisers; }
 // An exception from ~init() reaches the caller, as in the native runtime.
@@ -1011,8 +1031,8 @@ CjwU128 __multi3_impl(uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi)
 }
 
 // wasi-libc's clock_nanosleep multiplies its timespec with overflow checks.
-__int128 cjw_muloti4(__int128 a, __int128 b, int* overflow) __asm__("__muloti4");
-__int128 cjw_muloti4(__int128 a, __int128 b, int* overflow)
+__attribute__((weak)) __int128 cjw_muloti4(__int128 a, __int128 b, int* overflow) __asm__("__muloti4");
+__attribute__((weak)) __int128 cjw_muloti4(__int128 a, __int128 b, int* overflow)
 {
     unsigned __int128 ua = a < 0 ? -(unsigned __int128)a : (unsigned __int128)a;
     unsigned __int128 ub = b < 0 ? -(unsigned __int128)b : (unsigned __int128)b;

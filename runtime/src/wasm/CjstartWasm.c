@@ -31,7 +31,8 @@ static bool ValidHeader(const CjwMetadataHeader* h)
     for (unsigned i = 0; i < CJW_CFILE_MAX; ++i) {
         CjwTableBounds b = h->tables[i];
         if ((!b.begin && b.end) || b.end < b.begin || b.end > limit) { return false; }
-        if (i == CJW_GCROOTS || i == CJW_INNER_EXTENSIONS || i == CJW_OUTER_EXTENSIONS || i == CJW_GLOBAL_INIT) {
+        if (i == CJW_GCROOTS || i == CJW_INNER_EXTENSIONS || i == CJW_OUTER_EXTENSIONS ||
+            i == CJW_STATIC_GI || i == CJW_GLOBAL_INIT) {
             if ((b.begin | b.end) & 3u) { return false; }
         }
     }
@@ -51,6 +52,8 @@ static void InitializeImage(void* data)
         CjwTableBounds b = h->tables[i];
         CJ_MCC_WasmRegisterExtensionDefs((void*)b.begin, (b.end - b.begin) / sizeof(void*));
     }
+    CjwTableBounds sgi = h->tables[CJW_STATIC_GI];
+    cjw_init_static_generic_tis((void* const*)sgi.begin, (sgi.end - sgi.begin) / sizeof(void*));
     CjwTableBounds init = h->tables[CJW_GLOBAL_INIT];
     for (uintptr_t p = init.begin; p < init.end; p += sizeof(void*)) {
         (*(void (**)(void))p)();
