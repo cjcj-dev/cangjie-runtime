@@ -8,9 +8,17 @@ late to relocate escaped addresses, shadow frames, or an export's sret slot.
 
 ## Code generation
 
-The C declarations are in CjWasmSync.h. Both trampolines use the Wasm32
-signature `(i32 table_index, i32 data) -> ()`. The target at that table index
-takes `(i32 data) -> ()`.
+The C declarations are in CjWasmSync.h. Generate the entry and import
+boundaries together using these Wasm32 signatures.
+
+| Runtime function | Parameters | Indirect target |
+| --- | --- | --- |
+| `cjw_jspi_entry` | `(i32 body, i32 data)` | `(i32 owner, i32 data) -> ()` |
+| `cjw_jspi_fiber_call` | `(i32 owner, i32 import, i32 data)` | `(i32 data) -> ()` |
+| `cjw_jspi_call` (legacy) | `(i32 import, i32 data)` | `(i32 data) -> ()` |
+
+All three return void. The body and import operands are table indices.
+Recompile existing wrapped bodies for the extra owner parameter.
 
 1. Wrap each potentially suspending export in a **frameless** stub passed to
    `WebAssembly.promising`. Call `cjw_jspi_entry(body, data)` before any stack
@@ -19,23 +27,48 @@ takes `(i32 data) -> ()`.
    and result block that lives through settlement. Use handles for managed
    values there. Release that block on both exits. Never borrow an outer
    activation's storage for a nested promise.
-2. The body runs on the new stack. For reactors call
-   `cjw_reactor_call(guest, data)` here so the active export prevents disposal
-   until return or unwind. Perform handle conversion, sret allocation and
-   normal shadow-frame publication inside the body.
+2. The body receives a non-null opaque `CjwJspiFiber*` on its new stack.
+   Carry this owner through the invocation's call chain, including shared
+   helpers and cooperative tasks executing on this stack. Keep it private
+   to that invocation, never in ambient TLS, a global, or JS-visible data.
+   It expires on exit or unwind. For reactors, put the owner and data in
+   a fiber-local block and pass it to `cjw_reactor_call` so the active export
+   prevents disposal until return or unwind. Perform handle conversion,
+   sret allocation and shadow-frame publication inside the body.
 3. At every suspending call site publish live roots as for any collecting
-   call, then use `cjw_jspi_call(import, data)`. The import must be the raw
-   `WebAssembly.Suspending` import or a **frameless** adapter that uses Wasm
-   locals to load arguments and store results. Here the block may live on the
-   calling fiber. The adapter runs with the host stack selected. It must not
-   allocate a linear frame, publish roots or touch managed state. Reentrant JS
-   calls use their own export boundaries. Fulfillment, synchronous return and
-   rejection all switch back before running guest code or EH cleanup.
+   call, then use `cjw_jspi_fiber_call(owner, import, data)`. The runtime
+   checks the owner against the active fiber before switching stacks.
+   Pass the raw `WebAssembly.Suspending` import or a **frameless** adapter
+   that uses Wasm locals to load arguments and store results. Here the
+   block may live on the calling fiber. The adapter runs on the host stack.
+   It must not allocate a linear frame, publish roots or touch managed state.
+   Reentrant JS calls use their own export boundaries. Fulfillment,
+   synchronous return and rejection all switch back before running guest
+   code or EH cleanup.
 4. Keep the stubs outside shadow-frame instrumentation and verify their final
    machine code. In particular, an LLVM call after an export's sret alloca
    does not satisfy step 1. The C/Wasm fixture in
    `runtime/tests/wasm/CjWasmJspiTest.c` demonstrates the ABI. The compiler
    must emit both boundaries. JS wrapping alone cannot provide them.
+
+## Reentry and exclusion
+
+A synchronous JS import leaves the caller's fiber active. An export
+reentered from JS starts a fresh invocation even when its SP lies inside
+the caller's slab. A wrapped export gets its own owner and may suspend
+independently. An unwrapped export must use `cjw_jspi_call`. Shared code
+must select that legacy path when its invocation carries no owner.
+The legacy path traps before allocating a suspension record or invoking
+the import if a fiber is active or the thread stack already has a parked
+legacy call. A parked legacy call may coexist with wrapped fibers. Only
+legacy records need the extra `cjw_trace_suspended` pass.
+
+`CJ_MCC_ExclusiveScope` excludes cooperative scheduling and finalizer
+drains on the same worker until the last scope exits. Each entry increments
+one worker-local depth, and cleanup decrements it on return or exception.
+Switching stacks leaves the depth unchanged. This covers nested scopes,
+reentrant host calls and any order of promise settlement. Pending work stays
+queued for a subsequent drain. Other workers keep their own depth.
 
 ## Lifetime and bounds
 
@@ -47,8 +80,11 @@ writing frame slots (including dynamic allocations, alignment and red-zone
 use). Allow space for callees without probes. The runtime checks SP bounds
 and a canary at the top of a 4 KiB guard area on suspension and exit. Wasm
 linear memory has no per-slab page protection. These diagnostics cannot stop
-an unchecked frame from jumping over the guard. Traps are fatal to the
-instance. Only normal and catchable exceptional exits run cleanup.
+an unchecked frame from jumping over the guard. Treat stack violations
+as fatal. Only normal and catchable exceptional exits run cleanup. The
+legacy guard leaves the outer fiber intact when called from a frameless
+stub. It cannot unwind frames or undo managed state changes made by an
+unwrapped export before the trap.
 
 Resume on the same instance and worker. A parked fiber keeps its registered
 execution context, thread ID, exception, TLAB and separate shadow chain.
@@ -60,8 +96,3 @@ returns the TLAB, unregisters the context and frees the slab on the host
 stack. An escaping exception propagates to JS without installing a managed
 root in the host or a sibling. A pending promise retains its stack until it
 settles.
-
-Existing unwrapped callers of `cjw_jspi_call` share the original thread
-stack. One such suspension can coexist with wrapped fibers. A second
-unwrapped suspension on that same stack still traps. Only these legacy
-records need the extra `cjw_trace_suspended` pass.

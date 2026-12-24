@@ -45,6 +45,12 @@ for mode in default wasi-threads js-threads; do
     runtime+=("$dir/cleanup.o" "$dir/catch.o" "$dir/jspi.o")
     "$cc" "${flags[@]}" "${modeflags[@]}" -c "$here/$testfile.c" -o "$dir/$testfile.o"
     echo "PASS $mode cross-compile ${#runtime[@]} runtime units with -Werror"
+    if (( $# >= 5 )); then
+        host=wasi threads=ON
+        if [[ $mode == js-threads ]]; then host=js; fi
+        if [[ $mode == default ]]; then host=js; threads=OFF; fi
+        runtime=("$5/install-$threads/runtime/lib/wasm32_${host}_cjnative/libcangjie-runtime.a")
+    fi
     if [[ $mode == wasi-threads ]]; then
         "$cc" "${flags[@]}" "${modeflags[@]}" -c "$here/CjWasmFinalizerTest.c" -o "$dir/finalizer_test.o"
         "$ld" --export-memory --shared-memory --initial-memory=2097152 --max-memory=33554432 "$lib/crt1-command.o" \
@@ -54,15 +60,10 @@ for mode in default wasi-threads js-threads; do
             echo "PASS threaded finalizers $setting"
         done
     fi
-    if (( $# >= 5 )); then
-        host=wasi threads=ON
-        if [[ $mode == js-threads ]]; then host=js; fi
-        if [[ $mode == default ]]; then host=js; threads=OFF; fi
-        runtime=("$5/install-$threads/runtime/lib/wasm32_${host}_cjnative/libcangjie-runtime.a")
-    fi
     "$cc" "${flags[@]}" "${modeflags[@]}" -c "$here/CjWasmJspiTest.c" -o "$dir/jspi_test.o"
     "$ld" --no-entry --export-memory "${linkflags[@]}" "${jspiFlags[@]}" --export=__stack_pointer \
-        --export=_initialize --export=cjw_reactor_dispose --export=start --export=check_host \
+        --export=_initialize --export=cjw_reactor_dispose --export=start --export=check_host --export=unwrapped \
+        --export=exclusive_start --export=queue_work --export=drain_work \
         "$dir/jspi_test.o" \
         "${runtime[@]}" -L"$lib" -lc -o "$dir/jspi.wasm"
     for every in 0 1; do

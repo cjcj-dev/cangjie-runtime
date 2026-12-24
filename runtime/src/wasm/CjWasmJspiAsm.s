@@ -19,9 +19,10 @@ cjw_jspi_entry:
     local.tee 2
     global.set __stack_pointer
     try
+    local.get 2  # private owner argument to body, never recovered from TLS by the caller
     local.get 1
     local.get 0
-    call_indirect (i32) -> ()
+    call_indirect (i32, i32) -> ()
     catch_all
     local.get 2
     global.get __stack_pointer

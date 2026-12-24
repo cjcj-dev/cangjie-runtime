@@ -4,9 +4,9 @@
 
 enum { STACK_BYTES = 1u << 20, GUARD_BYTES = 4096, CANARY = 0x434a5350 };
 
-typedef struct Fiber {
+typedef struct CjwJspiFiber {
     uintptr_t hostSP; // CjWasmJspiAsm.s reads this on both exits
-    struct Fiber* parent;
+    CjwJspiFiber* parent;
     CjwExecContext* host;
     CjwExecContext* owner; // may be a cooperative task running on this stack
     CjwExecContext context;
@@ -113,10 +113,6 @@ static CJW_TLS CjwJspiSuspension* g_hostSuspension;
 
 static void cjw_jspi_enter_suspend(CjwJspiSuspension* record)
 {
-    if (g_hostSuspension) {
-        cjw_diag("cangjie wasm32 runtime: overlapping JSPI exports require cjw_jspi_entry\n");
-        __builtin_trap();
-    }
     CJW_HEAP_GUARD();
     CjwExecContext* ctx = cjw_context();
     g_hostSuspension = record;
@@ -169,15 +165,26 @@ static void FinishImport(void* data, bool unwinding)
     cjw_jspi_exit_suspend(&((SuspendedCall*)data)->record);
 }
 
-void cjw_jspi_call(CjwCall import, void* arg)
+void cjw_jspi_fiber_call(CjwJspiFiber* owner, CjwCall import, void* arg)
 {
-    if (activeFiber) {
-        cjw_fiber_import(activeFiber, import, arg);
-        return;
-    }
+    if (!owner || owner != activeFiber) { __builtin_trap(); }
+    cjw_fiber_import(owner, import, arg);
+}
+
+// Keep the address-taken suspension record out of the rejecting path. A
+// Wasm trap does not restore __stack_pointer on return to a JS callback.
+static __attribute__((noinline)) void CallOnHost(CjwCall import, void* arg)
+{
     SuspendedCall call = { .import = import, .arg = arg };
     cjw_jspi_enter_suspend(&call.record);
     cjw_call_with_cleanup(InvokeImport, &call, FinishImport);
+}
+
+void cjw_jspi_call(CjwCall import, void* arg)
+{
+    // A synchronous JS callback can reenter on the outer fiber's stack.
+    if (activeFiber || g_hostSuspension) { __builtin_trap(); }
+    CallOnHost(import, arg);
 }
 
 void cjw_trace_suspended(CjwVisitChain chain, CjwVisitRoot root)

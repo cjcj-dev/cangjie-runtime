@@ -1,5 +1,6 @@
 #include "CjWasmSync.h"
 #include "CjWasmRuntime.h"
+#include "CjWasmObjectModel.h"
 #include <assert.h>
 
 __attribute__((import_module("test"), import_name("wait")))
@@ -19,6 +20,7 @@ typedef struct {
 } State;
 // Deliberately unregistered. Only the parked frames and contexts keep these alive.
 static State states[8];
+typedef struct { CjwJspiFiber* owner; unsigned id; } Invocation;
 
 static void* New(unsigned value)
 {
@@ -36,15 +38,16 @@ static void Check(State* s, unsigned id)
     assert(((uint32_t*)s->exception)[2] == id + 100);
 }
 
-static __attribute__((noinline)) void Deep(unsigned id, unsigned depth)
+static __attribute__((noinline)) void Deep(Invocation* call, unsigned depth)
 {
+    unsigned id = call->id;
     volatile unsigned words[512];
     for (unsigned i = 0; i < 512; ++i) { words[i] = id * 100000 + depth * 512 + i; }
     Frame frame = { __cj_root_top, NULL, 1, New(id) };
     __cj_root_top = (CjwRootFrame*)&frame;
     State* s = &states[id];
     if (depth) {
-        Deep(id, depth - 1);
+        Deep(call, depth - 1);
     } else {
         assert((uintptr_t)&words[0] >= s->low);
         s->object = frame.root;
@@ -56,7 +59,7 @@ static __attribute__((noinline)) void Deep(unsigned id, unsigned depth)
         if (id == 1) { CJ_MCC_MutexLock(mutex); }
         if (id == 2) { assert(!CJ_MCC_MutexTryLock(mutex)); }
         for (unsigned n = 0; n < (id == 5 ? 2u : 1u); ++n) {
-            cjw_jspi_call(wait_for_host, (void*)(uintptr_t)id);
+            cjw_jspi_fiber_call(call->owner, wait_for_host, (void*)(uintptr_t)id);
             assert(CJ_MRT_GetCurrentCJThread() == s->thread);
             assert(cjw_context()->inFlightException == s->exception);
             assert(cjw_jspi_stack_limit() == s->low);
@@ -75,17 +78,22 @@ static __attribute__((noinline)) void Deep(unsigned id, unsigned depth)
     __cj_root_top = frame.prev;
 }
 
-static void Body(void* token)
+static void Body(void* data)
 {
-    unsigned id = (uintptr_t)token;
+    Invocation* call = data;
+    unsigned id = call->id;
     assert(!__cj_root_top && !cjw_context()->inFlightException);
     states[id].low = cjw_jspi_stack_limit();
     states[id].thread = CJ_MRT_GetCurrentCJThread();
     assert(states[id].low && !(states[id].low & 15));
-    Deep(id, 48);
+    Deep(call, 48);
 }
 
-static void Export(void* token) { cjw_reactor_call(Body, token); }
+static void Export(CjwJspiFiber* owner, void* arg)
+{
+    Invocation call = { owner, (uintptr_t)arg };
+    cjw_reactor_call(Body, &call);
+}
 
 // Exactly the codegen boundary: no address-taken arguments or sret on the host stack.
 void start(unsigned id) { cjw_jspi_entry(Export, (void*)(uintptr_t)id); }
@@ -133,3 +141,83 @@ void worker_gc(void)
     cjw_reactor_leave();
 }
 #endif
+
+// A promising export called by the synchronous reenter import on a foreign stack.
+void unwrapped(void) { cjw_jspi_call(wait_for_host, (void*)8); }
+
+enum { FINALIZED = 1, EXECUTED = 2 };
+static unsigned completed;
+static void Finalize(void* self, const void* ti)
+{
+    assert(self && ti == *(void**)self);
+    assert(!(completed & FINALIZED));
+    completed |= FINALIZED;
+}
+
+#ifndef __wasm_atomics__
+static void Execute(void* unit, void* arg, void* ti)
+{
+    assert(unit && !arg && ti == type);
+    assert(!(completed & EXECUTED));
+    completed |= EXECUTED;
+}
+#endif
+
+void queue_work(void)
+{
+    cjw_reactor_check_ready();
+#ifndef __wasm_atomics__
+    assert(CJ_MCC_NewCJThreadNoReturn(Execute, NULL, NULL, type));
+#endif
+    static _Alignas(8) uint8_t finalType[56] = {
+        [CJW_TI_KIND_OFFSET] = 128, [CJW_TI_SIZE_OFFSET] = 16, [CJW_TI_FLAG_OFFSET] = CJW_FLAG_HAS_FINALIZER_BIT
+    };
+    typedef void (*Finalizer)(void*, const void*);
+    *(Finalizer*)(finalType + CJW_TI_SOURCE_GENERIC_OFFSET) = Finalize;
+    void* object = New(0);
+    *(void**)object = finalType;
+    cjw_finalizer_register(object);
+    cjw_collect();
+    cjw_reactor_leave();
+}
+
+unsigned drain_work(void)
+{
+    cjw_reactor_check_ready();
+    cjw_sched_drain_one();
+    cjw_finalizers_drain();
+    cjw_reactor_leave();
+    return completed;
+}
+
+typedef void (*Wrapper)(void*, void*, void*, const void*);
+typedef struct { _Alignas(8) const void* ti; uint32_t pad; Wrapper generic, concrete; } Executor;
+
+static void Inner(void* unit, void* env, void* arg, const void* ti)
+{
+    assert(unit && env && ti == type);
+    Invocation* call = arg;
+    cjw_jspi_fiber_call(call->owner, wait_for_host, (void*)(uintptr_t)call->id);
+}
+
+static void Outer(void* unit, void* env, void* arg, const void* ti)
+{
+    assert(unit && env && ti == type);
+    Executor inner = { type, 0, NULL, Inner };
+    CJ_MCC_ExclusiveScope(&inner, arg);
+    assert(drain_work() == 0);
+}
+
+static void Exclusive(void* arg)
+{
+    Executor outer = { type, 0, NULL, Outer };
+    CJ_MCC_ExclusiveScope(&outer, arg);
+}
+
+static void ExclusiveExport(CjwJspiFiber* owner, void* arg)
+{
+    Invocation call = { owner, (uintptr_t)arg };
+    cjw_reactor_call(Exclusive, &call);
+}
+
+void exclusive_start(unsigned id) { cjw_jspi_entry(ExclusiveExport, (void*)(uintptr_t)id); }

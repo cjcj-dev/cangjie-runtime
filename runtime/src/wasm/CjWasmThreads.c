@@ -157,8 +157,6 @@ CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop)
     if (current == &local || !local.rootTop) { return NULL; }
     LockRegistry();
     CjwRootFrame** hostTop = local.rootTop;
-    // A task suspended inside an exclusive scope must still block draining.
-    local.exclusiveDepth = current->exclusiveDepth;
     local.rootTop = &__cj_root_top;
     current->rootTop = ownerTop;
     current = &local;
@@ -169,7 +167,6 @@ CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop)
 void cjw_leave_host(CjwExecContext* owner, CjwRootFrame** hostTop)
 {
     LockRegistry();
-    local.exclusiveDepth = 0;
     local.rootTop = hostTop;
     owner->rootTop = &__cj_root_top;
     current = owner;
@@ -393,16 +390,23 @@ static void InvokeExclusive(void* data)
     execute(&unit, call->execute, call->closure, CJ_MCC_GetTypeForAny(call->execute));
 }
 
+// A scope excludes drains on its worker until cleanup, even while another
+// stack is current. JSPI always resumes on the same worker, in any order.
+static CJW_TLS unsigned exclusiveDepth;
+
+bool cjw_in_exclusive_scope(void) { return exclusiveDepth != 0; }
+
 static void LeaveExclusive(void* data, bool unwinding)
 {
     if (unwinding) { __cj_root_top = ((ExclusiveCall*)data)->parentTop; }
-    --current->exclusiveDepth;
+    --exclusiveDepth;
 }
 
 void CJ_MCC_ExclusiveScope(void* execute, void* closure)
 {
     ExclusiveCall call = { __cj_root_top, execute, closure };
-    ++cjw_context()->exclusiveDepth;
+    (void)cjw_context();
+    ++exclusiveDepth;
     cjw_call_with_cleanup(InvokeExclusive, &call, LeaveExclusive);
 }
 
@@ -703,7 +707,7 @@ bool cjw_sched_drain_one(void)
     return false;
 #else
     Task* task = ready.head;
-    if (!task || (current && current->exclusiveDepth)) { return false; }
+    if (!task || cjw_in_exclusive_scope()) { return false; }
     ready.head = task->next;
     if (!ready.head) { ready.tail = NULL; }
     (void)cjw_context();

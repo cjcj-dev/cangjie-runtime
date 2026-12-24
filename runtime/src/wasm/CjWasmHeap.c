@@ -1313,7 +1313,7 @@ void cjw_finalizers_drain(void)
         return;
     }
     CjwExecContext* ctx = cjw_context();
-    if (ctx->exclusiveDepth) { return; }
+    if (cjw_in_exclusive_scope()) { return; }
 #ifdef __wasm_atomics__
     if (!ctx->activeDepth) { return; }
 #endif

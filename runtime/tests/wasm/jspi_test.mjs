@@ -15,30 +15,34 @@ function spawn(arg) {
   });
   return 2;
 }
+let nested, preserved, legacy = false;
 const waits = new Map();
 const wait = new WebAssembly.Suspending(id => {
-  if (id === 7) return;
+  if (id === 7 && !legacy) return;
   const gate = Promise.withResolvers();
   waits.set(id, gate);
   return gate.promise;
 });
-let nested;
 const { exports: e } = await WebAssembly.instantiate(module, {
   ...wasi.getImportObject(), env: { memory }, wasi: { 'thread-spawn': spawn },
-  test: { wait, reenter() { nested = WebAssembly.promising(e.start)(6); } },
+  test: { wait, reenter() {
+    const before = e.__stack_pointer.value;
+    nested = legacy ? WebAssembly.promising(e.unwrapped)() : WebAssembly.promising(e.start)(6);
+    preserved = e.__stack_pointer.value === before;
+  } },
   cangjie_threads: { spawn, is_main_thread: () => 1 }
 });
 wasi.initialize({ exports: workerData ? { memory } : e });
-if (workerData) {
-  e.wasi_thread_start(2, workerData.arg);
-} else {
-  const start = WebAssembly.promising(e.start);
-  const sp = e.__stack_pointer.value;
-  function check(live, dead = []) {
-    assert.equal(e.__stack_pointer.value, sp, 'host stack must be restored');
-    const mask = ids => ids.reduce((m, id) => m | (1 << id), 0);
-    e.check_host(mask(live), mask(dead));
-  }
+
+const start = WebAssembly.promising(e.start);
+const sp = e.__stack_pointer.value;
+function check(live, dead = []) {
+  assert.equal(e.__stack_pointer.value, sp, 'host stack must be restored');
+  const mask = ids => ids.reduce((m, id) => m | (1 << id), 0);
+  e.check_host(mask(live), mask(dead));
+}
+
+async function stacks() {
   const a = start(1);
   check([1]);
   const b = start(2);
@@ -52,6 +56,7 @@ if (workerData) {
   await a;
   check([2], [1]);
   await start(7); // synchronous import and another deep stack while B remains parked
+  assert.ok(preserved, 'wrapped reentry must restore the outer fiber SP');
   check([2, 6], [7]); // the nested export outlived its caller
   waits.get(6).resolve();
   await nested;
@@ -85,6 +90,45 @@ if (workerData) {
   waits.get(5).resolve();
   await survivor;
   check([], [5]);
-  e.cjw_reactor_dispose();
   console.log('PASS JSPI repeat suspension, throw before/after wait, rejection identity and stack reuse');
+}
+
+async function reentry() {
+  legacy = true;
+  const outer = start(7);
+  assert.equal(waits.has(8), false, 'legacy reentry must trap before the suspending import');
+  assert.ok(preserved, 'legacy trap must preserve the outer fiber SP');
+  await assert.rejects(nested, WebAssembly.RuntimeError);
+  check([7]);
+  waits.get(7).resolve();
+  await outer;
+  check([], [7]);
+  console.log('PASS JSPI synchronous reentry rejects unwrapped B and A resumes intact');
+}
+
+async function exclusive() {
+  const enter = WebAssembly.promising(e.exclusive_start);
+  const first = enter(9);
+  const second = enter(10);
+  assert.ok(waits.has(9) && waits.has(10));
+  e.queue_work();
+  assert.equal(e.drain_work(), 0, 'suspended exclusive scopes must block tasks and finalizers');
+  const error = new Error('exclusive rejection');
+  waits.get(9).reject(error);
+  await assert.rejects(first, ex => ex === error);
+  assert.equal(e.drain_work(), 0, 'second exclusive fiber still parked after FIFO resume');
+  waits.get(10).resolve();
+  await second;
+  assert.equal(e.drain_work(), e.worker_gc ? 1 : 3, 'both queues must run after exclusive cleanup');
+  check([]);
+  console.log('PASS JSPI nested exclusive scopes, FIFO resume, rejection and deferred drains');
+}
+
+if (workerData) {
+  e.wasi_thread_start(2, workerData.arg);
+} else {
+  const cases = { stacks, reentry, exclusive };
+  if (process.argv[3]) await cases[process.argv[3]]();
+  else for (const run of Object.values(cases)) await run();
+  e.cjw_reactor_dispose();
 }

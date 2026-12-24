@@ -32,7 +32,6 @@ typedef struct CjwExecContext {
     uint32_t id;
     char name[32]; // CJTHREAD_NAME_SIZE, including the terminator
     unsigned activeDepth;
-    unsigned exclusiveDepth;
 #ifdef __wasm_atomics__
     CjwAllocCursor tlab[CJW_NCLASSES];
     size_t pendingBytes;
@@ -53,6 +52,7 @@ int64_t CJ_MRT_GetCJThreadState(void* handle);
 CjwThreadSnapshot CJ_MCC_GetCurrentThreadSnapshot(const void* stackArray, const void* charArray);
 void* CJ_MCC_GetAllThreadSnapshot(const void* snapshotArray, const void* stackArray, const void* charArray);
 void CJ_MCC_ExclusiveScope(void* execute, void* closure);
+bool cjw_in_exclusive_scope(void);
 
 CjwExecContext* cjw_context(void);
 CjwExecContext* cjw_host_context(void);
@@ -88,7 +88,11 @@ void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root);
 void cjw_thread_counts(size_t* total, size_t* blocked);
 
 // JSPI export and import ABI: see JSPI.md. Both outer stubs must be frameless.
-void cjw_jspi_entry(CjwCall body, void* arg);
+typedef struct CjwJspiFiber CjwJspiFiber;
+typedef void (*CjwJspiBody)(CjwJspiFiber* owner, void* arg);
+void cjw_jspi_entry(CjwJspiBody body, void* arg);
+void cjw_jspi_fiber_call(CjwJspiFiber* owner, CjwCall import, void* arg);
+// Legacy thread stack only. Never infer ownership from the current stack.
 void cjw_jspi_call(CjwCall import, void* arg);
 uintptr_t cjw_jspi_stack_limit(void);
 // Internal: caller holds the heap lock across the registry and TLS handoff.

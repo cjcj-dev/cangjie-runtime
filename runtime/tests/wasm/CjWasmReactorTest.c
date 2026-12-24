@@ -103,14 +103,14 @@ void kind_test(void) { cjw_handle_release(expired + (1u << 20), 8); }
 
 typedef struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t count; void* root; } Frame;
 static void SuspendImport(void* arg) { (void)arg; suspend_callback(); }
-static void Suspend(void* arg)
+static void Suspend(void* owner)
 {
-    (void)arg;
     Frame f = { __cj_root_top, NULL, 1, Leaf() };
     __cj_root_top = (CjwRootFrame*)&f;
     void* exception = Leaf();
     cjw_context()->inFlightException = exception;
-    cjw_jspi_call(SuspendImport, NULL);
+    if (owner) { cjw_jspi_fiber_call(owner, SuspendImport, NULL); }
+    else { cjw_jspi_call(SuspendImport, NULL); }
     assert(__cj_root_top == (CjwRootFrame*)&f && cjw_context()->inFlightException == exception);
     assert(cjw_heap_is_object(f.root) && cjw_heap_is_object(exception));
     __cj_root_top = f.prev;
@@ -229,7 +229,11 @@ int host_during_suspend(void)
     return cjw_heap_is_object(f.root) && cjw_heap_is_object(parentFrame.root);
 }
 void unwrapped_test(void) { cjw_jspi_call(SuspendImport, NULL); }
-static void AsyncExport(void* arg) { cjw_reactor_call(Suspend, arg); }
+static void AsyncExport(CjwJspiFiber* owner, void* arg)
+{
+    (void)arg;
+    cjw_reactor_call(Suspend, owner);
+}
 void overlap_test(void) { cjw_jspi_entry(AsyncExport, NULL); }
 
 int parent_restored(void)
