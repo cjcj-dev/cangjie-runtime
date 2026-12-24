@@ -45,9 +45,18 @@ protected:
     Uptr stackBase;
 };
 
+// Slot bitmaps of one frame, borrowed from its stackmap. The caller keeps its
+// metadata read scope open for as long as these rows or a map built on them live.
+struct FrameSlotRows {
+    StackPtrSlotRow base;
+    StackPtrSlotRow oop;
+    StackPtrSlotRow stack;
+};
+
 class RootMap : public StackMap {
 public:
     explicit RootMap(Uptr base) : StackMap(base) {}
+    RootMap(Uptr base, const RegRoot& regs) : StackMap(true, base), regRoot(regs) {}
     RootMap(bool valid, Uptr base, const StackMapEntry& entry)
         : StackMap(valid, base), slotRoot(entry.BuildSlotRoot()),
           regRoot(entry.BuildRegRoot()) {}
@@ -90,9 +99,15 @@ public:
     HeapReferenceMap(bool valid, Uptr base, const StackMapEntry& entry)
         : RootMap(valid, base, entry), derivedPtr(entry.BuildDerivedPtrRoot()),
           oopSlotRoot(entry.BuildOopSlotRoot()), oopRegRoot(entry.BuildOopRegRoot()) {}
+    // Walks the slot bitmaps in place, as HotSpot's OopMapStream does
+    // (oopMap.cpp:78-92), so no frame copies them into a heap vector.
+    HeapReferenceMap(Uptr base, const StackMapEntry& entry, const FrameSlotRows& rows)
+        : RootMap(base, entry.BuildRegRoot()), derivedPtr(entry.BuildDerivedPtrRoot()),
+          oopRegRoot(entry.BuildOopRegRoot()), baseSlotRow(rows.base), oopSlotRow(rows.oop) {}
     HeapReferenceMap(HeapReferenceMap&& other)
         : RootMap(std::move(other)), derivedPtr(other.derivedPtr),
-          oopSlotRoot(std::move(other.oopSlotRoot)), oopRegRoot(other.oopRegRoot) {}
+          oopSlotRoot(std::move(other.oopSlotRoot)), oopRegRoot(other.oopRegRoot),
+          baseSlotRow(other.baseSlotRow), oopSlotRow(other.oopSlotRow) {}
     HeapReferenceMap& operator=(HeapReferenceMap&& other)
     {
         if (this == &other) {
@@ -102,6 +117,8 @@ public:
         this->derivedPtr = other.derivedPtr;
         this->oopSlotRoot = std::move(other.oopSlotRoot);
         this->oopRegRoot = other.oopRegRoot;
+        this->baseSlotRow = other.baseSlotRow;
+        this->oopSlotRow = other.oopSlotRow;
         return *this;
     }
     ~HeapReferenceMap() override = default;
@@ -117,8 +134,10 @@ public:
     void VisitSlotRoots(const RootVisitor& visitor, const SlotDebugVisitor& debugFunc, bool young = false) override
     {
         slotRoot.VisitGCRoots(visitor, debugFunc, stackBase);
+        VisitSlotRow(baseSlotRow, visitor, debugFunc);
         (void)young;
         oopSlotRoot.VisitGCRoots(visitor, debugFunc, stackBase);
+        VisitSlotRow(oopSlotRow, visitor, debugFunc);
     }
 
     // oopMap.cpp:413: process every derived value before updating any base.
@@ -135,8 +154,11 @@ public:
         RegSlotsMap captureSlotsMap = regSlotsMap;
         regRoot.VisitGCRoots(capture, nullptr, captureSlotsMap, &rootsList);
         oopRegRoot.VisitGCRoots(capture, nullptr, captureSlotsMap, &rootsList);
+        const RootVisitor captureRow = [&rootsList](ObjectRef& slot) { rootsList.push_back(slot.LoadPlain()); };
         slotRoot.VisitGCRoots(capture, nullptr, stackBase, &rootsList);
+        baseSlotRow.Visit(captureRow, stackBase);
         oopSlotRoot.VisitGCRoots(capture, nullptr, stackBase, &rootsList);
+        oopSlotRow.Visit(captureRow, stackBase);
         DerivedPtr derived = derivedPtr;
         for (size_t i = 0; i < rootsList.size(); ++i) {
             if (!derived.VisitDerivedPtr(derivedVisitor, debugVisitor, regSlotsMap, rootsList[i], stackBase)) {
@@ -155,6 +177,7 @@ public:
             return false;
         }
         slotRoot.VisitGCRoots(visitor, nullptr, stackBase);
+        baseSlotRow.Visit(visitor, stackBase);
         stackSlots.Visit(visitor, stackBase);
         return derivedPtr.VisitAllDerivedSlots(visitor, registers, stackBase);
     }
@@ -169,6 +192,8 @@ public:
     {
         StackMapRootCounts counts;
         counts.baseSlots = slotRoot.CountRootSlots();
+        const RootVisitor countRow = [&counts](ObjectRef&) { ++counts.baseSlots; };
+        baseSlotRow.Visit(countRow, stackBase);
         counts.baseRegs = regRoot.CountRootSlots();
         StackMapRootCounts derivedCounts = derivedPtr.CountRootSlots();
         counts.derivedSlots = derivedCounts.derivedSlots;
@@ -177,9 +202,25 @@ public:
     }
 
 private:
+    void VisitSlotRow(const StackPtrSlotRow& row, const RootVisitor& visitor, const SlotDebugVisitor& debugFunc) const
+    {
+        if (debugFunc == nullptr) {
+            row.Visit(visitor, stackBase);
+            return;
+        }
+        const RootVisitor traced = [this, &visitor, &debugFunc](ObjectRef& slot) {
+            debugFunc(static_cast<SlotBias>(reinterpret_cast<Uptr>(&slot) - stackBase), slot.LoadPlain());
+            visitor(slot);
+        };
+        row.Visit(traced, stackBase);
+    }
+
     DerivedPtr derivedPtr;
     SlotRoot oopSlotRoot;
     RegRoot oopRegRoot;
+    // Set only by the borrowing constructor, which leaves the SlotRoots empty.
+    StackPtrSlotRow baseSlotRow;
+    StackPtrSlotRow oopSlotRow;
 };
 
 class MethodMap : public StackMap {
@@ -324,23 +365,24 @@ public:
     }
 
     static StackMapEntry GetFrameEntry(const FrameInfo& frame, FuncDescRef descriptor,
-                                       StackPtrSlotRow* stackSlots = nullptr)
+                                       FrameSlotRows* slotRows = nullptr)
     {
         const auto start = reinterpret_cast<Uptr>(frame.GetStartProc());
         const auto pc = reinterpret_cast<Uptr>(frame.mFrame.GetIP());
         const auto table = descriptor->GetStackMap();
         CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                      frame.GetStartProc(), frame.mFrame.GetIP());
-        return DecodeEntry(FramePrologue(table, false), start, pc, true, stackSlots, true);
+        return DecodeEntry(FramePrologue(table, false), start, pc, true, slotRows, true);
     }
 
 private:
     static StackMapEntry DecodeEntry(const FramePrologue& prologue, Uptr start, Uptr pc, bool countDerivedRows,
-                                     StackPtrSlotRow* stackSlots, bool requireFound = false)
+                                     FrameSlotRows* slotRows, bool requireFound = false)
     {
         const U32 format = prologue.GetSlotFormat();
         StackMapTable frames(prologue.GetNextTable(), format);
-        const auto lookup = frames.GetLookupResult(start, pc);
+        const auto found = frames.FindRow(start, pc);
+        const auto lookup = found.result;
         if (requireFound) {
             CHECK_DETAIL(lookup == StackMapLookupResult::FOUND,
                          "managed frame missing stackmap entry startPC=%p ip=%p off=0x%zx reason=%u records=%u",
@@ -349,16 +391,17 @@ private:
                          static_cast<unsigned>(frames.GetRecordNum()));
         }
         if (lookup != StackMapLookupResult::FOUND) { return StackMapEntry(false); }
-        const auto indices = frames.GetIdxSet(start, pc);
+        const auto indices = frames.GetIdxSet(found);
         RegTable regs(frames.GetNextTable());
         StackPtrSlotTable slots(regs.GetNextTable(), format);
         LineNumTable lines(slots.GetNextTable());
         DerivedPtrTable derived(lines.GetNextTable(), frames.GetRegBitsLen(), frames.GetSlotBitsLen());
-        if (stackSlots != nullptr) {
-            *stackSlots = indices.stackSlotIdx == 0 ? StackPtrSlotRow{} : slots.GetRow(indices.stackSlotIdx - 1);
+        if (slotRows != nullptr) {
+            const auto rowAt = [&slots](U32 idx) { return idx == 0 ? StackPtrSlotRow{} : slots.GetRow(idx - 1); };
+            *slotRows = { rowAt(indices.slotIdx), rowAt(indices.oopSlotIdx), rowAt(indices.stackSlotIdx) };
         }
         const U32 rows = countDerivedRows && indices.derivedPtrIdx != 0
-            ? frames.GetDerivedPtrRows(start, pc, derived.GetRecordNum()) : 0;
+            ? frames.GetDerivedPtrRows(indices.derivedPtrIdx, derived.GetRecordNum()) : 0;
         return StackMapEntry(indices, regs, slots, lines, derived, rows, true);
     }
 

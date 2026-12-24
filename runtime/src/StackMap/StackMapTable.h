@@ -56,7 +56,7 @@ public:
         U32 bitsMask = static_cast<U32>((1ULL << bitLen) - 1);
         return ((ConnectBytesToU64() >> bitPos) & bitsMask);
     }
-    ATTR_NO_INLINE BitsManager GetNext(U32 bitsLen) const
+    BitsManager GetNext(U32 bitsLen) const
     {
         U32 addrStep = bitsLen >> BITS_SHIFT_PER_BYTE;
         constexpr U32 bitsMask = (1 << BITS_SHIFT_PER_BYTE) - 1;
@@ -513,6 +513,11 @@ enum class StackMapLookupResult : U8 {
     PC_MISS,
 };
 
+struct StackMapRow {
+    StackMapLookupResult result;
+    U32 row; // Meaningful only when result is FOUND.
+};
+
 class StackMapTable : public TableAPI {
 public:
     StackMapTable(U8* tableAddrStart, U32 tableBitStart, U32 format = 0)
@@ -522,62 +527,35 @@ public:
     explicit StackMapTable(BitsManager&& bits, U32 format = 0)
         : TableAPI(bits), mapFormat(format) { Init(); }
     ~StackMapTable() = default;
-    IdxSet GetIdxSet(Uptr startPC, Uptr framePC) const
+    // One search answers both whether the PC has a record and which row it is.
+    // HotSpot oopMap.cpp:695-710 likewise resolves a pc offset to its map once.
+    StackMapRow FindRow(Uptr startPC, Uptr framePC) const
     {
-        U32 recordNum = headerInfo[RECORD_NUM];
+        const U32 recordNum = headerInfo[RECORD_NUM];
         if (recordNum == 0) {
-            return IdxSet();
+            return { StackMapLookupResult::ZERO_ENTRIES, 0 };
         }
         // 32 bits is enough.
-        U32 targetPCOff = static_cast<U32>(framePC - startPC);
+        const U32 targetPCOff = static_cast<U32>(framePC - startPC);
         U32 left = 0;
         U32 right = recordNum - 1;
-        U32 leftPCOff = PCAt(left);
-        if (leftPCOff == targetPCOff) {
-            return MakeIdxSet(left);
-        }
-        U32 rightPCOff = PCAt(right);
-        if (rightPCOff == targetPCOff) {
-            return MakeIdxSet(right);
-        }
+        const U32 leftPCOff = PCAt(left);
+        const U32 rightPCOff = PCAt(right);
         if (targetPCOff < leftPCOff || targetPCOff > rightPCOff) {
-            DLOG(ENUM, "stack map is empty in this frame");
-            return IdxSet();
+            return { StackMapLookupResult::PC_MISS, 0 };
+        }
+        if (leftPCOff == targetPCOff) {
+            return { StackMapLookupResult::FOUND, left };
+        }
+        if (rightPCOff == targetPCOff) {
+            return { StackMapLookupResult::FOUND, right };
         }
         while (left <= right) {
             // left + right won't exceed the limit of 32 bits.
-            U32 mid = (left + right) >> 1;
-            U32 midPCOff = PCAt(mid);
+            const U32 mid = (left + right) >> 1;
+            const U32 midPCOff = PCAt(mid);
             if (midPCOff == targetPCOff) {
-                return MakeIdxSet(mid);
-            } else if (midPCOff < targetPCOff) {
-                left = mid + 1;
-            } else {
-                right = mid - 1;
-            }
-        }
-        return IdxSet();
-    }
-
-    StackMapLookupResult GetLookupResult(Uptr startPC, Uptr framePC) const
-    {
-        U32 recordNum = headerInfo[RECORD_NUM];
-        if (recordNum == 0) {
-            return StackMapLookupResult::ZERO_ENTRIES;
-        }
-        U32 targetPCOff = static_cast<U32>(framePC - startPC);
-        U32 left = 0;
-        U32 right = recordNum - 1;
-        U32 leftPCOff = PCAt(left);
-        U32 rightPCOff = PCAt(right);
-        if (targetPCOff < leftPCOff || targetPCOff > rightPCOff) {
-            return StackMapLookupResult::PC_MISS;
-        }
-        while (left <= right) {
-            U32 mid = (left + right) >> 1;
-            U32 midPCOff = PCAt(mid);
-            if (midPCOff == targetPCOff) {
-                return StackMapLookupResult::FOUND;
+                return { StackMapLookupResult::FOUND, mid };
             }
             if (midPCOff < targetPCOff) {
                 left = mid + 1;
@@ -585,23 +563,31 @@ public:
                 right = mid - 1;
             }
         }
-        return StackMapLookupResult::PC_MISS;
+        return { StackMapLookupResult::PC_MISS, 0 };
     }
+
+    IdxSet GetIdxSet(Uptr startPC, Uptr framePC) const
+    {
+        const StackMapRow found = FindRow(startPC, framePC);
+        return found.result == StackMapLookupResult::FOUND ? MakeIdxSet(found.row) : IdxSet();
+    }
+    IdxSet GetIdxSet(const StackMapRow& found) const { return MakeIdxSet(found.row); }
+
+    StackMapLookupResult GetLookupResult(Uptr startPC, Uptr framePC) const { return FindRow(startPC, framePC).result; }
 
     U32 GetRecordNum() const { return headerInfo[RECORD_NUM]; }
     U32 GetRegBitsLen() const { return headerInfo[REG_BITS_LEN]; }
     U32 GetSlotBitsLen() const { return headerInfo[SLOT_BITS_LEN]; }
     U32 GetDerivedPtrRows(Uptr startPC, Uptr framePC, U32 totalRows) const
     {
+        const StackMapRow found = FindRow(startPC, framePC);
+        return found.result == StackMapLookupResult::FOUND ?
+            GetDerivedPtrRows(DerivePtrIdxAt(found.row), totalRows) : 0;
+    }
+    // currentStart is the one-based derived index of an already resolved row.
+    U32 GetDerivedPtrRows(U32 currentStart, U32 totalRows) const
+    {
         const U32 recordNum = headerInfo[RECORD_NUM];
-        const U32 targetPCOff = static_cast<U32>(framePC - startPC);
-        U32 currentStart = 0;
-        for (U32 row = 0; row < recordNum; ++row) {
-            if (PCAt(row) == targetPCOff) {
-                currentStart = DerivePtrIdxAt(row);
-                break;
-            }
-        }
         if (currentStart == 0 || currentStart > totalRows) {
             return 0;
         }
@@ -611,6 +597,8 @@ public:
             U32 candidate = DerivePtrIdxAt(row);
             if (candidate > currentStart && candidate < nextStart) {
                 nextStart = candidate;
+                // No later row can start closer than the next index.
+                if (nextStart == currentStart + 1) { break; }
             }
         }
         return nextStart - currentStart;

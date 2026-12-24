@@ -106,22 +106,22 @@ private:
         const bool precise = descriptor != nullptr && descriptor->HasPreciseStackPtrMap() &&
             CangjieRuntime::HasStackPointerMap();
         const bool visitTargets = stackTarget != nullptr && (!precise || descriptor->MayHoldStackOutPtr());
-        StackPtrSlotRow stackSlots;
+        FrameSlotRows slotRows;
         const auto entry = descriptor == nullptr ? StackMapEntry(false) :
-            StackMapBuilder::GetFrameEntry(frame, descriptor, visitTargets ? &stackSlots : nullptr);
+            StackMapBuilder::GetFrameEntry(frame, descriptor, &slotRows);
 #if MRT_HAS_RETURN_POLL_CALLER_SP
         const bool barrier = descriptor != nullptr && descriptor->HasReturnPoll();
 #else
         const bool barrier = false;
 #endif
         const auto base = reinterpret_cast<uintptr_t>(frame.mFrame.GetFA());
-        auto heapMap = entry.IsValid() ? HeapReferenceMap(true, base, entry) : HeapReferenceMap(base);
+        auto heapMap = entry.IsValid() ? HeapReferenceMap(base, entry, slotRows) : HeapReferenceMap(base);
         WatermarkFrameContext call { context, &heapMap };
         owner.process(frame, cursor.RegMap(), &call);
         if (visitTargets) {
             if (!precise || !entry.IsValid()) { scan_raw_stack_targets(frame, *stackTarget); }
             if (entry.IsValid()) {
-                scan_stack_pointers(frame, entry, heapMap, stackSlots, *stackTarget);
+                scan_stack_pointers(frame, entry, heapMap, slotRows.stack, *stackTarget);
             }
         }
         // Next publishes this frame's prologue only after both root passes.
