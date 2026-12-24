@@ -1154,6 +1154,41 @@ static void ReturnCarrierToGlobalFreelist(struct CJThread* thread)
     returning.join();
 }
 
+// The OTHER_VM child must fail even if the caller ignores the syscall result.
+// Classic BPF loads 32 bits at a time. Compare the high words first so the
+// half-open interval also works when the stack crosses a 4 GiB boundary.
+static void ForbidRetainedStackSyscalls(uintptr_t grownAddr, uintptr_t stackBaseAddr)
+{
+    constexpr uint32_t addrLow = offsetof(seccomp_data, args[0]);
+    constexpr uint32_t addrHigh = addrLow + sizeof(uint32_t); // Linux x86_64
+    sock_filter ins[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mprotect, 2, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_madvise, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+
+        // Allow addresses below grownAddr.
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, addrHigh),
+        BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, static_cast<uint32_t>(grownAddr >> 32), 4, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(grownAddr >> 32), 0, 2),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, addrLow),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(grownAddr), 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+
+        // Allow addresses at or above stackBaseAddr. Kill on everything inside.
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, addrHigh),
+        BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, static_cast<uint32_t>(stackBaseAddr >> 32), 3, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(stackBaseAddr >> 32), 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, addrLow),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(stackBaseAddr), 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+    };
+    sock_fprog filter{static_cast<unsigned short>(sizeof(ins) / sizeof(ins[0])), ins};
+    GC_EXPECT_EQ(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+    GC_EXPECT_EQ(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter), 0);
+}
+
 // Default Linux x86_64 coStackSize is 128 KiB; growing once to 256 KiB stays
 // within the retain cap so carrier reuse skips mprotect/madvise and keeps the
 // committed pages resident.
@@ -1161,6 +1196,8 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, RetainsGrownStackUpToCap)
 {
     constexpr size_t kInitialKiB = 128;
     constexpr size_t kRetainCap = 256 * 1024;
+    GC_EXPECT_EQ(unsetenv("MRT_STACK_CHECK"), 0);
+
     GrowCopyRuntime runtime(8, kInitialKiB);
     auto* tls = ThreadLocal::GetThreadLocalData();
     (void)CJ_ScheduleGetTlsHookRegister(reinterpret_cast<GrowTlsHook>(MRT_GetThreadLocalData));
@@ -1190,23 +1227,7 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, RetainsGrownStackUpToCap)
     ExpectStackPermission(reinterpret_cast<uintptr_t>(grown) - 1, "---");
     ExpectStackPermission(reinterpret_cast<uintptr_t>(grown), "rw-");
 
-    // Deny mprotect(PROT_NONE) and madvise(MADV_DONTNEED) on the grown range
-    // during reuse: retention must perform zero kernel downgrade calls.
-    const uintptr_t grownAddr = reinterpret_cast<uintptr_t>(grown);
-    sock_filter ins[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mprotect, 1, 0),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_madvise, 0, 5),
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(grownAddr), 0, 3),
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0]) + 4),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(grownAddr >> 32), 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    };
-    sock_fprog filter{static_cast<unsigned short>(sizeof(ins) / sizeof(ins[0])), ins};
-    GC_EXPECT_EQ(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-    GC_EXPECT_EQ(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter), 0);
+    ForbidRetainedStackSyscalls(reinterpret_cast<uintptr_t>(grown), reinterpret_cast<uintptr_t>(base));
 
     ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
     ThreadLocal::SetMutator(savedMutator);
@@ -1224,6 +1245,7 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, RetainsGrownStackUpToCap)
     ThreadLocal::SetCJThread(reused);
     const uintptr_t reserved = CJ_CJThreadStackReversedGet();
     GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == grown + reserved);
+    GC_EXPECT_TRUE(!CJ_CJThreadIsStackGuardAddress(grown - 1));
     ExpectStackPermission(reinterpret_cast<uintptr_t>(grown) - 1, "---");
     ExpectStackPermission(reinterpret_cast<uintptr_t>(grown), "rw-");
 
