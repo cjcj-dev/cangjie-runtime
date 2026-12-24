@@ -10,7 +10,7 @@ include(AddAndCombineStaticLib)
 set(CANGJIE_WASM_STD_PACKAGES
     std core argopt binary collection collection.concurrent concurrent console convert
     crypto crypto.cipher crypto.digest database database.sql env interop io
-    math math.numeric objectpool overflow random ref runtime sort sync time unicode
+    math math.numeric objectpool overflow random ref regex runtime sort sync time unicode
     unittest.common unittest.diff unittest.mock unittest.mock.internal unittest.prop_test
 )
 if(TRIPLE STREQUAL "wasm32-wasi")

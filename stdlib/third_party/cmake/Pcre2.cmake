@@ -111,6 +111,20 @@ if(APPLE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND pcre2_apple_args "-DCMAKE_INSTALL_OLDINCLUDEDIR:PATH=include")
 endif()
 
+set(pcre2_wasm_args)
+set(pcre2_shared_libs ON)
+set(pcre2_static_pic ON)
+if(CANGJIE_WASM)
+    set(pcre2_shared_libs OFF)
+    set(pcre2_static_pic OFF)
+    list(APPEND pcre2_wasm_args
+        "-DTRIPLE=${TRIPLE}"
+        "-DCANGJIE_TARGET_SYSROOT=${CANGJIE_TARGET_SYSROOT}"
+        "-DPCRE2_BUILD_PCRE2_8=ON"
+        "-DPCRE2_BUILD_PCRE2_16=OFF"
+        "-DPCRE2_BUILD_PCRE2_32=OFF")
+endif()
+
 set(pcre2_toolchain_file "${CMAKE_TOOLCHAIN_FILE}")
 if(pcre2_toolchain_file AND NOT IS_ABSOLUTE "${pcre2_toolchain_file}"
    AND EXISTS "${CMAKE_BINARY_DIR}/${pcre2_toolchain_file}")
@@ -123,6 +137,7 @@ execute_process(
         -G Ninja
         ${pcre2_android_args}
         ${pcre2_apple_args}
+        ${pcre2_wasm_args}
         -DCANGJIE_TARGET_TOOLCHAIN=${CANGJIE_TARGET_TOOLCHAIN}
         "-DCMAKE_TOOLCHAIN_FILE=${pcre2_toolchain_file}"
         -DCMAKE_SYSROOT=${CANGJIE_TARGET_SYSROOT}
@@ -139,9 +154,9 @@ execute_process(
         # the debug policy is applied right after its project() call.
         -DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/Pcre2KeepDebug.cmake
         -DCANGJIE_ENABLE_WERROR=${CANGJIE_ENABLE_WERROR}
-        -DPCRE2_STATIC_PIC=ON
+        -DPCRE2_STATIC_PIC=${pcre2_static_pic}
         -DPCRE2_SUPPORT_JIT=${pcre2_jit}
-        -DBUILD_SHARED_LIBS=ON
+        -DBUILD_SHARED_LIBS=${pcre2_shared_libs}
         -DPCRE2_BUILD_PCRE2GREP=OFF
         -DPCRE2_BUILD_TESTS=OFF
         -DCMAKE_INSTALL_PREFIX=${PCRE2_INSTALL_DIR}

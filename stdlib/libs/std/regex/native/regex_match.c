@@ -21,6 +21,8 @@
 #define _WIN32_WINNT 0x0600
 #endif
 #include <windows.h>
+#elif defined(__wasm__) && !defined(__wasm_atomics__)
+// Single-threaded Wasm: no pthread headers or locking required.
 #else
 #include <pthread.h>
 #endif
@@ -110,6 +112,9 @@ static SRWLOCK jitLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE jitChanged = CONDITION_VARIABLE_INIT;
 static void LockCompileCache(void) { AcquireSRWLockExclusive(&compileCacheLock); }
 static void UnlockCompileCache(void) { ReleaseSRWLockExclusive(&compileCacheLock); }
+#elif defined(__wasm__) && !defined(__wasm_atomics__)
+static void LockCompileCache(void) {}
+static void UnlockCompileCache(void) {}
 #else
 static pthread_mutex_t compileCacheLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t jitLock = PTHREAD_MUTEX_INITIALIZER;
@@ -120,6 +125,9 @@ static void UnlockCompileCache(void) { pthread_mutex_unlock(&compileCacheLock); 
 
 static unsigned char WaitForJit(const RegexHandle* handle)
 {
+#if defined(__wasm__) && !defined(__wasm_atomics__)
+    return atomic_load_explicit(&handle->jitState, memory_order_acquire);
+#else
 #ifdef _WIN32
     AcquireSRWLockExclusive(&jitLock);
 #else
@@ -139,10 +147,14 @@ static unsigned char WaitForJit(const RegexHandle* handle)
     pthread_mutex_unlock(&jitLock);
 #endif
     return state;
+#endif
 }
 
 static void PublishJitState(RegexHandle* handle, JitState state)
 {
+#if defined(__wasm__) && !defined(__wasm_atomics__)
+    atomic_store_explicit(&handle->jitState, (unsigned char)state, memory_order_release);
+#else
 #ifdef _WIN32
     AcquireSRWLockExclusive(&jitLock);
 #else
@@ -156,8 +168,10 @@ static void PublishJitState(RegexHandle* handle, JitState state)
     pthread_cond_broadcast(&jitChanged);
     pthread_mutex_unlock(&jitLock);
 #endif
+#endif
 }
 
+#if !defined(__wasm__) || defined(__wasm_atomics__)
 static void FreeMatchContext(MatchContext* state)
 {
     if (state->compileCache != NULL) {
@@ -179,6 +193,7 @@ static void FreeMatchContext(MatchContext* state)
     }
     free(state);
 }
+#endif
 
 #ifdef _WIN32
 static INIT_ONCE matchContextOnce = INIT_ONCE_STATIC_INIT;
@@ -197,6 +212,8 @@ static BOOL CALLBACK InitMatchContextKey(PINIT_ONCE once, PVOID param, PVOID* co
     atomic_store_explicit(&matchContextKey, FlsAlloc(DestroyMatchContext), memory_order_release);
     return TRUE;
 }
+#elif defined(__wasm__) && !defined(__wasm_atomics__)
+static MatchContext* wasmMatchContext;
 #else
 #ifndef CJ_REGEX_NO_THREAD_LOCAL
 #if defined(__clang__) && defined(__has_extension)
@@ -245,6 +262,8 @@ static MatchContext* GetExistingThreadState(void)
         return NULL;
     }
     return FlsGetValue(key);
+#elif defined(__wasm__) && !defined(__wasm_atomics__)
+    return wasmMatchContext;
 #elif defined(CJ_REGEX_NO_THREAD_LOCAL)
     if (atomic_load_explicit(&matchContextKeyReady, memory_order_acquire) == 0) {
         return NULL;
@@ -257,6 +276,17 @@ static MatchContext* GetExistingThreadState(void)
 
 static MatchContext* GetThreadState(void)
 {
+#if defined(__wasm__) && !defined(__wasm_atomics__)
+    if (wasmMatchContext != NULL) {
+        return wasmMatchContext;
+    }
+    MatchContext* state = calloc(1, sizeof(*state));
+    if (state == NULL) {
+        return NULL;
+    }
+    wasmMatchContext = state;
+    return state;
+#else
 #ifdef _WIN32
     if (!InitOnceExecuteOnce(&matchContextOnce, InitMatchContextKey, NULL, NULL)) {
         return NULL;
@@ -300,6 +330,7 @@ static MatchContext* GetThreadState(void)
     threadMatchContext = state;
 #endif
     return state;
+#endif
 }
 
 static MatchContext* GetMatchContext(void)

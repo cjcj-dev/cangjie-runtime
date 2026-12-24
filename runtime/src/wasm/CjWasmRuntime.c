@@ -164,8 +164,9 @@ void* CJ_MCC_StringDedupCanonical(const void* arrayInfo, void* candidate)
     return candidate; // No backing-array deduplication table in this collector.
 }
 
-// LLVM may retain this zero-argument source-location marker after lowering.
+// LLVM may retain these markers after lowering on wasm32 (native erases CJ_LLVM_BlackHole in RS4GC).
 void SetDebugLocation(void) {}
+void* CJ_LLVM_BlackHole(void* p) { return p; }
 
 void CJ_MCC_AssignGeneric(void* dst, const void* src, const void* typeInfo)
 {

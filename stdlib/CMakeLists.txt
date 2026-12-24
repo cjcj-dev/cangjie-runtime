@@ -305,8 +305,6 @@ elseif(CANGJIE_HWASAN_SUPPORT)
     set(SANITIZER_SUBPATH /hwasan)
 endif()
 
-if(NOT CANGJIE_WASM)
-    add_subdirectory(third_party)
-endif()
+add_subdirectory(third_party)
 
 add_subdirectory(libs)
