@@ -406,7 +406,7 @@ extern "C" void RegisterProfileDumpFunction(int (*func)(void))
     }
 
     // Check if func is already registered
-    ProfDumpNode *current = profileDumpList.load(std::memory_order_relaxed);
+    ProfDumpNode *current = profileDumpList.load(std::memory_order_acquire);
     while (current != nullptr) {
         if (current->func == func) {
             return;
@@ -425,7 +425,8 @@ extern "C" void RegisterProfileDumpFunction(int (*func)(void))
     ProfDumpNode *old = profileDumpList.load(std::memory_order_relaxed);
     do {
         node->next = old;
-    } while (!profileDumpList.compare_exchange_weak(old, node, std::memory_order_relaxed));
+    } while (!profileDumpList.compare_exchange_weak(old, node, std::memory_order_release,
+        std::memory_order_relaxed));
 
     return;
 }
@@ -436,7 +437,7 @@ extern "C" MRT_EXPORT
 
 bool SignalManager::HandleUnexpectedSIGUSR2(int sig, siginfo_t* info, void* context)
 {
-    ProfDumpNode *current = profileDumpList.load(std::memory_order_relaxed);
+    ProfDumpNode *current = profileDumpList.load(std::memory_order_acquire);
     if (current == nullptr) {
         LOG(RTLOG_INFO, "[CJ]: No Profile Dump Registered.");
         return true;
