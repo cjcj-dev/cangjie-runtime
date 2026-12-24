@@ -117,6 +117,9 @@ set(pcre2_static_pic ON)
 if(CANGJIE_WASM)
     set(pcre2_shared_libs OFF)
     set(pcre2_static_pic OFF)
+    if("--wasm-threads" IN_LIST wasm_build_args)
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -matomics -mbulk-memory")
+    endif()
     list(APPEND pcre2_wasm_args
         "-DTRIPLE=${TRIPLE}"
         "-DCANGJIE_TARGET_SYSROOT=${CANGJIE_TARGET_SYSROOT}"

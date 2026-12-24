@@ -94,7 +94,7 @@ static uint32_t g_gogc = 100;
 static _Atomic int g_collecting = 0;   // set by cjw_gc_enable
 static _Atomic int g_gcEvery = 0;      // CJ_WASM_GC_EVERY=1: collect at every allocation
 static int g_growFirst = 0;    // growth rule: the last collection left > 1/2 of the heap live
-static int g_inGc = 0;
+static _Atomic int g_inGc = 0;
 static _Atomic size_t g_autoThreshold = CJW_GC_DEFAULT_AUTO_THRESHOLD;
 static _Atomic size_t g_sinceGc = 0;
 static CjwGcStats g_stats;
@@ -524,7 +524,7 @@ static inline bool ShouldCollect(size_t size)
 static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
 {
     CJW_HEAP_GUARD();
-    if (g_inGc) { GcIntegrity("managed allocation of %zu bytes during a collection", size); }
+    if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("managed allocation of %zu bytes during a collection", size); }
 #ifdef __wasm_atomics__
     FlushBytes(cjw_context());
 #endif
@@ -578,7 +578,7 @@ void* cjw_heap_alloc(size_t size)
 #else
     CjwAllocCursor* cursor = &g_cursors[cls];
 #endif
-    if (!g_inGc && !ShouldCollect(size)) {
+    if (!atomic_load_explicit(&g_inGc, memory_order_acquire) && !ShouldCollect(size)) {
         void* p = AllocFromCursor(cursor, cls);
         if (p) {
             size_t got = kClassBytes[cls];
@@ -1213,9 +1213,9 @@ size_t cjw_gc_collect(void)
 {
     CJW_HEAP_GUARD();
     if (!g_collecting) { return 0; }   // before CJ_MRT_CjRuntimeStart: nothing collects (I-BOOT)
-    if (g_inGc) { GcIntegrity("re-entrant collection"); }
+    if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("re-entrant collection"); }
     cjw_world_stop();
-    g_inGc = 1;
+    atomic_store_explicit(&g_inGc, 1, memory_order_release);
     struct timespec gcStart, gcEnd;
     int hasStart = clock_gettime(CLOCK_MONOTONIC, &gcStart) == 0;
     g_gcMemEnd = (uint64_t)__builtin_wasm_memory_size(0) * CJW_WASM_PAGE;
@@ -1245,31 +1245,32 @@ size_t cjw_gc_collect(void)
     UpdateThreshold();
     RedzonesAfterCollect();   // drop records of reclaimed objects before their cells can be reused
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_END, &g_stats, g_hookArg); }
-    g_inGc = 0;
+    atomic_store_explicit(&g_inGc, 0, memory_order_release);
     cjw_world_resume();
     return freed;
 }
 
-int cjw_gc_in_progress(void) { return g_inGc; }
+int cjw_gc_in_progress(void) { return atomic_load_explicit(&g_inGc, memory_order_acquire); }
 
 void cjw_gc_get_stats(CjwGcStats* out)
 {
     CJW_HEAP_GUARD();
 #ifdef __wasm_atomics__
-    if (!g_inGc) { cjw_world_stop(); }
+    bool inGc = atomic_load_explicit(&g_inGc, memory_order_acquire) != 0;
+    if (!inGc) { cjw_world_stop(); }
 #endif
     *out = g_stats;
 #ifdef __wasm_atomics__
-    if (!g_inGc) { cjw_world_resume(); }
+    if (!inGc) { cjw_world_resume(); }
 #endif
 }
 
 void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
 {
     CJW_HEAP_GUARD();
-    if (g_inGc) { GcIntegrity("heap verification during a collection"); }
+    if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("heap verification during a collection"); }
     cjw_world_stop();
-    g_inGc = 1;
+    atomic_store_explicit(&g_inGc, 1, memory_order_release);
     g_gcMemEnd = (uint64_t)__builtin_wasm_memory_size(0) * CJW_WASM_PAGE;
     g_verify = 1;
     memset(&g_vstats, 0, sizeof(g_vstats));
@@ -1292,7 +1293,7 @@ void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
         }
     }
     g_verify = 0;
-    g_inGc = 0;
+    atomic_store_explicit(&g_inGc, 0, memory_order_release);
     cjw_world_resume();
     *out = g_vstats;
 }

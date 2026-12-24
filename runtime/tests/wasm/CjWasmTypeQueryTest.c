@@ -88,11 +88,14 @@ typedef struct {
 enum {
     TK_CLASS = -128,
     TK_INTERFACE = -127,
+    TK_RAWARRAY = -126,
     TK_FUNC = -125,
     TK_NOTHING = 0,
     TK_INT32 = 8,
     TK_INT64 = 9,
+    TK_CPOINTER = 18,
     TK_CFUNC = 19,
+    TK_VARRAY = 20,
     TK_TUPLE = 21
 };
 
@@ -166,6 +169,15 @@ static void TestIsSubTypeNothingTupleFunc(void)
     CHECK(CJ_MCC_IsSubType(&autoEnvSubToSub, &clBaseToSub) == 0, "func_param_not_covariant");
     CHECK(CJ_MCC_IsSubType(&autoEnvBaseToBase, &clBaseToSub) == 0, "func_ret_not_contravariant");
     CHECK(CJ_MCC_IsSubType(&tiBase, &clSubToBase) == 0, "non_closure_not_func");
+
+    // Non-class types store componentTypeInfo in CjwTI.super (RawArray, CPointer, VArray);
+    // they must never match a function target TypeInfo even when their component is K_FUNC.
+    static TestTI rawArrayOfFunc = { .name = "RawArray<Closure<(Base)->Sub>>", .kind = TK_RAWARRAY, .super = &clBaseToSub };
+    static TestTI cpointerOfFunc = { .name = "CPointer<Closure<(Base)->Sub>>", .kind = TK_CPOINTER, .super = &clBaseToSub };
+    static TestTI varrayOfFunc   = { .name = "VArray<Closure<(Base)->Sub>,$2>", .kind = TK_VARRAY, .fieldsNum = 2, .super = &clBaseToSub };
+    CHECK(CJ_MCC_IsSubType(&rawArrayOfFunc, &clSubToBase) == 0, "rawarray_of_func_not_func");
+    CHECK(CJ_MCC_IsSubType(&cpointerOfFunc, &clSubToBase) == 0, "cpointer_of_func_not_func");
+    CHECK(CJ_MCC_IsSubType(&varrayOfFunc, &clSubToBase) == 0, "varray_of_func_not_func");
 }
 
 static void TestIsTupleTypeOf(void)

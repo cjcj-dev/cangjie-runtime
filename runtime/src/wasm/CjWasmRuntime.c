@@ -436,7 +436,7 @@ uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo)
         return 1;
     }
     if (sup->kind == K_FUNC) {
-        const CjwTI* tClosure = (t->kind == K_FUNC) ? t : t->super;
+        const CjwTI* tClosure = (t->kind == K_FUNC) ? t : (IsClassLike(t->kind) ? t->super : NULL);
         if (tClosure == NULL || tClosure->kind != K_FUNC) { return 0; }
         if (tClosure->typeArgNum < 1 || sup->typeArgNum < 1 ||
             tClosure->typeArgs == NULL || sup->typeArgs == NULL) {
@@ -645,6 +645,9 @@ static void TryUpdateExtData(const CjwTI* ti, const CjwTI* itf, CjwExtData* ed)
         cjw_unsupported("interface TypeInfo without extension data", CJW_RC_TYPEQUERY);
     }
     const CjwExtData* itfEd = itf->kind == K_INTERFACE ? iv[0] : iv[itfChain - 1];
+    if (itfEd == NULL) {
+        cjw_unsupported("interface TypeInfo without extension data", CJW_RC_TYPEQUERY);
+    }
     uint16_t ftSize = ed->funcTableSize;
     uint16_t itfFtSize = itfEd->funcTableSize;
     if (ftSize > itfFtSize) {
@@ -824,6 +827,7 @@ static uint8_t IsTupleTypeOfImpl(const void* obj, const CjwTI* typeInfo, const C
     for (uint16_t idx = 0; idx < fieldNum; ++idx) {
         const CjwTI* fieldTypeInfo = ti->fields[idx];
         const CjwTI* fieldTargetTI = targetTypeInfo->fields[idx];
+        if (fieldTypeInfo == NULL || fieldTargetTI == NULL) { return 0; }
         uint32_t offset = ti->offsets[idx] + base;
         if (fieldTargetTI->kind < 0) {
             if (!IsClassLike(fieldTypeInfo->kind) && fieldTypeInfo->kind != K_TEMP_ENUM &&
