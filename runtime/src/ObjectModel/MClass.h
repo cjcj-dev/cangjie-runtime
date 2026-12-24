@@ -277,10 +277,13 @@ class TypeTemplate;
 //   subtype test          (sub, super)            -> bool
 // Each entry carries the epoch sampled before its value was computed and hits
 // only while the global epoch is unchanged. Every mutation that can change one
-// of these answers advances the epoch: retiring a published MTable snapshot
-// (every MTable insertion and unload goes through that retirement under the
-// table lock), generic fast-map invalidation on image unload, and
-// TypeInfoManager init/fini. Entries hold only API results that live as long
+// of these answers advances the epoch: changing the mapping of a published
+// MTable (InvalidateStableTable, under the table lock), generic fast-map
+// invalidation on image unload, and TypeInfoManager init/fini.
+// Instantiating a generic TypeInfo is not such a mutation. No entry can depend
+// on it before TypeInfo::IsSuperReady(): other threads wait for that release
+// before they read its super, and its creators never fill (ConstructionScope).
+// Entries hold only API results that live as long
 // as their image, never pointers into map storage.
 // Pair lookups share the first result for each slot in an epoch. Collisions,
 // generic instantiations and method outer types use a per-thread block allocated
@@ -652,7 +655,10 @@ struct MTableDesc {
         InvalidateStableTable();
     }
     void PublishStableTable();
-    void InvalidateStableTable()
+    // Resizing an entry's outer-type cache replaces snapshot storage but keeps
+    // every interface -> extension mapping, so no lookup result changes.
+    enum class TableChange { MAPPING, OUTER_CACHE_STORAGE };
+    void InvalidateStableTable(TableChange change = TableChange::MAPPING)
     {
         tablePublication.store(0, std::memory_order_release);
         auto* old = stableTable.exchange(nullptr, std::memory_order_seq_cst);
@@ -676,7 +682,7 @@ struct MTableDesc {
         // subtype answer read from a fully handled table before the mutation.
         // A table that is neither published nor fully handled has no cached
         // dependants: lookups first resolve it fully under the same lock.
-        if (old != nullptr || IsFullyHandled()) {
+        if (change == TableChange::MAPPING && (old != nullptr || IsFullyHandled())) {
             TypeInfoLookupCache::Advance();
         }
         if (old == nullptr) {
@@ -1140,6 +1146,10 @@ public:
     inline bool HasRefField() const;
     inline bool HasFinalizer() const;
     inline bool IsInitialUUID() const;
+    // The per-TypeInfo publication flag of the superclass and extension state.
+    // A generic instance is filled first and its UUID is released last
+    // (CompleteTypeInfosNoLock), so acquiring a UUID makes that state visible.
+    bool IsSuperReady() const { return __atomic_load_n(&uuid, __ATOMIC_ACQUIRE) != 0; }
     inline I8 GetFlags() const;
     inline I8 GetType() const;
     inline U16 GetAlign() const;
@@ -1209,7 +1219,7 @@ public:
     void SetGenericArgs(TypeInfo** args) { this->typeArgs = args; }
     void SetFieldAddr(TypeInfo** types) { this->fields = types; }
     void SetFieldType(U16 idx, TypeInfo* fieldType) { this->fields[idx] = fieldType; }
-    void SetSuperTypeInfo(TypeInfo* super) { this->superTypeInfo = super; }
+    void SetSuperTypeInfo(TypeInfo* super) { __atomic_store_n(&superTypeInfo, super, __ATOMIC_RELEASE); }
     void SetOffsets(U32* offsets) { this->fieldOffsets = offsets; }
     void SetSourceGeneric(TypeTemplate* tt) { this->sourceGeneric = tt; }
     void SetAlign(U8 alignment) { this->align = alignment; }

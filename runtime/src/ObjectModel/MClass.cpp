@@ -714,7 +714,7 @@ void TypeInfo::TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionDat
     const auto ftSize = extensionData->GetFuncTableSize();
     if (entry != desc->mTable.end() && entry->second.GetExtensionData() == extensionData &&
         entry->second.GetCachedTypeInfoSize() < ftSize) {
-        desc->InvalidateStableTable();
+        desc->InvalidateStableTable(MTableDesc::TableChange::OUTER_CACHE_STORAGE);
         entry->second.ResetAtomicInfoArray(ftSize);
         desc->PublishStableTable();
     }
@@ -1351,7 +1351,7 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
         if (it != desc->mTable.end() && it->second.GetExtensionData() == ed && ed->GetFuncTable() == sampledTable) {
             const auto ftSize = ed->GetFuncTableSize();
             if (it->second.GetCachedTypeInfoSize() <= index && index < ftSize) {
-                desc->InvalidateStableTable();
+                desc->InvalidateStableTable(MTableDesc::TableChange::OUTER_CACHE_STORAGE);
                 it->second.ResetAtomicInfoArray(ftSize);
                 desc->PublishStableTable();
             }
@@ -1622,6 +1622,8 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
         return IsNothing();
     }
     const U32 targetUUID = typeInfo->GetUUIDInReadScope();
+    // Acquires this type's UUID before any read of its super (IsSuperReady).
+    // The superclass walk below does the same at every level.
     if (GetUUIDInReadScope() == targetUUID || IsNothing()) {
         return true;
     }

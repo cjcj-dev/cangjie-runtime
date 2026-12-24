@@ -39,4 +39,20 @@ GC_COMPONENT_TEST(Wave1MTable, CachedReaderObservesWriterRetirement)
     GC_EXPECT_TRUE(receiver->GetMTable(interfaceType) == after);
     desc.PublishStableTable();
     GC_EXPECT_TRUE(receiver->GetMTable(interfaceType) == after);
+
+    // Resizing the outer-type cache keeps the mapping, so only the snapshot goes.
+    const U64 epoch = TypeInfoLookupCache::Epoch();
+    {
+        std::lock_guard<std::recursive_mutex> lock(desc.mTableMutex);
+        desc.InvalidateStableTable(MTableDesc::TableChange::OUTER_CACHE_STORAGE);
+        GC_EXPECT_TRUE(desc.stableTable.load() == nullptr);
+        desc.PublishStableTable();
+    }
+    GC_EXPECT_EQ(TypeInfoLookupCache::Epoch(), epoch);
+    GC_EXPECT_TRUE(receiver->GetMTable(interfaceType) == after);
+    {
+        std::lock_guard<std::recursive_mutex> lock(desc.mTableMutex);
+        desc.InvalidateStableTable();
+    }
+    GC_EXPECT_EQ(TypeInfoLookupCache::Epoch(), epoch + 1);
 }

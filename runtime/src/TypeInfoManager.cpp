@@ -1295,12 +1295,14 @@ void TypeInfoManager::CreatedTypeInfoImpl(GenericTiDesc* &tiDesc, TypeTemplate* 
 
 void TypeInfoManager::PublishSuperTypeInfo(TypeInfo* ti, TypeInfo* super)
 {
+    // HotSpot finishes a klass's supers (klass.cpp:492 initialize_supers) before
+    // the klass is reachable, so is_subtype_of (klass.inline.hpp:121) needs no
+    // global invalidation. The UUID release in CompleteTypeInfosNoLock is that
+    // publication point here: until then a non-creator waits in GetUUID, and a
+    // creator is in a ConstructionScope and remembers no subtype answer. No
+    // cached lookup can therefore depend on the super written here.
+    CHECK_DETAIL(!ti->IsSuperReady(), "super must be written before %s is published", ti->GetName());
     ti->SetSuperTypeInfo(super);
-    // A thread that reached `ti` before this store may have remembered a
-    // subtype answer computed from the empty super chain. Advancing the epoch
-    // after the store retires that answer: its next query recomputes, and a
-    // reader that observes the new epoch also observes the super written here.
-    TypeInfoLookupCache::Advance();
 }
 
 void TypeInfoManager::FillRemainingField(GenericTiDesc* &tiDesc, TypeTemplate* tt, U32 argSize, TypeInfo* args[])

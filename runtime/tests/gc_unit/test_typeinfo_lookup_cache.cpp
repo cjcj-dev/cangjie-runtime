@@ -20,6 +20,7 @@
 #include "ObjectModel/MClass.inline.h"
 #include "TypeInfoManager.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,8 @@
 #include <thread>
 #include <future>
 #include <initializer_list>
+#include <string>
+#include <vector>
 
 using namespace MapleRuntime;
 
@@ -526,59 +529,6 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, SubTypeAnswerEpochFollowsMetadataC
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
-// A thread that reached an instantiation before its super was
-// written may have remembered a subtype answer computed from the empty super
-// chain. The reader caches that answer inside a controlled window, the creator
-// then runs the production super publication, and the reader's very next
-// official IsSubType query must recompute rather than return the old answer.
-GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, SuperPublicationRetiresConcurrentSubTypeAnswer)
-{
-    RuntimeParam param {};
-    param.coParam.processorNum = 1;
-    param.heapParam.heapSize = 32 * 1024;
-    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
-
-    DYN_TypeInfo derivedType {};
-    DYN_TypeInfo baseType {};
-    InitScalar(derivedType, "lookup:Derived", 501);
-    InitScalar(baseType, "lookup:Base", 502);
-    TypeInfo* derived = reinterpret_cast<TypeInfo*>(&derivedType);
-    TypeInfo* base = reinterpret_cast<TypeInfo*>(&baseType);
-
-    std::atomic<int> phase { 0 };
-    bool windowAnswer = true;
-    U64 windowRepeatSlow = ~0ULL;
-    U64 nextQuerySlow = ~0ULL;
-    std::thread reader([&] {
-        // Window: super not yet published. The answer is computed and remembered.
-        windowAnswer = derived->IsSubType(base);
-        const U64 beforeRepeat = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE);
-        (void)derived->IsSubType(base);
-        windowRepeatSlow = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE) - beforeRepeat;
-        phase.store(1, std::memory_order_release);
-        while (phase.load(std::memory_order_acquire) != 2) {
-            std::this_thread::yield();
-        }
-        // Creator finished: the very next query must miss the per-thread cache.
-        const U64 beforeNext = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE);
-        (void)derived->IsSubType(base);
-        nextQuerySlow = Cache::SlowPathCountForTest(Cache::Path::SUBTYPE) - beforeNext;
-    });
-    while (phase.load(std::memory_order_acquire) != 1) {
-        std::this_thread::yield();
-    }
-    TypeInfoManager::PublishSuperTypeInfo(derived, base);
-    phase.store(2, std::memory_order_release);
-    reader.join();
-
-    GC_EXPECT_FALSE(windowAnswer);
-    // The window answer was remembered (second window query was a cache hit) ...
-    GC_EXPECT_EQ(windowRepeatSlow, 0U);
-    // ... and super publication retired it for the reader's next query.
-    GC_EXPECT_EQ(nextQuerySlow, 1U);
-    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
-}
-
 #endif // MRT_TESTABLE_INTERNALS
 
 namespace {
@@ -792,6 +742,211 @@ GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericCreationPublishesInitedOnly
     GC_EXPECT_TRUE(probeResult == early);
     // The reader's very next official query after creator completion.
     GC_EXPECT_TRUE(nextAnswer);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+// The UUID is the per-TypeInfo publication flag: a reader that acquires it sees
+// the super, and no subtype answer from before it is remembered. Publication
+// itself leaves the epoch alone.
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, ConcurrentReadersNeverObserveHalfPublishedSuper)
+{
+    using Cache = TypeInfoLookupCache;
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    auto& manager = TypeInfoManager::GetTypeInfoManager();
+    DYN_TypeInfo objectType {};
+    InitScalar(objectType, "std.core:Object", 0);
+    objectType.type = TypeKind::TYPE_KIND_CLASS;
+    manager.AddTypeInfo(reinterpret_cast<TypeInfo*>(&objectType));
+    manager.InitAnyAndObjectType();
+
+    PausedCreation creation;
+    creation.Start();
+    TypeInfo* early = creation.window.unpublished.load(std::memory_order_acquire);
+    TypeInfo* base = creation.window.base;
+    const U64 epoch = Cache::Epoch();
+
+    std::atomic<unsigned> started { 0 };
+    std::atomic<unsigned> answered { 0 };
+    std::atomic<unsigned> wrong { 0 };
+    std::vector<std::thread> readers;
+    for (unsigned id = 0; id < 8; ++id) {
+        readers.emplace_back([&, id] {
+            started.fetch_add(1);
+            if (id % 2 == 0) {
+                // Acquire only the flag, then read the super without a lock.
+                while (!early->IsSuperReady()) { std::this_thread::yield(); }
+                if (early->GetSuperTypeInfo() != base) { wrong.fetch_add(1); }
+            }
+            for (int i = 0; i < 1000; ++i) {
+                if (!early->IsSubType(base)) { wrong.fetch_add(1); }
+            }
+            answered.fetch_add(1);
+        });
+    }
+    while (started.load() != readers.size()) { std::this_thread::yield(); }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const bool readyInWindow = early->IsSuperReady();
+    const unsigned answeredInWindow = answered.load();
+    const int rememberedInWindow = Cache::LookupSubType(early, base);
+    creation.Finish();
+    for (auto& reader : readers) { reader.join(); }
+
+    GC_EXPECT_FALSE(readyInWindow);
+    GC_EXPECT_EQ(answeredInWindow, 0U);
+    GC_EXPECT_EQ(rememberedInWindow, -1);
+    GC_EXPECT_EQ(wrong.load(), 0U);
+    GC_EXPECT_TRUE(creation.created == early);
+    GC_EXPECT_TRUE(early->IsSuperReady());
+    GC_EXPECT_EQ(Cache::Epoch(), epoch);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+namespace {
+// Instances of one template whose super callback returns at once.
+struct PlainInstances {
+    static constexpr size_t COUNT = 64;
+    static inline TypeInfo* superType = nullptr;
+    static void* Super(U32, TypeInfo**) { return superType; }
+
+    DYN_TypeInfo object {};
+    DYN_TypeInfo base {};
+    DYN_TypeInfo arguments[COUNT] {};
+    std::string names[COUNT];
+    TemplateLayout layout {};
+
+    PlainInstances()
+    {
+        InitScalar(object, "std.core:Object", 0);
+        object.type = TypeKind::TYPE_KIND_CLASS;
+        auto& manager = TypeInfoManager::GetTypeInfoManager();
+        manager.AddTypeInfo(reinterpret_cast<TypeInfo*>(&object));
+        manager.InitAnyAndObjectType();
+        InitScalar(base, "lookup:PlainBase", 800);
+        base.type = TypeKind::TYPE_KIND_CLASS;
+        superType = reinterpret_cast<TypeInfo*>(&base);
+        for (size_t i = 0; i < COUNT; ++i) {
+            names[i] = "lookup:PlainArgument" + std::to_string(i);
+            InitScalar(arguments[i], names[i].c_str(), static_cast<U32>(801 + i));
+        }
+        layout.name = "lookup:Plain";
+        layout.type = TypeKind::TYPE_KIND_CLASS;
+        layout.typeArgsNum = 1;
+        layout.uuid.store(900, std::memory_order_relaxed);
+        layout.superFn = reinterpret_cast<GenericFunc>(&Super);
+    }
+
+    TypeInfo* Create(size_t i)
+    {
+        TypeInfo* args[] = { reinterpret_cast<TypeInfo*>(&arguments[i]) };
+        return TypeInfoManager::GetTypeInfoManager().GetOrCreateTypeInfo(
+            reinterpret_cast<TypeTemplate*>(&layout), 1, args);
+    }
+
+    static bool IsComplete(TypeInfo* ti)
+    {
+        return ti->IsSuperReady() && ti->GetSuperTypeInfo() == superType && ti->IsSubType(superType);
+    }
+};
+} // namespace
+
+// Lookups remembered by one thread, about types that have nothing to do with
+// the template, must survive any number of instantiations by another thread.
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, GenericInstantiationKeepsUnrelatedLookups)
+{
+    using Cache = TypeInfoLookupCache;
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    PlainInstances instances;
+
+    alignas(16) static char keys[6][64];
+    auto* tt = reinterpret_cast<TypeTemplate*>(keys[0]);
+    auto* receiver = reinterpret_cast<TypeInfo*>(keys[1]);
+    auto* itf = reinterpret_cast<TypeInfo*>(keys[2]);
+    auto* table = reinterpret_cast<FuncPtr*>(keys[3]);
+    auto* outer = reinterpret_cast<TypeInfo*>(keys[4]);
+    auto* result = reinterpret_cast<TypeInfo*>(keys[5]);
+    TypeInfo* args[] = { receiver };
+    auto hits = [&] {
+        return (Cache::LookupGeneric(tt, 1, args) == result ? 1 : 0) +
+               (Cache::LookupMTable(receiver, itf) == table ? 2 : 0) +
+               (Cache::LookupOuter(receiver, itf, 3) == outer ? 4 : 0) +
+               (Cache::LookupSubType(receiver, itf) == 1 ? 8 : 0);
+    };
+
+    std::atomic<int> phase { 0 };
+    int primed = 0;
+    int kept = 0;
+    std::thread reader([&] {
+        Cache::Advance(); // Start with every shared slot free.
+        const U64 sampled = Cache::Epoch();
+        Cache::FillGeneric(tt, 1, args, result, sampled);
+        Cache::FillMTable(receiver, itf, table, sampled);
+        Cache::FillOuter(receiver, itf, 3, outer, sampled);
+        Cache::FillSubType(receiver, itf, true, sampled);
+        primed = hits();
+        phase.store(1, std::memory_order_release);
+        while (phase.load(std::memory_order_acquire) != 2) { std::this_thread::yield(); }
+        kept = hits();
+    });
+    while (phase.load(std::memory_order_acquire) != 1) { std::this_thread::yield(); }
+    const U64 before = Cache::Epoch();
+    size_t complete = 0;
+    for (size_t i = 0; i < PlainInstances::COUNT; ++i) {
+        complete += PlainInstances::IsComplete(instances.Create(i)) ? 1 : 0;
+    }
+    const U64 after = Cache::Epoch();
+    phase.store(2, std::memory_order_release);
+    reader.join();
+
+    GC_EXPECT_EQ(primed, 15);
+    GC_EXPECT_EQ(complete, PlainInstances::COUNT);
+    GC_EXPECT_EQ(after, before);
+    GC_EXPECT_EQ(kept, 15);
+    // Image unload still retires them.
+    TypeInfoManager::GetTypeInfoManager().InvalidateGenericTypeInfoFastMap();
+    GC_EXPECT_EQ(Cache::Epoch(), before + 1);
+    GC_EXPECT_EQ(Cache::LookupMTable(receiver, itf) == nullptr, true);
+    GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
+}
+
+GC_RUNTIME_OTHER_VM_TEST(TypeInfoLookupCache, RacingInstantiationsReturnOnlyCompleteTypes)
+{
+    using Cache = TypeInfoLookupCache;
+    RuntimeParam param {};
+    param.coParam.processorNum = 1;
+    param.heapParam.heapSize = 32 * 1024;
+    GC_EXPECT_EQ(InitCJRuntime(&param), E_OK);
+    PlainInstances instances;
+
+    constexpr unsigned threadCount = 4;
+    const U64 before = Cache::Epoch();
+    TypeInfo* seen[threadCount][PlainInstances::COUNT] {};
+    std::atomic<unsigned> ready { 0 };
+    std::atomic<unsigned> incomplete { 0 };
+    std::vector<std::thread> threads;
+    for (unsigned id = 0; id < threadCount; ++id) {
+        threads.emplace_back([&, id] {
+            ready.fetch_add(1);
+            while (ready.load() != threadCount) { std::this_thread::yield(); }
+            for (size_t i = 0; i < PlainInstances::COUNT; ++i) {
+                seen[id][i] = instances.Create(i);
+                if (!PlainInstances::IsComplete(seen[id][i])) { incomplete.fetch_add(1); }
+            }
+        });
+    }
+    for (auto& thread : threads) { thread.join(); }
+    bool same = true;
+    for (unsigned id = 1; id < threadCount; ++id) {
+        same = same && std::equal(seen[0], seen[0] + PlainInstances::COUNT, seen[id]);
+    }
+    GC_EXPECT_EQ(incomplete.load(), 0U);
+    GC_EXPECT_TRUE(same);
+    GC_EXPECT_EQ(Cache::Epoch(), before);
     GC_EXPECT_EQ(FiniCJRuntime(), E_OK);
 }
 
