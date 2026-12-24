@@ -658,7 +658,9 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             let bufCp = acquireArrayRawData(buffer)
 
             // socketBufferPtr copy to bufCp.pointer
-            copyLen = CJ_SOCKET_BufferRCopy(socketBufferPtr, bufCp.pointer, buffer.size, readLen)
+            // MSG_TRUNC can report the original datagram size. Only its prefix was received.
+            let copied = Int32(min(Int64(readLen), buffer.size))
+            copyLen = CJ_SOCKET_BufferRCopy(socketBufferPtr, bufCp.pointer, buffer.size, copied)
             releaseArrayRawData(bufCp)
             if (copyLen < 0) {
                 throw SocketException("Failed to receive data: socket copy error.")

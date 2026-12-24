@@ -1,4 +1,4 @@
-# Standalone build of the wasm32-wasi Cangjie runtime archive.
+# Standalone build of the Cangjie Wasm runtime (WASI P1 and JS by default, or P2 only).
 #   cmake -G Ninja -S runtime/src/wasm -B <build> \
 #     -DCMAKE_C_COMPILER=<cjcj-llvm>/bin/clang -DCMAKE_AR=<cjcj-llvm>/bin/llvm-ar \
 #     -DCMAKE_RANLIB=<cjcj-llvm>/bin/llvm-ranlib \
@@ -11,13 +11,29 @@ if(NOT WASI_SYSROOT)
 endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
+option(CJW_WASIP2 "Build the single-threaded WASI Preview 2 runtime" OFF)
+if(CJW_WASIP2)
+  if(CJW_THREADS)
+    message(FATAL_ERROR "wasm32-wasip2 does not support CJW_THREADS")
+  endif()
+  set(hosts wasip2)
+  set(triple wasm32-wasip2)
+  set(asm_sources CjWasmCatchP2.s)
+  set(eh_options "SHELL:-mllvm -wasm-enable-eh -mllvm -wasm-use-legacy-eh=false")
+else()
+  # JS and Preview 1 use the same libc headers and legacy exception encoding.
+  set(hosts wasi js)
+  set(triple wasm32-wasip1)
+  set(asm_sources CjWasmCatch.s CjWasmJspiAsm.s)
+  set(eh_options -mllvm -wasm-enable-eh)
+endif()
 set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
-    CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp CjWasmCatch.s CjWasmJspiAsm.s)
+    CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp ${asm_sources})
 # Use the configured cross Clang driver for the freestanding EH boundary.
 set_source_files_properties(CjWasmCleanup.cpp PROPERTIES LANGUAGE C
   COMPILE_OPTIONS "-x;c++;-std=c++17;-fexceptions;-fwasm-exceptions")
-set_source_files_properties(CjWasmCatch.s CjWasmJspiAsm.s PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;assembler;-Wno-unused-command-line-argument")
-foreach(host wasi js)
+set_source_files_properties(${asm_sources} PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;assembler;-Wno-unused-command-line-argument")
+foreach(host IN LISTS hosts)
   set(target cangjie-runtime)
   if(host STREQUAL "js")
     set(target cangjie-runtime-js)
@@ -27,10 +43,8 @@ foreach(host wasi js)
     set_target_properties(${target} PROPERTIES OUTPUT_NAME cangjie-runtime
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/js")
   endif()
-  # wasm32-wasip1 is the current name of wasm32-wasi. Clang searches <sysroot>/include for both, and
-  # nothing is linked here, so sysroots that only provide lib/wasm32-wasi work too.
-  target_compile_options(${target} PRIVATE --target=wasm32-wasip1 --sysroot=${WASI_SYSROOT}
-    -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh)
+  target_compile_options(${target} PRIVATE --target=${triple} --sysroot=${WASI_SYSROOT}
+    -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling ${eh_options})
   if(CJW_THREADS)
     # Clang driver spelling of the LLVM features -mattr=+atomics,+bulk-memory.
     target_compile_options(${target} PRIVATE -matomics -mbulk-memory -pthread)
@@ -41,5 +55,7 @@ foreach(host wasi js)
   endif()
   install(TARGETS ${target} ARCHIVE DESTINATION runtime/lib/wasm32_${host}_cjnative)
 endforeach()
-# Older SDK drivers still search this directory.
-install(TARGETS cangjie-runtime ARCHIVE DESTINATION runtime/lib/wasi_wasm32_cjnative)
+if(NOT CJW_WASIP2)
+  # Older SDK drivers still search this directory.
+  install(TARGETS cangjie-runtime ARCHIVE DESTINATION runtime/lib/wasi_wasm32_cjnative)
+endif()

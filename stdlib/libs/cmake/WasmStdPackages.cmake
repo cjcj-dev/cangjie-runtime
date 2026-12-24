@@ -13,8 +13,12 @@ set(CANGJIE_WASM_STD_PACKAGES
     math math.numeric objectpool overflow random ref regex runtime sort sync time unicode
     unittest unittest.common unittest.diff unittest.mock unittest.mock.internal unittest.prop_test
 )
-if(TRIPLE STREQUAL "wasm32-wasi")
+if(TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
     list(APPEND CANGJIE_WASM_STD_PACKAGES fs)
+endif()
+
+if(TRIPLE STREQUAL "wasm32-wasip2")
+    list(APPEND CANGJIE_WASM_STD_PACKAGES net)
 endif()
 
 function(add_wasm_std_archive cjc_target package archive)

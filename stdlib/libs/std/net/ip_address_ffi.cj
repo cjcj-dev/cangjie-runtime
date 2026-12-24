@@ -71,9 +71,26 @@ struct SockAddrIn6 {
 
 type PAddrinfo = CPointer<AddrInfo>
 
+// WasmStdPackages enables std.net only on Preview 2. Keep the shared WASI
+// condition here so native bootstrap compilers can parse this package.
+@When[!wasm32_wasi]
 foreign func getaddrinfo(node: CString, service: CPointer<Byte>, hints: PAddrinfo, res: CPointer<PAddrinfo>): Int32
 
+@When[!wasm32_wasi]
 foreign func freeaddrinfo(res: PAddrinfo): Unit
+
+@When[wasm32_wasi]
+foreign func CJ_WasiGetAddrInfo(node: CString, service: CPointer<Byte>, hints: PAddrinfo,
+    res: CPointer<PAddrinfo>): Int32
+
+@When[wasm32_wasi]
+foreign func CJ_WasiFreeAddrInfo(res: PAddrinfo): Unit
+
+@When[wasm32_wasi]
+let getaddrinfo: CFunc<(CString, CPointer<Byte>, PAddrinfo, CPointer<PAddrinfo>) -> Int32> = CJ_WasiGetAddrInfo
+
+@When[wasm32_wasi]
+let freeaddrinfo: CFunc<(PAddrinfo) -> Unit> = CJ_WasiFreeAddrInfo
 
 foreign func CJ_SOCKET_GetAddrFromAddrinfo(info: CPointer<AddrInfo>): CPointer<SockAddrByte>
 

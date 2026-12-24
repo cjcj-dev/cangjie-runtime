@@ -37,10 +37,11 @@ IS_MACOS = platform.system() == "Darwin"
 IS_LINUX = platform.system() == "Linux"
 IS_ARM = platform.uname().processor in ["aarch64", "arm", "arm64"]
 
+WASM_TARGETS = ("wasm32-wasi", "wasm32-wasip2", "wasm32-js")
+
 TARGET_DICTIONARY = {
     "native": None,
-    "wasm32-wasi": "wasm32-wasi",
-    "wasm32-js": "wasm32-js",
+    **{target: target for target in WASM_TARGETS},
     "ohos-aarch64": "aarch64-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
     "ohos-arm": "arm-linux-ohos",
@@ -223,7 +224,7 @@ def generate_cmake_defs(args):
     if args.target:
         if args.target == "aarch64-linux-ohos":
             toolchain_file = "ohos_aarch64_clang_toolchain.cmake"
-        if args.target in ("wasm32-wasi", "wasm32-js"):
+        if args.target in WASM_TARGETS:
             toolchain_file = "wasm32_toolchain.cmake"
         elif args.target == "arm-linux-ohos":
             toolchain_file = "ohos_arm_clang_toolchain.cmake"
@@ -284,7 +285,7 @@ def generate_cmake_defs(args):
         "-DBUILD_GCC_TOOLCHAIN=" + (args.gcc_toolchain if args.gcc_toolchain and args.target is None else ""),
     ]
 
-    if args.target in ("wasm32-wasi", "wasm32-js"):
+    if args.target in WASM_TARGETS:
         result.append("-DTRIPLE=" + args.target)
 
     if args.target and "aarch64-linux-android" in args.target:
@@ -426,7 +427,7 @@ def install(args):
     for directory in os.listdir(BUILD_DIR):
         build_prefix = "build-libs-"
         if directory.startswith(build_prefix):
-            if args.host in ("wasm32-wasi", "wasm32-js") and directory != build_prefix + args.host:
+            if args.host in WASM_TARGETS and directory != build_prefix + args.host:
                 continue
             targets.append(("libs-{}".format(directory[len(build_prefix):]), os.path.join(BUILD_DIR, directory)))
 
