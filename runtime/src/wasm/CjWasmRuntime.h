@@ -80,7 +80,8 @@ void CJ_MRT_PreInitializePackage(uint32_t header);
 void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count);
 void cjw_init_static_generic_tis(void* const* tis, size_t count);
 // check_ready enters one export. Glue balances it with leave, or wraps
-// an export with reactor_call to cover exception unwinding as well.
+// a host-stack export with reactor_call to cover exception unwinding as well.
+// Wrapped JSPI bodies use cjw_reactor_fiber_call (CjWasmSync.h).
 void cjw_reactor_check_ready(void);
 void cjw_reactor_leave(void);
 void cjw_reactor_call(CjwCall call, void* arg);

@@ -14,11 +14,12 @@ boundaries together using these Wasm32 signatures.
 | Runtime function | Parameters | Indirect target |
 | --- | --- | --- |
 | `cjw_jspi_entry` | `(i32 body, i32 data)` | `(i32 owner, i32 data) -> ()` |
+| `cjw_reactor_fiber_call` | `(i32 owner, i32 call, i32 data)` | `(i32 data) -> ()` |
 | `cjw_jspi_fiber_call` | `(i32 owner, i32 import, i32 data)` | `(i32 data) -> ()` |
 | `cjw_jspi_call` (legacy) | `(i32 import, i32 data)` | `(i32 data) -> ()` |
 
-All three return void. The body and import operands are table indices.
-Recompile existing wrapped bodies for the extra owner parameter.
+All return void. The body, call and import operands are table indices.
+Recompile wrapped reactor bodies to use the owner-aware entry below.
 
 1. Wrap each potentially suspending export in a **frameless** stub passed to
    `WebAssembly.promising`. Call `cjw_jspi_entry(body, data)` before any stack
@@ -32,8 +33,9 @@ Recompile existing wrapped bodies for the extra owner parameter.
    helpers and cooperative tasks executing on this stack. Keep it private
    to that invocation, never in ambient TLS, a global, or JS-visible data.
    It expires on exit or unwind. For reactors, put the owner and data in
-   a fiber-local block and pass it to `cjw_reactor_call` so the active export
-   prevents disposal until return or unwind. Perform handle conversion,
+   a fiber-local block and use `cjw_reactor_fiber_call(owner, call, block)`.
+   This checks the non-null owner against the active fiber and prevents
+   disposal until return or unwind. Perform handle conversion,
    sret allocation and shadow-frame publication inside the body.
 3. At every suspending call site publish live roots as for any collecting
    call, then use `cjw_jspi_fiber_call(owner, import, data)`. The runtime
@@ -56,8 +58,17 @@ Recompile existing wrapped bodies for the extra owner parameter.
 A synchronous JS import leaves the caller's fiber active. An export
 reentered from JS starts a fresh invocation even when its SP lies inside
 the caller's slab. A wrapped export gets its own owner and may suspend
-independently. An unwrapped export must use `cjw_jspi_call`. Shared code
-must select that legacy path when its invocation carries no owner.
+independently.
+
+An unwrapped reactor stub must be frameless and call
+`cjw_reactor_call(call, data)` (CjWasmRuntime.h) before touching managed
+state. If this worker has an active fiber, the entry traps before allocating
+the export frame, incrementing `guestCalls` or `activeDepth`, changing the
+shadow chain or exception, or invoking `call`. Put local frames and managed
+work inside `call`. A parked fiber alone does not prevent host-stack entry.
+
+At a suspending import, shared code must select the legacy `cjw_jspi_call`
+path when its invocation carries no owner.
 The legacy path traps before allocating a suspension record or invoking
 the import if a fiber is active or the thread stack already has a parked
 legacy call. A parked legacy call may coexist with wrapped fibers. Only
@@ -67,8 +78,10 @@ legacy records need the extra `cjw_trace_suspended` pass.
 drains on the same worker until the last scope exits. Each entry increments
 one worker-local depth, and cleanup decrements it on return or exception.
 Switching stacks leaves the depth unchanged. This covers nested scopes,
-reentrant host calls and any order of promise settlement. Pending work stays
-queued for a subsequent drain. Other workers keep their own depth.
+reentrant host calls and any order of promise settlement. The drainer checks
+again before taking each next finalizer. If a callback leaves an exclusive
+scope suspended, remaining work stays queued for a subsequent drain.
+Other workers keep their own depth.
 
 ## Lifetime and bounds
 

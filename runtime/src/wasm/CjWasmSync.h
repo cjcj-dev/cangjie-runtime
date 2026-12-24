@@ -91,6 +91,7 @@ void cjw_thread_counts(size_t* total, size_t* blocked);
 typedef struct CjwJspiFiber CjwJspiFiber;
 typedef void (*CjwJspiBody)(CjwJspiFiber* owner, void* arg);
 void cjw_jspi_entry(CjwJspiBody body, void* arg);
+void cjw_reactor_fiber_call(CjwJspiFiber* owner, CjwCall call, void* arg);
 void cjw_jspi_fiber_call(CjwJspiFiber* owner, CjwCall import, void* arg);
 // Legacy thread stack only. Never infer ownership from the current stack.
 void cjw_jspi_call(CjwCall import, void* arg);

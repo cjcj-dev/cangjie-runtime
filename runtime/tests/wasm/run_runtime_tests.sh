@@ -63,7 +63,7 @@ for mode in default wasi-threads js-threads; do
     "$cc" "${flags[@]}" "${modeflags[@]}" -c "$here/CjWasmJspiTest.c" -o "$dir/jspi_test.o"
     "$ld" --no-entry --export-memory "${linkflags[@]}" "${jspiFlags[@]}" --export=__stack_pointer \
         --export=_initialize --export=cjw_reactor_dispose --export=start --export=check_host --export=unwrapped \
-        --export=exclusive_start --export=queue_work --export=drain_work \
+        --export=framed --export=exclusive_start --export=queue_work --export=queue_pair --export=drain_work \
         "$dir/jspi_test.o" \
         "${runtime[@]}" -L"$lib" -lc -o "$dir/jspi.wasm"
     for every in 0 1; do

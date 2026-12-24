@@ -232,7 +232,7 @@ void unwrapped_test(void) { cjw_jspi_call(SuspendImport, NULL); }
 static void AsyncExport(CjwJspiFiber* owner, void* arg)
 {
     (void)arg;
-    cjw_reactor_call(Suspend, owner);
+    cjw_reactor_fiber_call(owner, Suspend, owner);
 }
 void overlap_test(void) { cjw_jspi_entry(AsyncExport, NULL); }
 

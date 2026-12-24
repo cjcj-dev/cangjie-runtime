@@ -23,6 +23,9 @@ _Static_assert(offsetof(Slab, fiber) % 16 == 0, "Wasm stack alignment");
 static CJW_TLS Fiber* activeFiber;
 extern void cjw_fiber_import(Fiber* fiber, CjwCall import, void* arg);
 
+// Private to the runtime. Export glue must get its owner from cjw_jspi_entry.
+Fiber* cjw_active_fiber(void) { return activeFiber; }
+
 static Slab* Storage(Fiber* fiber)
 {
     return (Slab*)((uintptr_t)fiber - offsetof(Slab, fiber));

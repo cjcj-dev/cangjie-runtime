@@ -1304,9 +1304,8 @@ void cjw_finalizer_invoke(void* obj)
     InvokeFinalize(&call);
 }
 
-// Drains all pending finalizers until the queue is empty. Re-entrant calls (from a nested GC inside
-// a finalizer) and concurrent threads return immediately; the active drainer loops under the heap
-// lock until no pending entries remain before clearing g_draining.
+// Reentrant and concurrent drains return immediately. The active drainer
+// releases the queue when empty or when its worker enters an exclusive scope.
 void cjw_finalizers_drain(void)
 {
     if (atomic_load_explicit(&g_npending, memory_order_acquire) == 0 || cjw_gc_in_progress() || cjw_heap_locked()) {
@@ -1340,7 +1339,8 @@ void cjw_finalizers_drain(void)
         {
             CJW_HEAP_GUARD();
             size_t n = atomic_load_explicit(&g_npending, memory_order_relaxed);
-            if (g_pendingHead < n) {
+            // A finalizer can reenter JS and leave a new exclusive fiber suspended.
+            if (g_pendingHead < n && !cjw_in_exclusive_scope()) {
                 if (g_pendingHead >= 64 && g_pendingHead * 2 >= n) {
                     size_t rest = n - g_pendingHead;
                     memmove(g_pendingFinalizers, g_pendingFinalizers + g_pendingHead, rest * sizeof(void*));
@@ -1349,8 +1349,10 @@ void cjw_finalizers_drain(void)
                 }
                 frame.obj = g_pendingFinalizers[g_pendingHead++];
             } else {
-                g_pendingHead = 0;
-                atomic_store_explicit(&g_npending, 0, memory_order_release);
+                if (g_pendingHead >= n) {
+                    g_pendingHead = 0;
+                    atomic_store_explicit(&g_npending, 0, memory_order_release);
+                }
                 g_draining = 0;
                 done = true;
             }

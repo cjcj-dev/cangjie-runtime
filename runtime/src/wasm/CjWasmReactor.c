@@ -6,6 +6,7 @@ static _Atomic unsigned state;
 static unsigned guestCalls; // heap lock, includes suspended exports
 
 extern void __wasm_call_ctors(void);
+extern CjwJspiFiber* cjw_active_fiber(void);
 unsigned cjw_reactor_state(void) { return atomic_load(&state); }
 
 void cjw_reactor_fail_initialization(void)
@@ -59,11 +60,25 @@ static void LeaveExport(void* data, bool unwinding)
     cjw_reactor_leave();
 }
 
-void cjw_reactor_call(CjwCall call, void* arg)
+// Keep the address-taken Export off the rejecting path. Wasm traps do not
+// restore the interrupted fiber's linear stack pointer.
+static __attribute__((noinline)) void CallExport(CjwCall call, void* arg)
 {
     cjw_reactor_check_ready();
     Export e = {call, arg, __cj_root_top};
     cjw_call_with_cleanup(InvokeExport, &e, LeaveExport);
+}
+
+void cjw_reactor_call(CjwCall call, void* arg)
+{
+    if (cjw_active_fiber() != NULL) { __builtin_trap(); }
+    CallExport(call, arg);
+}
+
+void cjw_reactor_fiber_call(CjwJspiFiber* owner, CjwCall call, void* arg)
+{
+    if (!owner || owner != cjw_active_fiber()) { __builtin_trap(); }
+    CallExport(call, arg);
 }
 
 void cjw_reactor_dispose(void)

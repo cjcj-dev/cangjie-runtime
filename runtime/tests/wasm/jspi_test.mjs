@@ -15,10 +15,10 @@ function spawn(arg) {
   });
   return 2;
 }
-let nested, preserved, legacy = false;
+let nested, preserved, unwrapped;
 const waits = new Map();
 const wait = new WebAssembly.Suspending(id => {
-  if (id === 7 && !legacy) return;
+  if (id === 7 && !unwrapped) return;
   const gate = Promise.withResolvers();
   waits.set(id, gate);
   return gate.promise;
@@ -27,8 +27,10 @@ const { exports: e } = await WebAssembly.instantiate(module, {
   ...wasi.getImportObject(), env: { memory }, wasi: { 'thread-spawn': spawn },
   test: { wait, reenter() {
     const before = e.__stack_pointer.value;
-    nested = legacy ? WebAssembly.promising(e.unwrapped)() : WebAssembly.promising(e.start)(6);
+    nested = unwrapped ? WebAssembly.promising(unwrapped)() : WebAssembly.promising(e.start)(6);
     preserved = e.__stack_pointer.value === before;
+  }, enterExclusive() {
+    nested = WebAssembly.promising(e.exclusive_start)(11);
   } },
   cangjie_threads: { spawn, is_main_thread: () => 1 }
 });
@@ -93,9 +95,10 @@ async function stacks() {
   console.log('PASS JSPI repeat suspension, throw before/after wait, rejection identity and stack reuse');
 }
 
-async function reentry() {
-  legacy = true;
+async function rejectReentry(entry) {
+  unwrapped = entry;
   const outer = start(7);
+  unwrapped = undefined;
   assert.equal(waits.has(8), false, 'legacy reentry must trap before the suspending import');
   assert.ok(preserved, 'legacy trap must preserve the outer fiber SP');
   await assert.rejects(nested, WebAssembly.RuntimeError);
@@ -103,7 +106,22 @@ async function reentry() {
   waits.get(7).resolve();
   await outer;
   check([], [7]);
+}
+
+async function reentry() {
+  await rejectReentry(e.unwrapped);
   console.log('PASS JSPI synchronous reentry rejects unwrapped B and A resumes intact');
+}
+
+async function framed() {
+  await rejectReentry(e.framed);
+  const host = WebAssembly.promising(e.framed)();
+  assert.ok(waits.has(8), 'the same framed reactor must reach its import on the host stack');
+  waits.get(8).resolve();
+  await host;
+  waits.delete(8);
+  check([]);
+  console.log('PASS JSPI framed reactor rejected before changing A, accepted on host');
 }
 
 async function exclusive() {
@@ -124,10 +142,22 @@ async function exclusive() {
   console.log('PASS JSPI nested exclusive scopes, FIFO resume, rejection and deferred drains');
 }
 
+async function finalizers() {
+  const result = e.queue_pair();
+  assert.ok(waits.has(11), 'F1 must suspend a wrapped export in an exclusive scope');
+  assert.equal(result, 0, 'F2 must stay queued when F1 leaves an exclusive scope suspended');
+  assert.equal(e.drain_work(), 0);
+  waits.get(11).resolve();
+  await nested;
+  assert.equal(e.drain_work(), 1, 'F2 must run after the last exclusive scope exits');
+  check([]);
+  console.log('PASS JSPI finalizer reentry defers F2 until exclusive exit');
+}
+
 if (workerData) {
   e.wasi_thread_start(2, workerData.arg);
 } else {
-  const cases = { stacks, reentry, exclusive };
+  const cases = { stacks, reentry, framed, exclusive, finalizers };
   if (process.argv[3]) await cases[process.argv[3]]();
   else for (const run of Object.values(cases)) await run();
   e.cjw_reactor_dispose();
