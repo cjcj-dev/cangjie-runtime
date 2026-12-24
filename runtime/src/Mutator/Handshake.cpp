@@ -1,5 +1,7 @@
 #include "Handshake.h"
 
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <thread>
 
@@ -190,6 +192,70 @@ void HandshakeState::leave_safe_slow()
 }
 
 namespace {
+// HotSpot handshake.cpp:109-187. While targets keep making progress the
+// requester spins; after a bounded spin without any it sleeps, so it stops
+// competing for a CPU with the targets it is waiting for.
+class HandshakeSpinYield {
+public:
+    HandshakeSpinYield() : start_(Clock::now()), lastSpinStart_(start_) {}
+
+    // One round over the targets: how many still hold an operation, and
+    // whether this thread executed one of them.
+    void process(size_t pending, bool executed)
+    {
+        const auto now = Clock::now();
+        if (executed || pending != lastPending_) {
+            lastPending_ = pending;
+            lastSpinStart_ = now;
+            return;
+        }
+        if (now - lastSpinStart_ > SpinTime()) {
+            // handshake.cpp:120-128: naps of 10us for the first millisecond.
+            if (now - start_ < std::chrono::milliseconds(1)) {
+                std::this_thread::sleep_for(std::chrono::microseconds(10));
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            lastSpinStart_ = Clock::now();
+        }
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    // 5us for each other CPU, at most 100us, and zero on a uniprocessor.
+    static std::chrono::microseconds SpinTime()
+    {
+        static const std::chrono::microseconds spinTime(
+            std::min(100U, 5U * (std::max(1U, std::thread::hardware_concurrency()) - 1U)));
+        return spinTime;
+    }
+
+    const Clock::time_point start_;
+    Clock::time_point lastSpinStart_;
+    size_t lastPending_ = 0;
+};
+
+// The wait loop of handshake.cpp:284-302 and 426-445. A target whose queue is
+// empty has run its operation, because the operation is removed only after it
+// ran. Drop that target rather than polling it again in every later round.
+void WaitForCompletion(const HandshakeOperation& op, HandshakeState** targets, size_t count)
+{
+    HandshakeSpinYield spinYield;
+    while (!op.is_completed()) {
+        bool executed = false;
+        size_t pending = 0;
+        for (size_t i = 0; i < count; ++i) {
+            HandshakeState* const state = targets[i];
+            executed = state->try_process() || executed;
+            if (state->has_operation()) { targets[pending++] = state; }
+        }
+        count = pending;
+        if (op.is_completed()) { break; }
+        spinYield.process(pending, executed);
+    }
+}
+
 // HotSpot handshake.cpp:394-446. A native requester cannot participate in
 // safepoints, so let the VM thread help the target between safepoint operations.
 class VM_HandshakeOneThread final : public VMOperation {
@@ -201,9 +267,8 @@ public:
     {
         HandshakeState& state = op_.target()->GetHandshakeState();
         state.add_operation(&op_);
-        while (!op_.is_completed()) {
-            if (!state.try_process()) { std::this_thread::yield(); }
-        }
+        HandshakeState* target = &state;
+        WaitForCompletion(op_, &target, 1);
     }
 private:
     HandshakeOperation& op_;
@@ -237,12 +302,7 @@ public:
         ArmAllThreadPolls();
         // handshake.cpp:274-280: count after arming; pending starts at one.
         op_->add_target_count(targets.size() - 1);
-        do {
-            for (auto* state : targets) {
-                (void)state->try_process();
-            }
-            if (!op_->is_completed()) { std::this_thread::yield(); }
-        } while (!op_->is_completed());
+        WaitForCompletion(*op_, targets.data(), targets.size());
     }
 private:
     HandshakeOperation* const op_;
