@@ -1010,6 +1010,23 @@ CjwU128 __multi3_impl(uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi)
     return r;
 }
 
+// wasi-libc's clock_nanosleep multiplies its timespec with overflow checks.
+__int128 cjw_muloti4(__int128 a, __int128 b, int* overflow) __asm__("__muloti4");
+__int128 cjw_muloti4(__int128 a, __int128 b, int* overflow)
+{
+    unsigned __int128 ua = a < 0 ? -(unsigned __int128)a : (unsigned __int128)a;
+    unsigned __int128 ub = b < 0 ? -(unsigned __int128)b : (unsigned __int128)b;
+    uint64_t ah = (uint64_t)(ua >> 64), al = (uint64_t)ua;
+    uint64_t bh = (uint64_t)(ub >> 64), bl = (uint64_t)ub;
+    // At most one of these products is non-zero unless the result overflows anyway.
+    unsigned __int128 cross = (unsigned __int128)ah * bl + (unsigned __int128)bh * al;
+    unsigned __int128 low = (unsigned __int128)al * bl;
+    unsigned __int128 magnitude = low + (cross << 64);
+    unsigned __int128 limit = ((unsigned __int128)1 << 127) - ((a < 0) == (b < 0));
+    *overflow = (ah != 0 && bh != 0) || (cross >> 64) != 0 || magnitude < low || magnitude > limit;
+    return (__int128)((unsigned __int128)a * (unsigned __int128)b);
+}
+
 // IEEE-754 binary16 <-> binary32 (Float16), compiler-rt __extendhfsf2/__truncsfhf2 ABI:
 // the half value travels in the low 16 bits of an i32.
 float cjw_extendhfsf2(uint32_t h) __asm__("__extendhfsf2");
