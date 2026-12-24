@@ -17,6 +17,8 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS_NO_COVERAGE}")
 add_library(${libsimd}-objs OBJECT ${CANGJIE_CORE_SIMD_FFI_SRC})
 if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "x86_64")
     target_compile_options(${libsimd}-objs PRIVATE -mfma -mavx2)
+elseif(CANGJIE_WASM)
+    target_compile_options(${libsimd}-objs PRIVATE -msimd128)
 endif()
 target_compile_options(${libsimd}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 
@@ -49,6 +51,8 @@ set(string_simd_support SIMD_support.c)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" AND
    (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android"))
     set(string_simd_support string_simd_x86.c)
+elseif(CANGJIE_WASM)
+    set_source_files_properties(SIMD_support.c PROPERTIES COMPILE_OPTIONS -msimd128)
 endif()
 set(CANGJIE_CORE_OTHER_FFI_SRC
     core.h

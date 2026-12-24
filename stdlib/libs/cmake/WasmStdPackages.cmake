@@ -8,8 +8,9 @@ include(AddAndCombineStaticLib)
 
 # This is the guest build list. Host macro packages come from the native SDK.
 set(CANGJIE_WASM_STD_PACKAGES
-    std core argopt binary collection console convert crypto crypto.cipher crypto.digest
-    env interop io math math.numeric overflow random sort sync time unicode
+    std core argopt binary collection collection.concurrent concurrent console convert
+    crypto crypto.cipher crypto.digest database database.sql env interop io
+    math math.numeric objectpool overflow random sort sync time unicode
     unittest.common unittest.diff unittest.mock unittest.mock.internal unittest.prop_test
 )
 if(TRIPLE STREQUAL "wasm32-wasi")

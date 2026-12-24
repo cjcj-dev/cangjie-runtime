@@ -26,6 +26,13 @@ extern uint64_t CJ_Gettid(void)
     return (uint64_t)nativeId;
 }
 
+#elif defined(__wasi__) || defined(__wasm__)
+
+extern uint64_t CJ_Gettid(void)
+{
+    return 1; // WASI Preview 1: one instance runs one thread
+}
+
 #else
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -34,11 +41,7 @@ extern uint64_t CJ_Gettid(void)
 
 extern uint64_t CJ_Gettid(void)
 {
-#ifdef __wasi__
-    return 1; // WASI Preview 1: one instance runs one thread
-#else
     return (uint64_t)syscall(SYS_gettid);
-#endif
 }
 
 #endif

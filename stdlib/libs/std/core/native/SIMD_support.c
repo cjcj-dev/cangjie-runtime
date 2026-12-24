@@ -24,6 +24,8 @@ bool CJ_CORE_CanUseSIMD(void)
 #else
         simdSUPPORT = 0;
 #endif
+#elif defined(__wasm_simd128__)
+        simdSUPPORT = 1;
 #else
         simdSUPPORT = 0;
 #endif

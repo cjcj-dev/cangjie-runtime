@@ -521,6 +521,8 @@ set(STD_FFIJAVA_DEPENDENCIES
     cangjie${BACKEND_TYPE}Java8_java.lang)
 
 if(CANGJIE_WASM)
-    list(REMOVE_ITEM ENV_DEPENDENCIES cangjie${BACKEND_TYPE}Fs)
+    if(NOT TRIPLE STREQUAL "wasm32-wasi")
+        list(REMOVE_ITEM ENV_DEPENDENCIES cangjie${BACKEND_TYPE}Fs)
+    endif()
     list(REMOVE_ITEM UNITTEST_MOCK_DEPENDENCIES cangjie${BACKEND_TYPE}Fs)
 endif()

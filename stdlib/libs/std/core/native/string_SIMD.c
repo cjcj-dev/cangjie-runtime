@@ -208,7 +208,44 @@ inline __attribute__((always_inline)) static int64_t StrStrN(const uint8_t* org,
 }
 #endif
 
-#if defined(__arm__) || defined(__wasm__)
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#define WASM_SIMD_OFFSET 16
+inline __attribute__((always_inline)) static int64_t StrStrN(const uint8_t* org, int64_t ol, const uint8_t* sub,
+    int64_t sl, _Bool memcmpFunc(const uint8_t*, const uint8_t*, int64_t))
+{
+    const v128_t f = wasm_i8x16_splat((int8_t)sub[0]);
+    const v128_t l = wasm_i8x16_splat((int8_t)sub[sl - 1]);
+    int64_t el = (ol - sl) - WASM_SIMD_OFFSET;
+    int64_t i = 0;
+    for (; i <= el; i += WASM_SIMD_OFFSET) {
+        const v128_t blockF = wasm_v128_load(org + i);
+        const v128_t equalF = wasm_i8x16_eq(f, blockF);
+        const v128_t blockL = wasm_v128_load(org + i + sl - 1);
+        const v128_t equalL = wasm_i8x16_eq(l, blockL);
+        uint32_t mask = (uint32_t)wasm_i8x16_bitmask(wasm_v128_and(equalF, equalL));
+        while (mask != 0) {
+            const int64_t bitPos = __builtin_ctz(mask);
+            if (memcmpFunc(org + i + bitPos + 1, sub + 1, sl)) {
+                return i + bitPos;
+            }
+            mask = mask & (mask - 1);
+        }
+    }
+    uint8_t subF = sub[0];
+    uint8_t subL = sub[sl - 1];
+    for (; i <= ol - sl; i++) {
+        uint8_t orgF = org[i];
+        uint8_t orgL = org[i + sl - 1];
+        if (subF == orgF && subL == orgL && memcmpFunc(org + i + 1, sub + 1, sl)) {
+            return i;
+        }
+    }
+    return -1;
+}
+#endif
+
+#if defined(__arm__) || (defined(__wasm__) && !defined(__wasm_simd128__))
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -374,7 +411,29 @@ inline __attribute__((always_inline)) static int64_t StringSize(const uint8_t* s
 
 #endif
 
-#if defined(__arm__) || defined(__wasm__)
+#ifdef __wasm_simd128__
+inline __attribute__((always_inline)) static int64_t StringSize(const uint8_t* str, int64_t len)
+{
+    const v128_t int8_191 = wasm_i8x16_splat((int8_t)191); // -65
+    int64_t size = 0;
+    int64_t i = 0;
+    for (; i < DownAlign16(len); i += WASM_SIMD_OFFSET) {
+        const v128_t vStr16 = wasm_v128_load(str + i);
+        uint32_t mask = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_gt(vStr16, int8_191));
+        size += __builtin_popcount(mask);
+    }
+    const uint8_t* tmp = str + i;
+    const uint8_t* end = str + len;
+    for (; tmp < end; ++tmp) {
+        if ((*tmp & 0xc0) != 0x80) {
+            size++;
+        }
+    }
+    return size;
+}
+#endif
+
+#if defined(__arm__) || (defined(__wasm__) && !defined(__wasm_simd128__))
 inline __attribute__((always_inline)) static int64_t StringSize(const uint8_t* str, int64_t len)
 {
     int64_t size = 0;

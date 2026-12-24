@@ -8,6 +8,9 @@
 
 package std.env
 
+@When[wasm32_wasi]
+import std.fs.Path
+
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
 foreign {
     func CJ_MRT_GetCommandLineArgs(): CPointer<CString>
@@ -17,6 +20,9 @@ foreign {
     func CJ_ENV_GetAllEnv(values: CPointer<CPointer<CString>>): Int32
     func CJ_ENV_Exit(status: Int32): Unit
 }
+
+@When[wasm32_wasi]
+foreign func CJ_ENV_GetCwd(): CString
 
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
 public func getCommand(): String {
@@ -62,6 +68,37 @@ func nativeSetEnv(name: CString, value: CString, overwrite: Int32): Int32 {
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
 func nativeRemoveEnv(name: CString): Int32 {
     unsafe { CJ_ENV_RemoveEnv(name) }
+}
+
+@When[wasm32_wasi]
+public func getWorkingDirectory(): Path {
+    let cwd = unsafe { CJ_ENV_GetCwd() }
+    if (cwd.isNull()) {
+        throw EnvException("Failed to get process working directory.")
+    }
+    try {
+        return Path(cwd.toString())
+    } finally {
+        unsafe { LibC.free(cwd) }
+    }
+}
+
+@When[wasm32_wasi]
+public func getHomeDirectory(): Path {
+    match (getVariable("HOME")) {
+        case Some(home) => Path(home)
+        case None => Path("")
+    }
+}
+
+@When[wasm32_wasi]
+public func getTempDirectory(): Path {
+    let tmpDirs: Array<?String> = [getVariable("TMPDIR"), getVariable("TMP"), getVariable("TEMP"),
+        getVariable("TEMPDIR")]
+    for (each in tmpDirs where each.isSome()) {
+        return Path(each.getOrThrow())
+    }
+    Path("/tmp")
 }
 
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]

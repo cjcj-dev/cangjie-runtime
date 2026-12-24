@@ -19,6 +19,9 @@ int32_t CJ_ENV_GetEnv(const char* name, const char** value);
 int32_t CJ_ENV_SetEnv(const char* name, const char* value, int32_t overwrite);
 int32_t CJ_ENV_RemoveEnv(const char* name);
 int32_t CJ_ENV_GetAllEnv(const char* const** values);
+#if defined(__wasi__)
+char* CJ_ENV_GetCwd(void);
+#endif
 _Noreturn void CJ_ENV_Exit(int32_t status);
 
 #endif

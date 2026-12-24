@@ -10,8 +10,10 @@
 #include <stddef.h>
 
 #if defined(__wasi__)
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wasi/api.h>
 #else
 /* wasm32-js can compile this file without libc headers. The guest links the
@@ -218,6 +220,28 @@ int32_t CJ_ENV_GetAllEnv(const char* const** values)
     *values = (const char* const*)entries;
     return 0;
 }
+
+#if defined(__wasi__)
+char* CJ_ENV_GetCwd(void)
+{
+    size_t cap = 256;
+    for (;;) {
+        char* buf = malloc(cap);
+        if (buf == NULL) {
+            return NULL;
+        }
+        if (getcwd(buf, cap) != NULL) {
+            return buf;
+        }
+        int err = errno;
+        free(buf);
+        if (err != ERANGE || cap > SIZE_MAX / 2) {
+            return NULL;
+        }
+        cap *= 2;
+    }
+}
+#endif
 
 _Noreturn void CJ_ENV_Exit(int32_t status)
 {
