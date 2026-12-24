@@ -22,6 +22,7 @@ _Static_assert(CJW_OBJECT_HEADER_SIZE == 8 && CJW_ARRAY_LENGTH_OFFSET == 8 &&
 
 // TypeKind (runtime/src/ObjectModel/Flags.h:17-50); every negative kind is a reference.
 #define CJW_KIND_RAWARRAY (-126)
+#define CJW_KIND_WEAKREF (-123)
 #define CJW_KIND_GENERIC_TI (-1)
 #define CJW_KIND_GENERIC_CUSTOM (-2)
 #define CJW_KIND_NOTHING 0

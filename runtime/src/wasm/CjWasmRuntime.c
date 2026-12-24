@@ -76,6 +76,7 @@ void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size)
 }
 // The arena never moves objects, so pinning is the default.
 void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
+void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
 // Finalizers are never run in M0 (no collector); registration keeps the object as is.
 void* CJ_MCC_OnFinalizerCreated(void* obj) { return obj; }
 
@@ -83,8 +84,10 @@ void* CJ_MCC_OnFinalizerCreated(void* obj) { return obj; }
 // The non-moving collector needs no relocation barrier. Atomic reference
 // entry points still synchronize concurrent mutators.
 void* CJ_MCC_ReadRefField(void* obj, void** field) { (void)obj; return *field; }
+void* CJ_MCC_ReadWeakRef(void* obj, void** field) { (void)obj; return *field; }
 void CJ_MCC_WriteRefField(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
 void CJ_MCC_WriteRefField_Strong(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
+void CJ_MCC_WriteRefField_Weak(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
 void* CJ_MCC_AtomicReadReference(void* obj, void** field, int32_t order) { (void)obj; (void)order; return __atomic_load_n(field, __ATOMIC_SEQ_CST); }
 void CJ_MCC_AtomicWriteReference(void* ref, void* obj, void** field, int32_t order) { (void)obj; (void)order; __atomic_store_n(field, ref, __ATOMIC_SEQ_CST); }
 void* CJ_MCC_AtomicSwapReference(void* ref, void* obj, void** field, int32_t order)

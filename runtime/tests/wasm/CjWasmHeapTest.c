@@ -48,9 +48,10 @@ static void TiInit(TestTI* t, int8_t kind, uint8_t flag, uint32_t size, const vo
 #define KIND_CLASS (-128)
 #define KIND_UINT32 6
 static TestTib kNodeTib = {1, {0x05}};      // payload slots 0 and 2 are references, slot 1 is an Int32/UInt32
+static TestTib kWeakRefTib = {1, {0x07}};   // slot 0: _value (weak), slot 1: _queue (strong), slot 2: _next (strong)
 static TestTib kStructTib = {1, {0x01}};    // struct { ref @0; u32 @4 }
 static TestTib kBeyondTib = {1, {0x20}};    // slot 5: beyond an 8-byte payload
-static TestTI tiLeaf, tiNode, tiRefArr, tiStruct, tiStructArr, tiU32, tiU32Arr, tiNoTib, tiBeyond;
+static TestTI tiLeaf, tiNode, tiWeakRef, tiRefArr, tiStruct, tiStructArr, tiU32, tiU32Arr, tiNoTib, tiBeyond;
 // Runtime-instantiated TypeInfos (no GC tib; offsets/fields/sourceGeneric like CjWasmRuntime.c CjwTI).
 static TestTI tiRtStruct, tiRtClass, tiVArr, tiRtVArrClass, tiRtStructArr, tiPlainStruct, tiPlainStructArr;
 static uint32_t kRtStructOffs[2] = {0, 4};
@@ -71,6 +72,7 @@ static void InitTypes(void)
 {
     TiInit(&tiLeaf, KIND_CLASS, 0, CJW_OBJECT_HEADER_SIZE + 8, NULL, NULL);
     TiInit(&tiNode, KIND_CLASS, CJW_FLAG_HAS_REF_FIELD_BIT, CJW_OBJECT_HEADER_SIZE + 12, &kNodeTib, NULL);
+    TiInit(&tiWeakRef, CJW_KIND_WEAKREF, CJW_FLAG_HAS_REF_FIELD_BIT, CJW_OBJECT_HEADER_SIZE + 16, &kWeakRefTib, NULL);
     TiInit(&tiRefArr, CJW_KIND_RAWARRAY, 0, 4, NULL, &tiLeaf);
     TiInit(&tiStruct, CJW_KIND_STRUCT, CJW_FLAG_HAS_REF_FIELD_BIT, 8, &kStructTib, NULL);
     TiInit(&tiStructArr, CJW_KIND_RAWARRAY, 0, 8, NULL, &tiStruct);
@@ -772,6 +774,57 @@ static void TestCompleteFrame(void)
     Report("complete_frame", ok);
 }
 
+static void TestWeakRef(void)
+{
+    int ok = 1;
+    (void)cjw_gc_collect();
+    FrameStore fs; CjwRootFrame* f = Frame(&fs, 4);
+    void* wDead = NewObj(&tiWeakRef);
+    void* wLive = NewObj(&tiWeakRef);
+    void* wNull = NewObj(&tiWeakRef);
+    void* wUnrooted = NewObj(&tiWeakRef);
+    void* deadTarget = NewObj(&tiLeaf);
+    void* liveTarget = NewObj(&tiLeaf);
+    void* queueObj = NewObj(&tiLeaf);
+    void* nextObj = NewObj(&tiLeaf);
+    void* unrootedTarget = NewObj(&tiLeaf);
+
+    *Slot(wDead, 0) = deadTarget;
+    *Slot(wDead, 1) = queueObj;
+    *Slot(wDead, 2) = nextObj;
+    *Slot(wLive, 0) = liveTarget;
+    *Slot(wLive, 1) = queueObj;
+    *Slot(wNull, 0) = NULL;
+    *Slot(wUnrooted, 0) = unrootedTarget;
+
+    f->slots[0] = wDead;
+    f->slots[1] = wLive;
+    f->slots[2] = wNull;
+    f->slots[3] = liveTarget;   // strong root keeping liveTarget alive
+    TestLinkFrame(f);
+
+    (void)cjw_gc_collect();
+    // Weakly-only reachable referent is cleared and reclaimed; _queue/_next stay alive.
+    CHECK(Alive(wDead) && !Alive(deadTarget) && *Slot(wDead, 0) == NULL);
+    CHECK(Alive(queueObj) && *Slot(wDead, 1) == queueObj);
+    CHECK(Alive(nextObj) && *Slot(wDead, 2) == nextObj);
+    // Strongly reachable referent is retained.
+    CHECK(Alive(wLive) && Alive(liveTarget) && *Slot(wLive, 0) == liveTarget);
+    // Already-null WeakRef stays null and alive; unrooted WeakRef and its target are reclaimed.
+    CHECK(Alive(wNull) && *Slot(wNull, 0) == NULL);
+    CHECK(!Alive(wUnrooted) && !Alive(unrootedTarget));
+
+    // Drop strong root to liveTarget: next collection clears wLive._value and reclaims liveTarget.
+    f->slots[3] = NULL;
+    (void)cjw_gc_collect();
+    CHECK(Alive(wLive) && !Alive(liveTarget) && *Slot(wLive, 0) == NULL);
+
+    TestUnlinkFrame(f);
+    (void)cjw_gc_collect();
+    CHECK(!Alive(wDead) && !Alive(wLive) && !Alive(wNull) && !Alive(queueObj) && !Alive(nextObj));
+    Report("weak_ref", ok);
+}
+
 static int ModeGateNoAutoCollect(void)
 {
     // Collection not enabled: allocation must never collect, the heap only grows.
@@ -816,7 +869,7 @@ int main(int argc, char** argv)
         TestBitmapSwap(); TestLeafMark();
         TestAllocBasic(); TestAtomicAlignment(); TestUnrootedReclaimed(); TestFrameRoot(); TestGctibFields(); TestRefArray();
         TestStructArray(); TestRuntimeStructArray(); TestPrimArray(); TestCycles(); TestStaticRoots(); TestStaticRootTable(); TestInternalRoots();
-        TestDeepChain(); TestLargeReuse(); TestAutoThreshold(); TestMallocCoexist(); TestHooks(); TestM0Boundary(); TestVerifyHeap(); TestRuntimeTypeInfoTib(); TestCompleteFrame();
+        TestDeepChain(); TestLargeReuse(); TestAutoThreshold(); TestMallocCoexist(); TestHooks(); TestM0Boundary(); TestVerifyHeap(); TestRuntimeTypeInfoTib(); TestCompleteFrame(); TestWeakRef();
         // Every object the suite left behind (live or garbage) must satisfy the TypeInfo contract.
         CjwHeapVerifyStats v;
         cjw_gc_verify_heap(&v);

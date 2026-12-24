@@ -112,6 +112,8 @@ static CjwHeapVerifyStats g_vstats;
 typedef struct { void* ref; size_t bytes; } CjwMarkEntry;
 static CjwMarkEntry* g_markStack;
 static size_t g_markSp = 0, g_markCap = 0;
+static void** g_weakRefs = NULL;
+static size_t g_nWeakRefs = 0, g_capWeakRefs = 0;
 
 // ---------------------------------------------------------------------------
 // Failure reporting
@@ -701,6 +703,7 @@ static bool CheckHeaderAndIsLeaf(void* ref, const uint8_t* ti)
         int8_t ck = cjw_ti_kind(comp);
         return !cjw_kind_is_ref(ck) && ck != CJW_KIND_VARRAY && !(cjw_ti_flag(comp) & CJW_FLAG_HAS_REF_FIELD_BIT);
     }
+    if (kind == CJW_KIND_WEAKREF) { return false; }
     return !(cjw_ti_flag(ti) & CJW_FLAG_HAS_REF_FIELD_BIT);
 }
 
@@ -862,13 +865,16 @@ static void DumpTib(const uint8_t* ti, const CjwGCTib* gctib)
 }
 
 // Visits the reference slots that `gctib` marks in [base, base+limit).
-static void VisitGCTib(const CjwGCTib* gctib, uint8_t* base, size_t limit, const void* owner)
+// When `skipSlot0` is set (WeakRef<T> during mark), payload slot 0 (`_value`) is skipped
+// so the referent is not kept alive; other fields (`_queue`, `_next`, `_discovered`) are traced.
+static void VisitGCTibEx(const CjwGCTib* gctib, uint8_t* base, size_t limit, const void* owner, bool skipSlot0)
 {
     for (uint32_t i = 0; i < gctib->nBytes; ++i) {
         uint32_t bits = gctib->bits[i];
         while (bits != 0) {
             uint32_t j = (uint32_t)__builtin_ctz(bits);
             bits &= bits - 1;
+            if (skipSlot0 && i == 0 && j == 0) { continue; }
             size_t off = ((size_t)i * 8u + j) * CJW_GCTIB_SLOT_BYTES;
             if (off + CJW_GCTIB_SLOT_BYTES > limit) {
                 GcIntegrity("GC tib of object %p marks a reference at +%zu beyond its %zu-byte traced region", owner,
@@ -877,6 +883,11 @@ static void VisitGCTib(const CjwGCTib* gctib, uint8_t* base, size_t limit, const
             MarkRef(*(void**)(base + off), "reference field", base + off);
         }
     }
+}
+
+static void VisitGCTib(const CjwGCTib* gctib, uint8_t* base, size_t limit, const void* owner)
+{
+    VisitGCTibEx(gctib, base, limit, owner, false);
 }
 
 static void TraceArray(uint8_t* obj, const uint8_t* ti, size_t objBytes)
@@ -946,6 +957,13 @@ static void TraceObject(void* ref, size_t objBytes)
         if ((cjw_ti_flag(ti) & CJW_FLAG_HAS_REF_FIELD_BIT) != 0) { Untraceable("tracing a boxed VArray with references", ti); }
         return;
     }
+    if (kind == CJW_KIND_WEAKREF && !g_verify) {
+        if (g_nWeakRefs == g_capWeakRefs) {
+            g_capWeakRefs = g_capWeakRefs ? g_capWeakRefs * 2 : 64;
+            g_weakRefs = (void**)XRealloc(g_weakRefs, g_capWeakRefs * sizeof(*g_weakRefs));
+        }
+        g_weakRefs[g_nWeakRefs++] = ref;
+    }
     if ((cjw_ti_flag(ti) & CJW_FLAG_HAS_REF_FIELD_BIT) == 0) {
         if (g_verify) { ProbeUnmarked(NULL, obj + CJW_OBJECT_HEADER_SIZE, objBytes - CJW_OBJECT_HEADER_SIZE); }
         return;
@@ -956,7 +974,8 @@ static void TraceObject(void* ref, size_t objBytes)
                     "field layout)", ti);
         return;
     }
-    VisitGCTib(gctib, obj + CJW_OBJECT_HEADER_SIZE, objBytes - CJW_OBJECT_HEADER_SIZE, ref);
+    bool skipWeakReferent = (kind == CJW_KIND_WEAKREF) && !g_verify;
+    VisitGCTibEx(gctib, obj + CJW_OBJECT_HEADER_SIZE, objBytes - CJW_OBJECT_HEADER_SIZE, ref, skipWeakReferent);
     if (g_verify) {
         ProbeUnmarked(gctib, obj + CJW_OBJECT_HEADER_SIZE, objBytes - CJW_OBJECT_HEADER_SIZE);
         if (g_verifyVerbose >= 2) { DumpTib(ti, gctib); }
@@ -1166,6 +1185,28 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg)
 
 static void RedzonesAfterCollect(void);
 
+static void ClearWeakRefs(void)
+{
+    for (size_t i = 0; i < g_nWeakRefs; ++i) {
+        uint8_t* w = (uint8_t*)g_weakRefs[i];
+        void** slot = (void**)(w + CJW_OBJECT_HEADER_SIZE);
+        void* referent = *slot;
+        if (referent == NULL) { continue; }
+        uintptr_t a = (uintptr_t)referent;
+        CjwChunk* c = FindChunk(a);
+        if (c == NULL) { continue; }
+        size_t g = GranuleOf(c, a);
+        if ((a & (CJW_GRANULE - 1)) != 0 || !TestBit(c->allocBits, g)) {
+            GcIntegrity("weak reference %p holds %p, which points into the managed heap but not at the start of a live object",
+                        (void*)w, referent);
+        }
+        if (!TestBit(c->markBits, g)) {
+            *slot = NULL;
+        }
+    }
+    g_nWeakRefs = 0;
+}
+
 size_t cjw_gc_collect(void)
 {
     CJW_HEAP_GUARD();
@@ -1178,11 +1219,13 @@ size_t cjw_gc_collect(void)
     g_stats.lastMarkedObjects = 0;
     g_stats.lastMarkedBytes = 0;
     g_markSp = 0;
+    g_nWeakRefs = 0;
     MarkRoots();
     while (g_markSp > 0) {
         CjwMarkEntry entry = g_markStack[--g_markSp];
         TraceObject(entry.ref, entry.bytes);
     }
+    ClearWeakRefs();
     size_t freed = Sweep();
     g_stats.liveBytes -= freed;
     g_stats.freedBytesTotal += freed;
