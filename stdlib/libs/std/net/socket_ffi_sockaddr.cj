@@ -205,7 +205,10 @@ struct SockAddr {
             case family == AF_INET =>
                 let ip = getIpv4()
                 IPSocketAddress(IPv4Address(ip[0], ip[1], ip[2], ip[3]), getPort())
-            case family == AF_INET6 => IPSocketAddress(IPv6Address(getIpv6()), getPort())
+            case family == AF_INET6 =>
+                let scopeId = CPointer<UInt32>(ptr).read(6) // sin6_scope_id
+                let scope: ?UInt32 = if (scopeId == 0) { None } else { Some(scopeId) }
+                IPSocketAddress(IPv6Address(getIpv6(), scopeId: scope), getPort())
             case family == AF_UNIX => UnixSocketAddress(getDomain())
             case _ => throw SocketException("Unsupported socket family '${family}'.")
         }

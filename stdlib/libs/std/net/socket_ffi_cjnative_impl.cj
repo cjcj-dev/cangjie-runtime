@@ -374,6 +374,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
+        let deadline = deadlineFrom(timeout)
         let written = match (writeImpl(buffer, 0)) {
             case BytesTransferred(count) => Int64(count)
             case EOF | RetryAgain => 0
@@ -383,7 +384,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             return
         }
 
-        writeSlowpath(buffer, deadlineFrom(timeout), written)
+        writeSlowpath(buffer, deadline, written)
     }
 
     @OverflowWrapping
@@ -402,7 +403,8 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             releaseArrayRawData(bufCp)
 
             match {
-                case written >= 0 => BytesTransferred(UInt32(written))
+                case written > 0 => BytesTransferred(UInt32(written))
+                case written == 0 => throw SocketException("Failed to write: socket made no progress.")
                 case CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN => RetryAgain
                 case _ => socketProcessErrno(ErrnoLabel.Write)
             }
@@ -411,11 +413,11 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 
     private func writeSlowpath(buffer: Array<Byte>, deadline: ?MonoTime, writtenBefore: Int64): Unit {
         var bytesWritten = writtenBefore
-        // SEC-209 fix: the deadline is computed once per write call by the caller. Every EAGAIN
-        // wait below uses the remaining time of this deadline instead of a full fresh timeout,
-        // so a peer that drains data slowly cannot extend a single write call indefinitely
-        // (Slowloris DoS).
+        // SEC-209: consecutive short writes can exhaust the budget without ever hitting EAGAIN.
         while (bytesWritten < buffer.size) {
+            if (let Some(end) <- deadline) {
+                remainingTimeout(end, ErrnoLabel.Write)
+            }
             unsafe {
                 match (writeImpl(buffer, bytesWritten)) {
                     case EOF => socketProcessErrno(ErrnoLabel.Write)

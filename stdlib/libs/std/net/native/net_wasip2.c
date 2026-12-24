@@ -138,8 +138,17 @@ static uint64_t deadline(uint64_t timeout)
     return timeout >= UINT64_MAX - now ? UINT64_MAX - 1 : now + timeout;
 }
 
-static int waitReady(int fd, short events, uint64_t end)
+static int checkedFd(int64_t sock)
 {
+    return sock < 0 || sock > INT_MAX ? fail(EBADF) : (int)sock;
+}
+
+static int waitReady(int64_t sock, short events, uint64_t end)
+{
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     struct pollfd pfd = {.fd = fd, .events = events};
     for (;;) {
         int millis = -1;
@@ -187,40 +196,52 @@ int64_t CJ_MRT_SockCreate(int domain, int type, int protocol, const char* net)
 
 int64_t CJ_MRT_SockListen(int64_t sock, int backlog)
 {
-    return listen(sock, backlog) < 0 ? fail(errno) : sock;
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
+    return listen(fd, backlog) < 0 ? fail(errno) : sock;
 }
 
 int64_t CJ_MRT_SockBind(int64_t sock, const SockAddr* local, int backlog)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     Address addr;
     socklen_t len;
     if (toWasi(local, &addr, &len) < 0) {
         return -1;
     }
-    if (bind(sock, (struct sockaddr*)&addr, len) < 0) {
+    if (bind(fd, (struct sockaddr*)&addr, len) < 0) {
         return fail(errno);
     }
-    return backlog < 0 ? sock : CJ_MRT_SockListen(sock, backlog);
+    return backlog < 0 ? sock : CJ_MRT_SockListen(fd, backlog);
 }
 
 int64_t CJ_MRT_SockAcceptTimeout(int64_t sock, SockAddr* peer, uint64_t timeout)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     uint64_t end = deadline(timeout);
     for (;;) {
         Address addr = {0};
         socklen_t len = sizeof(addr);
-        int fd = accept4(sock, (struct sockaddr*)&addr, &len, SOCK_NONBLOCK);
-        if (fd >= 0) {
+        int accepted = accept4(fd, (struct sockaddr*)&addr, &len, SOCK_NONBLOCK);
+        if (accepted >= 0) {
             if (fromWasi(&addr, len, peer) < 0) {
-                close(fd);
+                close(accepted);
                 return -1;
             }
-            return fd;
+            return accepted;
         }
         if (errno != EAGAIN) {
             return fail(errno);
         }
-        if (waitReady(sock, POLLIN, end) < 0) {
+        if (waitReady(fd, POLLIN, end) < 0) {
             return -1;
         }
     }
@@ -233,24 +254,28 @@ int64_t CJ_MRT_SockAccept(int64_t sock, SockAddr* peer)
 
 int64_t CJ_MRT_SockConnectTimeout(int64_t sock, const SockAddr* local, const SockAddr* peer, uint64_t timeout)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     uint64_t end = deadline(timeout);
     Address addr;
     socklen_t len;
-    if (toWasi(peer, &addr, &len) < 0 || (local && CJ_MRT_SockBind(sock, local, -1) < 0)) {
+    if (toWasi(peer, &addr, &len) < 0 || (local && CJ_MRT_SockBind(fd, local, -1) < 0)) {
         return -1;
     }
-    if (connect(sock, (struct sockaddr*)&addr, len) == 0) {
+    if (connect(fd, (struct sockaddr*)&addr, len) == 0) {
         return sock;
     }
     if (errno != EINPROGRESS) {
         return fail(errno);
     }
-    if (waitReady(sock, POLLOUT, end) < 0) {
+    if (waitReady(fd, POLLOUT, end) < 0) {
         return -1;
     }
     int error;
     len = sizeof(error);
-    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &len) < 0) {
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) < 0) {
         return fail(errno);
     }
     return error ? fail(error) : sock;
@@ -263,33 +288,53 @@ int64_t CJ_MRT_SockConnect(int64_t sock, const SockAddr* local, const SockAddr* 
 
 int CJ_MRT_SockDisconnect(int64_t sock, bool ipv6)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     (void)ipv6;
     struct sockaddr addr = {.sa_family = AF_UNSPEC};
-    return connect(sock, &addr, sizeof(addr)) < 0 ? fail(errno) : 0;
+    return connect(fd, &addr, sizeof(addr)) < 0 ? fail(errno) : 0;
 }
 
 int CJ_MRT_SockShutdown(int64_t sock)
 {
-    return shutdown(sock, SHUT_RDWR) < 0 ? fail(errno) : 0;
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
+    return shutdown(fd, SHUT_RDWR) < 0 ? fail(errno) : 0;
 }
 
 int CJ_MRT_SockClose(int64_t sock)
 {
-    return close(sock) < 0 ? fail(errno) : 0;
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
+    return close(fd) < 0 ? fail(errno) : 0;
 }
 
 int CJ_MRT_SockLocalAddrGet(int64_t sock, SockAddr* dest)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     Address addr = {0};
     socklen_t len = sizeof(addr);
-    return getsockname(sock, (struct sockaddr*)&addr, &len) < 0 ? fail(errno) : fromWasi(&addr, len, dest);
+    return getsockname(fd, (struct sockaddr*)&addr, &len) < 0 ? fail(errno) : fromWasi(&addr, len, dest);
 }
 
 int CJ_MRT_SockPeerAddrGet(int64_t sock, SockAddr* dest)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     Address addr = {0};
     socklen_t len = sizeof(addr);
-    return getpeername(sock, (struct sockaddr*)&addr, &len) < 0 ? fail(errno) : fromWasi(&addr, len, dest);
+    return getpeername(fd, (struct sockaddr*)&addr, &len) < 0 ? fail(errno) : fromWasi(&addr, len, dest);
 }
 
 int CJ_MRT_SockWaitRecvTimeout(int64_t sock, uint64_t timeout)
@@ -305,49 +350,74 @@ int CJ_MRT_SockWaitSendTimeout(int64_t sock, uint64_t timeout)
 int CJ_MRT_SockWaitRecv(int64_t sock) { return waitReady(sock, POLLIN, UINT64_MAX); }
 int CJ_MRT_SockWaitSend(int64_t sock) { return waitReady(sock, POLLOUT, UINT64_MAX); }
 
+static int checkedIoFd(int64_t sock, const void* buf, unsigned len)
+{
+    // The FFI passes UInt32 lengths, but byte counts are returned as signed int.
+    if (len > INT_MAX || (len > 0 && !buf)) {
+        return fail(EINVAL);
+    }
+    return checkedFd(sock);
+}
+
 int CJ_MRT_SockSendNonBlock(int64_t sock, const char* buf, unsigned len, int flags)
 {
-    int rc = send(sock, buf, len, flags);
+    int fd = checkedIoFd(sock, buf, len);
+    if (fd < 0) {
+        return -1;
+    }
+    int rc = send(fd, buf, len, flags);
     return rc < 0 ? fail(errno) : rc;
 }
 
 int CJ_MRT_SockSendtoNonBlock(int64_t sock, const char* buf, unsigned len, int flags, const SockAddr* dest)
 {
+    int fd = checkedIoFd(sock, buf, len);
+    if (fd < 0) {
+        return -1;
+    }
     Address addr;
     socklen_t size;
     if (toWasi(dest, &addr, &size) < 0) {
         return -1;
     }
-    int rc = sendto(sock, buf, len, flags, (struct sockaddr*)&addr, size);
+    int rc = sendto(fd, buf, len, flags, (struct sockaddr*)&addr, size);
     // UdpSocket.send passes the connected address. SDK 25 requires a null destination
     // in that state. Never redirect a packet addressed to a different peer.
     if (rc < 0 && errno == EISCONN) {
         Address peer = {0};
         socklen_t peerSize = sizeof(peer);
-        if (getpeername(sock, (struct sockaddr*)&peer, &peerSize) < 0) {
+        if (getpeername(fd, (struct sockaddr*)&peer, &peerSize) < 0) {
             return fail(errno);
         }
         size_t fields = addr.ss_family == AF_INET ? 8 : CJ_INET6_LEN;
         if (peerSize != size || memcmp(&peer, &addr, fields) != 0) {
             return fail(EISCONN);
         }
-        return CJ_MRT_SockSendNonBlock(sock, buf, len, flags);
+        return CJ_MRT_SockSendNonBlock(fd, buf, len, flags);
     }
     return rc < 0 ? fail(errno) : rc;
 }
 
 int CJ_MRT_SockRecvNonBlock(int64_t sock, void* buf, unsigned len, int flags)
 {
-    int rc = recv(sock, buf, len, flags);
+    int fd = checkedIoFd(sock, buf, len);
+    if (fd < 0) {
+        return -1;
+    }
+    int rc = recv(fd, buf, len, flags);
     return rc < 0 ? fail(errno) : rc;
 }
 
 int CJ_MRT_SockRecvfromNonBlock(int64_t sock, void* buf, unsigned len, int flags, SockAddr* src)
 {
+    int fd = checkedIoFd(sock, buf, len);
+    if (fd < 0) {
+        return -1;
+    }
     Address addr = {0};
     socklen_t size = sizeof(addr);
     // UdpSocket.receiveFrom reports the full datagram size even on truncation.
-    int rc = recvfrom(sock, buf, len, flags | MSG_TRUNC, (struct sockaddr*)&addr, &size);
+    int rc = recvfrom(fd, buf, len, flags | MSG_TRUNC, (struct sockaddr*)&addr, &size);
     if (rc < 0) {
         return fail(errno);
     }
@@ -442,6 +512,10 @@ static int optionLevel(int level, int option)
 
 int CJ_SockOptionGet(int64_t sock, int level, int option, void* value, int* len)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     if (!value || !len || *len < (int)sizeof(int)) {
         return fail(EINVAL);
     }
@@ -451,7 +525,7 @@ int CJ_SockOptionGet(int64_t sock, int level, int option, void* value, int* len)
     }
     int result;
     socklen_t size = sizeof(result);
-    if (getsockopt(sock, native, option, &result, &size) < 0) {
+    if (getsockopt(fd, native, option, &result, &size) < 0) {
         return fail(errno);
     }
     if (native == SOL_SOCKET && option == SO_TYPE) {
@@ -466,6 +540,10 @@ int CJ_SockOptionGet(int64_t sock, int level, int option, void* value, int* len)
 
 int CJ_SockOptionSet(int64_t sock, int level, int option, const void* value, int len)
 {
+    int fd = checkedFd(sock);
+    if (fd < 0) {
+        return -1;
+    }
     if (!value || len != sizeof(int)) {
         return fail(EINVAL);
     }
@@ -475,7 +553,7 @@ int CJ_SockOptionSet(int64_t sock, int level, int option, const void* value, int
     }
     int input;
     memcpy(&input, value, sizeof(input));
-    return setsockopt(sock, native, option, &input, sizeof(input)) < 0 ? fail(errno) : 0;
+    return setsockopt(fd, native, option, &input, sizeof(input)) < 0 ? fail(errno) : 0;
 }
 
 int CJ_GetOptionInt(int64_t sock, int level, int option)
@@ -594,6 +672,9 @@ static int resolve(ip_name_lookup_borrow_resolve_address_stream_t stream, int fa
 
 int CJ_WasiGetAddrInfo(const char* host, const char* service, const struct addrinfo* hints, struct addrinfo** result)
 {
+    if (!result) {
+        return EAI_FAIL;
+    }
     *result = NULL;
     if (!host) {
         return EAI_NONAME;
