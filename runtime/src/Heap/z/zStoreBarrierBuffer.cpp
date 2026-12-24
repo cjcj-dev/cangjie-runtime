@@ -197,7 +197,7 @@ void StoreBarrierBuffer::Flush()
     // the watermark before consuming current-phase entries.
     for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
         const StoreBarrierEntry& entry = buffer[i];
-        check_live_slot(i);
+        if (ENABLE_DEBUG_CHECKS) { check_live_slot(i); }
         const zaddress addr = ZBarrier::make_load_good(entry.prev);
         ZBarrier::mark_and_remember(entry.p, addr);
     }
