@@ -639,6 +639,20 @@ char *CJThreadStackMemAlloc(struct Schedule *schedule, struct CJThread *cjthread
 #endif
 
 #if defined(__linux__) && defined(__x86_64__) && !defined(__OHOS__) && !defined(__ANDROID__)
+// Retain moderately grown stable stacks across carrier reuse so growth-heavy
+// workloads avoid mprotect(PROT_NONE)+madvise(MADV_DONTNEED) and regrowth
+// page faults on every recycle. Default Linux x86_64 coStackSize is 128 KiB,
+// so a 256 KiB cap retains one doubling on default stacks (and two on 64 KiB
+// stacks) while bounding per-carrier RSS.
+constexpr size_t STABLE_STACK_RETAIN_LIMIT = 256UL * 1024;
+
+static size_t StableStackRetainTarget(size_t initial, size_t page)
+{
+    const size_t alignedLimit = STACK_ADDR_ALIGN_DOWN(STABLE_STACK_RETAIN_LIMIT, page);
+    const size_t target = initial > alignedLimit ? initial : alignedLimit;
+    return target > CJTHREAD_MAX_STACK_SIZE ? CJTHREAD_MAX_STACK_SIZE : target;
+}
+
 // Native frames contain addresses with no relocation metadata. Reserve the
 // bounded address range once; growth only changes access permissions below SP.
 static char* StableStackAlloc(CJThread* thread, size_t initial, bool protect, size_t* total)
@@ -675,10 +689,12 @@ static char* StableStackAlloc(CJThread* thread, size_t initial, bool protect, si
 // Its former logical execution has detached from GC.
 static bool StableStackReset(CJThread* thread)
 {
-    const size_t initial = thread->stackInitialSize;
-    if (thread->stackReservation == nullptr || thread->stack.stackSize == initial) { return true; }
+    if (thread->stackReservation == nullptr) { return true; }
+    const size_t page = SchedulePageSize();
+    const size_t retain = StableStackRetainTarget(thread->stackInitialSize, page);
+    if (thread->stack.stackSize <= retain) { return true; }
     char* oldTop = thread->stack.stackTopAddr;
-    char* top = thread->stack.stackBaseAddr - initial;
+    char* top = thread->stack.stackBaseAddr - retain;
     const size_t release = top - oldTop;
     if (mprotect(oldTop, release, PROT_NONE) != 0) { return false; }
     // Discard only inactive pages. Failure to discard does not change validity
@@ -688,9 +704,9 @@ static bool StableStackReset(CJThread* thread)
     }
     const bool protect = thread->stack.protectAddr != nullptr;
     thread->stack.stackTopAddr = top;
-    thread->stack.stackSize = initial;
-    thread->stack.totalSize = initial + (protect ? SchedulePageSize() : 0);
-    thread->stack.protectAddr = protect ? top - SchedulePageSize() : nullptr;
+    thread->stack.stackSize = retain;
+    thread->stack.totalSize = retain + (protect ? page : 0);
+    thread->stack.protectAddr = protect ? top - page : nullptr;
     thread->stack.stackGuard = top + CJThreadStackReservedFreeze();
     return true;
 }

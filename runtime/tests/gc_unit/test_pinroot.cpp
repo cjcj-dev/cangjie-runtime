@@ -932,13 +932,13 @@ static void GrowCopyBody()
 
 class GrowCopyRuntime final : public Runtime {
 public:
-    explicit GrowCopyRuntime(size_t heapUnits)
+    explicit GrowCopyRuntime(size_t heapUnits, size_t coStackKiB = 1024)
     {
         CreateStandaloneHeap(heapUnits);
         runtime = this;
         mutatorManager = &manager;
         concurrencyModel = &concurrency;
-        concurrency.Init(ConcurrencyParam{1024, 1024, 1});
+        concurrency.Init(ConcurrencyParam{1024, coStackKiB, 1});
         VMThread::create();
     }
     ~GrowCopyRuntime() override
@@ -960,6 +960,11 @@ extern "C" {
 int CJThreadTryStackGrow(size_t, intptr_t*);
 bool CJThreadStackSizeForLow(size_t, uintptr_t, uintptr_t, size_t, size_t*);
 void CJ_CJThreadFree(struct CJThread*, bool);
+void* CJ_CJThreadStackGuardGet(void);
+uintptr_t CJ_CJThreadStackReversedGet(void);
+bool CJ_CJThreadIsStackGuardAddress(const void* addr);
+void CJ_CJThreadStackGuardExpand(void);
+void CJ_CJThreadStackGuardRecover(void);
 }
 
 static void ExpectStackPermission(uintptr_t address, const char* expected)
@@ -1137,6 +1142,227 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, CapacityGuardCacheAndRelease)
     ThreadLocal::SetMutator(savedMutator);
     std::fprintf(stderr, "STABLE_CAPACITY_CACHE_RELEASE initial=%zu grown=%zu base=%p reused=%p\n",
                  initial, initial*2, base, reused);
+}
+
+static void ReturnCarrierToGlobalFreelist(struct CJThread* thread)
+{
+    std::thread returning([thread] {
+        CJThreadModel foreign;
+        foreign.Init(ConcurrencyParam{1024, 1024, 1}, SCHEDULE_FOREIGN_THREAD);
+        CJ_CJThreadFree(thread, true);
+    });
+    returning.join();
+}
+
+// Default Linux x86_64 coStackSize is 128 KiB; growing once to 256 KiB stays
+// within the retain cap so carrier reuse skips mprotect/madvise and keeps the
+// committed pages resident.
+GC_COMPONENT_OTHER_VM_TEST(StableStack, RetainsGrownStackUpToCap)
+{
+    constexpr size_t kInitialKiB = 128;
+    constexpr size_t kRetainCap = 256 * 1024;
+    GrowCopyRuntime runtime(8, kInitialKiB);
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    (void)CJ_ScheduleGetTlsHookRegister(reinterpret_cast<GrowTlsHook>(MRT_GetThreadLocalData));
+    void* scheduler = runtime.GetConcurrencyModel().GetThreadScheduler();
+    auto* savedThread = tls->cjthread;
+    auto* savedMutator = ThreadLocal::GetMutator();
+    auto* savedProtect = tls->protectAddr;
+
+    auto* thread = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(thread != nullptr);
+    const size_t initial = CJ_CJThreadStackSizeGetByCJThrd(thread);
+    GC_EXPECT_EQ(initial, kInitialKiB * 1024);
+    auto* base = static_cast<char*>(CJ_CJThreadStackBaseAddrGetByCJThrd(thread));
+    auto* top = static_cast<char*>(CJ_CJThreadStackAddrGetByCJThrd(thread));
+
+    ThreadLocal::SetCJThread(thread);
+    intptr_t delta = 99;
+    GC_EXPECT_EQ(CJThreadTryStackGrow(kRetainCap, &delta), 1);
+    GC_EXPECT_EQ(delta, intptr_t{0});
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(thread), kRetainCap);
+    auto* grown = static_cast<char*>(CJ_CJThreadStackAddrGetByCJThrd(thread));
+    GC_EXPECT_TRUE(grown == top - (kRetainCap - initial));
+    grown[0] = 0x5A;
+    // Write a non-zero sentinel at the entry return slot to verify reuse resets it.
+    *reinterpret_cast<uint64_t*>(base - sizeof(uint64_t)) = 0xDEADBEEFCAFEBABEULL;
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(grown) - 1, "---");
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(grown), "rw-");
+
+    // Deny mprotect(PROT_NONE) and madvise(MADV_DONTNEED) on the grown range
+    // during reuse: retention must perform zero kernel downgrade calls.
+    const uintptr_t grownAddr = reinterpret_cast<uintptr_t>(grown);
+    sock_filter ins[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mprotect, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_madvise, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(grownAddr), 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0]) + 4),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(grownAddr >> 32), 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog filter{static_cast<unsigned short>(sizeof(ins) / sizeof(ins[0])), ins};
+    GC_EXPECT_EQ(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+    GC_EXPECT_EQ(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter), 0);
+
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    ReturnCarrierToGlobalFreelist(thread);
+
+    ThreadLocal::SetCJThread(nullptr);
+    auto* reused = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(reused == thread);
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reused), kRetainCap);
+    GC_EXPECT_TRUE(CJ_CJThreadStackAddrGetByCJThrd(reused) == grown);
+    GC_EXPECT_TRUE(CJ_CJThreadStackBaseAddrGetByCJThrd(reused) == base);
+    GC_EXPECT_EQ(*reinterpret_cast<uint64_t*>(base - sizeof(uint64_t)), uint64_t{0});
+
+    ThreadLocal::SetCJThread(reused);
+    const uintptr_t reserved = CJ_CJThreadStackReversedGet();
+    GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == grown + reserved);
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(grown) - 1, "---");
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(grown), "rw-");
+
+    unsigned char resident = 0;
+    GC_EXPECT_EQ(mincore(grown, getpagesize(), &resident), 0);
+    GC_EXPECT_EQ(static_cast<int>(resident & 1), 1);
+
+    // Already at 256 KiB: requesting 256 KiB does not trigger regrowth.
+    delta = 99;
+    GC_EXPECT_EQ(CJThreadTryStackGrow(kRetainCap, &delta), 0);
+    GC_EXPECT_EQ(delta, intptr_t{0});
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reused), kRetainCap);
+
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    tls->protectAddr = savedProtect;
+    CJ_CJThreadFree(reused, false);
+    std::fprintf(stderr, "STABLE_RETAIN_UP_TO_CAP initial=%zu retained=%zu reused=%p\n",
+                 initial, kRetainCap, reused);
+}
+
+// With stackProtect enabled and 64 KiB initial size:
+// - 64 -> 128 KiB is retained intact across reuse;
+// - 128 -> 512 KiB trims only the excess above 256 KiB, keeping 256 KiB
+//   resident and relocating protectAddr + stackGuard to the 256 KiB boundary.
+GC_COMPONENT_OTHER_VM_TEST(StableStack, ShrinksAboveCapToRetainLimitWithProtect)
+{
+    constexpr size_t kInitialKiB = 64;
+    constexpr size_t kMidSize = 128 * 1024;
+    constexpr size_t kRetainCap = 256 * 1024;
+    constexpr size_t kOversize = 512 * 1024;
+    GC_EXPECT_EQ(setenv("MRT_STACK_CHECK", "1", 1), 0);
+
+    GrowCopyRuntime runtime(8, kInitialKiB);
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    (void)CJ_ScheduleGetTlsHookRegister(reinterpret_cast<GrowTlsHook>(MRT_GetThreadLocalData));
+    void* scheduler = runtime.GetConcurrencyModel().GetThreadScheduler();
+    auto* savedThread = tls->cjthread;
+    auto* savedMutator = ThreadLocal::GetMutator();
+    auto* savedProtect = tls->protectAddr;
+    const size_t page = static_cast<size_t>(getpagesize());
+
+    auto* thread = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(thread != nullptr);
+    const size_t initial = CJ_CJThreadStackSizeGetByCJThrd(thread);
+    GC_EXPECT_EQ(initial, kInitialKiB * 1024);
+    auto* base = static_cast<char*>(CJ_CJThreadStackBaseAddrGetByCJThrd(thread));
+    auto* initialTop = static_cast<char*>(CJ_CJThreadStackAddrGetByCJThrd(thread));
+    const uintptr_t reserved = CJ_CJThreadStackReversedGet();
+
+    // Phase 1: 64 KiB -> 128 KiB (<= 256 KiB) must be retained across reuse.
+    ThreadLocal::SetCJThread(thread);
+    intptr_t delta = 99;
+    GC_EXPECT_EQ(CJThreadTryStackGrow(kMidSize, &delta), 1);
+    auto* midTop = static_cast<char*>(CJ_CJThreadStackAddrGetByCJThrd(thread));
+    GC_EXPECT_TRUE(midTop == initialTop - (kMidSize - initial));
+    midTop[0] = 0x33;
+
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    ReturnCarrierToGlobalFreelist(thread);
+
+    ThreadLocal::SetCJThread(nullptr);
+    auto* reusedMid = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(reusedMid == thread);
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reusedMid), kMidSize);
+    GC_EXPECT_TRUE(CJ_CJThreadStackAddrGetByCJThrd(reusedMid) == midTop);
+    ThreadLocal::SetCJThread(reusedMid);
+    GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == midTop + reserved);
+    GC_EXPECT_TRUE(CJ_CJThreadIsStackGuardAddress(midTop - 1));
+    GC_EXPECT_TRUE(!CJ_CJThreadIsStackGuardAddress(midTop));
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(midTop) - 1, "---");
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(midTop), "rw-");
+
+    // Phase 2: 128 KiB -> 512 KiB (> 256 KiB) must trim to 256 KiB on reuse.
+    GC_EXPECT_EQ(CJThreadTryStackGrow(kOversize, &delta), 1);
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reusedMid), kOversize);
+    auto* oversizeTop = static_cast<char*>(CJ_CJThreadStackAddrGetByCJThrd(reusedMid));
+    auto* expectedCapTop = initialTop - (kRetainCap - initial);
+    oversizeTop[0] = 0x77;
+    expectedCapTop[0] = 0x88;
+
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    ReturnCarrierToGlobalFreelist(reusedMid);
+
+    ThreadLocal::SetCJThread(nullptr);
+    auto* reusedCap = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(reusedCap == thread);
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reusedCap), kRetainCap);
+    GC_EXPECT_TRUE(CJ_CJThreadStackAddrGetByCJThrd(reusedCap) == expectedCapTop);
+    GC_EXPECT_TRUE(CJ_CJThreadStackBaseAddrGetByCJThrd(reusedCap) == base);
+
+    ThreadLocal::SetCJThread(reusedCap);
+    GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == expectedCapTop + reserved);
+    GC_EXPECT_TRUE(CJ_CJThreadIsStackGuardAddress(expectedCapTop - 1));
+    GC_EXPECT_TRUE(CJ_CJThreadIsStackGuardAddress(expectedCapTop - page));
+    GC_EXPECT_TRUE(!CJ_CJThreadIsStackGuardAddress(expectedCapTop));
+    GC_EXPECT_TRUE(!CJ_CJThreadIsStackGuardAddress(oversizeTop));
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(oversizeTop), "---");
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(expectedCapTop) - 1, "---");
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(expectedCapTop), "rw-");
+
+    unsigned char trimmedRes = 1;
+    unsigned char keptRes = 0;
+    GC_EXPECT_EQ(mincore(oversizeTop, page, &trimmedRes), 0);
+    GC_EXPECT_EQ(static_cast<int>(trimmedRes & 1), 0);
+    GC_EXPECT_EQ(mincore(expectedCapTop, page, &keptRes), 0);
+    GC_EXPECT_EQ(static_cast<int>(keptRes & 1), 1);
+
+    // Guard expand/recover must operate on the relocated 256 KiB protect page.
+    CJ_CJThreadStackGuardExpand();
+    GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == expectedCapTop);
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(expectedCapTop) - 1, "rw-");
+    CJ_CJThreadStackGuardRecover();
+    GC_EXPECT_TRUE(CJ_CJThreadStackGuardGet() == expectedCapTop + reserved);
+    ExpectStackPermission(reinterpret_cast<uintptr_t>(expectedCapTop) - 1, "---");
+
+    // Phase 3: Reusing the trimmed 256 KiB carrier stays at 256 KiB.
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    ReturnCarrierToGlobalFreelist(reusedCap);
+
+    ThreadLocal::SetCJThread(nullptr);
+    auto* reusedAgain = reinterpret_cast<struct CJThread*>(
+        CJ_CJThreadNew(scheduler, nullptr, GrowCopyUnused, nullptr, 0, CJTHREAD_CREATE_SOURCE_DEFAULT, 0));
+    GC_EXPECT_TRUE(reusedAgain == thread);
+    GC_EXPECT_EQ(CJ_CJThreadStackSizeGetByCJThrd(reusedAgain), kRetainCap);
+    GC_EXPECT_TRUE(CJ_CJThreadStackAddrGetByCJThrd(reusedAgain) == expectedCapTop);
+
+    ThreadLocal::SetCJThread(reinterpret_cast<struct CJThread*>(savedThread));
+    ThreadLocal::SetMutator(savedMutator);
+    tls->protectAddr = savedProtect;
+    CJ_CJThreadFree(reusedAgain, false);
+    std::fprintf(stderr, "STABLE_SHRINK_TO_CAP initial=%zu mid=%zu oversize=%zu retained=%zu\n",
+                 initial, kMidSize, kOversize, kRetainCap);
 }
 #endif
 
