@@ -7,22 +7,33 @@
  */
 package std.unittest
 
-import std.math.round
-import std.regex.Regex
-import std.convert.Parsable
-import std.runtime.getProcessorCount
+@When[!wasm32_js]
+import {std.math.round, std.regex.Regex, std.convert.Parsable, std.runtime.getProcessorCount}
 
+@When[!wasm32_js]
 let OP_PRALLEL_NAME = KeyParallel().name
+@When[!wasm32_js]
 let OP_PARALLEL = "--${OP_PRALLEL_NAME}"
+@When[!wasm32_js]
 let PARALLEL_KEY = kebabCaseToCamelCase(OP_PRALLEL_NAME)
+@When[!wasm32_js]
 let N_CORES_MULTIPLICATION_PATTERN: Regex = Regex("(\\d+(\\.\\d+)?)nCores")
+@When[!wasm32_js]
 let DEFAULT_CORES: Int64 = getProcessorCount()
+@When[!wasm32_js]
 let MAX_N_PROCESSES = 1000
 
 enum ParallelInfo {
     | NoParallel
     | Parallel(Int64)
 
+    @When[wasm32_js]
+    static func fromDefaultConfiguration(): ParallelInfo {
+        // Configuration validation has already restricted the runner to in-process execution.
+        NoParallel
+    }
+
+    @When[!wasm32_js]
     static func fromDefaultConfiguration(): ParallelInfo {
         let result = if (let Some(nCores) <- defaultConfiguration().get<Int64>(KeyParallel.parallel)) {
             if (nCores < 1) {
@@ -59,10 +70,12 @@ enum ParallelInfo {
         result
     }
 
+    @When[!wasm32_js]
     private static func crop(value: Int64): Int64 {
         max(1, min(MAX_N_PROCESSES, value))
     }
 
+    @When[!wasm32_js]
     private static func reportError(actual: String): Nothing {
         throw UnittestCliOptionsFormatException(
             OP_PARALLEL, actual: actual,
@@ -72,6 +85,7 @@ enum ParallelInfo {
         )
     }
 
+    @When[!wasm32_js]
     private static func parseMultiplicationPattern(raw: String): ?Float64 {
         if (let Some(data) <- N_CORES_MULTIPLICATION_PATTERN.find(raw, group: true) && data.matchString().size == raw.size) {
             Float64.parse(data.matchString(1))

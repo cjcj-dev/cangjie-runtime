@@ -1,6 +1,8 @@
 package unittest_pass
 
 import std.unittest.*
+import std.unittest.mock.*
+import std.unittest.mock.mockmacro.*
 import std.unittest.testmacro.*
 
 @Test
@@ -46,6 +48,17 @@ class Arithmetic {
 @Test
 func standalone(): Unit {
     @Expect("wasm".size, 4)
+}
+
+interface Calculator {
+    func double(x: Int64): Int64
+}
+
+@Test
+func mockCall(): Unit {
+    let calculator = mock<Calculator>()
+    @On(calculator.double(21)).returns(42)
+    @Assert(calculator.double(21), 42)
 }
 
 @Test

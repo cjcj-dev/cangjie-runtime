@@ -21,6 +21,16 @@ check() {
         fails=$((fails + 1))
     fi
 }
+check_markers() {
+    local label=$1 marker
+    shift
+    for marker in "$@"; do
+        if ! grep -qF -- "$marker" "$out/$label.log"; then
+            echo "FAIL $label missing $marker"
+            fails=$((fails + 1))
+        fi
+    done
+}
 modes=(CJ_WASM_GC_VERIFY=0 CJ_WASM_GC_VERIFY=1 CJ_WASM_GC_EVERY=1)
 wasi=("$node" --no-turbo-fast-api-calls "$here/run_wasi.mjs")
 
@@ -36,12 +46,13 @@ elif [[ $target != wasm32-js ]]; then
     exit 2
 fi
 
-# The test macros run in cjc, so their package and std.ast come from the host SDK.
-# HOST_MACRO_PATH names another copy when the SDK's was built by a different cjc.
+# The test and mock macros run in cjc, so both packages and std.ast come from the host SDK.
+# HOST_MACRO_PATH can point to matching copies built by a different SDK.
 if [[ -z ${HOST_MACRO_PATH:-} ]]; then
     HOST_MACRO_PATH=$out/macros
     mkdir -p "$HOST_MACRO_PATH/std"
-    cp "$CANGJIE_HOME"/modules/linux_*/std/std.{ast,unittest.testmacro}.cjo "$HOST_MACRO_PATH/std/" || exit 99
+    cp "$CANGJIE_HOME"/modules/linux_*/std/std.{ast,unittest.testmacro,unittest.mock.mockmacro}.cjo \
+        "$HOST_MACRO_PATH/std/" || exit 99
     # Some host SDKs ship std.ast's flatbuffers dependency separately.
     flatbuffers=$CANGJIE_HOME/third_party/flatbuffers/modules/flatbuffers.cjo
     if [[ -f $flatbuffers ]]; then
@@ -52,25 +63,44 @@ for suite in pass fail; do
     cjc --test --target="$target" --import-path "$HOST_MACRO_PATH" "$here/cangjie/unittest_$suite.cj" -o "$out/unittest_$suite.wasm" || exit 99
 done
 
-passed='PASSED: 6, SKIPPED: 0, ERROR: 0'
+passed='PASSED: 7, SKIPPED: 0, ERROR: 0'
 if [[ $target == wasm32-js ]]; then
     pass=("$node" "$out/unittest_pass.mjs" --no-color)
     check unittest-pass 0 "$passed" "${pass[@]}"
     fail=("$node" "$out/unittest_fail.mjs" --no-color)
     # Isolate an assertion so the separate uncaught exception cannot account for its exit status.
-    check unittest-assert 1 'Assert Failed:' "${fail[@]}" --filter=Failing.failsAssert
+    check unittest-assert 1 'FAILED: 1,' "${fail[@]}" --filter=Failing.failsAssert
+    check_markers unittest-assert 'Assert Failed:' 'PASSED: 0, SKIPPED: 3, ERROR: 0'
     check unittest-fail 1 'FAILED: 2' "${fail[@]}"
-    for marker in 'Assert Failed:' 'Expect Failed:' 'PASSED: 1, SKIPPED: 0, ERROR: 1'; do
-        if ! grep -qF -- "$marker" "$out/unittest-fail.log"; then
-            echo "FAIL unittest-fail missing $marker"
-            fails=$((fails + 1))
-        fi
-    done
+    check_markers unittest-fail 'Assert Failed:' 'Expect Failed:' 'PASSED: 1, SKIPPED: 0, ERROR: 1'
     cjc --target="$target" --import-path "$HOST_MACRO_PATH" "$here/cangjie/unittest_report.cj" -o "$out/unittest_report.wasm" || exit 99
     check unittest-report 0 'Assert Failed:' "$node" "$out/unittest_report.mjs"
     check unittest-bench 0 'PASSED: 1, SKIPPED: 0, ERROR: 0' "${pass[@]}" --bench
-    for option in report-path report-format baseline-path internal-testrunner-input-path; do
+    file_options=(report-path report-format baseline-path internal-testrunner-input-path)
+    process_options=(parallel capture-output death-aware)
+    for option in "${file_options[@]}"; do
         check "unsupported-$option" 1 "'--$option' requires a filesystem" "${pass[@]}" "--$option=xml"
+    done
+    for option in "${process_options[@]}"; do
+        arg="--$option"
+        value=true
+        if [[ $option == parallel ]]; then
+            arg=--parallel=2
+            value=2
+        fi
+        marker="'--$option' requires worker processes"
+        check "unsupported-$option" 1 "$marker" "${pass[@]}" "$arg"
+        check "unsupported-json-$option" 1 "$marker" "${pass[@]}" "--json-configuration={\"$option\":$value}"
+    done
+    for value in 1 false noprocess; do
+        check "serial-$value" 0 "$passed" "${pass[@]}" "--parallel=$value" --capture-output=false --death-aware=false
+    done
+    check unittest-help 0 '--bench' "$node" "$out/unittest_pass.mjs" --help --no-color
+    for option in "${file_options[@]}" "${process_options[@]}" no-capture-output show-all-output; do
+        if grep -qF -- "--$option" "$out/unittest-help.log"; then
+            echo "FAIL unittest-help advertises --$option"
+            fails=$((fails + 1))
+        fi
     done
 else
     for mode in "${modes[@]}"; do

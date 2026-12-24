@@ -285,6 +285,40 @@ func registerDeathAwareOption() {
 }
 
 @When[!wasm32_js]
+func registerProcessOptions() {
+    registerParallelOption()
+    registerCaptureOutputOption()
+    registerDeathAwareOption()
+    registerUnittestOption<Bool>(KeyNoCaptureOutput.noCaptureOutput,
+        typeDescription: ("Bool", "Immediately print test output"))
+    registerUnittestOption<Bool>(KeyShowAllOutput.showAllOutput,
+        typeDescription: ("Bool", "Print output even for passed tests"))
+}
+
+@When[wasm32_js]
+func registerProcessOptions() {
+    // Accept explicit in-process settings without advertising worker options in --help.
+    func serialOnly(name: String) {
+        registerOptionValidator(name) { value =>
+            match (value) {
+                case enabled: Bool where !enabled => OptionValidity.ValidOption(ConfigurationKey.create<Bool>(name))
+                case count: Int64 where name == KeyParallel.parallel.name && count == 1 =>
+                    OptionValidity.ValidOption(ConfigurationKey.create<Int64>(name))
+                case mode: String where name == KeyParallel.parallel.name && mode == "noprocess" =>
+                    OptionValidity.ValidOption(ConfigurationKey.create<String>(name))
+                case _ => OptionValidity.InvalidOption(
+                    "'--${camelCaseToKebabCase(name)}' requires worker processes and is not supported on wasm32-js.")
+            }
+        }
+    }
+    serialOnly(KeyParallel.parallel.name)
+    serialOnly(KeyCaptureOutput.captureOutput.name)
+    serialOnly(KeyDeathAware.deathAware.name)
+    registerUnittestOption<Bool>(KeyNoCaptureOutput.noCaptureOutput)
+    registerUnittestOption<Bool>(KeyShowAllOutput.showAllOutput)
+}
+
+@When[!wasm32_js]
 func registerFileOptions() {
     registerUnittestOption<String>(KeyInternalTestrunnerInputPath.internalTestrunnerInputPath)
     registerUnittestOption<String>(KeyReportPath.reportPath,
@@ -316,7 +350,7 @@ let _ = { =>
     registerUnittestOption<Int64>(KeyRandomSeed.randomSeed,
         typeDescription: ("Int64", "Seed for deterministic test reproduction"))
     registerUnittestOption<RandomSource>(KeyRandom.random)
-    registerParallelOption()
+    registerProcessOptions()
     registerUnittestOption<Int64>(KeyInternalWorkerId.internalWorkerId)
     registerUnittestOption<Int64>(KeyInternalNWorkers.internalNWorkers)
     registerUnittestOption<Int64>(KeyInternalWorkerSkipNTests.internalWorkerSkipNTests)
@@ -331,11 +365,6 @@ let _ = { =>
         typeDescription: ("String", "Include only tests with tags e.g. '--include-tags=Unittest+Smoke'"))
     registerUnittestOption<String>(KeyExcludeTags.excludeTags,
         typeDescription: ("String", "Exclude tests with tags e.g. '--exclude-tags=Performance,Network'"))
-    registerCaptureOutputOption()
-    registerUnittestOption<Bool>(KeyNoCaptureOutput.noCaptureOutput,
-        typeDescription: ("Bool", "Immediately print test output"))
-    registerUnittestOption<Bool>(KeyShowAllOutput.showAllOutput,
-        typeDescription: ("Bool", "Print output even for passed tests"))
     registerUnittestOption<Bool>(KeyVerbose.verbose, typeDescription: ("Bool", "Print tests execution status"))
     registerUnittestOption<Bool>(KeySkip.skip)
     registerUnittestOption<Bool>(KeyDryRun.dryRun, typeDescription: ("Bool", "Print tests without execution"))
@@ -349,7 +378,6 @@ let _ = { =>
     registerUnittestOption<Int64>(KeyCoverageGuidedBaselineScore.coverageGuidedBaselineScore)
     registerUnittestOption<Int64>(KeyCoverageGuidedNewCoverageScore.coverageGuidedNewCoverageScore)
     registerUnittestOption<Int64>(KeyCoverageGuidedNewCoverageBonus.coverageGuidedNewCoverageBonus)
-    registerDeathAwareOption()
     registerUnittestOption<Bool>(KeyBench.bench,
         typeDescription: ("Bool", "Run only benchmarks (tests marked with @Bench)"))
     registerUnittestOption<String>(KeyBaseline.baseline)
