@@ -1204,11 +1204,13 @@ extern "C" ThreadSnapshot MCC_GetCurrentThreadSnapshotImpl(const TypeInfo* array
     }
 
     HandleMark handleMark(*mutator);
-    ThreadSnapshot snapshot;
+    ThreadSnapshot snapshot = {nullptr, 0, nullptr, 0};
     // fill thread snapshot
     Handle nameHandle(mutator, CreateCharArrayFromCString(charArray, record->GetThreadName()));
+    if (ExceptionManager::HasPendingException()) { return {}; }
     snapshot.id = record->GetStackTid();
     snapshot.stackTrace = CreateStackTrace(arrayStackTrace, charArray, record->stacks);
+    if (ExceptionManager::HasPendingException()) { return {}; }
     snapshot.name = static_cast<MArray*>(nameHandle());
     snapshot.state = record->GetThreadState();
 

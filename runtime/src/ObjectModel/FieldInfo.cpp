@@ -93,6 +93,9 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
             return nullptr;
         }
         const Uptr fieldAddr = reloadFieldAddr();
+        if (fieldTi->GetInstanceSize() == 0) {
+            return obj;
+        }
         if (memcpy_s(reinterpret_cast<void*>(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE),
                      fieldTi->GetInstanceSize(),
                      reinterpret_cast<void*>(fieldAddr),
