@@ -12,10 +12,11 @@ endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
 set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
-    CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp)
+    CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp CjWasmCatch.s)
 # Use the configured cross Clang driver for the freestanding EH boundary.
 set_source_files_properties(CjWasmCleanup.cpp PROPERTIES LANGUAGE C
   COMPILE_OPTIONS "-x;c++;-std=c++17;-fexceptions;-fwasm-exceptions")
+set_source_files_properties(CjWasmCatch.s PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;assembler;-Wno-unused-command-line-argument")
 foreach(host wasi js)
   set(target cangjie-runtime)
   if(host STREQUAL "js")

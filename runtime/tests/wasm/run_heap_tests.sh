@@ -16,7 +16,8 @@ FLAGS="--target=wasm32-wasi --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fn
 FAILS=0
 unset CJ_WASM_GC_POISON CJ_WASM_HEAP_REDZONE CJ_WASM_GOGC CJ_WASM_GC_EVERY
 "$CC" $FLAGS -std=c++17 -fexceptions -fwasm-exceptions -c "$SRC/CjWasmCleanup.cpp" -o cleanup.o || exit 99
-COMMON=(cleanup.o)
+"$CC" $FLAGS -Wno-unused-command-line-argument -c "$SRC/CjWasmCatch.s" -o catch.o || exit 99
+COMMON=(cleanup.o catch.o)
 for name in CjWasmThreads CjWasmJspi CjWasmHandles; do
   "$CC" $FLAGS -c "$SRC/$name.c" -o "$name.o" || exit 99
   COMMON+=("$name.o")
@@ -101,5 +102,13 @@ r=NA; [ $c5 -eq 0 ] && { "$NODE" $NODE_FLAGS "$RUN" type_query_test.wasm > type_
 v=FAIL; [ "$r" = 0 ] && grep -q '^TYPE_QUERY_FAILS=0$' type_query.out && v=PASS
 [ $v = PASS ] || FAILS=$((FAILS+1))
 echo "$v mode=type_query rc=$r want=0 build=$c5 out=$(tr '\n' '|' < type_query.out 2>/dev/null)"
+"$CC" $FLAGS -c "$HERE/CjWasmFinalizerTest.c" -o finalizer_test.o && \
+  "$LD" -o finalizer_test.wasm "$SR/lib/wasm32-wasi/crt1-command.o" rt.o heap.o finalizer_test.o start.o reactor.o "${COMMON[@]}" -L"$SR/lib/wasm32-wasi" -lc; c6=$?
+for setting in CJ_WASM_GC_VERIFY=0 CJ_WASM_GC_VERIFY=1 CJ_WASM_GC_EVERY=1 CJ_WASM_GC_POISON=1 CJ_WASM_HEAP_REDZONE=1; do
+  r=NA; [ $c6 -eq 0 ] && { env $setting "$NODE" $NODE_FLAGS "$RUN" finalizer_test.wasm > finalizer.out 2> finalizer.err; r=$?; }
+  v=FAIL; [ "$r" = 0 ] && grep -q '^FINALIZER_FAILS=0$' finalizer.out && v=PASS
+  [ $v = PASS ] || FAILS=$((FAILS+1))
+  echo "$v mode=finalizer $setting rc=$r want=0 build=$c6 out=$(tr '\n' '|' < finalizer.out 2>/dev/null)"
+done
 echo "HEAP_TEST_FAILS=$FAILS"
 exit $FAILS

@@ -110,6 +110,12 @@ void cjw_gc_set_auto_threshold(size_t bytes);
 // Runs one full collection and returns the number of bytes reclaimed (0 and
 // no collection before cjw_gc_enable).
 size_t cjw_gc_collect(void);
+// ~init() support. `finalizer_of` returns NULL for a type without one. `drain` runs pending finalizers and
+// swallows their exceptions; it does nothing while the caller holds the heap lock or another drain is running.
+void* cjw_finalizer_of(const void* obj);
+void cjw_finalizer_register(void* obj);
+void cjw_finalizer_invoke(void* obj);
+void cjw_finalizers_drain(void);
 
 typedef struct {
     size_t heapBytes;          // linear memory owned by the heap (all chunks)

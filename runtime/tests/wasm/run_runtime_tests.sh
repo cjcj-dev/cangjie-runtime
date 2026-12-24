@@ -37,8 +37,20 @@ for mode in default wasi-threads js-threads; do
         objects+=("$obj")
     done
     "$cc" "${flags[@]}" "${modeflags[@]}" -std=c++17 -fexceptions -fwasm-exceptions -c "$src/CjWasmCleanup.cpp" -o "$dir/cleanup.o"
-    objects+=("$dir/cleanup.o")
+    "$cc" "${flags[@]}" "${modeflags[@]}" -Wno-unused-command-line-argument -c "$src/CjWasmCatch.s" -o "$dir/catch.o"
+    objects+=("$dir/cleanup.o" "$dir/catch.o")
     echo "PASS $mode cross-compile ${#objects[@]} units with -Werror"
+    if [[ $mode == wasi-threads ]]; then
+        "$cc" "${flags[@]}" "${modeflags[@]}" -c "$here/CjWasmFinalizerTest.c" -o "$dir/finalizer_test.o"
+        runtime=()
+        for obj in "${objects[@]}"; do [[ $obj == *"/$testfile.o" ]] || runtime+=("$obj"); done
+        "$ld" --export-memory --shared-memory --initial-memory=2097152 --max-memory=33554432 "$lib/crt1-command.o" \
+            "$dir/finalizer_test.o" "${runtime[@]}" -L"$lib" -lc -o "$dir/finalizer_test.wasm"
+        for setting in CJ_WASM_GC_VERIFY=0 CJ_WASM_GC_VERIFY=1 CJ_WASM_GC_EVERY=1; do
+            env $setting "$node" --no-turbo-fast-api-calls "$here/run_wasi.mjs" "$dir/finalizer_test.wasm"
+            echo "PASS threaded finalizers $setting"
+        done
+    fi
     for symbol in "${exports[@]}"; do linkflags+=("--export=$symbol"); done
     if (( $# >= 5 )); then
         host=wasi threads=ON

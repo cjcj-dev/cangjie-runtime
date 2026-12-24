@@ -16,9 +16,12 @@ _Static_assert(CJW_OBJECT_HEADER_SIZE == 8 && CJW_ARRAY_LENGTH_OFFSET == 8 &&
 // TypeInfoManager::FillOffsets): u32 offsets[fieldNum] relative to the payload, TypeInfo* fields[fieldNum],
 // and the TypeTemplate they come from.
 #define CJW_TI_OFFSETS_OFFSET 24u
-#define CJW_TI_SOURCE_GENERIC_OFFSET 28u
+#define CJW_TI_SOURCE_GENERIC_OFFSET 28u   // the finalizer itself when typeArgNum is 0
+#define CJW_TI_TYPEARGNUM_OFFSET 21u
+#define CJW_TT_FINALIZER_OFFSET 20u
 #define CJW_TI_FIELDS_OFFSET 36u
 #define CJW_FLAG_HAS_REF_FIELD_BIT 0x1u   // runtime/src/ObjectModel/Flags.h:58
+#define CJW_FLAG_HAS_FINALIZER_BIT 0x2u
 
 // TypeKind (runtime/src/ObjectModel/Flags.h:17-50); every negative kind is a reference.
 #define CJW_KIND_RAWARRAY (-126)

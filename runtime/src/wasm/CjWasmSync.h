@@ -70,6 +70,7 @@ void cjw_world_stop(void);
 void cjw_world_resume(void);
 void cjw_heap_lock(void);
 void cjw_heap_unlock(void);
+bool cjw_heap_locked(void);   // by the calling thread
 void cjw_tlab_return(CjwExecContext* context);
 
 #if defined(__wasm_atomics__)

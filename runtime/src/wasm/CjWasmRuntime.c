@@ -78,7 +78,11 @@ void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size)
 void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
 void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
 // Finalizers are never run in M0 (no collector); registration keeps the object as is.
-void* CJ_MCC_OnFinalizerCreated(void* obj) { return obj; }
+void* CJ_MCC_OnFinalizerCreated(void* obj)
+{
+    cjw_finalizer_register(obj);
+    return obj;
+}
 
 // ---------------------------------------------------------------------------
 // The non-moving collector needs no relocation barrier. Atomic reference
@@ -242,6 +246,9 @@ _Static_assert(sizeof(void*) == 4, "wasm32 layout");
 _Static_assert(offsetof(CjwTI, size) == CJW_TI_SIZE_OFFSET, "TypeInfo.size offset");
 _Static_assert(offsetof(CjwTI, super) == CJW_TI_SUPER_OFFSET, "TypeInfo.super offset");
 _Static_assert(sizeof(CjwTI) == 56, "TypeInfo size");
+_Static_assert(offsetof(CjwTI, typeArgNum) == CJW_TI_TYPEARGNUM_OFFSET &&
+    offsetof(CjwTI, sourceGeneric) == CJW_TI_SOURCE_GENERIC_OFFSET &&
+    offsetof(CjwTT, finalizer) == CJW_TT_FINALIZER_OFFSET, "finalizer layout");
 _Static_assert(offsetof(CjwTT, fieldsFns) == 12 && sizeof(CjwTT) == 36, "TypeTemplate layout");
 
 enum {
@@ -358,6 +365,8 @@ void* CJ_MCC_GetOrCreateTypeInfo(const void* typeTemplate, uint32_t argSize, voi
     ti->name = InstName(tt, argSize, args);
     ti->kind = tt->kind;
     ti->flag = tt->flag;
+    // cjc sets this bit on static TypeInfos only; ~init() of a class instantiated here depends on it too.
+    if (tt->finalizer != NULL) { ti->flag |= CJW_FLAG_HAS_FINALIZER_BIT; }
     ti->inheritedClassNum = tt->inheritedClassNum;
     ti->extensionDefPtr = tt->extensionDefPtr;
     ti->sourceGeneric = tt;
@@ -869,7 +878,8 @@ void CJ_MRT_Sleep(int64_t ns)
 // Reference processing / finalization: no collector, so nothing is ever pending.
 void CJ_MCC_SetReferenceMethods(void* a, void* b, void* c) { (void)a; (void)b; (void)c; }
 void CJ_MCC_RegisterImplicitExceptionRaisers(void* raisers) { (void)raisers; }
-void CJ_MCC_ReferenceInvokeFinalize(void* obj) { (void)obj; }
+// An exception from ~init() reaches the caller, as in the native runtime.
+void CJ_MCC_ReferenceInvokeFinalize(void* obj) { cjw_finalizer_invoke(obj); }
 uint8_t CJ_MCC_ReferenceRuntimeRunning(void) { return 0; }
 void* CJ_MCC_ReferenceWaitPending(void) { cjw_unsupported("waiting for reference processing (no collector thread)", CJW_RC_THREADS); }
 int64_t CJ_MCC_ReferenceNanoTime(void)

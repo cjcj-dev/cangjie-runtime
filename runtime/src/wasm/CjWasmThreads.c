@@ -176,6 +176,15 @@ void cjw_heap_unlock(void)
 #endif
 }
 
+bool cjw_heap_locked(void)
+{
+#ifdef __wasm_atomics__
+    return heapDepth != 0;
+#else
+    return false;
+#endif
+}
+
 // The heap lock elects one collector. Hold registryLock from the final
 // acknowledgement through tracing so a newly attaching worker cannot enter.
 void cjw_world_stop(void)

@@ -11,4 +11,9 @@ extern "C"
 typedef void (*CjwCleanup)(void*, bool);
 #endif
 void cjw_call_with_cleanup(CjwCall call, void* data, CjwCleanup cleanup);
+// Returns false if `call` threw; the exception stops here (CjWasmCatch.s).
+#ifdef __cplusplus
+extern "C"
+#endif
+bool cjw_call_catching(CjwCall call, void* data);
 #endif

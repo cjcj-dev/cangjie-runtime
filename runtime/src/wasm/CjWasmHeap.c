@@ -91,6 +91,12 @@ static CjwAllocCursor g_cursors[CJW_NCLASSES];
 static int g_poison;
 static int g_fixedThreshold;
 static uint32_t g_gogc = 100;
+static void** g_finalizers;              // registered, not yet found unreachable
+static size_t g_nfinalizers, g_capFinalizers;
+static void** g_pendingFinalizers;       // [g_pendingHead, g_npending) still have to run
+static size_t g_pendingHead, g_capPending;
+static _Atomic size_t g_npending;
+static _Atomic int g_draining;
 static _Atomic int g_collecting = 0;   // set by cjw_gc_enable
 static _Atomic int g_gcEvery = 0;      // CJ_WASM_GC_EVERY=1: collect at every allocation
 static int g_growFirst = 0;    // growth rule: the last collection left > 1/2 of the heap live
@@ -521,6 +527,8 @@ static inline bool ShouldCollect(size_t size)
     return g_gcEvery || (threshold && (size > threshold || g_sinceGc > threshold - size));
 }
 
+static size_t Collect(void);
+
 static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
 {
     CJW_HEAP_GUARD();
@@ -530,13 +538,13 @@ static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
 #endif
     bool collected = false;
     if (ShouldCollect(size)) {
-        (void)cjw_gc_collect();
+        (void)Collect();
         collected = true;
     }
     uint32_t blocks = cursor ? 1 : (size + CJW_BLOCK_BYTES) >> CJW_BLOCK_SHIFT;
     void* p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
     if (!p && g_collecting && g_sinceGc && !g_growFirst) {
-        (void)cjw_gc_collect();
+        (void)Collect();
         collected = true;
         p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
     }
@@ -544,7 +552,7 @@ static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
         bool grown = NewChunk(blocks);
         if (!grown && g_collecting && !collected) {
             // The memory limit is reached and this allocation has not collected yet; reclaim before giving up.
-            (void)cjw_gc_collect();
+            (void)Collect();
             p = cursor ? TryAllocSmall(cursor, cls) : TryAllocLarge(blocks);
             grown = !p && NewChunk(blocks);
         }
@@ -1063,6 +1071,17 @@ static void MarkRoots(void)
         }
     }
     for (size_t r = 0; r < g_ninternal; ++r) { MarkRef(*g_internal[r], "internal root slot", g_internal[r]); }
+    for (size_t p = g_pendingHead; p < g_npending; ++p) {
+        MarkRef(g_pendingFinalizers[p], "pending finalizer", &g_pendingFinalizers[p]);
+    }
+}
+
+static void DrainMarkStack(void)
+{
+    while (g_markSp > 0) {
+        CjwMarkEntry entry = g_markStack[--g_markSp];
+        TraceObject(entry.ref, entry.bytes);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,7 +1228,123 @@ static void ClearWeakRefs(void)
     g_nWeakRefs = 0;
 }
 
+// ---------------------------------------------------------------------------
+// Finalizers. The registry holds its objects weakly. An object found unreachable moves to the pending
+// queue, which is a root, so its ~init() runs once even if it makes the object reachable again.
+
+void* cjw_finalizer_of(const void* obj)
+{
+    const uint8_t* ti = (const uint8_t*)cjw_obj_ti(obj);
+    if (!(cjw_ti_flag(ti) & CJW_FLAG_HAS_FINALIZER_BIT)) { return NULL; }
+    // TypeInfo::GetFinalizeMethod: an instantiated generic keeps the pointer in its TypeTemplate.
+    const uint8_t* source = *(const uint8_t* const*)(ti + CJW_TI_SOURCE_GENERIC_OFFSET);
+    if (ti[CJW_TI_TYPEARGNUM_OFFSET] == 0) { return (void*)source; }
+    return source ? *(void* const*)(source + CJW_TT_FINALIZER_OFFSET) : NULL;
+}
+
+void cjw_finalizer_register(void* obj)
+{
+    if (obj == NULL || cjw_finalizer_of(obj) == NULL) { return; }
+    CJW_HEAP_GUARD();
+    if (g_nfinalizers == g_capFinalizers) {
+        size_t cap = g_capFinalizers ? g_capFinalizers * 2 : 64;
+        g_finalizers = (void**)XRealloc(g_finalizers, cap * sizeof(void*));
+        g_capFinalizers = cap;
+    }
+    // Reserve the queue entry now: a collection must not allocate.
+    if (g_npending + g_nfinalizers + 1 > g_capPending) {
+        size_t cap = g_capPending ? g_capPending * 2 : 64;
+        g_pendingFinalizers = (void**)XRealloc(g_pendingFinalizers, cap * sizeof(void*));
+        g_capPending = cap;
+    }
+    g_finalizers[g_nfinalizers++] = obj;
+}
+
+static void SelectFinalizable(void)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < g_nfinalizers; ++i) {
+        void* obj = g_finalizers[i];
+        CjwChunk* c = FindChunk((uintptr_t)obj);
+        if (c == NULL || TestBit(c->markBits, GranuleOf(c, (uintptr_t)obj))) {
+            g_finalizers[kept++] = obj;
+            continue;
+        }
+        // The caller traces after this loop, so objects reachable only from each other are all selected.
+        g_pendingFinalizers[g_npending++] = obj;
+        MarkRef(obj, "unreachable finalizable object", &g_finalizers[i]);
+    }
+    g_nfinalizers = kept;
+}
+
+typedef struct { void* obj; void (*finalize)(void*, const void*); } FinalizeCall;
+
+static void InvokeFinalize(void* data)
+{
+    const FinalizeCall* call = (const FinalizeCall*)data;
+    call->finalize(call->obj, cjw_obj_ti(call->obj));
+}
+
+void cjw_finalizer_invoke(void* obj)
+{
+    void* method = cjw_finalizer_of(obj);
+    if (method == NULL) { GcIntegrity("finalizing %p, whose type has no finalizer", obj); }
+    FinalizeCall call = { obj, (void (*)(void*, const void*))method };
+    InvokeFinalize(&call);
+}
+
+// Runs the finalizers that are pending on entry; later ones wait for the next allocation or collection.
+void cjw_finalizers_drain(void)
+{
+    if (atomic_load_explicit(&g_npending, memory_order_relaxed) == 0 || cjw_gc_in_progress() || cjw_heap_locked()) {
+        return;
+    }
+    CjwExecContext* ctx = cjw_context();
+    if (ctx->exclusiveDepth) { return; }
+#ifdef __wasm_atomics__
+    if (!ctx->activeDepth) { return; }
+#endif
+    int idle = 0;
+    if (!atomic_compare_exchange_strong(&g_draining, &idle, 1)) { return; }
+    // The interrupted code may be unwinding; its exception and the running object stay rooted here.
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* obj; void* inFlight; } frame =
+        { __cj_root_top, NULL, 2, NULL, ctx->inFlightException };
+    __cj_root_top = (CjwRootFrame*)&frame;
+    size_t left;
+    {
+        CJW_HEAP_GUARD();
+        left = g_npending - g_pendingHead;
+    }
+    for (; left > 0; --left) {
+        {
+            // The queue may have moved while the previous finalizer ran.
+            CJW_HEAP_GUARD();
+            frame.obj = g_pendingFinalizers[g_pendingHead++];
+        }
+        FinalizeCall call = { frame.obj, (void (*)(void*, const void*))cjw_finalizer_of(frame.obj) };
+        ctx->inFlightException = NULL;
+        if (!cjw_call_catching(InvokeFinalize, &call)) { __cj_root_top = (CjwRootFrame*)&frame; }
+    }
+    ctx->inFlightException = frame.inFlight;
+    {
+        CJW_HEAP_GUARD();
+        size_t rest = g_npending - g_pendingHead;
+        if (rest) { memmove(g_pendingFinalizers, g_pendingFinalizers + g_pendingHead, rest * sizeof(void*)); }
+        g_pendingHead = 0;
+        g_npending = rest;
+    }
+    __cj_root_top = frame.prev;
+    atomic_store(&g_draining, 0);
+}
+
 size_t cjw_gc_collect(void)
+{
+    size_t freed = Collect();
+    cjw_finalizers_drain();
+    return freed;
+}
+
+static size_t Collect(void)
 {
     CJW_HEAP_GUARD();
     if (!g_collecting) { return 0; }   // before CJ_MRT_CjRuntimeStart: nothing collects (I-BOOT)
@@ -1225,10 +1360,9 @@ size_t cjw_gc_collect(void)
     g_markSp = 0;
     g_nWeakRefs = 0;
     MarkRoots();
-    while (g_markSp > 0) {
-        CjwMarkEntry entry = g_markStack[--g_markSp];
-        TraceObject(entry.ref, entry.bytes);
-    }
+    DrainMarkStack();
+    SelectFinalizable();
+    DrainMarkStack();
     ClearWeakRefs();
     size_t freed = Sweep();
     g_stats.liveBytes -= freed;
@@ -1387,6 +1521,8 @@ void* cjw_alloc(size_t size, size_t align)
 {
     if (align > CJW_GRANULE) { cjw_unsupported("managed allocation aligned above 8 bytes", CJW_RC_UNSUPPORTED); }
     if (!g_diagnosticsReady) { InitDiagnostics(); }
+    // Finalizers left by an allocation's collection run here, before this allocation has a cell.
+    cjw_finalizers_drain();
     if (!g_redzone) { return cjw_heap_alloc(size); }
     CJW_HEAP_GUARD();
     if (size > SIZE_MAX - CJW_RZ_BYTES) { OutOfMemory(size); }
