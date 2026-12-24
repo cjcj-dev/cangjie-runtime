@@ -588,6 +588,7 @@ public:
         return StackMapLookupResult::PC_MISS;
     }
 
+    U32 GetRecordNum() const { return headerInfo[RECORD_NUM]; }
     U32 GetRegBitsLen() const { return headerInfo[REG_BITS_LEN]; }
     U32 GetSlotBitsLen() const { return headerInfo[SLOT_BITS_LEN]; }
     U32 GetDerivedPtrRows(Uptr startPC, Uptr framePC, U32 totalRows) const

@@ -90,6 +90,39 @@ void EnsureImages()
     gEmptyDesc.returnPollFlag = 1; // This fixture models return-barrier frames.
     gEmptyDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gEmptyDesc.bits) -
         reinterpret_cast<char*>(&gEmptyDesc.stackMapOffset));
+    {
+        size_t emptyBit = 0;
+        auto emptyPut = [&](uint32_t value, unsigned width) {
+            for (unsigned i = 0; i < width; ++i, ++emptyBit) {
+                gEmptyDesc.bits[emptyBit / 8] |= static_cast<uint8_t>(((value >> i) & 1u) << (emptyBit % 8));
+            }
+        };
+        auto emptyVar = [&](uint32_t value) {
+            if (value <= 11) {
+                emptyPut(value, 4);
+            } else {
+                emptyPut(12, 4);
+                emptyPut(value, 8);
+            }
+        };
+        // FramePrologue (frameSize=0, slotFormat=0, savedRegBitmap=0) +
+        // StackMapTable with 1 empty-root row at PC offset 16 (ManagedFrameIp()).
+        emptyVar(0);
+        emptyVar(0);
+        emptyVar(0);
+        emptyVar(1);
+        emptyVar(1);
+        emptyVar(1);
+        emptyVar(1);
+        emptyVar(1);
+        if (CangjieRuntime::HasStackPointerMap()) {
+            emptyVar(0);
+            emptyVar(0);
+        }
+        emptyVar(0);
+        emptyPut(16, 32);
+        emptyPut(0, 4);
+    }
     std::memset(&gReturnDesc, 0, sizeof(gReturnDesc));
     gReturnDesc.stackMapOffset = static_cast<int32_t>(reinterpret_cast<char*>(gReturnDesc.bits) -
         reinterpret_cast<char*>(&gReturnDesc.stackMapOffset));

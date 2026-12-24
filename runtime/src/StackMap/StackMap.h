@@ -331,16 +331,24 @@ public:
         const auto table = descriptor->GetStackMap();
         CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                      frame.GetStartProc(), frame.mFrame.GetIP());
-        return DecodeEntry(FramePrologue(table, false), start, pc, true, stackSlots);
+        return DecodeEntry(FramePrologue(table, false), start, pc, true, stackSlots, true);
     }
 
 private:
     static StackMapEntry DecodeEntry(const FramePrologue& prologue, Uptr start, Uptr pc, bool countDerivedRows,
-                                     StackPtrSlotRow* stackSlots)
+                                     StackPtrSlotRow* stackSlots, bool requireFound = false)
     {
         const U32 format = prologue.GetSlotFormat();
         StackMapTable frames(prologue.GetNextTable(), format);
-        if (frames.GetLookupResult(start, pc) != StackMapLookupResult::FOUND) { return StackMapEntry(false); }
+        const auto lookup = frames.GetLookupResult(start, pc);
+        if (requireFound) {
+            CHECK_DETAIL(lookup == StackMapLookupResult::FOUND,
+                         "managed frame missing stackmap entry startPC=%p ip=%p off=0x%zx reason=%u records=%u",
+                         reinterpret_cast<const void*>(start), reinterpret_cast<const void*>(pc),
+                         static_cast<size_t>(pc - start), static_cast<unsigned>(lookup),
+                         static_cast<unsigned>(frames.GetRecordNum()));
+        }
+        if (lookup != StackMapLookupResult::FOUND) { return StackMapEntry(false); }
         const auto indices = frames.GetIdxSet(start, pc);
         RegTable regs(frames.GetNextTable());
         StackPtrSlotTable slots(regs.GetNextTable(), format);
@@ -356,7 +364,8 @@ private:
 
 public:
     template<class MapType>
-    MapType Build(bool countDerivedRows = std::is_same<MapType, StackPtrMap>::value) const
+    MapType Build(bool countDerivedRows = std::is_same<MapType, StackPtrMap>::value,
+                  bool requireFound = false) const
     {
         ElfUnloadQuiescence::ReadScope metadataReader;
         const auto desc = funcDesc != nullptr ? reinterpret_cast<FuncDescRef>(funcDesc) :
@@ -367,7 +376,7 @@ public:
         CHECK_DETAIL(table != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                      reinterpret_cast<const void*>(startPC), reinterpret_cast<const void*>(framePC));
         FramePrologue prologue(table);
-        auto entry = DecodeEntry(prologue, startPC, framePC, countDerivedRows, nullptr);
+        auto entry = DecodeEntry(prologue, startPC, framePC, countDerivedRows, nullptr, requireFound);
         auto closure = prologue.TakeRegisters();
         if (!entry.IsValid()) {
             return MapType(stackBase, std::move(closure));
@@ -392,9 +401,10 @@ protected:
 // Compiled GC frames do not publish callee-saved locations (HotSpot
 // frame_x86.inline.hpp:455-464). Prologues belong only to movable-stack pointers.
 template<>
-inline HeapReferenceMap StackMapBuilder::Build<HeapReferenceMap>(bool countDerivedRows) const
+inline HeapReferenceMap StackMapBuilder::Build<HeapReferenceMap>(bool countDerivedRows, bool requireFound) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
+    (void)requireFound;
     auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
     auto entry = head.GetStackMapEntry(startPC, framePC, countDerivedRows);
     return entry.IsValid() ? HeapReferenceMap(true, stackBase, entry) : HeapReferenceMap(stackBase);
@@ -402,10 +412,11 @@ inline HeapReferenceMap StackMapBuilder::Build<HeapReferenceMap>(bool countDeriv
 
 // specialization for MethodMap which avoids using malloc().
 template<>
-inline MethodMap StackMapBuilder::Build<MethodMap>(bool countDerivedRows) const
+inline MethodMap StackMapBuilder::Build<MethodMap>(bool countDerivedRows, bool requireFound) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
     (void)countDerivedRows;
+    (void)requireFound;
     auto head = CompressedStackMapHead::GetStackMapHead(startPC, funcDesc, framePC);
     auto entry = head.GetStackMapEntry(startPC, framePC);
     if (!entry.IsValid()) {

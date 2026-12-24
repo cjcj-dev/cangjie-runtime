@@ -4,6 +4,7 @@
 // metadata; an empty root set is distinct from a missing map.
 #include <cstdio>
 #include <csignal>
+#include <memory>
 #include <string>
 #include "CangjieRuntime.h"
 #include "Common/Runtime.h"
@@ -11,8 +12,12 @@
 #include "StackManager.h"
 #include "Exception/Exception.h"
 #include "Exception/EhFrameInfo.h"
+#include "Heap/z/zAddress.hpp"
+#include "Heap/z/zStackWatermark.hpp"
+#include "Mutator/ThreadLocal.h"
 #include "StackMap/StackMap.h"
 #include "UnwindStack/StackFrameCursor.h"
+#include "UnwindStack/StackGrowStackInfo.h"
 #include "gc_unittest.hpp"
 #if defined(__linux__)
 #include "gc_managed_code_fixture.hpp"
@@ -44,10 +49,25 @@ struct Metadata {
     // Start PC: unmapped data unless a descriptor is published in the managed code map.
     uint32_t* code = unmappedCode;
 };
-enum class Entry { HEAD, PROLOGUE, EH, RETURN, CALLER_SP, PROFILE, PROFILE_EMPTY };
+enum class Entry {
+    HEAD,
+    PROLOGUE,
+    EH,
+    RETURN,
+    CALLER_SP,
+    PROFILE,
+    PROFILE_EMPTY,
+    FRAME_ENTRY,
+    PROCESS_MANAGED_FRAME,
+    WATERMARK_PROCESS_FRAME,
+    STACK_GROW,
+    METHOD_MAP,
+    UPDATE_REG_MAP,
+};
 
 void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, const char* message,
-                   bool zeroRootRow = false, bool miss = false)
+                   bool zeroRootRow = false, bool miss = false, const char* detail = nullptr,
+                   bool rowAtOffset4 = false)
 {
     int output[2];
     GC_EXPECT_EQ(pipe(output), 0);
@@ -63,11 +83,15 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             image.descriptor[0] = reinterpret_cast<char*>(image.stackmap) - reinterpret_cast<char*>(image.descriptor);
         }
         if (zeroRootRow) {
-            // Three prologue varints, then one PC=0 row with four zero indices.
+            // Three prologue varints, then one row with four zero indices.
             // All small varints occupy four bits. Register/slot/line tables are empty.
             image.stackmap[1] = 0x10; // record count = 1
             image.stackmap[2] = 0x11; // reg/slot index widths = 1
             image.stackmap[3] = 0x11; // line/derived index widths = 1
+            if (rowAtOffset4) {
+                // With STACK_GROW_OFF, PC_OFF begins at byte 4 bit 4 (36 bits after header start).
+                image.stackmap[4] = 0x40;
+            }
         }
 #if defined(__linux__)
         if (descriptorPresent) {
@@ -128,6 +152,84 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
             std::fprintf(stderr, "CALLER_SP actual=%p expected=%p assertion-executed\n",
                          reinterpret_cast<void*>(actual), reinterpret_cast<void*>(expected));
             if (actual != expected) { _exit(3); }
+        } else if (entry == Entry::FRAME_ENTRY) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            FrameInfo frame(image.code);
+            frame.SetFrameType(FrameType::MANAGED);
+            frame.mFrame.SetIP(image.code + (miss ? 1 : 0));
+            FrameAddress address {};
+            frame.mFrame.SetFA(&address);
+            ElfUnloadQuiescence::ReadScope reader;
+            const auto descriptor = StackMapBuilder::GetFrameDescriptor(frame);
+            if (descriptor == nullptr) { _exit(3); }
+            const auto decoded = StackMapBuilder::GetFrameEntry(frame, descriptor);
+            if (!decoded.IsValid()) { _exit(3); }
+        } else if (entry == Entry::PROCESS_MANAGED_FRAME) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            FrameInfo frame(image.code);
+            frame.SetFrameType(FrameType::MANAGED);
+            frame.mFrame.SetIP(image.code + (miss ? 1 : 0));
+            FrameAddress address {};
+            frame.mFrame.SetFA(&address);
+            RegSlotsMap regSlotsMap;
+            auto mutator = std::make_unique<Mutator>();
+            size_t visited = 0;
+            RootVisitor visitor = [&visited](RootSlot&) { ++visited; };
+            StackFrameCursor::ProcessManagedFrame(visitor, nullptr, regSlotsMap, frame, *mutator);
+            if (visited != 0) { _exit(3); }
+        } else if (entry == Entry::WATERMARK_PROCESS_FRAME) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            struct alignas(16) SyntheticStack {
+                uintptr_t words[16] {};
+                FrameAddress frame {};
+            } stack;
+            auto owner = std::make_unique<Mutator>();
+            ThreadLocal::GetThreadLocalData()->SetMutator(owner.get());
+            auto& context = owner->GetUnwindContext();
+            context.frameInfo.mFrame.SetFA(&stack.frame);
+            context.frameInfo.mFrame.SetIP(image.code + (miss ? 1 : 0));
+            context.frameInfo.mFrame.SetSP(reinterpret_cast<uintptr_t>(&stack.words[1]));
+            context.SetUnwindContextStatus(UnwindContextStatus::RISKY);
+            owner->SetManagedContext(true);
+            owner->SetStackTopAddr(reinterpret_cast<uintptr_t>(&stack));
+            owner->SetStackSize(sizeof(stack));
+            const uint32_t savedEpoch = *ZPointerStoreGoodMaskLowOrderBitsAddr;
+            *ZPointerStoreGoodMaskLowOrderBitsAddr = savedEpoch == 7 ? 8 : 7;
+            StackWatermarkSet::on_safepoint(*owner);
+            if (!owner->GetStackWatermark().processing_started() || !owner->GetStackWatermark().IsDone()) { _exit(3); }
+        } else if (entry == Entry::STACK_GROW) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            FrameInfo frame(image.code);
+            frame.SetFrameType(FrameType::MANAGED);
+            frame.mFrame.SetIP(image.code + (miss ? 1 : 0));
+            FrameAddress address {};
+            frame.mFrame.SetFA(&address);
+            RegSlotsMap regSlotsMap;
+            auto mutator = std::make_unique<Mutator>();
+            size_t visited = 0;
+            StackPtrVisitor visitor = [&visited](ObjectRef&) { ++visited; };
+            DerivedPtrVisitor derived = [&visited](BasePtrType, DerivedSlot&) { ++visited; };
+            StackGrowStackInfo info(&mutator->GetUnwindContext());
+            info.RecordStackPtrsImpl(visitor, visitor, derived, regSlotsMap, frame, *mutator);
+            if (visited != 0) { _exit(3); }
+        } else if (entry == Entry::METHOD_MAP) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            StackMapBuilder builder(pc, pc + (miss ? 4 : 0), 0, reinterpret_cast<uint64_t*>(image.descriptor));
+            MethodMap methodMap = builder.Build<MethodMap>();
+            const uint32_t lineNumber = methodMap.IsValid() ? methodMap.GetLineNum() : 0;
+            if (methodMap.IsValid() || lineNumber != 0) { _exit(3); }
+        } else if (entry == Entry::UPDATE_REG_MAP) {
+            const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
+            FrameInfo frame(image.code);
+            frame.SetFrameType(FrameType::MANAGED);
+            frame.mFrame.SetIP(image.code + (miss ? 1 : 0));
+            FrameAddress address {};
+            frame.mFrame.SetFA(&address);
+            std::vector<FrameInfo> frames { frame };
+            StackFrameStream stream(frames);
+            stream.Start();
+            stream.Next();
+            if (!stream.IsDone()) { _exit(3); }
         } else {
 #if defined(__x86_64__)
             const GcUnit::StackMapConfigScope mapConfig(StackGrowConfig::STACK_GROW_OFF);
@@ -162,6 +264,9 @@ void CheckMetadata(Entry entry, bool descriptorPresent, bool stackmapPresent, co
     if (message != nullptr && entry != Entry::PROLOGUE) {
         target = target && transcript.find("startPC=") != std::string::npos && transcript.find("ip=") != std::string::npos;
     }
+    if (detail != nullptr) {
+        target = target && transcript.find(detail) != std::string::npos;
+    }
     std::fprintf(stderr, "METADATA_TARGET entry=%d desc=%d map=%d status=%d target=%d assertion-executed\n",
                  int(entry), descriptorPresent, stackmapPresent, status, target);
     GC_EXPECT_TRUE(target);
@@ -175,6 +280,78 @@ GC_TEST(ManagedMetadata, ProloguePresent) { CheckMetadata(Entry::PROLOGUE, true,
 GC_TEST(ManagedMetadata, EhAbsentDescriptor) { CheckMetadata(Entry::EH, false, false, "managed frame missing funcdesc"); }
 GC_TEST(ManagedMetadata, EhAbsentStackMap) { CheckMetadata(Entry::EH, true, false, "managed frame missing stackmap"); }
 GC_TEST(ManagedMetadata, EhPresent) { CheckMetadata(Entry::EH, true, true, nullptr); }
+GC_TEST(ManagedMetadata, FrameEntryZeroEntries)
+{
+    CheckMetadata(Entry::FRAME_ENTRY, true, true, "managed frame missing stackmap entry", false, false,
+                  "off=0x0 reason=1 records=0");
+}
+GC_TEST(ManagedMetadata, FrameEntryPcMiss)
+{
+    CheckMetadata(Entry::FRAME_ENTRY, true, true, "managed frame missing stackmap entry", true, true,
+                  "off=0x4 reason=2 records=1");
+}
+GC_TEST(ManagedMetadata, FrameEntryZeroRoots)
+{
+    CheckMetadata(Entry::FRAME_ENTRY, true, true, nullptr, true, false);
+}
+GC_TEST(ManagedMetadata, ProcessManagedFrameZeroEntries)
+{
+    CheckMetadata(Entry::PROCESS_MANAGED_FRAME, true, true, "managed frame missing stackmap entry", false, false,
+                  "off=0x0 reason=1 records=0");
+}
+GC_TEST(ManagedMetadata, ProcessManagedFramePcMiss)
+{
+    CheckMetadata(Entry::PROCESS_MANAGED_FRAME, true, true, "managed frame missing stackmap entry", true, true,
+                  "off=0x4 reason=2 records=1");
+}
+GC_TEST(ManagedMetadata, ProcessManagedFrameZeroRoots)
+{
+    CheckMetadata(Entry::PROCESS_MANAGED_FRAME, true, true, nullptr, true, false);
+}
+GC_TEST(ManagedMetadata, WatermarkProcessFrameZeroEntries)
+{
+    CheckMetadata(Entry::WATERMARK_PROCESS_FRAME, true, true, "managed frame missing stackmap entry", false, true,
+                  "off=0x4 reason=1 records=0");
+}
+GC_TEST(ManagedMetadata, WatermarkProcessFramePcMiss)
+{
+    CheckMetadata(Entry::WATERMARK_PROCESS_FRAME, true, true, "managed frame missing stackmap entry", true, true,
+                  "off=0x4 reason=2 records=1");
+}
+GC_TEST(ManagedMetadata, WatermarkProcessFrameZeroRoots)
+{
+    CheckMetadata(Entry::WATERMARK_PROCESS_FRAME, true, true, nullptr, true, true, nullptr, true);
+}
+GC_TEST(ManagedMetadata, StackGrowZeroEntries)
+{
+    CheckMetadata(Entry::STACK_GROW, true, true, "managed frame missing stackmap entry", false, false,
+                  "off=0x0 reason=1 records=0");
+}
+GC_TEST(ManagedMetadata, StackGrowPcMiss)
+{
+    CheckMetadata(Entry::STACK_GROW, true, true, "managed frame missing stackmap entry", true, true,
+                  "off=0x4 reason=2 records=1");
+}
+GC_TEST(ManagedMetadata, StackGrowZeroRoots)
+{
+    CheckMetadata(Entry::STACK_GROW, true, true, nullptr, true, false);
+}
+GC_TEST(ManagedMetadata, MethodMapZeroEntriesGraceful)
+{
+    CheckMetadata(Entry::METHOD_MAP, true, true, nullptr, false, true);
+}
+GC_TEST(ManagedMetadata, MethodMapPcMissGraceful)
+{
+    CheckMetadata(Entry::METHOD_MAP, true, true, nullptr, true, true);
+}
+GC_TEST(ManagedMetadata, UpdateRegisterMapZeroEntriesGraceful)
+{
+    CheckMetadata(Entry::UPDATE_REG_MAP, true, true, nullptr, false, true);
+}
+GC_TEST(ManagedMetadata, UpdateRegisterMapPcMissGraceful)
+{
+    CheckMetadata(Entry::UPDATE_REG_MAP, true, true, nullptr, true, true);
+}
 #if defined(__x86_64__)
 GC_TEST(ManagedMetadata, ProfileAbsentDescriptor) { CheckMetadata(Entry::PROFILE, false, false, nullptr); }
 GC_TEST(ManagedMetadata, ProfileEmpty) { CheckMetadata(Entry::PROFILE_EMPTY, false, false, nullptr); }

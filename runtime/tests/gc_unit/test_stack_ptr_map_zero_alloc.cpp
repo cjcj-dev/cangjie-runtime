@@ -9,13 +9,17 @@
 //    covering both gc*Root and stackPtr*Root without pushing to rootsList, and
 //    ZStackWatermark closing distant frames referenced solely via gcRegRoot.
 
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 #if defined(__linux__)
 #include <malloc.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #include "Cangjie.h"
@@ -656,14 +660,39 @@ GC_TEST(StackWatermarkPrecise, GrowOffScansUnmappedLocal)
     GC_EXPECT_TRUE(chain.Walk() > chain.target);
 }
 
-GC_TEST(StackWatermarkPrecise, MissingSenderEntryScansUnmappedLocal)
+#if defined(__linux__)
+GC_TEST(StackWatermarkPrecise, MissingSenderEntryAbortsFailClosed)
 {
-    GcRegOnlyWatermarkChain chain(SenderRoot::GcRegister, 1 | 2 | 4);
-    MakeRawOutPointerChain(chain, 0);
-    chain.frames[0][57] = reinterpret_cast<uintptr_t>(chain.descStorage.pc + 3); // no row at PC 12
-    chain.frames[1][48] = chain.target;
-    GC_EXPECT_TRUE(chain.Walk() > chain.target);
+    int output[2];
+    GC_EXPECT_EQ(pipe(output), 0);
+    const pid_t child = fork();
+    GC_EXPECT_TRUE(child >= 0);
+    if (child == 0) {
+        close(output[0]);
+        if (dup2(output[1], STDERR_FILENO) < 0) { _exit(126); }
+        close(output[1]);
+        signal(SIGABRT, SIG_DFL);
+        GcRegOnlyWatermarkChain chain(SenderRoot::GcRegister, 1 | 2 | 4);
+        MakeRawOutPointerChain(chain, 0);
+        chain.frames[0][57] = reinterpret_cast<uintptr_t>(chain.descStorage.pc + 3); // no row at PC 12
+        chain.frames[1][48] = chain.target;
+        (void)chain.Walk();
+        _exit(0);
+    }
+    close(output[1]);
+    std::string transcript;
+    char buffer[512];
+    ssize_t count;
+    while ((count = read(output[0], buffer, sizeof(buffer))) > 0) { transcript.append(buffer, count); }
+    close(output[0]);
+    int status = 0;
+    GC_EXPECT_EQ(waitpid(child, &status, 0), child);
+    const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT &&
+        transcript.find("managed frame missing stackmap entry") != std::string::npos &&
+        transcript.find("off=0xc reason=2 records=2") != std::string::npos;
+    GC_EXPECT_TRUE(aborted);
 }
+#endif
 
 #if defined(__linux__)
 GC_TEST(StackWatermarkPrecise, ReturnSafepointSavedRaxClosesFrameEight)
