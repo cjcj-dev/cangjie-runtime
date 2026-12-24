@@ -202,6 +202,34 @@ void queue_throw(void)
     assert(CJ_MCC_NewCJThreadNoReturn(ThrowTask, Leaf(), NULL, leaf));
 }
 
+// A cooperative task suspends while host calls keep entering.
+static void SuspendTask(void* unit, void* arg, void* type)
+{
+    (void)unit; (void)arg; (void)type;
+    CjwExecContext* self = cjw_context();
+    assert(self != parent);
+    Suspend(NULL);
+    assert(cjw_context() == self && self->rootTop == &__cj_root_top && self->taskRoot == arg);
+    assert(cjw_heap_is_object(arg));
+}
+void queue_suspend(void)
+{
+    parent = cjw_context();
+    parentFrame = (Frame){ NULL, NULL, 1, Leaf() };
+    __cj_root_top = (CjwRootFrame*)&parentFrame;
+    assert(CJ_MCC_NewCJThreadNoReturn(SuspendTask, Leaf(), NULL, leaf));
+}
+int host_during_suspend(void)
+{
+    if (cjw_context() != parent || parent->rootTop != &__cj_root_top || __cj_root_top) { return 0; }
+    Frame f = { NULL, NULL, 1, Leaf() };
+    __cj_root_top = (CjwRootFrame*)&f;
+    cjw_collect();
+    __cj_root_top = NULL;
+    return cjw_heap_is_object(f.root) && cjw_heap_is_object(parentFrame.root);
+}
+void overlap_test(void) { cjw_jspi_call(SuspendImport, NULL); }
+
 int parent_restored(void)
 {
     return cjw_context() == parent && parent->rootTop == &__cj_root_top &&

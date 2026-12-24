@@ -86,6 +86,9 @@ void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root);
 // Generated suspending imports use the protected call boundary.
 void cjw_jspi_call(CjwCall import, void* arg);
 void cjw_trace_suspended(CjwVisitChain chain, CjwVisitRoot root);
+CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop);
+void cjw_leave_host(CjwExecContext* owner, CjwRootFrame** hostTop);
+void cjw_diag(const char* fmt, ...);
 
 uint32_t cjw_handle_acquire(void* object, uint32_t kind);
 void* cjw_handle_deref(uint32_t handle, uint32_t kind);

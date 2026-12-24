@@ -107,6 +107,32 @@ void cjw_restore_activity(unsigned depth)
 
 void cjw_resume(void) { cjw_restore_activity(1); }
 
+// The suspended task keeps `ownerTop`. Calls that enter meanwhile run in the host context, whose own frames
+// stay reachable through the returned slot. Returns NULL when the host context itself is suspending.
+CjwRootFrame** cjw_enter_host(CjwRootFrame** ownerTop)
+{
+    if (current == &local || !local.rootTop) { return NULL; }
+    LockRegistry();
+    CjwRootFrame** hostTop = local.rootTop;
+    // A task suspended inside an exclusive scope must still block draining.
+    local.exclusiveDepth = current->exclusiveDepth;
+    local.rootTop = &__cj_root_top;
+    current->rootTop = ownerTop;
+    current = &local;
+    UnlockRegistry();
+    return hostTop;
+}
+
+void cjw_leave_host(CjwExecContext* owner, CjwRootFrame** hostTop)
+{
+    LockRegistry();
+    local.exclusiveDepth = 0;
+    local.rootTop = hostTop;
+    owner->rootTop = &__cj_root_top;
+    current = owner;
+    UnlockRegistry();
+}
+
 void cjw_safepoint(void)
 {
 #ifdef __wasm_atomics__

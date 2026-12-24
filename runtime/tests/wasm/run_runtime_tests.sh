@@ -19,7 +19,8 @@ for mode in default wasi-threads js-threads; do
              _initialize cjw_reactor_check_ready cjw_reactor_state cjw_reactor_leave cjw_reactor_dispose
              __wasm_call_ctors CJ_MRT_CjRuntimeInit CJ_MRT_PreInitializePackage init_count init_throw guest_depth cjw_gc_enabled
              live_handle handle_roots cjw_handle_deref reenter_throw suspended_count after_rejection
-             queue_throw cjw_sched_drain_one parent_restored after_task)
+             queue_throw cjw_sched_drain_one parent_restored after_task
+             queue_suspend host_during_suspend overlap_test)
     linkflags=()
     if [[ $mode != default ]]; then
         modeflags=(-matomics -mbulk-memory -pthread -DCJW_THREADS=1)

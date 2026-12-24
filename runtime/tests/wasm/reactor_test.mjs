@@ -100,6 +100,39 @@ async function task() {
   console.log('PASS B4 cooperative task exception, parent roots, subsequent GC and drain');
 }
 
-const cases = { lifecycle, library, rejection, task };
+async function taskSuspend() {
+  const { e, settle } = await instance();
+  e._initialize();
+  e.queue_suspend();
+  const pending = WebAssembly.promising(e.cjw_sched_drain_one)();
+  assert.equal(e.suspended_count(), 1);
+  assert.equal(e.host_during_suspend(), 1, 'host calls must run in the host context with both root chains alive');
+  e.reenter_test();
+  settle().resolve();
+  assert.equal(await pending, 1);
+  assert.equal(e.suspended_count(), 0);
+  assert.equal(e.parent_restored(), 1);
+  console.log('PASS cooperative task suspension, host context while suspended, task context on resume');
+}
+
+async function overlap() {
+  for (const start of [e => e.suspend_test, e => { e.queue_suspend(); return e.cjw_sched_drain_one; }]) {
+    const { e, settle } = await instance();
+    e._initialize();
+    const first = WebAssembly.promising(start(e))();
+    const { resolve } = settle();
+    await assert.rejects(WebAssembly.promising(e.overlap_test)(), WebAssembly.RuntimeError);
+    assert.equal(e.suspended_count(), 1, 'the refused call must not register a suspension');
+    resolve();
+    await first;
+    assert.equal(e.suspended_count(), 0);
+    const again = WebAssembly.promising(e.overlap_test)();
+    settle().resolve();
+    await again;
+  }
+  console.log('PASS overlapping suspension traps, first call resumes, stack is reusable');
+}
+
+const cases = { lifecycle, library, rejection, task, taskSuspend, overlap };
 if (process.argv[3]) await cases[process.argv[3]]();
 else for (const run of Object.values(cases)) await run();
