@@ -368,6 +368,11 @@ function(add_cangjie_library target_name)
             list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O0>")
             # .bc files is for LTO mode and LTO mode does not support -Os and -Oz.
             list(APPEND COMPILE_BC_CMD "-O0")
+        elseif(CANGJIE_WASM)
+            # At -O2 cjc compiles inlined Iterator chains such as `it.map { ... } |> collectArray` into wasm32 indirect
+            # calls with the wrong signature, which trap.
+            list(APPEND COMPILE_CMD "-O1")
+            list(APPEND COMPILE_BC_CMD "-O1")
         else()
             set(_cangjie_opt_level "${CANGJIE_STDLIB_OPT_LEVEL}")
             if(NOT _cangjie_opt_level)
