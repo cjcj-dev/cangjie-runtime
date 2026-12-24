@@ -1522,6 +1522,13 @@ Returns:
 
 - [Tokens](ast_package_classes.md#class-tokens) - The attributes of the current node.
 
+> **Note:**
+>
+> - Attributes are returned as tokens. Identifier-shaped attributes (e.g. `attr1` in `@Attribute[attr1]`) are [IDENTIFIER](ast_package_enums.md#identifier) tokens whose value is the attribute text.
+> - Attributes written as double-quoted string literals (e.g. `@Attribute["a.b"]`) are [STRING_LITERAL](ast_package_enums.md#string_literal) tokens whose value is the raw text between the quotes, with escape sequences preserved verbatim. For example, the token produced by `@Attribute["a\nb"]` has the value `a\nb` (the characters `\` and `n`), not a newline character.
+> - Attributes written as single-quoted string literals (e.g. `@Attribute['a"b']`) are [SINGLE_QUOTED_STRING_LITERAL](ast_package_enums.md#single_quoted_string_literal) tokens whose value is likewise the raw text between the quotes.
+> - [hasAttr](#func-hasattrstring) compares against the value of the attribute tokens, so a string-literal attribute should be queried with the text between the quotes.
+
 ### func hasAttr(String)
 
 ```cangjie
@@ -1537,6 +1544,10 @@ Parameters:
 Returns:
 
 - [Bool](../../core/core_package_api/core_package_intrinsics.md#bool) - Returns true if the current node has the attribute; otherwise, false.
+
+> **Note:**
+>
+> - Attributes are compared against the value of the tokens returned by [getAttrs](#func-getattrs). Identifier attributes have the attribute text as their value; double- and single-quoted string-literal attributes have the raw text between the quotes as their value (escape sequences preserved verbatim). For example, `@Attribute["a.b"]` is queried with `hasAttr("a.b")`, `@Attribute['a"b']` is queried with `hasAttr("a\"b")`, and `@Attribute["a\nb"]` is queried with the text `a\nb` (the characters `\` and `n`).
 
 ### func toTokens()
 
@@ -9458,6 +9469,13 @@ Function: Converts [Tokens](ast_package_classes.md#class-tokens) to the [String]
 Returns:
 
 - [String](../../core/core_package_api/core_package_structs.md#struct-string) - The converted string.
+
+> **Note:**
+>
+> - [Tokens](ast_package_classes.md#class-tokens) produced by real lexing (for example, the results of `parseTokens` or `cangjieLex`, or tokens obtained from macro expansion) are rendered byte for byte.
+> - For string-family tokens (such as `STRING_LITERAL`, `MULTILINE_STRING`, `MULTILINE_RAW_STRING`, `JSTRING_LITERAL`, and `RUNE_LITERAL`) constructed manually through the public constructors, if the value cannot re-lex to the same token inside its quotes (for example, the value carries a bare quote mark, a raw line break, an unterminated `${`, an unescaped triple-quote run, or a raw-string value whose closing-delimiter sequence appears in the value), the minimal set of breakout characters is escaped at this rendering boundary, so that the rendered text re-lexes to a single token with the same content and stays free of content injection.
+> - For tokens of kind `MULTILINE_RAW_STRING`, when `delimiterNum` is not large enough to prevent a quote-mark + `#` run inside the value from forming the closing delimiter, the number of `#` characters on both sides is increased automatically.
+> - Callers that rely on byte-for-byte comparison of the rendered text of such hand-constructed values need to adapt.
 
 ### operator func +(Token)
 

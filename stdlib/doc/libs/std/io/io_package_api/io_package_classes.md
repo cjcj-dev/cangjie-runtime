@@ -177,6 +177,13 @@ public func read(buffer: Array<Byte>): Int64
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 buffer 为空时，抛出异常。
 
+> **注意：**
+>
+> - 空 `buffer`（长度为 0）的行为取决于内部状态：缓冲区中尚有待读数据或数据源尚未耗尽时，抛出 [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception)；缓冲区已空且数据源已耗尽时，返回 0。
+> - 预取一旦从数据源读到 0 字节（即数据源已耗尽），后续 `read` 不再调用数据源（EOF 被缓存）。
+> - 任何 `seek` 调用都会清除 EOF 缓存并清空内部缓冲，下一次需要读取数据的 `read` 会重新探测数据源——即使光标位置未变化，也会产生一次对数据源的读取调用。
+> - 依赖数据源读取次数进行流量控制或统计的调用方需要留意上述语义。
+
 示例：
 
 <!-- verify -->
@@ -338,6 +345,12 @@ extend<T> BufferedInputStream<T> <: Resource where T <: Resource
 ```
 
 功能：为 [BufferedInputStream](./io_package_classes.md#class-bufferedinputstreamt-where-t--inputstream) 实现 [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) 接口，该类型对象可在 `try-with-resource` 语法上下文中实现自动资源释放。
+
+> **注意：**
+>
+> - 该实现为条件化实现：仅当绑定的底层流类型 `T` 同样实现了 [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) 时，本类实例才拥有 `close`/`isClosed` 成员。
+> - 当底层流未实现 `Resource`（如 [ChainedInputStream](io_package_classes.md#class-chainedinputstreamt-where-t--inputstream)）时，整个包装栈不满足 `T <: Resource` 约束，`close`/`isClosed` 不可用，`try-with-resource` 语法也无法作用于该包装栈；此时需要保留最内层真实资源（如 File）的引用并手动调用其 `close`，否则可能造成文件描述符等资源泄漏。
+> - 组合包装栈时，建议将需要自动资源管理的流置于栈的最内层，或确保中间包装器的底层类型实现了 `Resource`。
 
 父类型：
 
@@ -553,6 +566,10 @@ public prop position: Int64
 
 类型：[Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 
+> **注意：**
+>
+> `position` 反映的是底层流的物理光标位置：本类读取时会预取数据填充内部缓冲，使底层光标领先于逻辑消费位置（例如逻辑上仅读取 2 字节后，底层可能已预取整个缓冲容量，此时 `position` 返回物理位置而非 2）。基于该位置进行相对寻址的影响见 `seek` 的说明。
+
 示例：
 
 <!-- verify -->
@@ -680,6 +697,10 @@ public func seek(sp: SeekPosition): Int64
 异常：
 
 - [IOException](io_package_exceptions.md#class-ioexception) - 当指定的位置位于流中数据头部之前时，抛出异常。
+
+> **注意：**
+>
+> `SeekPosition.Current(n)` 基于底层流的物理光标（而非逻辑消费位置）计算落点。由于预取，底层物理光标通常领先于逻辑消费位置，直接使用 `Current` 相对寻址可能落点错误甚至越过数据末尾；相对定位前请先用 `seek(SeekPosition.Begin(n))` 从数据起始处定位。
 
 示例：
 
@@ -1098,6 +1119,12 @@ extend<T> BufferedOutputStream<T> <: Resource where T <: Resource
 ```
 
 功能：为 [BufferedOutputStream](./io_package_classes.md#class-bufferedoutputstreamt-where-t--outputstream) 实现 [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) 接口，该类型对象可在 `try-with-resource` 语法上下文中实现自动资源释放。
+
+> **注意：**
+>
+> - 该实现为条件化实现：仅当绑定的底层流类型 `T` 同样实现了 [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) 时，本类实例才拥有 `close`/`isClosed` 成员。
+> - 当底层流未实现 `Resource`（如 [MultiOutputStream](io_package_classes.md#class-multioutputstreamt-where-t--outputstream)）时，整个包装栈不满足 `T <: Resource` 约束，`close`/`isClosed` 不可用，`try-with-resource` 语法也无法作用于该包装栈；此时需要保留最内层真实资源（如 File）的引用并手动调用其 `close`，否则可能造成文件描述符等资源泄漏。
+> - 组合包装栈时，建议将需要自动资源管理的流置于栈的最内层，或确保中间包装器的底层类型实现了 `Resource`。
 
 父类型：
 
@@ -1522,6 +1549,8 @@ public class ByteBuffer <: IOStream & Seekable {
 
 功能：基于 [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> 数据类型，提供对字节流的写入、读取等操作。
 
+ByteBuffer 的底层数组在容量不足时自动扩容：按扩容前容量的约 1.5 倍（不足则按所需容量）分配新数组并整体拷贝，扩容瞬间新旧数组同时存在。因此持续写入 N 字节的过程中，瞬时内存峰值约为数据量的 2~2.5 倍，最终容量通常为数据量的 1~1.5 倍。若能预估数据量，建议通过 init(capacity) 指定足够初始容量，或预先调用 reserve，避免多次扩容带来的瞬时峰值。内存不足时将抛出 OutOfMemoryError（Error 类型，无法通过 catch (e: Exception) 捕获）。
+
 > **注意：**
 >
 > 本类非线程安全。多个线程并发调用同一实例的方法可能产生数据竞争（如数据丢失、状态不一致或异常），并发共享时需要外部同步保护。
@@ -1646,6 +1675,11 @@ public init(source: Array<Byte>)
 
 功能：根据传入的数组构造 [ByteBuffer](io_package_classes.md#class-bytebuffer) 实例。
 
+> **注意：**
+>
+> - ByteBuffer 直接持有传入的数组作为内部存储：对 `source` 的修改会反映到缓冲区中，对缓冲区内容的修改也会影响 `source`。
+> - 缓冲区扩容导致底层数组重新分配后，`source` 与缓冲区脱钩，此后两者的修改互不影响。
+
 参数：
 
 - source: [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> - 传入的数组。
@@ -1728,6 +1762,7 @@ public exclave init(this @local!, capacity: Int64)
 >
 > - 实验性 API，仅用于测试验证，规范和实现仍可能发生变化，请谨慎使用。
 > - 不支持平台：OpenHarmony。
+> - 该实验性构造器抛出的错误消息为独立文本，非标准消息模板，可能与标准构造器的错误消息不同。
 
 参数：
 
@@ -1789,6 +1824,7 @@ public func bytes(): Array<Byte>
 > **注意：**
 >
 > - 缓冲区进行读取，写入或重置等修改操作会导致这个切片失效。
+> - 缓冲区扩容（如 `reserve`、`setLength` 或写入触发底层数组重新分配）后，此切片与缓冲区脱钩，对缓冲区的后续修改不再反映到该切片中，也不会再随之更新，需重新调用 `bytes()` 获取新视图。
 > - 对切片的修改会影响缓冲区的内容。
 
 返回值：
@@ -2024,6 +2060,10 @@ public func readByte(): ?Byte
 
 - ?[Byte](../../core/core_package_api/core_package_types.md#type-byte) - 读取到的数据。读取失败时会返回 `None`。
 
+> **注意：**
+>
+> 当光标越过数据末尾后（如经 `seek` 越过流末尾），调用本方法将抛出 IndexOutOfBoundsException，而非返回 `None`；调用方应将光标保持在数据范围内，或对越界调用进行异常处理。
+
 示例：
 
 <!-- verify -->
@@ -2070,6 +2110,8 @@ public func reserve(additional: Int64): Unit
 > - 否则按以下两者计算最大者执行扩容：
 >     - 原始容量的 1.5 倍（结果向下取整）
 >     - 处于读模式（length ≥ 0）时为「原始容量 + additional」；处于写模式（length < 0，由 seek 越过现有数据尾部触发）时为「已使用容量 + additional」。
+> - 扩容时将分配新数组并整体拷贝，扩容瞬间新旧两块数组同时存在，瞬时内存约为扩容后容量的 2 倍。
+> - 内存不足时抛出 OutOfMemoryError（Error 类型，无法通过 catch (e: Exception) 捕获）。
 
 参数：
 
@@ -2142,6 +2184,7 @@ public exclave func reserve(this @local!, additional: Int64): Unit
 >     - 1.当前容量（扩容前缓冲区的容量）的 1.5 倍（结果向下取整）。
 >     - 2.所需最小容量：光标未越过数据末尾时为当前容量 + additional；光标已越过数据末尾时为光标位置 + additional。
 > - additional 为 0 不保证不扩容：若光标已被 seek 到超出当前容量的位置，即使 additional 为 0 也会按上述规则扩容。
+> - 扩容时将分配新数组并整体拷贝，扩容瞬间新旧两块数组同时存在，瞬时内存约为扩容后容量的 2 倍；内存不足时抛出 OutOfMemoryError（Error 类型，无法通过 catch (e: Exception) 捕获）。
 
 > **注意：**
 >
@@ -2210,6 +2253,13 @@ public func seek(sp: SeekPosition): Int64
 >
 > - 指定的位置不能位于流中数据头部之前。
 > - 指定位置可以超过流中数据末尾。
+
+> **注意：**
+>
+> - `SeekPosition.Begin(offset)` 不做上界校验：任意大的 `offset` 都会成功返回，光标被放置到可能远超数据末尾的位置。
+> - 光标越过数据末尾后（`seek` 返回值大于数据末尾偏移）：`read` 抛出 IllegalArgumentException（此时内部剩余长度记录为负值）；`readByte()` 抛出 IndexOutOfBoundsException 而非返回 `None`；`bytes()` 抛出 IndexOutOfBoundsException；`remainLength` 返回负值。
+> - 极值入参下三个锚点的异常族并不一致：`Begin(Int64.Max)` 成功返回、`End(Int64.Max)` 在数据末尾偏移大于 0 时因求和溢出抛出 OverflowException（空 buffer 或数据已耗尽时不溢出，成功返回）、`Current(Int64.Min)` 因落点位于数据头部之前抛出 IOException。
+> - 调用方应将 `seek` 落点控制在 `[0, 数据末尾]` 区间内，并对极值入参进行前置校验。
 
 参数：
 
@@ -2327,7 +2377,7 @@ First byte: 86
 public func setLength(length: Int64): Unit
 ```
 
-功能：将当前数据修改为指定长度。该操作不会改变 seek 的偏移。
+功能：将当前数据修改为指定长度。当 `length` 不小于当前光标位置时，该操作不会改变光标的位置；当 `length` 收缩到小于当前光标位置时，光标位置会被重置为 `length`。
 
 参数：
 
@@ -2337,6 +2387,10 @@ public func setLength(length: Int64): Unit
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 `length` 小于 0 时，抛此异常。
 - [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 length 过大导致扩容后的缓冲区大小超过 [Int64](../../core/core_package_api/core_package_intrinsics.md#int64) 的最大值时，抛出异常。
+
+> **注意：**
+>
+> 当 `length` 超过实际可用内存时（如 `Int64.Max` 或 `Int64.Max / 2`），扩容请求不会在数学校验层被拦截，将以 OutOfMemoryError（Error 类型，无法通过 `catch (e: Exception)` 捕获）终止进程。传入超大值前请先评估实际可用内存。
 
 示例：
 
@@ -2624,7 +2678,7 @@ Error: Invalid argument 'input': the array of input streams cannot be empty.
 public func read(buffer: Array<Byte>): Int64
 ```
 
-功能：依次从绑定 [InputStream](io_package_interfaces.md#interface-inputstream) 数组中读出数据到 buffer 中。
+功能：依次从绑定 [InputStream](io_package_interfaces.md#interface-inputstream) 数组中读出数据到 buffer 中。当所有输入流均已读取完毕时，返回 0 表示流结束（此时即使 `buffer` 为空也不会抛出异常）。
 
 > **注意：**
 >
@@ -2642,7 +2696,7 @@ public func read(buffer: Array<Byte>): Int64
 
 异常：
 
-- [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 buffer 为空时，抛出异常。
+- [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 `buffer` 为空且仍有输入流未读取完毕时，抛出异常。
 
 示例：
 
@@ -3054,6 +3108,10 @@ public func readToEnd(): String
 异常：
 
 - [ContentFormatException](io_package_exceptions.md#class-contentformatexception) - 当读取到非法字符时，抛出异常。
+
+> **注意：**
+>
+> 读取结束（数据耗尽）后，底层流的光标仍位于数据末尾；但随后访问 `position` 时，由于内部缓冲已处于 EOF 状态，会触发一次 `seek(Current(1))` 使底层光标推进到数据末尾之后（例如 3 字节数据的底层光标由 3 变为 4），同时清空内部缓冲状态。即访问 `position` 本身会推进底层光标并改变流状态，依赖底层流 `position` 进行精确位置计算的调用方需留意。
 
 示例：
 
@@ -3631,6 +3689,10 @@ public func write(v: Float16): Unit
 
 - v: [Float16](../../core/core_package_api/core_package_intrinsics.md#float16) - [Float16](../../core/core_package_api/core_package_intrinsics.md#float16) 类型的实例。
 
+> **注意：**
+>
+> 浮点值按四舍五入到 6 位小数（`%f` 风格）格式化写出：第 7 位及之后的精度被舍入丢弃，量级过小的值整体归零（写出为 `0.000000`），超大值展开为长数字串而不使用科学计数法。写出的字符串经解析无法还原原值；需要可往返或科学计数法表示时，请先将浮点值转换为所需格式的字符串后再写入。
+
 示例：
 
 <!-- verify -->
@@ -3668,6 +3730,10 @@ public func write(v: Float32): Unit
 
 - v: [Float32](../../core/core_package_api/core_package_intrinsics.md#float32) - [Float32](../../core/core_package_api/core_package_intrinsics.md#float32) 类型的实例。
 
+> **注意：**
+>
+> 浮点值按四舍五入到 6 位小数（`%f` 风格）格式化写出：第 7 位及之后的精度被舍入丢弃，量级过小的值整体归零（写出为 `0.000000`），超大值展开为长数字串而不使用科学计数法。写出的字符串经解析无法还原原值；需要可往返或科学计数法表示时，请先将浮点值转换为所需格式的字符串后再写入。
+
 示例：
 
 <!-- verify -->
@@ -3704,6 +3770,10 @@ public func write(v: Float64): Unit
 参数：
 
 - v: [Float64](../../core/core_package_api/core_package_intrinsics.md#float64) - [Float64](../../core/core_package_api/core_package_intrinsics.md#float64) 类型的实例。
+
+> **注意：**
+>
+> 浮点值按四舍五入到 6 位小数（`%f` 风格）格式化写出：第 7 位及之后的精度被舍入丢弃（如 3.141592653589793 写出为 `3.141593`，由第 7 位的 6 进位得到），量级过小的值整体归零（如 5e-324 写出为 `0.000000`），超大值展开为长数字串而不使用科学计数法（如 1e308 展开为 309 位数字）。写出的字符串经解析无法还原原值；需要可往返或科学计数法表示时，请先将浮点值转换为所需格式的字符串后再写入。
 
 示例：
 

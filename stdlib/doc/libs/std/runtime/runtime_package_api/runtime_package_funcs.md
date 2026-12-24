@@ -48,6 +48,12 @@ public func dumpHeapData(path: Path): Unit
 
 功能：生成堆内存快照信息，写入指定路径的文件。
 
+> **注意：**
+>
+> - 如果 `path` 处已经存在文件，该文件由创建方创建和维护，请确保该文件的权限符合安全要求。
+> - `path` 是符号链接时，快照会写入该链接指向的文件；该文件已存在时，原有内容会被覆盖。
+> - 请将快照文件保存在自己信任且安全的目录中。
+
 参数：
 
 - path: [Path](../../fs/fs_package_api/fs_package_structs.md#struct-path) - 生成堆内存快照文件的文件路径。
@@ -56,6 +62,7 @@ public func dumpHeapData(path: Path): Unit
 
 - MemoryInfoException - 生成堆内存快照失败时，抛出此异常。
 - [IllegalArgumentException](./../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当路径验证失败时，抛出此异常。
+- [FSException](../../fs/fs_package_api/fs_package_exceptions.md#class-fsexception) - 当目录或文件无法访问时，会抛出此异常。
 
 示例：
 
@@ -734,7 +741,7 @@ public func startCPUProfiling(): Unit
 
 异常：
 
-- ProfilingInfoException - 若调用了[startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)后，没有调用[stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath)，而是又调用了[startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)则抛出异常。
+- [Exception](../../core/core_package_api/core_package_exceptions.md#class-exception) - 若调用了[startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)后，没有调用[stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath)，而是又调用了[startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)则抛出异常。
 
 示例：
 
@@ -773,7 +780,9 @@ public func stopCPUProfiling(path: Path): Unit
 
 > **注意：**
 >
-> [startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling) 与 [stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath) 两个函数必须一一对应。
+> - [startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling) 与 [stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath) 两个函数必须一一对应。
+> - `path` 是符号链接时，记录会写入该链接指向的文件。若输出文件已存在，其原有内容会被覆盖。
+> - 请将记录文件保存在自己信任且安全的目录中。
 
 参数：
 
@@ -781,7 +790,7 @@ public func stopCPUProfiling(path: Path): Unit
 
 异常：
 
-- ProfilingInfoException - 若没有调用了 [startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)，直接调用[stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath) 则抛出异常。
+- [Exception](../../core/core_package_api/core_package_exceptions.md#class-exception) - 若没有调用了 [startCPUProfiling](./runtime_package_funcs.md#func-startcpuprofiling)，直接调用[stopCPUProfiling(Path)](./runtime_package_funcs.md#func-stopcpuprofilingpath) 则抛出异常。
 
 示例：
 <!-- associated_example -->

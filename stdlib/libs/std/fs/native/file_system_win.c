@@ -13,6 +13,7 @@ enum FILE_TIME_TYPE { CREATION, LAST_ACCESS, LAST_WRITE };
 
 #define DOS_DEVICE_PATH_SPECIFIER_PERIOD "\\\\.\\"
 #define DOS_DEVICE_PATH_SPECIFIER_QUESTION_MARK "\\\\?\\"
+#define DOS_DEVICE_PATH_SPECIFIER_QUESTION_MARK_W L"\\\\?\\"
 #define DOS_DEVICE_PATH_SPECIFIER_SIZE 4
 #define NORMALIZE_PATH_BUF_SIZE (MAX_PATH + DOS_DEVICE_PATH_SPECIFIER_SIZE)  // 264
 #define WINDOWS_TICK 10000000
@@ -39,6 +40,8 @@ static char* CJ_FS_FormatMessage(int errnoValue);
 static char* CJ_FS_ErrmesGet(int errnoValue);
 
 static bool IsDosDevicePath(const char* path);
+static bool ContainsFindWildcard(const wchar_t* wPath);
+static bool IsFinalSegmentMatch(const wchar_t* wPath, const wchar_t* foundName);
 static BOOL GetFileAttr(const char* path, WIN32_FILE_ATTRIBUTE_DATA* wfad);
 static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad);
 static int32_t GetDosDevicePathLocation(char* cPath, int64_t pathLen);
@@ -47,6 +50,47 @@ static int64_t FileSize(const wchar_t* path);
 static int64_t GetDirectorySize(const wchar_t* path);
 static int64_t IsFileExecutable(const char* path);
 static inline bool IsSlash(char c);
+
+// Whether the path contains a wildcard character that FindFirstFileW would expand.
+// Besides '*' and '?', the NT-style wildcards '<' (DOS_STAR), '>' (DOS_QM) and
+// '"' (DOS_DOT) are expanded by FindFirstFileW as well, so letting any of them
+// through would turn an exact-path attribute query into an oracle probing
+// restricted directory entries (e.g. "C:\secret\a<"). The leading "\\?\"
+// extended-length prefix is skipped during the scan because its '?' is part of
+// the specifier itself; otherwise every canonicalized long path would be
+// rejected and the FindFirstFileW fallback would never run for it.
+static bool ContainsFindWildcard(const wchar_t* wPath)
+{
+    size_t start = 0;
+    if (wcsncmp(wPath, DOS_DEVICE_PATH_SPECIFIER_QUESTION_MARK_W, DOS_DEVICE_PATH_SPECIFIER_SIZE) == 0) {
+        start = DOS_DEVICE_PATH_SPECIFIER_SIZE;
+    }
+    for (size_t i = start; wPath[i] != L'\0'; i++) {
+        if (wPath[i] == L'*' || wPath[i] == L'?' || wPath[i] == L'<' || wPath[i] == L'>' || wPath[i] == L'"') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// FindFirstFileW matches the final path segment as a pattern (and via 8.3 short
+// names), so accept the located entry only when its name equals the final path
+// segment case-insensitively (Win32 name comparison semantics); otherwise a
+// pattern/short-name match for a different entry would be reported as the
+// queried path.
+static bool IsFinalSegmentMatch(const wchar_t* wPath, const wchar_t* foundName)
+{
+    size_t lastSegmentStart = 0;
+    for (size_t i = 0; wPath[i] != L'\0'; i++) {
+        if (wPath[i] == L'\\' || wPath[i] == L'/') {
+            lastSegmentStart = i + 1;
+        }
+    }
+    if (wPath[lastSegmentStart] == L'\0') {
+        return false;
+    }
+    return _wcsicmp(wPath + lastSegmentStart, foundName) == 0;
+}
 
 static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad)
 {
@@ -59,11 +103,9 @@ static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad)
     // queries deny files that CreateFile can open without any problem.
     // Fall back to FindFirstFileW, which still finds real directory entries.
     // Paths with wildcards skip the fallback because FindFirstFileW would match
-    // a pattern instead of the exact path.
-    for (size_t i = 0; wPath[i] != L'\0'; i++) {
-        if (wPath[i] == L'*' || wPath[i] == L'?') {
-            return FALSE;
-        }
+    // a pattern instead of the exact path (see ContainsFindWildcard).
+    if (ContainsFindWildcard(wPath)) {
+        return FALSE;
     }
     WIN32_FIND_DATAW findData;
     HANDLE handle = FindFirstFileW(wPath, &findData);
@@ -71,6 +113,9 @@ static BOOL GetFileAttrW(const wchar_t* wPath, WIN32_FILE_ATTRIBUTE_DATA* wfad)
         return FALSE;
     }
     FindClose(handle);
+    if (!IsFinalSegmentMatch(wPath, findData.cFileName)) {
+        return FALSE;
+    }
     wfad->dwFileAttributes = findData.dwFileAttributes;
     wfad->ftCreationTime = findData.ftCreationTime;
     wfad->ftLastAccessTime = findData.ftLastAccessTime;
@@ -925,23 +970,80 @@ extern int8_t CJ_FS_CopyLink(char* linkName1, char* linkName2)
 }
 
 /* Copy file */
-extern int8_t CJ_FS_CopyREF(char* dir1, char* dir2)
+extern FsError* CJ_FS_CopyREF(char* dir1, char* dir2)
 {
     wchar_t* source = (wchar_t*)Char2Widechar(dir1);
     if (source == NULL) {
-        return -1;
+        errno = ENOMEM;
+        return GetErrnoResult();
     }
     wchar_t* destination = (wchar_t*)Char2Widechar(dir2);
     if (destination == NULL) {
         free((void*)source);
-        return -1;
+        errno = ENOMEM;
+        return GetErrnoResult();
     }
     bool ret = CopyFileW(source, destination, false);
+
+    if (!ret) {
+        // Capture the last error before any free() can overwrite it, and
+        // fall back to a definite failure code when it reads as zero.
+        FsError* result = GetLastErrorResult();
+        free((void*)source);
+        free((void*)destination);
+        if (result == NULL) {
+            return NULL;
+        }
+        if (result->rtnCode == 0) {
+            result->rtnCode = -ERROR_GEN_FAILURE;
+        }
+        return result;
+    }
 
     free((void*)source);
     free((void*)destination);
 
-    return ret ? 0 : -1;
+    return GetDefaultResult();
+}
+
+/* Copy file (stream path). Currently unused on Windows: file.cj keeps the
+ * overwrite:false path on the File stream implementation there, because
+ * CopyFileW would preserve the source modification time and propagate the
+ * read-only attribute, which the documented copy contract excludes for the
+ * default path. Kept as a live export for platform-semantics parity with
+ * the Unix CJ_FS_CopySTREAM (atomic no-overwrite via bFailIfExists). */
+extern FsError* CJ_FS_CopySTREAM(char* dir1, char* dir2)
+{
+    wchar_t* source = (wchar_t*)Char2Widechar(dir1);
+    if (source == NULL) {
+        errno = ENOMEM;
+        return GetErrnoResult();
+    }
+    wchar_t* destination = (wchar_t*)Char2Widechar(dir2);
+    if (destination == NULL) {
+        free((void*)source);
+        errno = ENOMEM;
+        return GetErrnoResult();
+    }
+    bool ret = CopyFileW(source, destination, true);
+
+    if (!ret) {
+        FsError* result = GetLastErrorResult();
+        free((void*)source);
+        free((void*)destination);
+        if (result == NULL) {
+            return NULL;
+        }
+        if (result->rtnCode == 0) {
+            result->rtnCode = -ERROR_GEN_FAILURE;
+        }
+        return result;
+    }
+
+    free((void*)source);
+    free((void*)destination);
+
+    return GetDefaultResult();
 }
 
 /*

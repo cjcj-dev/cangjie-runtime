@@ -2798,6 +2798,13 @@ public func getAttrs(): Tokens
 
 - [Tokens](ast_package_classes.md#class-tokens) - 当前节点的属性。
 
+> **说明：**
+>
+> - 属性以词法单元的形式返回。标识符形态的属性（如 `@Attribute[attr1]` 中的 `attr1`）为 [IDENTIFIER](ast_package_enums.md#identifier) 类型的词法单元，value 即属性文本。
+> - 双引号字符串字面量形态的属性（如 `@Attribute["a.b"]`）为 [STRING_LITERAL](ast_package_enums.md#string_literal) 类型的词法单元，value 为去引号后的原始文本，且源码中的转义序列原样保留。例如 `@Attribute["a\nb"]` 对应词法单元的 value 为文本 `a\nb`（字符 `\` 和 `n`），而不是换行符。
+> - 单引号字符串字面量形态的属性（如 `@Attribute['a"b']`）为 [SINGLE_QUOTED_STRING_LITERAL](ast_package_enums.md#single_quoted_string_literal) 类型的词法单元，value 同样为去引号后的原始文本。
+> - [hasAttr](#func-hasattrstring) 按属性词法单元的 value 进行比较，因此字符串字面量属性应使用引号内的文本进行查询。
+
 示例：
 
 <!-- verify -->
@@ -2834,6 +2841,10 @@ public func hasAttr(attr: String): Bool
 返回值：
 
 - [Bool](../../core/core_package_api/core_package_intrinsics.md#bool) - 当前节点具有该属性时，返回 true；反之，返回 false。
+
+> **说明：**
+>
+> - 属性按 [getAttrs](#func-getattrs) 返回的属性词法单元的 value 进行比较。标识符属性的 value 即属性文本；双引号或单引号字符串字面量属性的 value 均为去引号后的原始文本（转义序列原样保留）。例如 `@Attribute["a.b"]` 需使用 `hasAttr("a.b")` 查询，`@Attribute['a"b']` 需使用 `hasAttr("a\"b")` 查询，`@Attribute["a\nb"]` 需使用文本 `a\nb`（字符 `\` 和 `n`）查询。
 
 示例：
 
@@ -18055,6 +18066,13 @@ public func toString(): String
 返回值：
 
 - [String](../../core/core_package_api/core_package_structs.md#struct-string) - 转化后的字符串。
+
+> **说明：**
+>
+> - 由真实词法分析产出的 [Tokens](ast_package_classes.md#class-tokens)（例如 `parseTokens`、`cangjieLex` 的结果或宏展开得到的词法单元）在转换时逐字节保持原样。
+> - 通过公开构造接口手工构造的字符串族词法单元（如 `STRING_LITERAL`、`MULTILINE_STRING`、`MULTILINE_RAW_STRING`、`JSTRING_LITERAL`、`RUNE_LITERAL`），若其 value 无法在引号内重新词法出同一词法单元（例如 value 中含有裸引号、裸换行、未配对的 `${`、未转义的三连引号，或 raw 字符串 value 中出现了闭合定界符序列），转换时会在渲染边界对最小必要的字符做转义，使输出文本再次经过词法分析时仍还原为单个语义等价的词法单元，避免内容注入。
+> - 对 `MULTILINE_RAW_STRING` 类型的词法单元，若 `delimiterNum` 不足以避免 value 中的引号 + `#` 序列构成闭合定界符，转换会自动增加两侧 `#` 的数量。
+> - 依赖上述手工构造值的原样渲染文本进行逐字节比较的调用方需要适配该行为。
 
 示例：
 

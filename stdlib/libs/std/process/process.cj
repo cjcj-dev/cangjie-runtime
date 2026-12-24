@@ -473,6 +473,35 @@ func searchExecutableInWindowsDirectory(command: String): ?Path {
     }
     return None
 }
+// Matches the caller-read path value (read exactly once by the caller) against
+// validated snapshot entries: the value only steers executable resolution when
+// some entry carries the identical value under a case-insensitive "path" key,
+// so repeated or inconsistent Map reads cannot smuggle unvalidated data in.
+func findValidatedPathEntry(snap: Array<(String, String)>, path: String): ?String {
+    for (entry in snap) {
+        if (entry[0].toAsciiLower() == "path" && entry[1] == path) {
+            return Some(path)
+        }
+    }
+    return None
+}
+
+// Reads the "path" search directories from the caller Map. This read is a
+// second consultation of the caller Map, so the value must match a validated
+// snapshot entry (key spelling case-insensitively "path", value identical)
+// before it can steer executable resolution; a Map whose repeated reads
+// disagree cannot point resolution at unvalidated data, and the mismatch
+// returns None so the standard search chain applies.
+func lookupCallerPath(environment: ?Map<String, String>, snapshot: ?Array<(String, String)>): ?String {
+    let envs = environment ?? return None
+    if (!envs.contains("Path")) {
+        return None
+    }
+    let snap = snapshot ?? return None
+    return findValidatedPathEntry(snap, envs["Path"])
+}
+
+@When[os == "Windows"]
 /**
  * @brief Searches for an executable file in the following directories, according to the default behavior of the CreateProcessW function:
  *
@@ -485,8 +514,8 @@ func searchExecutableInWindowsDirectory(command: String): ?Path {
  *
  * NOTE: For safe reason, we don't search current directory and 16-bit windows system directory.
  */
-@When[os == "Windows"]
-func resolveExecutable(command: String, environment: ?Map<String, String>, workingDir: CString): ?Path {
+func resolveExecutable(command: String, environment: ?Map<String, String>, snapshot: ?Array<(String, String)>,
+    workingDir: CString): ?Path {
     if (command.size == 0) {
         throw ProcessException("Failed to create process: the parameter is incorrect.")
     }
@@ -509,11 +538,17 @@ func resolveExecutable(command: String, environment: ?Map<String, String>, worki
         newCommand += ".exe"
     }
 
-    if (let Some(envs) <- environment) {
-        if (envs.contains("Path")) {
-            if (let Some(path) <- searchExecutableInPaths(newCommand, envs["Path"])) {
-                return path
-            }
+    // The lookup consults the caller-provided Map with its own key semantics,
+    // matching the pre-fix behavior: the result only decides where to search
+    // for the executable and never enters the child environment (which is built
+    // from the validated snapshot), so no unvalidated data reaches the child.
+    // A Map whose repeated reads disagree cannot steer resolution to
+    // unvalidated data: the looked-up value must match a validated snapshot
+    // entry, otherwise the standard search chain applies.
+    let callerPath = lookupCallerPath(environment, snapshot)
+    if (let Some(p) <- callerPath) {
+        if (let Some(result) <- searchExecutableInPaths(newCommand, p)) {
+            return result
         }
     }
 
@@ -540,29 +575,79 @@ func resolveExecutable(command: String, environment: ?Map<String, String>, worki
 }
 
 @When[os == "Windows"]
-func checkCommandLineLength(command: String, arguments: Array<String>) {
-    // MAX_PATH check: refer from chapter: maximum-file-path-limitation
-    var length: Int64 = command.size
-    let maxLength = Int64(Int16.Max - 1)
-    if (length >= maxLength) {
+// CreateProcessW caps the command line at 32767 UTF-16 code units including
+// the terminating NUL.
+let CMD_LINE_MAX_UNITS: Int64 = Int64(Int16.Max)
+
+@When[os == "Windows"]
+// Counts the UTF-16 code units of text: characters outside the BMP count as
+// 2 units like the OS does, a raw UTF-8 byte count would overcount CJK text.
+func utf16UnitLength(text: String): Int64 {
+    var length: Int64 = 0
+    for (r in text.runes()) {
+        length += if (r >= r'\u{10000}') {
+            2
+        } else {
+            1
+        }
+    }
+    return length
+}
+
+@When[os == "Windows"]
+func checkCommandLineLengthLowerBound(command: String, arguments: Array<String>) {
+    // Cheap lower-bound precheck before executable resolution and any large
+    // allocation: sums the UTF-16 code units of the raw command and each
+    // argument (no inter-argument spaces, no escaping expansion). The escaped
+    // command line can only be longer, so reaching the limit here means the
+    // process cannot start anyway. Kept before resolveExecutable to preserve
+    // the legacy error priority: an overlong command reports "filename or
+    // extension is too long" even when it is also unresolvable, as existing
+    // testcases expect.
+    var length: Int64 = utf16UnitLength(command)
+    if (length >= CMD_LINE_MAX_UNITS) {
         throw ProcessException("Failed to create process: filename or extension is too long.")
     }
-
     for (arg in arguments) {
-        length += arg.size
-        if (length >= maxLength) {
+        length += utf16UnitLength(arg)
+        if (length >= CMD_LINE_MAX_UNITS) {
             throw ProcessException("Failed to create process: filename or extension is too long.")
         }
     }
 }
 
 @When[os == "Windows"]
-func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CString, environment: ?Map<String, String>,
-    std_redirects: Array<ProcessRedirect>): SubProcess {
-    checkCommandLineLength(command, arguments)
+func checkCommandLineLength(commandLine: String) {
+    // CreateProcessW limits the command line to 32767 UTF-16 code units
+    // (including the null terminator). Checked on the escaped command line so
+    // that quoting/backslash expansion and the inter-argument spaces are
+    // counted. Measured per UTF-16 code units via a rune stream (no
+    // intermediate array), bailing out at the first overrun instead of using
+    // utf16UnitLength to avoid walking an overlong command line to the end.
+    var length: Int64 = 0
+    for (r in commandLine.runes()) {
+        length += if (r >= r'\u{10000}') {
+            2
+        } else {
+            1
+        }
+        if (length >= CMD_LINE_MAX_UNITS) {
+            throw ProcessException("Failed to create process: filename or extension is too long.")
+        }
+    }
+}
+
+@When[os == "Windows"]
+func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CString,
+    envPair: (?Map<String, String>, ?Array<(String, String)>), std_redirects: Array<ProcessRedirect>): SubProcess {
+    // Cheap lower-bound length precheck must run before resolveExecutable to
+    // keep the legacy error priority (overlong beats "file not found") and to
+    // reject oversized arguments before any large allocation.
+    checkCommandLineLengthLowerBound(command, arguments)
+    let (environment, environmentSnapshot) = envPair
     // If no valid path is found, preemptively throw an exception with the error message
     // that would be returned by CreateProcessW when it fails to find the specified file.
-    let program = match (resolveExecutable(command, environment, workingDir_c)) {
+    let program = match (resolveExecutable(command, environment, environmentSnapshot, workingDir_c)) {
         case Some(programe) => programe.toString()
         case _ => throw ProcessException("Failed to create process: the system cannot find the file specified.")
     }
@@ -584,13 +669,13 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
     try {
         program_c = unsafe { LibC.mallocCString(program).asResource() }
         commandLine_c = buildCommandLine(command, arguments)
-        envBlock_c = createEnvironmentBlock(environment)
+        envBlock_c = createEnvironmentBlock(environmentSnapshot)
         let stdIn_fd = matchRedirectFileHandle(std_redirects[0], StdIO.StdIn)
         let stdOut_fd = matchRedirectFileHandle(std_redirects[1], StdIO.StdOut)
         let stdErr_fd = matchRedirectFileHandle(std_redirects[2], StdIO.StdErr)
         let processStartInfo: ProcessStartInfo = ProcessStartInfo(program_c.value, commandLine_c.value, workingDir_c,
             envBlock_c.value, stdIn_fd, stdOut_fd, stdErr_fd)
-        processStartInfo_cp = unsafe { CJ_OS_CreateProcessStartInfo() }
+        processStartInfo_cp = allocProcessStartInfo()
         unsafe { processStartInfo_cp.write(processStartInfo) }
         processRtnData_cp = unsafe { CJ_OS_StartProcess(processStartInfo_cp) }
         // processRtnData errcode not 0 means not success, and it's should not go on.
@@ -669,7 +754,9 @@ func buildCommandLine(command: String, arguments: Array<String>): CStringResourc
         cmdLineBuilder.append(escapeArgument(arg))
     }
 
-    return unsafe { LibC.mallocCString(cmdLineBuilder.toString()).asResource() }
+    let cmdLine = cmdLineBuilder.toString()
+    checkCommandLineLength(cmdLine)
+    return unsafe { LibC.mallocCString(cmdLine).asResource() }
 }
 
 @When[os == "Windows"]
@@ -678,28 +765,31 @@ func escapeArgument(arg: String): String {
         return "\"\""
     }
 
-    var needBackslash: Bool = false
-    var hasSpace: Bool = false
+    var needEscape: Bool = false
+    var needQuote: Bool = false
     let argRuneArr: Array<Rune> = arg.toRuneArray()
     for (argRune in argRuneArr) {
         if (argRune == r'"' || argRune == r'\\') {
-            needBackslash = true
+            needEscape = true
         }
 
-        if (argRune == r' ' || argRune == r'\t') {
-            hasSpace = true
+        // Whitespace characters beyond ' ' and '\t' also require quoting:
+        // cmd-style parsers split on \r/\n/\v/\f even without plain spaces.
+        // A quote always requires quoting too: a bare quote would toggle the
+        // child's quoting mode at parse time.
+        if (argRune == r'"' || argRune == r' ' || argRune == r'\t' || argRune == r'\r'
+            || argRune == r'\n' || argRune == r'\v' || argRune == r'\f') {
+            needQuote = true
         }
     }
 
-    if (!needBackslash && !hasSpace) {
+    // Quote only when whitespace/control-whitespace or a quote is present.
+    // Backslashes without quotes or whitespace pass through unchanged: the
+    // MSVCRT parser keeps them literal, and cmd does not treat them as quote
+    // escapes either, so quoting plain path arguments would only alter their
+    // visible form for parsers that echo the raw command line.
+    if (!needQuote) {
         return arg
-    }
-
-    if (!needBackslash && hasSpace) {
-        let sb = StringBuilder(r'"')
-        sb.append(arg)
-        sb.append(r'"')
-        return sb.toString()
     }
 
     var escapeArgBuilder: StringBuilder = StringBuilder()
@@ -708,39 +798,51 @@ func escapeArgument(arg: String): String {
         match (argRune) {
             case r'\\' => slashCount++
             case r'"' =>
-                while (slashCount > 0) {
+                // Emit 2n backslashes (doubling the run) plus one escaping the
+                // quote: the MSVCRT parser then yields n literal backslashes
+                // and a literal quote for any run length n.
+                var i = 0
+                while (i < 2 * slashCount) {
                     escapeArgBuilder.append(r'\\')
-                    slashCount--
+                    i++
                 }
                 escapeArgBuilder.append(r'\\')
-            case _ => slashCount = 0
+                escapeArgBuilder.append(r'"')
+                slashCount = 0
+            case _ =>
+                // Backslashes not followed by a quote pass through unchanged.
+                var i = 0
+                while (i < slashCount) {
+                    escapeArgBuilder.append(r'\\')
+                    i++
+                }
+                escapeArgBuilder.append(argRune)
+                slashCount = 0
         }
-        escapeArgBuilder.append(argRune)
     }
 
-    var escapeArg = escapeArgBuilder.toString()
-    if (hasSpace) {
-        while (slashCount > 0) {
-            escapeArgBuilder.append(r'\\')
-            slashCount--
-        }
-        let sb = StringBuilder(r'"')
-        sb.append(escapeArgBuilder)
-        sb.append(r'"')
-        escapeArg = sb.toString()
+    // Trailing backslashes must be doubled inside quotes (2n, an even run), or
+    // they would swallow the closing quote at parse time.
+    var i = 0
+    while (i < 2 * slashCount) {
+        escapeArgBuilder.append(r'\\')
+        i++
     }
-    return escapeArg
+    let sb = StringBuilder(r'"')
+    sb.append(escapeArgBuilder)
+    sb.append(r'"')
+    return sb.toString()
 }
 
 @When[os == "Windows"]
-func createEnvironmentBlock(environments: ?Map<String, String>): CStringResource {
-    let environmentMap: Map<String, String> = environments ?? return CString(CPointer()).asResource()
+func createEnvironmentBlock(environments: ?Array<(String, String)>): CStringResource {
+    let environmentArr: Array<(String, String)> = environments ?? return CString(CPointer()).asResource()
 
-    if (environmentMap.isEmpty()) {
+    if (environmentArr.size == 0) {
         return unsafe { LibC.mallocCString(String.fromUtf8Unchecked([0u8, 0u8])).asResource() }
     }
 
-    let environment_arr: Array<String> = environmentMap |> map<(String, String), String> {
+    let environment_arr: Array<String> = environmentArr |> map<(String, String), String> {
         envEntry: (String, String) =>
             let sb = StringBuilder(envEntry[0])
             sb.append(r'=')
@@ -781,105 +883,37 @@ func initStdStream(processRtnData: ProcessRtnData): (OutputStream, InputStream, 
     return (stdInStream, stdOutStream, stdErrStream)
 }
 
+// C-side resources owned by one Unix launch attempt. Every field starts in a
+// safe empty state and freeLaunchCStrings releases whatever has been allocated
+// and resets it, so phases can assign incrementally and any failure path cleans
+// up exactly once without wide-scope local variables.
 @When[os != "Windows"]
-func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CString, environment: ?Map<String, String>,
-    std_redirects: Array<ProcessRedirect>): SubProcess {
-    let cmdArgCombinList: ArrayList<String> = ArrayList<String>.of(command)
-    cmdArgCombinList.add(all: arguments)
-    var cmdArg_cArr: Array<CString> = cmdArgCombinList |> map {arg: String => unsafe { LibC.mallocCString(arg) }} |>
-        collectCStringArray
+class UnixLaunchResources {
+    var cmdArg_cArr: Array<CString> = Array<CString>()
     var environment_cArr: Array<CString> = Array<CString>()
-    try {
-        // if environment is None, it will be use current environment which from it's parent's process.
-        environment_cArr = match (environment) {
-            case Some(env) => env |> map<(String, String), CString> {
-                envEntry: (String, String) =>
-                    let sb: StringBuilder = StringBuilder(envEntry[0])
-                    sb.append(r'=')
-                    sb.append(envEntry[1])
-                    unsafe { LibC.mallocCString(sb.toString()) }
-            } |> collectCStringArray
-            case _ => Array<CString>()
-        }
-    } catch (e: IllegalMemoryException) {
-        for (arg_cStr in cmdArg_cArr) {
-            unsafe { LibC.free(arg_cStr) }
-        }
-        throw e
-    }
-
-    let cmdArg_cpHandle: CPointerHandle<CString> = unsafe { acquireArrayRawData<CString>(cmdArg_cArr) }
-    let environment_cpHandle: CPointerHandle<CString> = unsafe { acquireArrayRawData<CString>(environment_cArr) }
-    var environment_pt: CPointer<CString> = CPointer<CString>()
-    if (let Some(_) <- environment) {
-        environment_pt = environment_cpHandle.pointer
-    }
-    let subProcess: SubProcess
+    var cmdArg_cpHandle: ?CPointerHandle<CString> = None
+    var environment_cpHandle: ?CPointerHandle<CString> = None
+    var command_c: CString = CString(CPointer<UInt8>())
+    var processStartInfo_cp: CPointer<ProcessStartInfo> = CPointer<ProcessStartInfo>()
     var processRtnData_cp: CPointer<ProcessRtnData> = CPointer<ProcessRtnData>()
     var processInfo_cp: CPointer<ProcessInfo> = CPointer<ProcessInfo>()
-    var processStartInfo_cp: CPointer<ProcessStartInfo> = CPointer<ProcessStartInfo>()
-    // convert attribute from String to CString
-    var command_c: CString = CString(CPointer<UInt8>())
-    var streamsOwned = false
-    try {
-        let stdIn_fd = matchRedirectFileHandle(std_redirects[0], StdIO.StdIn)
-        let stdOut_fd = matchRedirectFileHandle(std_redirects[1], StdIO.StdOut)
-        let stdErr_fd = matchRedirectFileHandle(std_redirects[2], StdIO.StdErr)
+    var built: Bool = false
+    // Set once the stdio streams own the pipe handles, so failure cleanup must not close them again.
+    var streamsOwned: Bool = false
+    var cStringsBuilt: Bool = false
+    var hasEnvironment: Bool = false
+    var cStringsFreed: Bool = false
 
-        command_c = unsafe { LibC.mallocCString(command) }
-        let processStartInfo: ProcessStartInfo = ProcessStartInfo(command_c, cmdArg_cpHandle.pointer,
-            UIntNative(cmdArg_cArr.size), workingDir_c, environment_pt, UIntNative(environment_cArr.size), stdIn_fd,
-            stdOut_fd, stdErr_fd)
-        processStartInfo_cp = unsafe { CJ_OS_CreateProcessStartInfo() }
-        unsafe { processStartInfo_cp.write(processStartInfo) }
-        processRtnData_cp = unsafe { CJ_OS_StartProcess(processStartInfo_cp) }
-        // processRtnData errcode not 0 means not success, and it's should not go on.
-        // should deal with the errcode give detail message.
-        if (processRtnData_cp.isNull()) {
-            throw ProcessException("Failed to create process.")
+    // Releases the command/args/env C strings, their raw-data handles and the
+    // native start info. The guard makes any repeated call a no-op and the body
+    // performs no allocation, so the cleanup itself cannot fail or mask the
+    // error being propagated; the freed fields are never read again afterwards.
+    // processRtnData_cp and processInfo_cp are freed by the caller separately.
+    func freeLaunchCStrings(): Unit {
+        if (cStringsFreed) {
+            return
         }
-
-        let processRtnData: ProcessRtnData = unsafe { processRtnData_cp.read() }
-        if (processRtnData.errCode != 0) {
-            throw ProcessException("Failed to create process: ${processRtnData.errMessage}.")
-        }
-
-        processInfo_cp = unsafe { CJ_OS_GetProcessInfoByPid(processRtnData.pid) }
-        if (processInfo_cp.isNull()) {
-            throw ProcessException("Failed to create process.")
-        }
-
-        let processInfo = unsafe { processInfo_cp.read() }
-        let pid: Int32 = processRtnData.pid
-        let (commandInfo, name, workDirPath, argumentsInfo, commandLine, environments) = getProcessInfo(processInfo)
-        let (stdInStream, stdOutStream, stdErrStream) = initStdStream(processRtnData)
-        streamsOwned = true
-        subProcess = SubProcess(Int64(pid), name, commandInfo, argumentsInfo, commandLine, workDirPath, environments,
-            stdInStream, stdOutStream, stdErrStream)
-    } catch (e: Exception) {
-        if (!processRtnData_cp.isNull()) {
-            let processRtnData: ProcessRtnData = unsafe { processRtnData_cp.read() }
-            if (!streamsOwned) {
-                if (processRtnData.stdInHandle != INVALID_HANDLE) {
-                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdInHandle) }
-                }
-                if (processRtnData.stdOutHandle != INVALID_HANDLE) {
-                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdOutHandle) }
-                }
-                if (processRtnData.stdErrHandle != INVALID_HANDLE) {
-                    unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdErrHandle) }
-                }
-            }
-            // Only a positive pid identifies the child created by this call. The
-            if (processRtnData.pid > 0) {
-                let reapResult: Int64 = unsafe { CJ_OS_WaitSubProcessExit(processRtnData.pid) }
-                if (reapResult < 0) {
-                    throw ProcessException("Failed to reap process '${processRtnData.pid}'.")
-                }
-            }
-        }
-        throw e
-    } finally {
+        cStringsFreed = true
         unsafe {
             if (!command_c.isNull()) {
                 LibC.free(command_c)
@@ -887,18 +921,205 @@ func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CS
             for (arg_cStr in cmdArg_cArr) {
                 LibC.free(arg_cStr)
             }
-            releaseArrayRawData<CString>(cmdArg_cpHandle)
+            if (let Some(h) <- cmdArg_cpHandle) {
+                releaseArrayRawData<CString>(h)
+            }
             for (env_cStr in environment_cArr) {
                 LibC.free(env_cStr)
             }
-            releaseArrayRawData<CString>(environment_cpHandle)
-            CJ_OS_FreeProcessInfo(processInfo_cp)
-            CJ_OS_FreeProcessRtnData(processRtnData_cp)
+            if (let Some(h) <- environment_cpHandle) {
+                releaseArrayRawData<CString>(h)
+            }
             CJ_OS_FreeProcessStartInfo(processStartInfo_cp)
         }
     }
 
+    /**
+     * Builds the argument and environment C strings. On any failure (Exception
+     * or Error) the finally block frees every CString allocated so far; the
+     * holding lists always contain all CStrings allocated at that point and the
+     * arrays join this object only after both conversions succeeded.
+     *
+     * @param command - the command to start.
+     * @param arguments - the command arguments.
+     * @param environment - the validated environment snapshot, None for
+     * inheriting the current process environment.
+     *
+     * @throws ProcessException never thrown directly; allocation failures
+     * propagate to the caller.
+     */
+    func buildCStrings(command: String, arguments: Array<String>, environment: ?Array<(String, String)>): Unit {
+        // Some(snapshot with zero entries) means an EMPTY child environment and
+        // must stay distinguishable from None (inherit the current environment).
+        hasEnvironment = environment.isSome()
+        let cmdArgCombinList: ArrayList<String> = ArrayList<String>.of(command)
+        cmdArgCombinList.add(all: arguments)
+        // Preallocate exact capacity so add() never grows: an OOM inside add()
+        // would otherwise strand the just-allocated CString outside the list.
+        let cmdArgList: ArrayList<CString> = ArrayList<CString>(cmdArgCombinList.size)
+        let envCount: Int64 = match (environment) { case Some(env) => env.size; case None => 0 }
+        let envList: ArrayList<CString> = ArrayList<CString>(envCount)
+        try {
+            for (arg in cmdArgCombinList) {
+                cmdArgList.add(unsafe { LibC.mallocCString(arg) })
+            }
+            if (let Some(env) <- environment) {
+                for (envEntry in env) {
+                    let sb: StringBuilder = StringBuilder(envEntry[0])
+                    sb.append(r'=')
+                    sb.append(envEntry[1])
+                    envList.add(unsafe { LibC.mallocCString(sb.toString()) })
+                }
+            }
+            let cmdArgArr: Array<CString> = cmdArgList.toArray()
+            let envArr: Array<CString> = envList.toArray()
+            cmdArg_cArr = cmdArgArr
+            environment_cArr = envArr
+            cStringsBuilt = true
+        } finally {
+            if (!cStringsBuilt) {
+                for (c in cmdArgList) {
+                    unsafe { LibC.free(c) }
+                }
+                for (c in envList) {
+                    unsafe { LibC.free(c) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Acquires the raw pointers, starts the child process and releases every
+     * launch resource right after CJ_OS_StartProcess returned (the native side
+     * no longer reads them at that point). The runtime data and process info
+     * pointers stay in this object for the caller to free.
+     *
+     * @param workingDir_c - working directory C string, empty when unset.
+     * @param std_redirects - the three stdio redirect modes.
+     * @param command - the command to start.
+     *
+     * @return the started child process.
+     *
+     * @throws ProcessException when the launch attempt fails, including memory
+     * allocation failure or the child reporting a startup error.
+     */
+    func start(workingDir_c: CString, std_redirects: Array<ProcessRedirect>, command: String): SubProcess {
+        try {
+            cmdArg_cpHandle = Some(unsafe { acquireArrayRawData<CString>(cmdArg_cArr) })
+            // Only map the env pointer when a snapshot was provided: a NULL envp
+            // means "inherit the current environment" for the native side, while
+            // a non-NULL pointer with a zero size means an empty environment.
+            if (hasEnvironment) {
+                environment_cpHandle = Some(unsafe { acquireArrayRawData<CString>(environment_cArr) })
+            }
+            let cmdArg_ptr: CPointer<CString> = match (cmdArg_cpHandle) {
+                case Some(h) => h.pointer
+                case None => CPointer<CString>()
+            }
+            let environment_pt: CPointer<CString> = match (environment_cpHandle) {
+                case Some(h) => h.pointer
+                case None => CPointer<CString>()
+            }
+            let stdIn_fd = matchRedirectFileHandle(std_redirects[0], StdIO.StdIn)
+            let stdOut_fd = matchRedirectFileHandle(std_redirects[1], StdIO.StdOut)
+            let stdErr_fd = matchRedirectFileHandle(std_redirects[2], StdIO.StdErr)
+            command_c = unsafe { LibC.mallocCString(command) }
+            let processStartInfo: ProcessStartInfo = ProcessStartInfo(command_c, cmdArg_ptr,
+                UIntNative(cmdArg_cArr.size), workingDir_c, environment_pt, UIntNative(environment_cArr.size),
+                stdIn_fd, stdOut_fd, stdErr_fd)
+            processStartInfo_cp = allocProcessStartInfo()
+            unsafe { processStartInfo_cp.write(processStartInfo) }
+            processRtnData_cp = unsafe { CJ_OS_StartProcess(processStartInfo_cp) }
+            if (processRtnData_cp.isNull()) { throw ProcessException("Failed to create process.") }
+            let processRtnData: ProcessRtnData = unsafe { processRtnData_cp.read() }
+            // Exec completed inside CJ_OS_StartProcess; the child reads these
+            // strings only through the fork's COW snapshot, so freeing is safe.
+            freeLaunchCStrings()
+            if (processRtnData.errCode != 0) {
+                throw ProcessException("Failed to create process: ${processRtnData.errMessage}.")
+            }
+            processInfo_cp = unsafe { CJ_OS_GetProcessInfoByPid(processRtnData.pid) }
+            if (processInfo_cp.isNull()) { throw ProcessException("Failed to create process.") }
+            let subProcess = finishChildSetup(this)
+            built = true
+            return subProcess
+        } finally {
+            // On any failure after the child started (Exception or Error),
+            // close its pipes and reap it, or a zombie and pipe fds leak.
+            if (!built && !processRtnData_cp.isNull()) { reapFailedChild(processRtnData_cp, streamsOwned) }
+            freeLaunchCStrings()
+            unsafe {
+                CJ_OS_FreeProcessInfo(processInfo_cp)
+                CJ_OS_FreeProcessRtnData(processRtnData_cp)
+            }
+        }
+    }
+}
+
+// Builds the process metadata and stdio wrappers for a started child and
+// constructs the SubProcess wrapper around them. Unix-only: the holder class
+// is gated out of Windows targets.
+@When[os != "Windows"]
+func finishChildSetup(res: UnixLaunchResources): SubProcess {
+    let processRtnData: ProcessRtnData = unsafe { res.processRtnData_cp.read() }
+    let processInfo: ProcessInfo = unsafe { res.processInfo_cp.read() }
+    let pid: Int32 = processRtnData.pid
+    let (commandInfo, name, workDirPath, argumentsInfo, commandLine, environments) = getProcessInfo(processInfo)
+    let (stdInStream, stdOutStream, stdErrStream) = initStdStream(processRtnData)
+    res.streamsOwned = true
+    let subProcess = SubProcess(Int64(pid), name, commandInfo, argumentsInfo, commandLine, workDirPath,
+        environments, stdInStream, stdOutStream, stdErrStream)
     return subProcess
+}
+
+@When[os != "Windows"]
+func buildSubProcess(command: String, arguments: Array<String>, workingDir_c: CString,
+    envPair: (?Map<String, String>, ?Array<(String, String)>), std_redirects: Array<ProcessRedirect>): SubProcess {
+    let res = UnixLaunchResources()
+    let (_, environmentSnapshot) = envPair
+    res.buildCStrings(command, arguments, environmentSnapshot)
+    return res.start(workingDir_c, std_redirects, command)
+}
+
+/**
+ * Allocates the native start-info struct.
+ *
+ * @return the allocated pointer, owned by the caller and to be freed with
+ * CJ_OS_FreeProcessStartInfo.
+ *
+ * @throws ProcessException when the allocation fails.
+ */
+func allocProcessStartInfo(): CPointer<ProcessStartInfo> {
+    let processStartInfo_cp: CPointer<ProcessStartInfo> = unsafe { CJ_OS_CreateProcessStartInfo() }
+    if (processStartInfo_cp.isNull()) {
+        throw ProcessException("Failed to create process.")
+    }
+    return processStartInfo_cp
+}
+
+// Closes the child-side pipe handles and reaps a started child after a failed
+// setup. Runs for Exception and Error alike. Unix-only: the Windows branch has
+// no started child to reap (CJ_OS_WaitSubProcessExit differs per platform).
+@When[os != "Windows"]
+func reapFailedChild(processRtnData_cp: CPointer<ProcessRtnData>, streamsOwned: Bool): Unit {
+    let processRtnData: ProcessRtnData = unsafe { processRtnData_cp.read() }
+    if (!streamsOwned) {
+        if (processRtnData.stdInHandle != INVALID_HANDLE) {
+            unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdInHandle) }
+        }
+        if (processRtnData.stdOutHandle != INVALID_HANDLE) {
+            unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdOutHandle) }
+        }
+        if (processRtnData.stdErrHandle != INVALID_HANDLE) {
+            unsafe { let _ = CJ_OS_CloseFile(processRtnData.stdErrHandle) }
+        }
+    }
+    // Only a positive pid identifies the child created by this call. The
+    // native layer keeps INVALID_PID (-1) until fork succeeds, and passing
+    // it to waitpid would wait for and reap an arbitrary sibling child.
+    if (processRtnData.pid > 0) {
+        unsafe { let _ = CJ_OS_WaitSubProcessExit(processRtnData.pid) }
+    }
 }
 
 /**
@@ -943,6 +1164,31 @@ public func findProcess(pid: Int64): Process {
     return Process.buildProcess(Int32(pid))
 }
 
+/**
+ * Validates environment entries in a single pass and freezes the validated
+ * entries into an array. Validation and envp construction must observe exactly
+ * the same entries even when the caller passes a custom Map whose iteration
+ * differs between passes, so buildSubProcess only ever receives this snapshot.
+ *
+ * @param environment - the caller-provided environment map.
+ *
+ * @return the validated snapshot, None when environment is None.
+ *
+ * @throws IllegalArgumentException when any key contains '=' or a null
+ * character, or any value contains a null character.
+ */
+func snapshotValidatedEnvironment(environment: ?Map<String, String>): ?Array<(String, String)> {
+    let envMap = environment ?? return None
+    let snapshot: ArrayList<(String, String)> = ArrayList<(String, String)>()
+    for (envEntry in envMap) {
+        if (envEntry[0].contains("\0") || envEntry[0].contains("=") || envEntry[1].contains("\0")) {
+            throw IllegalArgumentException("Environment entry '${envEntry[0]}' contains invalid character.")
+        }
+        snapshot.add(envEntry)
+    }
+    return Some(snapshot.toArray())
+}
+
 private func launchImpl(
     command: String,
     arguments: Array<String>,
@@ -965,13 +1211,7 @@ private func launchImpl(
         }
     }
 
-    if (let Some(envMap) <- environment) {
-        for (envEntry in envMap) {
-            if (envEntry[0].contains("\0") || envEntry[0].contains("=") || envEntry[1].contains("\0")) {
-                throw IllegalArgumentException("Environment entry '${envEntry[0]}' contains invalid character.")
-            }
-        }
-    }
+    let environmentSnapshot = snapshotValidatedEnvironment(environment)
 
     if (let Some(dir) <- workingDirectory) {
         try {
@@ -995,7 +1235,7 @@ private func launchImpl(
     }
 
     try {
-        return buildSubProcess(command, arguments, workingDir_c, environment, std_redirects)
+        return buildSubProcess(command, arguments, workingDir_c, (environment, environmentSnapshot), std_redirects)
     } finally {
         // release malloc space
         unsafe {

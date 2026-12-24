@@ -43,12 +43,11 @@ private func copyLargeArray<T>(src: RawArray<T>, dst: RawArray<T>, srcStart: Int
     intrinsicBuiltInCopyTo<T>(src, dst, srcStart, dstStart, count)
 }
 
-// Size arithmetic for the `@local!` overload of `clone(range)`.
+// Size arithmetic for `clone(range)`: one definition serves the plain and `@local!` bodies.
 // Size is ceil(|end_ - start_| / |step|). Computing it from magnitudes
 // keeps the intermediate arithmetic inside Int64 even when step is
 // Int64.Max or Int64.Min, where `(end_ - start_ + step - 1) / step`
 // wraps around and yields a negative size.
-@When[local_mode_api == "on"]
 @Frozen
 @OverflowWrapping
 private func rangeCloneSize(start_: Int64, end_: Int64, step: Int64): Int64 {
@@ -809,12 +808,10 @@ public struct Array<T> {
         }
 
         let arr: Array<T> = this
-        let offset: Int64 = if (step > 0) {
-            -1
-        } else {
-            1
-        }
-        let newSize: Int64 = (end_ - start_ + step + offset) / step
+        // `rangeCloneSize` computes the element count without the
+        // wrap-around overflow the inline expression suffers for extreme
+        // steps (e.g. Int64.Min).
+        let newSize: Int64 = rangeCloneSize(start_, end_, step)
         if (step == 1 && newSize != 0) {
             var newArr: Array<T> = Array<T>(newSize, repeat: unsafe { zeroValue<T>() })
             intrinsicBuiltInCopyTo<T>(this.rawptr, newArr.rawptr, this.start + start_, 0, newSize)

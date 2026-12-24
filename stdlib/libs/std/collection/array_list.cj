@@ -342,7 +342,7 @@ public class ArrayList<T> <: List<T> {
             case arr: Array<T> => myData = arr.clone()
             case _ => myData = elements.toArray()
         }
-        mySize = elements.size
+        mySize = myData.size
     }
     @When[local_mode_api == "on"]
     @Frozen
@@ -703,7 +703,14 @@ public class ArrayList<T> <: List<T> {
     @OverflowWrapping
     public func add(all!: Collection<T>, at!: Int64): Unit {
         checkRangeInsert(at)
-        let cSize: Int64 = all.size
+        // Capture storage before a self insertion can replace myData.
+        let (cSize, source) = match (all) {
+            case arr: Array<T> => (arr.size, arr)
+            case arr: ArrayList<T> => (arr.size, arr.myData)
+            case _ =>
+                let taken = all.toArray()
+                (taken.size, taken)
+        }
         if (cSize <= 0) {
             return
         }
@@ -718,13 +725,7 @@ public class ArrayList<T> <: List<T> {
             myData.copyTo(myData, at, at + cSize, mySize - at)
         }
 
-        match (all) {
-            case arr: Array<T> => arr.copyTo(myData, 0, at, cSize)
-            case arr: ArrayList<T> => arr.myData.copyTo(myData, 0, at, cSize)
-            case _ =>
-                let arr = all.toArray()
-                arr.copyTo(myData, 0, at, cSize)
-        }
+        source.copyTo(myData, 0, at, cSize)
         mySize = mySize + cSize
         myVersion++
     }
@@ -1144,9 +1145,15 @@ public class ArrayList<T> <: List<T> {
         }
         var newData: Array<T> = Array<T>(mySize, repeat: unsafe { zeroValue<T>() })
         var j = 0;
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (predicate(myData[i])) {
-                newData[j] = myData[i]
+            let item = myData[i]
+            let keep = predicate(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (keep) {
+                newData[j] = item
                 j++
             }
         }
@@ -1159,9 +1166,17 @@ public class ArrayList<T> <: List<T> {
         }
         var newData: Array<T> @local! = Array<T>(mySize, repeat: unsafe { zeroValue2<T>() })
         var j = 0;
-        for (i in 0..mySize where predicate(myData[i])) {
-            newData[j] = myData[i]
-            j++
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
+        for (i in 0..mySize) {
+            let item = myData[i]
+            let keep = predicate(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (keep) {
+                newData[j] = item
+                j++
+            }
         }
         ArrayList<T>(newData.slice(0, j))
     }
@@ -1171,6 +1186,7 @@ public class ArrayList<T> <: List<T> {
      * 
      * @param transform the given mapping function.
      * @returns a new ArrayList.
+     * @throws ConcurrentModificationException if the transform makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func map<R>(transform: (T) -> R): ArrayList<R> {
@@ -1178,8 +1194,14 @@ public class ArrayList<T> <: List<T> {
             return ArrayList<R>()
         }
         var newData: Array<R> = Array<R>(mySize, repeat: unsafe { zeroValue<R>() })
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in mySize - 1..=0 : -1) {
-            newData[i] = transform(myData[i])
+            let item = myData[i]
+            let mapped = transform(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
+            newData[i] = mapped
         }
         return ArrayList<R>(newData)
     }
@@ -1191,11 +1213,16 @@ public class ArrayList<T> <: List<T> {
 
         // Snapshot the length: `transform` can reach this list through an element and grow it, and
         // the adopting constructor trusts the size it is handed. Passing a post-callback `mySize`
-        // would build a list whose size exceeds its buffer.
+        // would build a list whose size exceeds its buffer. The myVersion guard below makes any
+        // such reach-through (grow or shrink) throw instead.
         let srcSize: Int64 = mySize
         var newData: Array<R> @local! = Array<R>(srcSize, repeat: unsafe { zeroValue2<R>() })
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in srcSize - 1..=0 : -1) {
             newData[i] = transform(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
         }
         ArrayList<R>(newData, srcSize)
     }
@@ -1205,12 +1232,17 @@ public class ArrayList<T> <: List<T> {
      * 
      * @param transform the given mapping function.
      * @returns a new ArrayList after filtering and mapping.
+     * @throws ConcurrentModificationException if the transform makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func flatMap<R>(transform: (T) -> ArrayList<R>): ArrayList<R> {
         var newList: ArrayList<R> = ArrayList<R>()
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            var tempData = transform(myData[i])
+            let tempData = transform(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
             newList.add(all: tempData)
         }
         return newList
@@ -1225,8 +1257,12 @@ public class ArrayList<T> <: List<T> {
         // to the size of this array") at roughly 53 MB peak RSS.
         var newData: Array<R> @local! = Array<R>(0, repeat: unsafe { zeroValue2<R>() })
         var used: Int64 = 0
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
             var tempData = transform(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
             let sz: Int64 = tempData.size
             if (sz <= 0) {
                 continue
@@ -1269,6 +1305,7 @@ public class ArrayList<T> <: List<T> {
      * 
      * @param transform the given mapping function.
      * @returns the new ArrayList after being "mapped" and "flattened".
+     * @throws ConcurrentModificationException if the transform makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func filterMap<R>(transform: (T) -> ?R): ArrayList<R> {
@@ -1277,12 +1314,18 @@ public class ArrayList<T> <: List<T> {
         }
         var newData: Array<R> = Array<R>(mySize, repeat: unsafe { zeroValue<R>() })
         var j = 0;
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            match (transform(myData[i])) {
+            let item = myData[i]
+            let mapped = transform(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
+            match (mapped) {
                 case Some(v) =>
                     newData[j] = v
                     j++
-                case None => continue
+                case None => ()
             }
         }
         return ArrayList<R>(newData.slice(0, j))
@@ -1294,12 +1337,17 @@ public class ArrayList<T> <: List<T> {
         }
         var newData: Array<R> @local! = Array<R>(mySize, repeat: unsafe { zeroValue2<R>() })
         var j = 0;
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            match (transform(myData[i])) {
+            let mapped = transform(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The transform cannot contain a modify operation.")
+            }
+            match (mapped) {
                 case Some(v) =>
                     newData[j] = v
                     j++
-                case None => continue
+                case None => ()
             }
         }
         ArrayList<R>(newData.slice(0, j))
@@ -1310,6 +1358,7 @@ public class ArrayList<T> <: List<T> {
      * 
      * @param separator the given element.
      * @returns a new ArrayList.
+     * @throws ConcurrentModificationException if the action makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func intersperse(separator: T): ArrayList<T> {
@@ -1349,8 +1398,12 @@ public class ArrayList<T> <: List<T> {
      */
     @When[env != "ohos"]
     public func forEach(action: (T) -> Unit): Unit {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
             action(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The action cannot contain a modify operation.")
+            }
         }
     }
     /**
@@ -1361,8 +1414,14 @@ public class ArrayList<T> <: List<T> {
      */
     @When[env != "ohos"]
     public func all(predicate: (T) -> Bool): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (!predicate(myData[i])) {
+            let item = myData[i]
+            let ok = predicate(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (!ok) {
                 return false
             }
         }
@@ -1370,8 +1429,13 @@ public class ArrayList<T> <: List<T> {
     }
     @When[local_mode_api == "on"]
     public func all(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (!predicate(myData[i])) {
+            let ok = predicate(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (!ok) {
                 return false
             }
         }
@@ -1386,8 +1450,14 @@ public class ArrayList<T> <: List<T> {
      */
     @When[env != "ohos"]
     public func any(predicate: (T) -> Bool): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (predicate(myData[i])) {
+            let item = myData[i]
+            let hit = predicate(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (hit) {
                 return true
             }
         }
@@ -1395,8 +1465,13 @@ public class ArrayList<T> <: List<T> {
     }
     @When[local_mode_api == "on"]
     public func any(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (predicate(myData[i])) {
+            let hit = predicate(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (hit) {
                 return true
             }
         }
@@ -1411,8 +1486,14 @@ public class ArrayList<T> <: List<T> {
      */
     @When[env != "ohos"]
     public func none(predicate: (T) -> Bool): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (predicate(myData[i])) {
+            let item = myData[i]
+            let hit = predicate(item)
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (hit) {
                 return false
             }
         }
@@ -1420,8 +1501,13 @@ public class ArrayList<T> <: List<T> {
     }
     @When[local_mode_api == "on"]
     public func none(this @local?, predicate: ((T @local?) -> Bool) @local?): Bool {
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
-            if (predicate(myData[i])) {
+            let hit = predicate(myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+            }
+            if (hit) {
                 return false
             }
         }
@@ -1434,20 +1520,29 @@ public class ArrayList<T> <: List<T> {
      * @param initial the given initial value of type R.
      * @param operation the given computation function.
      * @returns the final computed value.
+     * @throws ConcurrentModificationException if the operation makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func fold<R>(initial: R, operation: (R, T) -> R): R {
         var result: R = initial
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
             result = operation(result, myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The operation cannot contain a modify operation.")
+            }
         }
         return result
     }
     @When[local_mode_api == "on"]
     public exclave func fold<R>(this @local!, initial: R @local!, operation: ((R @local!, T @local!) -> R @local!) @local?): R @local! {
         var result: R @local! = initial
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 0..mySize) {
             result = operation(result, myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The operation cannot contain a modify operation.")
+            }
         }
         result
     }
@@ -1457,6 +1552,7 @@ public class ArrayList<T> <: List<T> {
      * 
      * @param operation the given computation function.
      * @returns the final computed value.
+     * @throws ConcurrentModificationException if the operation makes a structural modification to this ArrayList during the iteration.
      */
     @When[env != "ohos"]
     public func reduce(operation: (T, T) -> T): Option<T> {
@@ -1464,8 +1560,12 @@ public class ArrayList<T> <: List<T> {
             return None<T>
         }
         var result: T = myData[0]
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 1..mySize) {
             result = operation(result, myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The operation cannot contain a modify operation.")
+            }
         }
         return result
     }
@@ -1475,8 +1575,12 @@ public class ArrayList<T> <: List<T> {
             return None<T>
         }
         var result: T @local! = myData[0]
+        let lockVersion = myVersion // Snapshot of myVersion: must be taken before the loop so each callback is checked against the version at iteration start; declaring it inside the loop would defeat the fail-fast guard.
         for (i in 1..mySize) {
             result = operation(result, myData[i])
+            if (myVersion != lockVersion) {
+                throw ConcurrentModificationException("The operation cannot contain a modify operation.")
+            }
         }
         Some<T>(result)
     }
@@ -1640,8 +1744,8 @@ public class ArrayList<T> <: List<T> {
 
         if (range.hasEnd) {
             if (range.isClosed) {
-                if (range.end > size) {
-                    throw IndexOutOfBoundsException(closedRangeEndGreaterThanSizeMessage(range.end, size))
+                if (range.end >= size) {
+                    throw IndexOutOfBoundsException(closedRangeEndOutOfBoundsMessage(range.end, size))
                 }
                 end = range.end + 1
             } else {
@@ -2137,8 +2241,282 @@ func isqrt(n: Int64): Int64 {
     return x
 }
 
+// Keep this helper in sync with std.sort/stable_sort.cj (std.sort imports std.collection, so
+// the package-level duplicate cannot be shared without a dependency cycle).
+// Comparator-based sorts receive arbitrary user comparators. A degenerate
+// comparator (for example Float.compare, which reports EQ for NaN against
+// everything) cannot position NaN, but the sorting loop must still terminate
+// without losing elements. When the comparator cannot order NaN, move NaN to
+// the end for ascending comparators or to the head for descending comparators,
+// then sort only the non-NaN part with the caller's comparator. The direction
+// is inferred from how the comparator orders two distinct non-NaN Float values.
+// This keeps descending Float NaN placement without changing @Frozen wrappers.
+func collectFloatNaNInfo<T>(data: Array<T>): (Array<Bool>, Int64, Int64) {
+    if (let Some(d) <- (data as Array<Float16>)) {
+        return collectFloat16NaNInfo(d)
+    }
+    if (let Some(d) <- (data as Array<Float32>)) {
+        return collectFloat32NaNInfo(d)
+    }
+    if (let Some(d) <- (data as Array<Float64>)) {
+        return collectFloat64NaNInfo(d)
+    }
+    return (Array<Bool>(), -1, -1)
+}
+
+func collectFloat16NaNInfo(data: Array<Float16>): (Array<Bool>, Int64, Int64) {
+    var hasNaN = false
+    for (i in 0..data.size) {
+        if (data[i].isNaN()) {
+            hasNaN = true
+            break
+        }
+    }
+    if (!hasNaN) {
+        return (Array<Bool>(), -1, -1)
+    }
+    let masks = Array<Bool>(data.size, repeat: false)
+    var firstNonNaN = -1 // cjlint-ignore !G.VAR.02 anchor for the first distinct non-NaN pair
+    var smallIdx = -1
+    var largeIdx = -1
+    for (i in 0..data.size) {
+        masks[i] = data[i].isNaN()
+        if (!masks[i]) {
+            if (firstNonNaN < 0) {
+                firstNonNaN = i
+            } else if (smallIdx < 0 && largeIdx < 0) {
+                if (data[firstNonNaN] < data[i]) {
+                    smallIdx = firstNonNaN
+                    largeIdx = i
+                } else if (data[i] < data[firstNonNaN]) {
+                    smallIdx = i
+                    largeIdx = firstNonNaN
+                }
+            }
+        }
+    }
+    return (masks, smallIdx, largeIdx)
+}
+
+func collectFloat32NaNInfo(data: Array<Float32>): (Array<Bool>, Int64, Int64) {
+    var hasNaN = false
+    for (i in 0..data.size) {
+        if (data[i].isNaN()) {
+            hasNaN = true
+            break
+        }
+    }
+    if (!hasNaN) {
+        return (Array<Bool>(), -1, -1)
+    }
+    let masks = Array<Bool>(data.size, repeat: false)
+    var firstNonNaN = -1 // cjlint-ignore !G.VAR.02 anchor for the first distinct non-NaN pair
+    var smallIdx = -1
+    var largeIdx = -1
+    for (i in 0..data.size) {
+        masks[i] = data[i].isNaN()
+        if (!masks[i]) {
+            if (firstNonNaN < 0) {
+                firstNonNaN = i
+            } else if (smallIdx < 0 && largeIdx < 0) {
+                if (data[firstNonNaN] < data[i]) {
+                    smallIdx = firstNonNaN
+                    largeIdx = i
+                } else if (data[i] < data[firstNonNaN]) {
+                    smallIdx = i
+                    largeIdx = firstNonNaN
+                }
+            }
+        }
+    }
+    return (masks, smallIdx, largeIdx)
+}
+
+func collectFloat64NaNInfo(data: Array<Float64>): (Array<Bool>, Int64, Int64) {
+    var hasNaN = false
+    for (i in 0..data.size) {
+        if (data[i].isNaN()) {
+            hasNaN = true
+            break
+        }
+    }
+    if (!hasNaN) {
+        return (Array<Bool>(), -1, -1)
+    }
+    let masks = Array<Bool>(data.size, repeat: false)
+    var firstNonNaN = -1 // cjlint-ignore !G.VAR.02 anchor for the first distinct non-NaN pair
+    var smallIdx = -1
+    var largeIdx = -1
+    for (i in 0..data.size) {
+        masks[i] = data[i].isNaN()
+        if (!masks[i]) {
+            if (firstNonNaN < 0) {
+                firstNonNaN = i
+            } else if (smallIdx < 0 && largeIdx < 0) {
+                if (data[firstNonNaN] < data[i]) {
+                    smallIdx = firstNonNaN
+                    largeIdx = i
+                } else if (data[i] < data[firstNonNaN]) {
+                    smallIdx = i
+                    largeIdx = firstNonNaN
+                }
+            }
+        }
+    }
+    return (masks, smallIdx, largeIdx)
+}
+
+// Infer the comparator direction for degenerate Float comparators even when
+// the input has only one non-NaN element or all non-NaN elements are equal.
+// A probe pair is needed because Float.compare-style comparators report EQ for
+// NaN against everything and cannot expose their direction on equal values.
+// Returns None when even the probe yields EQ (for example an all-EQ comparator),
+// in which case the normal stable/unstable sort path must run unchanged.
+func floatComparatorIsDescending<T>(data: Array<T>, comparator: (T, T) -> Ordering, smallIdx: Int64, largeIdx: Int64): Option<Bool> {
+    if (smallIdx >= 0 && largeIdx >= 0) {
+        match (comparator(data[smallIdx], data[largeIdx])) {
+            case GT => return Some(true)
+            case LT => return Some(false)
+            case _ => ()
+        }
+    }
+    if (let Some(_) <- (data as Array<Float16>)) {
+        let probe: Array<Float16> = [Float16.fromBits(0x3c00), Float16.fromBits(0x4000)]
+        if (let Some(pt) <- (probe as Array<T>)) {
+            return match (comparator(pt[0], pt[1])) {
+                case GT => Some(true)
+                case LT => Some(false)
+                case _ => None
+            }
+        }
+    }
+    if (let Some(_) <- (data as Array<Float32>)) {
+        let probe: Array<Float32> = [Float32.fromBits(0x3f800000), Float32.fromBits(0x40000000)]
+        if (let Some(pt) <- (probe as Array<T>)) {
+            return match (comparator(pt[0], pt[1])) {
+                case GT => Some(true)
+                case LT => Some(false)
+                case _ => None
+            }
+        }
+    }
+    if (let Some(_) <- (data as Array<Float64>)) {
+        let probe: Array<Float64> = [Float64.fromBits(0x3ff0000000000000), Float64.fromBits(0x4000000000000000)]
+        if (let Some(pt) <- (probe as Array<T>)) {
+            return match (comparator(pt[0], pt[1])) {
+                case GT => Some(true)
+                case LT => Some(false)
+                case _ => None
+            }
+        }
+    }
+    return None
+}
+
+func comparatorCanOrderNaN<T>(data: Array<T>, comparator: (T, T) -> Ordering, firstNan: Int64): Bool {
+    for (i in 0..data.size) {
+        if (firstNan != i) {
+            if (comparator(data[firstNan], data[i]) != Ordering.EQ ||
+                comparator(data[i], data[firstNan]) != Ordering.EQ) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+func partitionFloatNaNStable<T>(data: Array<T>, masks: Array<Bool>, nanCount: Int64, nanAtHead: Bool): Unit {
+    let tmp = Array<T>(data.size, repeat: data[0])
+    var nanPos = if (nanAtHead) { 0 } else { data.size - nanCount } // cjlint-ignore !G.VAR.02 loop-carried write position
+    var nonNanPos = if (nanAtHead) { nanCount } else { 0 } // cjlint-ignore !G.VAR.02 loop-carried write position
+    for (i in 0..data.size) {
+        if (masks[i]) {
+            tmp[nanPos] = data[i]
+            nanPos++
+        } else {
+            tmp[nonNanPos] = data[i]
+            nonNanPos++
+        }
+    }
+    for (i in 0..data.size) {
+        data[i] = tmp[i]
+    }
+}
+
+func partitionFloatNaNUnstable<T>(data: Array<T>, masks: Array<Bool>, nanAtHead: Bool): Unit {
+    var left = 0 // cjlint-ignore !G.VAR.02 two-pointer partition state
+    var right = data.size - 1 // cjlint-ignore !G.VAR.02 two-pointer partition state
+    while (left < right) {
+        if (masks[left] == nanAtHead) {
+            left++
+        } else if (masks[right] != nanAtHead) {
+            right--
+        } else {
+            let tmp = data[left]
+            data[left] = data[right]
+            data[right] = tmp
+            left++
+            right--
+        }
+    }
+}
+
+func sortFloatNonNaNPart<T>(data: Array<T>, nanCount: Int64, nanAtHead: Bool,
+    comparator: (T, T) -> Ordering, stable: Bool): Unit {
+    if (stable) {
+        if (nanAtHead) {
+            stableSort(data[nanCount..data.size], comparator)
+        } else {
+            stableSort(data[0..data.size - nanCount], comparator)
+        }
+    } else {
+        if (nanAtHead) {
+            unstableSort(data[nanCount..data.size], comparator)
+        } else {
+            unstableSort(data[0..data.size - nanCount], comparator)
+        }
+    }
+}
+
+func trySortFloatDegenerateComparator<T>(data: Array<T>, comparator: (T, T) -> Ordering, stable!: Bool): Bool {
+    let (masks, smallIdx, largeIdx) = collectFloatNaNInfo(data)
+    if (masks.size == 0) {
+        return false
+    }
+    var nanCount = 0
+    var firstNan = 0
+    for (i in 0..masks.size) {
+        if (masks[i]) {
+            if (nanCount == 0) {
+                firstNan = i
+            }
+            nanCount++
+        }
+    }
+    if (comparatorCanOrderNaN(data, comparator, firstNan)) {
+        return false
+    }
+    if (nanCount == data.size) {
+        return true
+    }
+    let direction = floatComparatorIsDescending(data, comparator, smallIdx, largeIdx)
+    if (let Some(nanAtHead) <- direction) {
+        if (stable) {
+            partitionFloatNaNStable(data, masks, nanCount, nanAtHead)
+        } else {
+            partitionFloatNaNUnstable(data, masks, nanAtHead)
+        }
+        sortFloatNonNaNPart(data, nanCount, nanAtHead, comparator, stable)
+        return true
+    }
+    return false
+}
+
 func stableSort<T>(data: Array<T>, compare: (T, T) -> Ordering): Unit {
     if (data.size < 2) {
+        return
+    }
+    if (trySortFloatDegenerateComparator<T>(data, compare, stable: true)) {
         return
     }
     data.timSort(compare)
@@ -2389,6 +2767,14 @@ extend<T> Array<T> {
                 l1 -= c1
                 s2++
                 l2--
+                if (l1 == 0) {
+                    // The left run is exhausted (this may happen when the comparator
+                    // degenerates, e.g. sorting Float arrays containing NaN). The
+                    // remaining right-run elements already sit at their final
+                    // positions (ti == s2), so just stop here.
+                    shouldStopPartition = true
+                    break
+                }
                 if (l1 == 1 || l2 == 0) {
                     shouldStopPartition = true
                     break
@@ -2524,6 +2910,14 @@ extend<T> Array<T> {
                 l2 -= c2
                 s1--
                 l1--
+                if (l2 == 0) {
+                    // The right run is exhausted (this may happen when the comparator
+                    // degenerates, e.g. sorting Float arrays containing NaN). The
+                    // remaining left-run elements already sit at their final
+                    // positions, so just stop here.
+                    shouldStopPartition = true
+                    break
+                }
                 if (l2 == 1 || l1 == 0) {
                     shouldStopPartition = true
                     break
@@ -2657,10 +3051,12 @@ func unstableSort<T>(data: Array<T>, compare: (T, T) -> Ordering): Unit {
     if (data.size < 2) {
         return
     }
+    if (trySortFloatDegenerateComparator<T>(data, compare, stable: false)) {
+        return
+    }
     data.introSort(0, data.size - 1, data.depth(), compare)
 }
 
-// Temporary code, deleted when @Deprecated ends
 extend<T> Array<T> {
     // the value range of the parameter: 0 <= begin < end <= array.size - 1
     // end - begin >= 1
@@ -3308,8 +3704,8 @@ private func rangeStartNegativeMessage(start: Int64): String {
     "Range start '${start}' is less than 0."
 }
 
-private func closedRangeEndGreaterThanSizeMessage(end: Int64, size: Int64): String {
-    "Closed range end '${end}' is greater than size '${size}'."
+private func closedRangeEndOutOfBoundsMessage(end: Int64, size: Int64): String {
+    "Closed range end '${end}' is greater than or equal to size '${size}'."
 }
 
 private func openRangeEndGreaterThanSizeMessage(end: Int64, size: Int64): String {

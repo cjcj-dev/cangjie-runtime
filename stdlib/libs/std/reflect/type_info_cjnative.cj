@@ -241,6 +241,39 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         }
     }
 
+    private static func hasTrailingGenericInput(name: String): Bool {
+        let bytes = unsafe { name.rawData() }
+        var depth = 0
+        var closed = false
+        var idx = 0
+        while (idx < bytes.size) {
+            let ch = bytes[idx]
+            if (ch == b'<') {
+                if (closed) {
+                    return true
+                }
+                depth += 1
+            } else if (ch == b'>') {
+                if (idx > 0 && bytes[idx - 1] == b'-') {
+                    idx += 1
+                    continue
+                }
+                if (depth > 0) {
+                    depth -= 1
+                    if (depth == 0) {
+                        closed = true
+                    }
+                } else {
+                    return true
+                }
+            } else if (closed && !ch.isAsciiWhiteSpace()) {
+                return true
+            }
+            idx += 1
+        }
+        return depth != 0
+    }
+
     private static func normalize(qualifiedName: String): String {
         let (isPrimitive, _, _) = checkPrimitive(qualifiedName)
         // 1. primitive type should use mangled name to find type
@@ -250,7 +283,11 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         let isGeneric = qualifiedName.contains("<")
         match ((isPrimitive, hasPrefix, isGeneric)) {
             case (true, _, _) => unsafe { stripedName }
-            case (_, _, true) => unsafe { parseGeneric(stripedName) }
+            case (_, _, true) =>
+                if (hasTrailingGenericInput(stripedName)) {
+                    throw IllegalArgumentException("TypeInfo '${qualifiedName}' not found.")
+                }
+                unsafe { parseGeneric(stripedName) }
             case (_, false, _) => unsafe { "std.core.${stripedName}" }
             case _ => unsafe { stripedName }
         }

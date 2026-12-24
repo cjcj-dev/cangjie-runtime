@@ -70,6 +70,9 @@ func unstableSortArray<T>(data: Array<T>, comparator: (T, T) -> Ordering): Unit 
     if (data.size < 2) {
         return
     }
+    if (trySortFloatDegenerateComparator(data, comparator, stable: false)) {
+        return
+    }
     if (data.isAscending(0, data.size - 1, comparator)) {
         return
     }

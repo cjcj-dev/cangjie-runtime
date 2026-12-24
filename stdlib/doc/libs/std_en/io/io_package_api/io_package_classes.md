@@ -150,6 +150,13 @@ Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when buffer is empty.
 
+> **Note:**
+>
+> - The behavior for an empty `buffer` (size 0) depends on the internal state: it throws [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) when the internal buffer still has pending data or the source is not exhausted, and returns 0 when the internal buffer is empty and the source is exhausted.
+> - Once a prefetch reads 0 bytes from the source (that is, the source is exhausted), subsequent `read` calls no longer invoke the source (EOF is cached).
+> - Any `seek` call clears the cached EOF and empties the internal buffer; the next `read` that needs data probes the source again — even when the read position is unchanged, one read call to the source is made.
+> - Callers that rely on the number of source reads for flow control or statistics should be aware of the above semantics.
+
 Example:
 
 <!-- verify -->
@@ -312,6 +319,12 @@ extend<T> BufferedInputStream<T> <: Resource where T <: Resource
 
 Function: Implements the [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) interface for [BufferedInputStream](./io_package_classes.md#class-bufferedinputstreamt-where-t--inputstream), enabling objects of this type to support automatic resource release in `try-with-resource` syntax contexts.
 
+> **Note:**
+>
+> - This is a conditional implementation: the instance has `close`/`isClosed` members only when the bound underlying stream type `T` also implements [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource).
+> - When the underlying stream does not implement `Resource` (for example, [ChainedInputStream](io_package_classes.md#class-chainedinputstreamt-where-t--inputstream)), the entire wrapper stack does not satisfy the `T <: Resource` constraint, `close`/`isClosed` are unavailable, and the `try-with-resource` syntax cannot be applied to the wrapper stack. In that case, keep a reference to the innermost real resource (such as File) and call its `close` manually; otherwise resource leaks such as file descriptor leaks may occur.
+> - When composing a wrapper stack, place the stream that requires automatic resource management at the innermost position of the stack, or ensure the underlying type of the intermediate wrapper implements `Resource`.
+
 Parent Type:
 
 - [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource)
@@ -430,6 +443,10 @@ Function: Returns the current cursor position.
 
 Type: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64)
 
+> **Note:**
+>
+> `position` reflects the physical read position of the underlying stream: reading through this class prefetches data into the internal buffer, so the underlying read position runs ahead of the logical consumption position (for example, after only 2 bytes are logically read, the underlying stream may have prefetched the entire buffer capacity, and `position` returns the physical position instead of 2). The impact of relative addressing based on this position is described in the `seek` section.
+
 #### prop remainLength
 
 ```cangjie
@@ -453,6 +470,10 @@ Function: Moves the cursor to the specified position.
 > - The specified position cannot be before the start of the data in the stream.
 > - The specified position can exceed the end of the data in the stream.
 > - Calling this function will first clear the buffer before moving the cursor position.
+
+> **Note:**
+>
+> `SeekPosition.Current(n)` computes the target position based on the physical read position of the underlying stream (not the logical consumption position). Due to prefetching, the underlying physical read position usually runs ahead of the logical consumption position; using `Current` for relative addressing directly may land at a wrong position or even past the end of the data. Before relative positioning, first use `seek(SeekPosition.Begin(n))` to position from the start of the data.
 
 Parameters:
 
@@ -881,6 +902,12 @@ extend<T> BufferedOutputStream<T> <: Resource where T <: Resource
 
 Function: Implements the [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource) interface for [BufferedOutputStream](./io_package_classes.md#class-bufferedoutputstreamt-where-t--outputstream), enabling automatic resource release in `try-with-resource` syntax contexts.
 
+> **Note:**
+>
+> - This is a conditional implementation: the instance has `close`/`isClosed` members only when the bound underlying stream type `T` also implements [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource).
+> - When the underlying stream does not implement `Resource` (for example, [MultiOutputStream](io_package_classes.md#class-multioutputstreamt-where-t--outputstream)), the entire wrapper stack does not satisfy the `T <: Resource` constraint, `close`/`isClosed` are unavailable, and the `try-with-resource` syntax cannot be applied to the wrapper stack. In that case, keep a reference to the innermost real resource (such as File) and call its `close` manually; otherwise resource leaks such as file descriptor leaks may occur.
+> - When composing a wrapper stack, place the stream that requires automatic resource management at the innermost position of the stack, or ensure the underlying type of the intermediate wrapper implements `Resource`.
+
 Parent Type:
 
 - [Resource](../../core/core_package_api/core_package_interfaces.md#interface-resource)
@@ -1114,6 +1141,8 @@ public class ByteBuffer <: IOStream & Seekable {
 
 Function: Based on the [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> data type, provides operations for reading and writing byte streams.
 
+The underlying array of ByteBuffer is automatically expanded when capacity is insufficient: a new array of about 1.5 times the capacity before expansion (or the required capacity if larger) is allocated and all data is copied into it, so both the old and new arrays exist momentarily during expansion. As a result, when writing N bytes continuously, the transient peak memory is about 2 to 2.5 times the data size, and the final capacity is usually 1 to 1.5 times it. If the data size can be estimated, specify a sufficient initial capacity through init(capacity), or call reserve in advance, to avoid transient peaks caused by repeated expansions. When memory is insufficient, OutOfMemoryError is thrown (it is an Error and cannot be caught with catch (e: Exception)).
+
 > **Note:**
 >
 > This class is not thread-safe. Concurrent invocation of methods on the same instance from multiple threads may cause data races (such as data loss, inconsistent state, or exceptions); external synchronization is required when sharing an instance across threads.
@@ -1218,6 +1247,11 @@ public init(source: Array<Byte>)
 
 Function: Constructs a [ByteBuffer](io_package_classes.md#class-bytebuffer) instance from the provided array.
 
+> **Note:**
+>
+> - The ByteBuffer directly holds the provided array as its internal storage: modifications to `source` are reflected in the buffer, and modifications to the buffer's content also affect `source`.
+> - After the buffer grows and reallocates the underlying array, `source` becomes detached from the buffer; modifications to either no longer affect the other.
+
 Parameters:
 
 - source: [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> - The input array.
@@ -1298,6 +1332,7 @@ Function: Creates a [ByteBuffer](io_package_classes.md#class-bytebuffer) instanc
 >
 > - Experimental API, for test verification only; the specification and implementation may still change; use with caution.
 > - Platform not supported: OpenHarmony.
+> - The error message thrown by this experimental constructor is an independent text, not the standard message template, and may differ from that of the standard constructor.
 
 Parameters:
 
@@ -1359,6 +1394,7 @@ Function: Gets a slice of the unread data in the current [ByteBuffer](io_package
 > **Note:**
 >
 > - Modifying operations on the buffer such as reading, writing, or resetting will invalidate this slice.
+> - After the buffer grows (for example, `reserve`, `setLength`, or a write that triggers reallocation of the underlying array), this slice becomes detached from the buffer; subsequent modifications to the buffer are no longer reflected in the slice. Call `bytes()` again to obtain a fresh view.
 > - Modifications to the slice will affect the buffer's content.
 
 Returns:
@@ -1594,6 +1630,10 @@ Returns:
 
 - ?[Byte](../../core/core_package_api/core_package_types.md#type-byte) - The read data. Returns `None` if reading fails.
 
+> **Note:**
+>
+> When the read position has moved past the end of the data (for example, after a `seek` beyond the end of the stream), calling this method throws IndexOutOfBoundsException instead of returning `None`. Callers should keep the read position within the data range, or handle out-of-bounds calls with exception handling.
+
 Example:
 
 <!-- verify -->
@@ -1637,6 +1677,8 @@ Function: Expands the buffer by the specified size.
 >
 > - No expansion occurs when the remaining bytes in the buffer are greater than or equal to `additional`.
 > - When the remaining bytes in the buffer are less than `additional`, the buffer is expanded to the maximum value between (`additional` + `capacity`) and (1.5 times `capacity` rounded down).
+> - During expansion, a new array is allocated and all data is copied into it; both the old and new arrays exist momentarily, so the transient memory usage is about twice the capacity after expansion.
+> - When memory is insufficient, OutOfMemoryError is thrown (it is an Error and cannot be caught with catch (e: Exception)).
 
 Parameters:
 
@@ -1709,6 +1751,7 @@ Function: Grows the buffer by the specified size.
 >     1. 1.5 times the current capacity (the capacity of the buffer before growth), rounded down.
 >     2. The minimum required capacity: the current capacity + additional if the cursor has not passed the end of the data; the cursor position + additional if the cursor has passed the end of the data.
 > - additional being 0 does not guarantee no growth: if the cursor has been seeked to a position beyond the current capacity, the buffer is still grown by the rules above even when additional is 0.
+> - During growth, a new array is allocated and all data is copied into it; both the old and new arrays exist momentarily, so the transient memory usage is about twice the capacity after growth. When memory is insufficient, OutOfMemoryError is thrown (it is an Error and cannot be caught with catch (e: Exception)).
 >
 > **Note:**
 >
@@ -1777,6 +1820,13 @@ Function: Moves the cursor to the specified position.
 >
 > - The specified position cannot be before the start of the data in the stream.
 > - The specified position can exceed the end of the data in the stream.
+
+> **Note:**
+>
+> - `SeekPosition.Begin(offset)` performs no upper-bound validation: any large `offset` succeeds, and the read position is placed at an offset that may be far past the end of the data.
+> - After the read position moves past the end of the data (the `seek` return value is greater than the end offset): `read` throws IllegalArgumentException (the internal remaining length is then negative); `readByte()` throws IndexOutOfBoundsException instead of returning `None`; `bytes()` throws IndexOutOfBoundsException; `remainLength` returns a negative value.
+> - The exception families of the three anchors are inconsistent under extreme arguments: `Begin(Int64.Max)` succeeds, `End(Int64.Max)` throws OverflowException due to addition overflow when the end offset is greater than 0 (it does not overflow on an empty buffer or exhausted data, and succeeds), and `Current(Int64.Min)` throws IOException because the target position is before the start of the data.
+> - Callers should keep the `seek` target within `[0, end of data]` and validate extreme arguments in advance.
 
 Parameters:
 
@@ -1894,7 +1944,7 @@ First byte: 86
 public func setLength(length: Int64): Unit
 ```
 
-Function: Modifies the current data to the specified length. This operation does not change the seek offset.
+Function: Modifies the current data to the specified length. When `length` is greater than or equal to the current position, this operation does not change the position; when `length` is less than the current position, the position is reset to `length`.
 
 Parameters:
 
@@ -1904,6 +1954,10 @@ Exceptions:
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Thrown when `length` is less than 0.
 - [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - Thrown when the length is too large, causing the expanded buffer size to exceed the maximum value of [Int64](../../core/core_package_api/core_package_intrinsics.md#int64).
+
+> **Note:**
+>
+> When `length` exceeds the actually available memory (for example, `Int64.Max` or `Int64.Max / 2`), the allocation request is not intercepted by any numeric validation layer and terminates the process with an OutOfMemoryError (an Error type that cannot be caught with `catch (e: Exception)`). Evaluate the actually available memory before passing extremely large values.
 
 Example:
 
@@ -2158,7 +2212,7 @@ Exceptions:
 public func read(buffer: Array<Byte>): Int64
 ```
 
-Function: Sequentially reads data from the bound [InputStream](io_package_interfaces.md#interface-inputstream) array into the buffer.
+Function: Sequentially reads data from the bound [InputStream](io_package_interfaces.md#interface-inputstream) array into the buffer. Returns 0 to indicate the end of the stream once all input streams have been fully read (in that case, an empty `buffer` does not raise an exception).
 
 > **Note:**
 >
@@ -2176,7 +2230,7 @@ Returns:
 
 Exceptions:
 
-- [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when buffer is empty.
+- [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - Throws an exception when `buffer` is empty and some input streams are not fully read yet.
 
 Example:
 
@@ -2343,6 +2397,10 @@ Returns:
 Exceptions:
 
 - [ContentFormatException](io_package_exceptions.md#class-contentformatexception) - Thrown when illegal characters are encountered during reading.
+
+> **Note:**
+>
+> After reading reaches the end of the data, the underlying stream read position still sits at the end of the data; however, subsequently accessing `position` triggers a `seek(Current(1))` because the internal buffer is in the EOF state, advancing the underlying read position past the end of the data (for example, the underlying read position of 3 bytes of data changes from 3 to 4) and clearing the internal buffer state. That is, accessing `position` itself advances the underlying read position and changes the stream state; callers that rely on the `position` of the underlying stream for precise position calculation should be aware of it.
 
 ### func readUntil((Rune)->Bool)
 
@@ -2566,6 +2624,10 @@ Parameters:
 
 - v: [Float16](../../core/core_package_api/core_package_intrinsics.md#float16) - An instance of the [Float16](../../core/core_package_api/core_package_intrinsics.md#float16) type.
 
+> **Note:**
+>
+> The floating-point value is rounded to 6 fractional digits (`%f` style): digits from the 7th onward are discarded by rounding, values with too small a magnitude become zero (`0.000000`), and extremely large values expand into long digit strings without scientific notation. The written string cannot be parsed back to the original value; when the exact value must be preserved or scientific notation is required, convert the floating-point value to a string in the desired format before writing it.
+
 ### func write(Float32)
 
 ```cangjie
@@ -2578,6 +2640,10 @@ Parameters:
 
 - v: [Float32](../../core/core_package_api/core_package_intrinsics.md#float32) - An instance of the [Float32](../../core/core_package_api/core_package_intrinsics.md#float32) type.
 
+> **Note:**
+>
+> The floating-point value is rounded to 6 fractional digits (`%f` style): digits from the 7th onward are discarded by rounding, values with too small a magnitude become zero (`0.000000`), and extremely large values expand into long digit strings without scientific notation. The written string cannot be parsed back to the original value; when the exact value must be preserved or scientific notation is required, convert the floating-point value to a string in the desired format before writing it.
+
 ### func write(Float64)
 
 ```cangjie
@@ -2589,6 +2655,10 @@ Function: Writes a [Float64](../../core/core_package_api/core_package_intrinsics
 Parameters:
 
 - v: [Float64](../../core/core_package_api/core_package_intrinsics.md#float64) - An instance of the [Float64](../../core/core_package_api/core_package_intrinsics.md#float64) type.
+
+> **Note:**
+>
+> The floating-point value is rounded to 6 fractional digits (`%f` style): digits from the 7th onward are discarded by rounding (for example, 3.141592653589793 is written as `3.141593`, carried up by the 6 at the 7th digit), values with too small a magnitude become zero entirely (for example, 5e-324 is written as `0.000000`), and extremely large values expand into long digit strings without scientific notation (for example, 1e308 expands into 309 digits). The written string cannot be parsed back to the original value; when the exact value must be preserved or scientific notation is required, convert the floating-point value to a string in the desired format before writing it.
 
 ### func write(Int16)
 
