@@ -13,14 +13,17 @@ extern void CJ_MRT_CjRuntimeStart(int (*entry)(void));
 typedef struct { _Alignas(8) uint8_t b[56]; } TestTI;
 typedef struct { _Alignas(8) uint8_t b[36]; } TestTT;
 typedef struct Node { const void* ti; uint32_t pad; struct Node* next; uint32_t id; } Node;
+typedef struct WeakNode { const void* ti; uint32_t pad; void* referent; } WeakNode;
 typedef void (*Finalizer)(void*, const void*);
-#define NODES 200
+#define NODES 220
 
 static struct { uint32_t bits; uint8_t bytes[4]; } nodeTib = { 1, { 1 } };   // payload word 0 is a reference
-static TestTI tiLeaf, tiBasic, tiRevive, tiAlloc, tiThrow, tiGeneric;
+static TestTI tiLeaf, tiBasic, tiRevive, tiAlloc, tiThrow, tiGeneric, tiWeakRef, tiWeakSub;
 static TestTT ttGeneric;
 static Node* rooted;
 static Node* revived;
+static Node* strongTarget;
+static int weakSubCleared, weakSubKept;
 static unsigned runs[NODES];
 static unsigned badThis, badType, badField;
 static int fails;
@@ -77,6 +80,30 @@ static void Allocate(void* self, const void* outer)
     cjw_collect();
     Record(self, outer, &tiAlloc);   // still rooted after a nested collection
 }
+static void WeakSubFin(void* self, const void* outer)
+{
+    Node* n = (Node*)self;
+    if (!cjw_heap_is_object(n) || n->id >= NODES) { ++badThis; return; }
+    if (outer != &tiWeakSub || n->ti != &tiWeakSub) { ++badType; }
+    ++runs[n->id];
+    WeakNode* w = (WeakNode*)n->next;
+    if (n->id == 202) {
+        weakSubCleared = (w && cjw_heap_is_object(w) && w->referent == NULL) ? 1 : -1;
+        revived = (Node*)w;   // keep w alive so heap verifier inspects its cleared slot
+    } else if (n->id == 203) {
+        weakSubKept = (w && cjw_heap_is_object(w) && w->referent == strongTarget) ? 1 : -1;
+    }
+}
+
+static WeakNode* NewWeak(void* referent)
+{
+    void* slot = referent;
+    cjw_add_root(&slot);
+    WeakNode* w = CJ_MCC_NewObject(&tiWeakRef, sizeof(WeakNode));
+    cjw_remove_root(&slot);
+    w->referent = referent;
+    return w;
+}
 
 static unsigned Sum(unsigned from, unsigned to)
 {
@@ -97,8 +124,16 @@ static int Entry(void)
     tiGeneric.b[21] = 1;                                        // typeArgNum: the slot holds the TypeTemplate
     *(const void**)(tiGeneric.b + 28) = &ttGeneric;
     *(Finalizer*)(ttGeneric.b + 20) = Generic;
+    InitType(&tiWeakSub, WeakSubFin);
+    memset(&tiWeakRef, 0, sizeof(tiWeakRef));
+    *(const char**)tiWeakRef.b = "WeakRef";
+    *(int8_t*)(tiWeakRef.b + CJW_TI_KIND_OFFSET) = CJW_KIND_WEAKREF;
+    tiWeakRef.b[CJW_TI_FLAG_OFFSET] = CJW_FLAG_HAS_REF_FIELD_BIT;
+    *(uint32_t*)(tiWeakRef.b + CJW_TI_SIZE_OFFSET) = sizeof(WeakNode) - CJW_OBJECT_HEADER_SIZE;
+    *(const void**)(tiWeakRef.b + CJW_TI_GCTIB_OFFSET) = &nodeTib;
     cjw_add_root((void**)&rooted);
     cjw_add_root((void**)&revived);
+    cjw_add_root((void**)&strongTarget);
 
     // Reachable objects wait. The dead pair is finalized with its field intact, although both are garbage.
     rooted = New(&tiBasic, 0, NULL);
@@ -146,14 +181,64 @@ static int Entry(void)
     Check(runs[60] == 1, "generic instance uses the TypeTemplate finalizer");
 
     // The registry grows, and a collection started by an allocation drains too.
-    for (unsigned i = 70; i < NODES; ++i) { (void)New(&tiBasic, i, NULL); }
-    for (int i = 0; i < 400000 && Sum(70, NODES) < NODES - 70; ++i) { (void)CJ_MCC_NewObject(&tiLeaf, sizeof(Node)); }
-    Check(Sum(70, NODES) == NODES - 70, "allocation-triggered collection runs finalizers");
-    for (unsigned i = 70; i < NODES; ++i) { Check(runs[i] == 1, "finalized exactly once"); }
+    for (unsigned i = 70; i < 200; ++i) { (void)New(&tiBasic, i, NULL); }
+    for (int i = 0; i < 400000 && Sum(70, 200) < 200 - 70; ++i) { (void)CJ_MCC_NewObject(&tiLeaf, sizeof(Node)); }
+    Check(Sum(70, 200) == 200 - 70, "allocation-triggered collection runs finalizers");
+    for (unsigned i = 70; i < 200; ++i) { Check(runs[i] == 1, "finalized exactly once"); }
 
     Node* direct = New(&tiBasic, 61, NULL);
     CJ_MCC_ReferenceInvokeFinalize(direct);
     Check(runs[61] == 1, "ReferenceInvokeFinalize runs the finalizer");
+
+    // WeakRef/Finalizer ordering (ZGC ReferenceProcessor):
+    // (a) Strongly-reachable WeakRefs to an unreachable finalizable A and to B (reachable only via A)
+    //     are cleared in the same GC that schedules A's finalizer, while A still sees valid B.
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* s[6]; } wf =
+        { __cj_root_top, NULL, 6, { NULL, NULL, NULL, NULL, NULL, NULL } };
+    __cj_root_top = (CjwRootFrame*)&wf;
+    wf.s[0] = New(&tiLeaf, 201, NULL);                   // B
+    wf.s[1] = New(&tiBasic, 200, (Node*)wf.s[0]);        // A -> B
+    wf.s[2] = NewWeak(wf.s[1]);                          // wA -> A
+    wf.s[3] = NewWeak(wf.s[0]);                          // wB -> B
+    wf.s[0] = NULL;
+    wf.s[1] = NULL;
+    cjw_collect();
+    Check(runs[200] == 1, "finalizable A runs once with valid B");
+    Check(((WeakNode*)wf.s[2])->referent == NULL, "WeakRef to unreachable finalizable A cleared in same GC");
+    Check(((WeakNode*)wf.s[3])->referent == NULL, "WeakRef to B (reachable only via finalizer A) cleared in same GC");
+    wf.s[2] = NULL;
+    wf.s[3] = NULL;
+
+    // (b) A WeakRef reachable only from A2's finalizer subgraph pointing to truly dead C is cleared before Sweep(),
+    //     while one pointing to strongly-reachable strongTarget is kept.
+    strongTarget = New(&tiLeaf, 205, NULL);
+    wf.s[0] = New(&tiLeaf, 204, NULL);                   // C (will die)
+    uintptr_t deadCAddr = (uintptr_t)wf.s[0];
+    wf.s[1] = NewWeak(wf.s[0]);                          // wSub -> C
+    wf.s[2] = New(&tiWeakSub, 202, (Node*)wf.s[1]);      // A2 -> wSub
+    wf.s[3] = NewWeak(strongTarget);                     // wSubLive -> strongTarget
+    wf.s[4] = New(&tiWeakSub, 203, (Node*)wf.s[3]);      // A3 -> wSubLive
+    wf.s[0] = wf.s[1] = wf.s[2] = wf.s[3] = wf.s[4] = NULL;
+    cjw_collect();
+    Check(runs[202] == 1 && weakSubCleared == 1, "WeakRef inside resurrected finalizer subgraph to dead C cleared before sweep");
+    Check(!cjw_heap_is_object((void*)deadCAddr), "dead C reclaimed in same GC");
+    Check(runs[203] == 1 && weakSubKept == 1, "WeakRef inside resurrected finalizer subgraph to live target kept");
+    CjwHeapVerifyStats v;
+    cjw_gc_verify_heap(&v);
+    Check(!v.untraceable, "heap verify clean with resurrected WeakRef");
+    revived = NULL;
+    strongTarget = NULL;
+
+    // Polish: cjw_finalizer_of(NULL) == NULL and duplicate registration deduplicates.
+    Check(cjw_finalizer_of(NULL) == NULL, "cjw_finalizer_of(NULL) returns NULL");
+    wf.s[0] = New(&tiBasic, 206, NULL);
+    CJ_MCC_OnFinalizerCreated(wf.s[0]);
+    wf.s[0] = NULL;
+    cjw_collect();
+    cjw_collect();
+    Check(runs[206] == 1, "duplicate finalizer registration finalizes once");
+    __cj_root_top = wf.prev;
+
     Check(!badThis && !badType && !badField, "this, outerTI and fields");
     printf("FINALIZER_FAILS=%d\n", fails);
     fflush(stdout);

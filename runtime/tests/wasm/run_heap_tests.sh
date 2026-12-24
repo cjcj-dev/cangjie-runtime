@@ -12,7 +12,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../../src/wasm" && pwd)
 HEAPC=${6:-$SRC/CjWasmHeap.c}
 mkdir -p "$OUT"; cd "$OUT" || exit 99
 # Same compile options as the product library (runtime/src/wasm/CMakeLists.txt), including wasm EH.
-FLAGS="--target=wasm32-wasi --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh -I$SRC"
+FLAGS="--target=wasm32-wasip1 --sysroot=$SR -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling -mllvm -wasm-enable-eh -I$SRC"
 FAILS=0
 unset CJ_WASM_GC_POISON CJ_WASM_HEAP_REDZONE CJ_WASM_GOGC CJ_WASM_GC_EVERY
 "$CC" $FLAGS -std=c++17 -fexceptions -fwasm-exceptions -c "$SRC/CjWasmCleanup.cpp" -o cleanup.o || exit 99

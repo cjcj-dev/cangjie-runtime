@@ -96,7 +96,7 @@ static size_t g_nfinalizers, g_capFinalizers;
 static void** g_pendingFinalizers;       // [g_pendingHead, g_npending) still have to run
 static size_t g_pendingHead, g_capPending;
 static _Atomic size_t g_npending;
-static _Atomic int g_draining;
+static int g_draining;                   // protected by CJW_HEAP_GUARD()
 static _Atomic int g_collecting = 0;   // set by cjw_gc_enable
 static _Atomic int g_gcEvery = 0;      // CJ_WASM_GC_EVERY=1: collect at every allocation
 static int g_growFirst = 0;    // growth rule: the last collection left > 1/2 of the heap live
@@ -1071,7 +1071,8 @@ static void MarkRoots(void)
         }
     }
     for (size_t r = 0; r < g_ninternal; ++r) { MarkRef(*g_internal[r], "internal root slot", g_internal[r]); }
-    for (size_t p = g_pendingHead; p < g_npending; ++p) {
+    size_t npending = atomic_load_explicit(&g_npending, memory_order_relaxed);
+    for (size_t p = g_pendingHead; p < npending; ++p) {
         MarkRef(g_pendingFinalizers[p], "pending finalizer", &g_pendingFinalizers[p]);
     }
 }
@@ -1234,6 +1235,7 @@ static void ClearWeakRefs(void)
 
 void* cjw_finalizer_of(const void* obj)
 {
+    if (obj == NULL) { return NULL; }
     const uint8_t* ti = (const uint8_t*)cjw_obj_ti(obj);
     if (!(cjw_ti_flag(ti) & CJW_FLAG_HAS_FINALIZER_BIT)) { return NULL; }
     // TypeInfo::GetFinalizeMethod: an instantiated generic keeps the pointer in its TypeTemplate.
@@ -1246,14 +1248,19 @@ void cjw_finalizer_register(void* obj)
 {
     if (obj == NULL || cjw_finalizer_of(obj) == NULL) { return; }
     CJW_HEAP_GUARD();
+    for (size_t i = 0; i < g_nfinalizers; ++i) {
+        if (g_finalizers[i] == obj) { return; }
+    }
     if (g_nfinalizers == g_capFinalizers) {
         size_t cap = g_capFinalizers ? g_capFinalizers * 2 : 64;
         g_finalizers = (void**)XRealloc(g_finalizers, cap * sizeof(void*));
         g_capFinalizers = cap;
     }
     // Reserve the queue entry now: a collection must not allocate.
-    if (g_npending + g_nfinalizers + 1 > g_capPending) {
+    size_t need = atomic_load_explicit(&g_npending, memory_order_relaxed) + g_nfinalizers + 1;
+    if (need > g_capPending) {
         size_t cap = g_capPending ? g_capPending * 2 : 64;
+        while (cap < need) { cap *= 2; }
         g_pendingFinalizers = (void**)XRealloc(g_pendingFinalizers, cap * sizeof(void*));
         g_capPending = cap;
     }
@@ -1263,6 +1270,7 @@ void cjw_finalizer_register(void* obj)
 static void SelectFinalizable(void)
 {
     size_t kept = 0;
+    size_t pending = atomic_load_explicit(&g_npending, memory_order_relaxed);
     for (size_t i = 0; i < g_nfinalizers; ++i) {
         void* obj = g_finalizers[i];
         CjwChunk* c = FindChunk((uintptr_t)obj);
@@ -1271,9 +1279,10 @@ static void SelectFinalizable(void)
             continue;
         }
         // The caller traces after this loop, so objects reachable only from each other are all selected.
-        g_pendingFinalizers[g_npending++] = obj;
+        g_pendingFinalizers[pending++] = obj;
         MarkRef(obj, "unreachable finalizable object", &g_finalizers[i]);
     }
+    atomic_store_explicit(&g_npending, pending, memory_order_release);
     g_nfinalizers = kept;
 }
 
@@ -1293,10 +1302,12 @@ void cjw_finalizer_invoke(void* obj)
     InvokeFinalize(&call);
 }
 
-// Runs the finalizers that are pending on entry; later ones wait for the next allocation or collection.
+// Drains all pending finalizers until the queue is empty. Re-entrant calls (from a nested GC inside
+// a finalizer) and concurrent threads return immediately; the active drainer loops under the heap
+// lock until no pending entries remain before clearing g_draining.
 void cjw_finalizers_drain(void)
 {
-    if (atomic_load_explicit(&g_npending, memory_order_relaxed) == 0 || cjw_gc_in_progress() || cjw_heap_locked()) {
+    if (atomic_load_explicit(&g_npending, memory_order_acquire) == 0 || cjw_gc_in_progress() || cjw_heap_locked()) {
         return;
     }
     CjwExecContext* ctx = cjw_context();
@@ -1304,37 +1315,48 @@ void cjw_finalizers_drain(void)
 #ifdef __wasm_atomics__
     if (!ctx->activeDepth) { return; }
 #endif
-    int idle = 0;
-    if (!atomic_compare_exchange_strong(&g_draining, &idle, 1)) { return; }
     // The interrupted code may be unwinding; its exception and the running object stay rooted here.
     struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* obj; void* inFlight; } frame =
         { __cj_root_top, NULL, 2, NULL, ctx->inFlightException };
     __cj_root_top = (CjwRootFrame*)&frame;
-    size_t left;
     {
         CJW_HEAP_GUARD();
-        left = g_npending - g_pendingHead;
-    }
-    for (; left > 0; --left) {
-        {
-            // The queue may have moved while the previous finalizer ran.
-            CJW_HEAP_GUARD();
-            frame.obj = g_pendingFinalizers[g_pendingHead++];
+        size_t n = atomic_load_explicit(&g_npending, memory_order_relaxed);
+        if (g_draining || g_pendingHead >= n) {
+            __cj_root_top = frame.prev;
+            return;
         }
+        g_draining = 1;
+        frame.obj = g_pendingFinalizers[g_pendingHead++];
+    }
+    for (;;) {
         FinalizeCall call = { frame.obj, (void (*)(void*, const void*))cjw_finalizer_of(frame.obj) };
         ctx->inFlightException = NULL;
         if (!cjw_call_catching(InvokeFinalize, &call)) { __cj_root_top = (CjwRootFrame*)&frame; }
+        frame.obj = NULL;
+        bool done = false;
+        {
+            CJW_HEAP_GUARD();
+            size_t n = atomic_load_explicit(&g_npending, memory_order_relaxed);
+            if (g_pendingHead < n) {
+                if (g_pendingHead >= 64 && g_pendingHead * 2 >= n) {
+                    size_t rest = n - g_pendingHead;
+                    memmove(g_pendingFinalizers, g_pendingFinalizers + g_pendingHead, rest * sizeof(void*));
+                    g_pendingHead = 0;
+                    atomic_store_explicit(&g_npending, rest, memory_order_release);
+                }
+                frame.obj = g_pendingFinalizers[g_pendingHead++];
+            } else {
+                g_pendingHead = 0;
+                atomic_store_explicit(&g_npending, 0, memory_order_release);
+                g_draining = 0;
+                done = true;
+            }
+        }
+        if (done) { break; }
     }
     ctx->inFlightException = frame.inFlight;
-    {
-        CJW_HEAP_GUARD();
-        size_t rest = g_npending - g_pendingHead;
-        if (rest) { memmove(g_pendingFinalizers, g_pendingFinalizers + g_pendingHead, rest * sizeof(void*)); }
-        g_pendingHead = 0;
-        g_npending = rest;
-    }
     __cj_root_top = frame.prev;
-    atomic_store(&g_draining, 0);
 }
 
 size_t cjw_gc_collect(void)
@@ -1361,8 +1383,12 @@ static size_t Collect(void)
     g_nWeakRefs = 0;
     MarkRoots();
     DrainMarkStack();
+    // Clear weak references to objects not strongly reachable before finalizer resurrection
+    // (mirrors ZGC ReferenceProcessor: weak refs do not observe finalizer-only reachability).
+    ClearWeakRefs();
     SelectFinalizable();
     DrainMarkStack();
+    // Clear any weak references discovered inside the resurrected finalizer subgraphs before sweep.
     ClearWeakRefs();
     size_t freed = Sweep();
     g_stats.liveBytes -= freed;

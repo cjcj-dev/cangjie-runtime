@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/../../src/wasm" && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-flags=(--target=wasm32-wasi "--sysroot=$sr" -std=c11 -O2 -Wall -Wextra -Werror
+flags=(--target=wasm32-wasip1 "--sysroot=$sr" -std=c11 -O2 -Wall -Wextra -Werror
        -mexception-handling -mllvm -wasm-enable-eh "-I$src")
 for mode in default wasi-threads js-threads; do
     dir="$out/$mode"
@@ -27,7 +27,8 @@ for mode in default wasi-threads js-threads; do
         if [[ $mode == js-threads ]]; then modeflags+=(-DCJW_JS=1); fi
         lib="$sr/lib/wasm32-wasi-threads"
         testfile=CjWasmThreadsTest
-        exports=(_initialize tlab_test tlab_finish threads_test browser_wait_test threads_finish spawn_throw_test after_throw_test wasi_thread_start)
+        exports=(_initialize tlab_test tlab_finish threads_test browser_wait_test threads_finish spawn_throw_test after_throw_test
+                 finalizers_race_test finalizers_race_finish finalizers_stress_test finalizers_stress_finish wasi_thread_start)
         linkflags=(--shared-memory --import-memory --initial-memory=2097152 --max-memory=33554432)
     fi
     objects=()
@@ -68,6 +69,7 @@ for mode in default wasi-threads js-threads; do
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode"
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" parked
         timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" throw
+        timeout 90 "$node" "$here/threads_test.mjs" "$dir/test.wasm" "$mode" finalizers
         if [[ $mode == js-threads ]]; then
             "$node" "$here/threads_test.mjs" "$dir/test.wasm" browser
         fi

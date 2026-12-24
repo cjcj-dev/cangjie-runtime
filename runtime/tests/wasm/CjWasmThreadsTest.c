@@ -14,6 +14,8 @@ static unsigned counter, waiting, notified;
 extern void CJ_MCC_SetCurrentCJThreadObject(void* obj);
 extern void* CJ_MCC_GetCurrentCJThreadObject(void);
 extern void* CJ_MRT_GetCurrentCJThread(void);
+extern void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size);
+extern void* CJ_MCC_OnFinalizerCreated(void* object);
 
 static void* New(size_t n)
 {
@@ -231,5 +233,118 @@ void after_throw_test(void)
 {
     cjw_reactor_check_ready();
     cjw_collect();
+    cjw_reactor_leave();
+}
+
+// ---------------------------------------------------------------------------
+// Multithreaded finalizer drain race & stress test (-DCJW_THREADS=1).
+enum { FIN_BATCH = 16, FIN_STRESS_ITERS = 64, FIN_STRESS_PER_ITER = 4 };
+static _Alignas(8) uint8_t tiSlowFin[56];
+static _Alignas(8) uint8_t tiFastFin[56];
+static _Alignas(8) uint8_t tiStressFin[56];
+static _Atomic unsigned fin1Entered, fin2Collected, slowFinRuns, fastFinRuns, stressFinRuns;
+
+static void SlowFin(void* self, const void* outer)
+{
+    (void)self;
+    (void)outer;
+    atomic_store(&fin1Entered, 1);
+    while (!atomic_load(&fin2Collected)) { cjw_safepoint(); }
+    atomic_fetch_add(&slowFinRuns, 1);
+}
+
+static void FastFin(void* self, const void* outer)
+{
+    (void)self;
+    (void)outer;
+    atomic_fetch_add(&fastFinRuns, 1);
+}
+
+static void StressFin(void* self, const void* outer)
+{
+    (void)self;
+    (void)outer;
+    atomic_fetch_add(&stressFinRuns, 1);
+}
+
+static void InitFinTI(uint8_t* dst, void (*fn)(void*, const void*))
+{
+    *(int8_t*)(dst + CJW_TI_KIND_OFFSET) = (int8_t)-128;
+    dst[CJW_TI_FLAG_OFFSET] = CJW_FLAG_HAS_FINALIZER_BIT;
+    *(uint32_t*)(dst + CJW_TI_SIZE_OFFSET) = 8;
+    *(void (**)(void*, const void*))(dst + CJW_TI_SOURCE_GENERIC_OFFSET) = fn;
+}
+
+static void DropFin(const void* fti)
+{
+    void* o = CJ_MCC_NewObject(fti, 16);
+    (void)CJ_MCC_OnFinalizerCreated(o);
+}
+
+static void FinDrainerWorker(void* unit, void* arg, void* type)
+{
+    (void)unit; (void)arg; (void)type;
+    DropFin(tiSlowFin);
+    cjw_collect();
+}
+
+static void FinEnqueuerWorker(void* unit, void* arg, void* type)
+{
+    (void)unit; (void)arg; (void)type;
+    while (!atomic_load(&fin1Entered)) { cjw_safepoint(); }
+    for (unsigned i = 0; i < FIN_BATCH; ++i) { DropFin(tiFastFin); }
+    // Collect enqueues FIN_BATCH items while FinDrainerWorker holds g_draining == 1.
+    // FinEnqueuerWorker's drain returns immediately; FinDrainerWorker must drain them before exiting.
+    cjw_collect();
+    atomic_store(&fin2Collected, 1);
+}
+
+static void FinStressWorker(void* unit, void* arg, void* type)
+{
+    (void)unit; (void)arg; (void)type;
+    for (unsigned i = 0; i < FIN_STRESS_ITERS; ++i) {
+        for (unsigned j = 0; j < FIN_STRESS_PER_ITER; ++j) { DropFin(tiStressFin); }
+        if ((i & 3u) == 0) { cjw_collect(); }
+    }
+}
+
+void finalizers_race_test(void)
+{
+    cjw_reactor_check_ready();
+    InitFinTI(tiSlowFin, SlowFin);
+    InitFinTI(tiFastFin, FastFin);
+    InitFinTI(tiStressFin, StressFin);
+    assert(CJ_MCC_NewCJThreadNoReturn(FinDrainerWorker, NULL, NULL, ti));
+    assert(CJ_MCC_NewCJThreadNoReturn(FinEnqueuerWorker, NULL, NULL, ti));
+    cjw_reactor_leave();
+}
+
+void finalizers_race_finish(void)
+{
+    cjw_reactor_check_ready();
+    // Do NOT call cjw_collect() here: all FIN_BATCH finalizers enqueued by worker 2 while worker 1
+    // was draining must already have run (zero stranded finalizers).
+    assert(atomic_load(&slowFinRuns) == 1);
+    assert(atomic_load(&fastFinRuns) == FIN_BATCH);
+    cjw_reactor_leave();
+}
+
+void finalizers_stress_test(void)
+{
+    cjw_reactor_check_ready();
+    for (unsigned i = 0; i < N; ++i) {
+        assert(CJ_MCC_NewCJThreadNoReturn(FinStressWorker, NULL, NULL, ti));
+    }
+    cjw_reactor_leave();
+}
+
+void finalizers_stress_finish(void)
+{
+    cjw_reactor_check_ready();
+    cjw_collect();
+    assert(atomic_load(&stressFinRuns) == N * FIN_STRESS_ITERS * FIN_STRESS_PER_ITER);
+    CjwHeapVerifyStats v;
+    cjw_gc_verify_heap(&v);
+    assert(!v.untraceable);
     cjw_reactor_leave();
 }

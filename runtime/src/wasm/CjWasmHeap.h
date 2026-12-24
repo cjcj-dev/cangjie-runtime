@@ -182,7 +182,7 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg);
 // * TypeInfos with reference fields but no GCTib that are not runtime
 //   instantiations with field metadata (cjw_ti_ensure_gctib), or whose fields
 //   include VArrays, cannot be traced: exits 135.
-// * Finalizers never run; VArray-of-reference array components exit 135.
+// * VArray-of-reference array components exit 135.
 // * No moving/compaction, no generations, no incremental or concurrent work,
 //   memory is never returned to the host (wasm cannot shrink).
 #endif
