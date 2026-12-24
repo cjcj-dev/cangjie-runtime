@@ -164,7 +164,8 @@ extend<T> Array<T> where T <: Comparable<T> {
                 first = b
                 b++
                 break
-            } else if (tb > pivot) {
+            } else {
+                //(tb is greater than pivot, or incomparable with pivot such as NaN)
                 var continueBreak = false
                 while (b < e) {
                     let te = unsafe { this.getUnchecked(e) }
@@ -203,7 +204,8 @@ extend<T> Array<T> where T <: Comparable<T> {
                 } else if (tb == pivot) {
                     pointNum++
                     b++
-                } else if (tb > pivot) {
+                } else {
+                    //(tb is greater than pivot, or incomparable with pivot such as NaN)
                     break
                 }
             }

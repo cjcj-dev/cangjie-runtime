@@ -2101,12 +2101,16 @@ private func primitiveStableSortUIntNative(data: Array<UIntNative>, descending: 
     }
 }
 
+// NaN compares false against every value, so no Float array containing NaN may reach the pdq, merge
+// or TimSort loops directly. The comparator entry points partition NaN first: to the tail when
+// ascending, to the head when descending, and stably for the stable sorts.
+
 private func primitiveUnstableSortFloat16(data: Array<Float16>, descending: Bool): Unit {
     if (hasFloat16NaN(data)) {
         if (descending) {
-            data.timSort({l: Float16, r: Float16 => r.compare(l)})
+            unstableSortArray(data, {l: Float16, r: Float16 => r.compare(l)})
         } else {
-            data.timSort()
+            unstableSortArray(data, {l: Float16, r: Float16 => l.compare(r)})
         }
         return
     }
@@ -2114,12 +2118,16 @@ private func primitiveUnstableSortFloat16(data: Array<Float16>, descending: Bool
 }
 
 private func primitiveStableSortFloat16(data: Array<Float16>, descending: Bool): Unit {
-    if (descending) {
-        if (hasFloat16NaN(data)) {
-            data.timSort({l: Float16, r: Float16 => r.compare(l)})
+    if (hasFloat16NaN(data)) {
+        if (descending) {
+            stableSortArray(data, {l: Float16, r: Float16 => r.compare(l)})
         } else {
-            mergeSortStableDesc(data)
+            stableSortArray(data, {l: Float16, r: Float16 => l.compare(r)})
         }
+        return
+    }
+    if (descending) {
+        mergeSortStableDesc(data)
     } else {
         data.timSort()
     }
@@ -2131,9 +2139,9 @@ private func primitiveUnstableSortFloat32(data: Array<Float32>, descending: Bool
     }
     if (hasFloat32NaN(data)) {
         if (descending) {
-            data.timSort({l: Float32, r: Float32 => r.compare(l)})
+            unstableSortArray(data, {l: Float32, r: Float32 => r.compare(l)})
         } else {
-            data.timSort()
+            unstableSortArray(data, {l: Float32, r: Float32 => l.compare(r)})
         }
         return
     }
@@ -2144,12 +2152,16 @@ private func primitiveStableSortFloat32(data: Array<Float32>, descending: Bool):
     if (data.size >= RADIX_THRESHOLD_32 && tryRadixSortFloat32(data, descending, true)) {
         return
     }
-    if (descending) {
-        if (hasFloat32NaN(data)) {
-            data.timSort({l: Float32, r: Float32 => r.compare(l)})
+    if (hasFloat32NaN(data)) {
+        if (descending) {
+            stableSortArray(data, {l: Float32, r: Float32 => r.compare(l)})
         } else {
-            mergeSortStableDesc(data)
+            stableSortArray(data, {l: Float32, r: Float32 => l.compare(r)})
         }
+        return
+    }
+    if (descending) {
+        mergeSortStableDesc(data)
     } else {
         data.timSort()
     }
@@ -2161,9 +2173,9 @@ private func primitiveUnstableSortFloat64(data: Array<Float64>, descending: Bool
     }
     if (hasFloat64NaN(data)) {
         if (descending) {
-            data.timSort({l: Float64, r: Float64 => r.compare(l)})
+            unstableSortArray(data, {l: Float64, r: Float64 => r.compare(l)})
         } else {
-            data.timSort()
+            unstableSortArray(data, {l: Float64, r: Float64 => l.compare(r)})
         }
         return
     }
@@ -2174,12 +2186,16 @@ private func primitiveStableSortFloat64(data: Array<Float64>, descending: Bool):
     if (data.size >= RADIX_THRESHOLD_64 && tryRadixSortFloat64(data, descending, true)) {
         return
     }
-    if (descending) {
-        if (hasFloat64NaN(data)) {
-            data.timSort({l: Float64, r: Float64 => r.compare(l)})
+    if (hasFloat64NaN(data)) {
+        if (descending) {
+            stableSortArray(data, {l: Float64, r: Float64 => r.compare(l)})
         } else {
-            mergeSortStableDesc(data)
+            stableSortArray(data, {l: Float64, r: Float64 => l.compare(r)})
         }
+        return
+    }
+    if (descending) {
+        mergeSortStableDesc(data)
     } else {
         data.timSort()
     }
