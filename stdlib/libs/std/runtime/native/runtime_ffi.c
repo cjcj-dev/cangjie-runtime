@@ -44,6 +44,13 @@ extern int64_t CJ_OS_ProcessorCount(void)
 #endif
 }
 
+#elif defined(__wasm__)
+
+extern int64_t CJ_OS_ProcessorCount(void)
+{
+    return 1;
+}
+
 #else
 
 #include <windows.h>

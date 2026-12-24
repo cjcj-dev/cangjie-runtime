@@ -1,4 +1,5 @@
 // Managed heap and non-moving mark-sweep collector for wasm32-wasi. See CjWasmHeap.h.
+#define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
 #include "CjWasmSync.h"
 #include "CjWasmObjectModel.h"
 #include "CjWasmRuntime.h"
@@ -7,6 +8,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CJW_WASM_PAGE 65536u
 #define CJW_BLOCK_SHIFT 12u
@@ -1214,6 +1216,8 @@ size_t cjw_gc_collect(void)
     if (g_inGc) { GcIntegrity("re-entrant collection"); }
     cjw_world_stop();
     g_inGc = 1;
+    struct timespec gcStart, gcEnd;
+    int hasStart = clock_gettime(CLOCK_MONOTONIC, &gcStart) == 0;
     g_gcMemEnd = (uint64_t)__builtin_wasm_memory_size(0) * CJW_WASM_PAGE;
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_BEGIN, &g_stats, g_hookArg); }
     g_stats.lastMarkedObjects = 0;
@@ -1231,6 +1235,11 @@ size_t cjw_gc_collect(void)
     g_stats.freedBytesTotal += freed;
     g_stats.lastFreedBytes = freed;
     g_stats.collections++;
+    if (hasStart && clock_gettime(CLOCK_MONOTONIC, &gcEnd) == 0) {
+        int64_t deltaNs = ((int64_t)gcEnd.tv_sec - (int64_t)gcStart.tv_sec) * 1000000000LL +
+                          ((int64_t)gcEnd.tv_nsec - (int64_t)gcStart.tv_nsec);
+        if (deltaNs > 0) { g_stats.gcTimeUs += (uint64_t)(deltaNs / 1000LL); }
+    }
     g_sinceGc = 0;
     g_growFirst = g_stats.liveBytes > g_stats.heapBytes / 2;
     UpdateThreshold();
@@ -1240,6 +1249,8 @@ size_t cjw_gc_collect(void)
     cjw_world_resume();
     return freed;
 }
+
+int cjw_gc_in_progress(void) { return g_inGc; }
 
 void cjw_gc_get_stats(CjwGcStats* out)
 {

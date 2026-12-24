@@ -2,18 +2,40 @@
 // CJ_MCC_IsSubType (Nothing, tuple, func), CJ_MCC_IsTupleTypeOf (boxed + nested inline),
 // TryUpdateExtData (inherited default methods + outer-TI layout), and CJ_MCC_GetMethodOuterTI
 // (generic outer TI via a super type).
+#include "CjWasmHeap.h"
 #include "CjWasmObjectModel.h"
 #include "CjWasmRuntime.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
 void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size);
+void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size);
+void* CJ_MCC_ReadWeakRef(void* obj, void** field);
+void CJ_MCC_WriteRefField_Weak(void* ref, void* obj, void** field);
 uint8_t CJ_MCC_IsSubType(const void* typeInfo, const void* superTypeInfo);
 uint8_t CJ_MCC_IsTupleTypeOf(const void* obj, const void* typeInfo, const void* targetTypeInfo);
 void* CJ_MCC_GetMTable(const void* ti, const void* itf);
 void* CJ_MCC_GetMethodOuterTI(const void* ti, const void* itf, uint64_t index);
+void CJ_MCC_InvokeGC(bool heavy);
+void CJ_MCC_InvokeGCImpl(bool sync);
+size_t CJ_MCC_GetGCCount(void);
+uint64_t CJ_MCC_GetGCTimeUs(void);
+size_t CJ_MCC_GetGCFreedSize(void);
+void CJ_MCC_SetGCThreshold(uint64_t threshold);
+size_t CJ_MCC_GetMaxHeapSize(void);
+size_t CJ_MCC_GetAllocatedHeapSize(void);
+ssize_t CJ_MCC_GetRealHeapSize(void);
+bool CJ_MCC_IsGCRunning(void);
+size_t CJ_MCC_GetCJThreadNumber(void);
+size_t CJ_MCC_GetBlockingCJThreadNumber(void);
+size_t CJ_MCC_GetNativeThreadNumber(void);
+bool CJ_MCC_DumpCJHeapData(int32_t fd);
+bool CJ_MCC_StartCpuProfiling(void);
+bool CJ_MCC_StopCpuProfiling(int32_t fd);
 
 typedef struct TestTI TestTI;
 struct TestTI {
@@ -307,12 +329,73 @@ static void TestGenericOuterTiViaSuper(void)
     CHECK(o2 == &tiInt64 && g_lastOuterOwner == &tiGenBaseI64, "concrete_sub_outer_via_generic_super");
 }
 
+static void TestRuntimeStatsAndGc(void)
+{
+    static const struct { uint32_t nBytes; uint8_t bits[4]; } kWeakTib = { 1, { 0x01 } };
+    static TestTI tiWeak = {
+        .name = "WeakRef<Base>", .kind = CJW_KIND_WEAKREF, .flag = CJW_FLAG_HAS_REF_FIELD_BIT,
+        .size = CJW_OBJECT_HEADER_SIZE + 8, .gctib = &kWeakTib
+    };
+    static void* weakRoot = NULL;
+    cjw_add_root(&weakRoot);
+
+    CJ_MCC_InvokeGC(false);
+    size_t count0 = CJ_MCC_GetGCCount();
+    size_t freed0 = CJ_MCC_GetGCFreedSize();
+    uint64_t time0 = CJ_MCC_GetGCTimeUs();
+    size_t live0 = CJ_MCC_GetAllocatedHeapSize();
+
+    // Allocate unrooted garbage + a rooted WeakRef pointing to unrooted garbage.
+    weakRoot = CJ_MCC_NewWeakRefObject(&tiWeak, CJW_OBJECT_HEADER_SIZE + 8);
+    void* garbage = CJ_MCC_NewObject(&tiBase, 1024);
+    void** weakSlot = (void**)((uint8_t*)weakRoot + CJW_OBJECT_HEADER_SIZE);
+    CJ_MCC_WriteRefField_Weak(garbage, weakRoot, weakSlot);
+    CHECK(CJ_MCC_ReadWeakRef(weakRoot, weakSlot) == garbage, "weakref_read_before_gc");
+
+    for (int i = 0; i < 64; ++i) {
+        (void)CJ_MCC_NewObject(&tiBase, 1024);
+    }
+    size_t live1 = CJ_MCC_GetAllocatedHeapSize();
+    ssize_t real1 = CJ_MCC_GetRealHeapSize();
+    size_t max1 = CJ_MCC_GetMaxHeapSize();
+    CHECK(live1 > live0 + 60000u, "allocated_heap_grew");
+    CHECK(real1 >= (ssize_t)live1 && real1 > 0, "real_heap_covers_allocated");
+    CHECK(max1 >= (size_t)real1, "max_heap_covers_real");
+
+    CJ_MCC_InvokeGCImpl(true);
+    CHECK(CJ_MCC_GetGCCount() == count0 + 1, "gc_count_incremented");
+    CHECK(CJ_MCC_GetGCFreedSize() > freed0 + 60000u, "gc_freed_size_grew");
+    CHECK(CJ_MCC_GetAllocatedHeapSize() < live1, "allocated_heap_dropped");
+    CHECK(CJ_MCC_GetGCTimeUs() >= time0, "gc_time_monotonic");
+    CHECK(CJ_MCC_ReadWeakRef(weakRoot, weakSlot) == NULL, "weakref_cleared_by_invoke_gc");
+
+    // Threshold in KB (32 KiB) should trigger automatic collection when allocating > 64 KiB.
+    CJ_MCC_SetGCThreshold(32);
+    size_t countBeforeThresh = CJ_MCC_GetGCCount();
+    for (int i = 0; i < 80; ++i) {
+        (void)CJ_MCC_NewObject(&tiBase, 1024);
+    }
+    CHECK(CJ_MCC_GetGCCount() > countBeforeThresh, "set_gc_threshold_triggers_gc");
+
+    CHECK(CJ_MCC_IsGCRunning() == false, "gc_not_running_outside_stw");
+    CHECK(CJ_MCC_GetCJThreadNumber() >= 1, "cj_thread_number");
+    CHECK(CJ_MCC_GetNativeThreadNumber() >= 1, "native_thread_number");
+    CHECK(CJ_MCC_GetBlockingCJThreadNumber() == 0, "blocking_thread_number");
+    CHECK(CJ_MCC_DumpCJHeapData(1) == false, "dump_heap_returns_false");
+    CHECK(CJ_MCC_StartCpuProfiling() == false, "start_cpu_prof_returns_false");
+    CHECK(CJ_MCC_StopCpuProfiling(1) == false, "stop_cpu_prof_returns_false");
+
+    weakRoot = NULL;
+    cjw_remove_root(&weakRoot);
+}
+
 static int Entry(void)
 {
     TestIsSubTypeNothingTupleFunc();
     TestIsTupleTypeOf();
     TestTryUpdateExtData();
     TestGenericOuterTiViaSuper();
+    TestRuntimeStatsAndGc();
     printf("TYPE_QUERY_FAILS=%d\n", g_fails);
     fflush(stdout);
     return g_fails;

@@ -8,7 +8,7 @@
 
 package std.runtime
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && (os == "Windows" || os == "Linux")]
 import {std.io.*, std.fs.*, std.env.*, std.sync.Mutex}
 
 const TRACE_TYPE_SCHEDULE_VALUE: UInt16 = 0x0100

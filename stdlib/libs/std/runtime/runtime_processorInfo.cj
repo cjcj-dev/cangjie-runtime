@@ -8,7 +8,7 @@
 
 package std.runtime
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && !wasm32_js]
 import std.fs.*
 
 @When[backend == "cjnative"]
@@ -60,7 +60,7 @@ public func startCPUProfiling(): Unit {
     return
 }
 
-@When[backend == "cjnative" && os != "Windows"]
+@When[backend == "cjnative" && !wasm32_js && os != "Windows"]
 public func stopCPUProfiling(path: Path): Unit {
     try (file = File(path, ReadWrite)) {
         let success = stopCjCPUProfiling(Int32(file.fileDescriptor.fileHandle))
@@ -70,7 +70,7 @@ public func stopCPUProfiling(path: Path): Unit {
     }
 }
 
-@When[backend == "cjnative" && os == "Windows"]
+@When[backend == "cjnative" && !wasm32_js && os == "Windows"]
 public func stopCPUProfiling(path: Path): Unit {
     let success = executeWithWindowsFd(path, boxStopCjCPUProfiling)
     if (!success) {

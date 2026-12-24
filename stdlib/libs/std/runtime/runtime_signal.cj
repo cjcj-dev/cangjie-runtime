@@ -8,28 +8,30 @@
 
 package std.runtime
 
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 import std.sync.*
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 import std.collection.*
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && (arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 @Intrinsic
 func intrinsicRefEqFunc<A,R>(a: (A)->R, b: (A)->R): Bool
 
 /**
  * Check Whether two functions are the same
  */
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && (arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func refEq<A,R>(a: (A)->R, b: (A)->R): Bool {
     return intrinsicRefEqFunc(a, b)
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 public type SignalHandlerFunc = (Int32) -> Bool
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 private let mtx = Mutex()
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 class SignalManager {
     static const MAX_SIG_NUM: Int32 = 32
     static let sigSlot = Array<ArrayList<SignalHandlerFunc>>(Int64(MAX_SIG_NUM), { _ => ArrayList<SignalHandlerFunc>()})
@@ -47,7 +49,7 @@ class SignalManager {
  * Provides a way to register signal handlers in Cangjie.
  * It uses a mutex to ensure thread safety when accessing the signal slots. 
  */
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 public func registerSignalHandler(sig: Signal, handler: SignalHandlerFunc): Unit {
     if (sig.value <= 0 || sig.value >= SignalManager.MAX_SIG_NUM) {
         throw IllegalArgumentException("Invalid argument 'sig': signal value '${sig.value}' out of range 1–31.")
@@ -70,7 +72,7 @@ public func registerSignalHandler(sig: Signal, handler: SignalHandlerFunc): Unit
  * Provides a way to unregister signal handlers in Cangjie.
  * It uses a mutex to ensure thread safety when accessing the signal slots. 
  */
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 public func unregisterSignalHandler(sig: Signal, handler: SignalHandlerFunc): Unit {
     if (sig.value <= 0 || sig.value >= SignalManager.MAX_SIG_NUM) {
         throw IllegalArgumentException("Invalid argument 'sig': signal value '${sig.value}' out of range 1–31.")
@@ -88,7 +90,7 @@ public func unregisterSignalHandler(sig: Signal, handler: SignalHandlerFunc): Un
  * Provides a way to reset signal handlers in Cangjie.
  * It uses a mutex to ensure thread safety when accessing the signal slots. 
  */
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 public func resetSignalHandler(sigs: Array<Signal>): Unit {
     synchronized(mtx) {
         if (sigs.size == 0) {
@@ -110,7 +112,7 @@ public func resetSignalHandler(sigs: Array<Signal>): Unit {
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 @C
 func signalHandler(sig: Int32, _: CPointer<Unit>, _: CPointer<Unit>): Bool {
     if (sig <= 0 || sig >= SignalManager.MAX_SIG_NUM) {
@@ -128,24 +130,24 @@ func signalHandler(sig: Int32, _: CPointer<Unit>, _: CPointer<Unit>): Bool {
     return false
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func regSigChain(sig: Signal) {
     unsafe {
         CJ_MCC_AddSignalHandler(sig.value, SignalManager.ptrAction)
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 func unregSigChain(sig: Signal) {
     unsafe {
         CJ_MCC_RemoveSignalHandler(sig.value, signalHandler)
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 type SigHandlerCFunc = CFunc<(Int32, CPointer<Unit>, CPointer<Unit>) -> Bool>
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 @C
 struct SignalAction {
     let saHandler: SigHandlerCFunc
@@ -161,13 +163,13 @@ struct SignalAction {
     }
 }
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 foreign func CJ_MCC_AddSignalHandler(signal: Int32, sa: CPointer<SignalAction>): Unit
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 foreign func CJ_MCC_RemoveSignalHandler(signal: Int32, fn: SigHandlerCFunc): Unit
 
-@When[os != "Windows"]
+@When[(arch == "x86_64" || arch == "aarch64" || arch == "arm") && os != "Windows"]
 public class Signal {
     public static const SIGHUP = Signal(0x1, "hangup")
 

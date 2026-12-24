@@ -120,11 +120,13 @@ typedef struct {
     size_t lastMarkedObjects;
     size_t lastMarkedBytes;
     size_t nonHeapRefsSeen;    // references outside the heap met while tracing (not traced)
+    uint64_t gcTimeUs;         // cumulative stop-the-world collection time in microseconds
     uint32_t collections;
     uint32_t chunks;
     uint32_t derivedGCTibs;    // GC tibs computed for runtime-instantiated TypeInfos
 } CjwGcStats;
 void cjw_gc_get_stats(CjwGcStats* out);
+int cjw_gc_in_progress(void);
 
 // Heap verifier: walks every allocated object and checks its TypeInfo and each
 // reference slot its metadata describes (NULL, outside the heap, or the start of

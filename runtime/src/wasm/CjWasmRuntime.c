@@ -8,6 +8,7 @@
 #include <time.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <sys/types.h>
 #include <wasi/api.h>
 
 // ---------------------------------------------------------------------------
@@ -880,6 +881,96 @@ int64_t CJ_MCC_ReferenceNanoTime(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { return 0; }
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
+
+// ---------------------------------------------------------------------------
+// std.runtime GC, memory, thread, and profiling queries (CompilerCalls.h:59-76, CommonAlias.h:46-58).
+void CJ_MCC_InvokeGC(bool heavy)
+{
+    (void)heavy;
+    (void)cjw_gc_collect();
+}
+
+void CJ_MCC_InvokeGCImpl(bool sync)
+{
+    (void)sync;
+    (void)cjw_gc_collect();
+}
+
+size_t CJ_MCC_GetGCCount(void)
+{
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    return (size_t)stats.collections;
+}
+
+uint64_t CJ_MCC_GetGCTimeUs(void)
+{
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    return stats.gcTimeUs;
+}
+
+size_t CJ_MCC_GetGCFreedSize(void)
+{
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    return stats.freedBytesTotal;
+}
+
+void CJ_MCC_SetGCThreshold(uint64_t threshold)
+{
+    // Native CangjieRuntime::SetGCThreshold accepts kilobytes and ignores 0 (CangjieRuntime.h:43-50).
+    if (threshold == 0) { return; }
+    size_t bytes = threshold > (uint64_t)(SIZE_MAX / 1024u) ? SIZE_MAX : (size_t)(threshold * 1024u);
+    cjw_gc_set_auto_threshold(bytes);
+}
+
+size_t CJ_MCC_GetMaxHeapSize(void)
+{
+    // Maximum wasm32 linear memory size representable in 32-bit size_t (65535 * 64 KiB pages).
+    return (size_t)65535u * 65536u;
+}
+
+size_t CJ_MCC_GetAllocatedHeapSize(void)
+{
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    return stats.liveBytes;
+}
+
+ssize_t CJ_MCC_GetRealHeapSize(void)
+{
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    return (ssize_t)stats.heapBytes;
+}
+
+bool CJ_MCC_IsGCRunning(void) { return cjw_gc_in_progress() != 0; }
+
+size_t CJ_MCC_GetCJThreadNumber(void)
+{
+    size_t total = 1;
+    cjw_thread_counts(&total, NULL);
+    return total;
+}
+
+size_t CJ_MCC_GetBlockingCJThreadNumber(void)
+{
+    size_t blocked = 0;
+    cjw_thread_counts(NULL, &blocked);
+    return blocked;
+}
+
+size_t CJ_MCC_GetNativeThreadNumber(void)
+{
+    size_t total = 1;
+    cjw_thread_counts(&total, NULL);
+    return total;
+}
+
+bool CJ_MCC_DumpCJHeapData(int32_t fd) { (void)fd; return false; }
+bool CJ_MCC_StartCpuProfiling(void) { return false; }
+bool CJ_MCC_StopCpuProfiling(int32_t fd) { (void)fd; return false; }
 
 // ---------------------------------------------------------------------------
 // Stack traces: no unwinder/stackmaps on wasm32 yet. Exceptions carry no trace.

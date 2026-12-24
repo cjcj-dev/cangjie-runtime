@@ -8,7 +8,7 @@
 
 package std.runtime
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && !wasm32_js]
 import std.fs.*
 
 @When[os == "Windows"]
@@ -132,7 +132,7 @@ func validatePathString(pathStr: String): Bool {
     return true
 }
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && !wasm32_js]
 func resolvePath(path: Path): Path {
     let absolutePath = if (path.isAbsolute()) {
         path
@@ -160,7 +160,7 @@ func resolvePath(path: Path): Path {
     return resolvedPath
 }
 
-@When[backend == "cjnative"]
+@When[backend == "cjnative" && !wasm32_js]
 func validateAndResolvePath(path: Path, invalidPathMsg: String): Path {
     let pathStr = path.toString()
     if (!validatePathString(pathStr)) {
@@ -169,7 +169,7 @@ func validateAndResolvePath(path: Path, invalidPathMsg: String): Path {
     return resolvePath(path)
 }
 
-@When[backend == "cjnative" && os == "Windows"]
+@When[backend == "cjnative" && !wasm32_js && os == "Windows"]
 func executeWithWindowsFd(path: Path, action: (Int32) -> Bool): Bool {
     unsafe {
         var success = false
@@ -185,7 +185,7 @@ func executeWithWindowsFd(path: Path, action: (Int32) -> Bool): Bool {
     }
 }
 
-@When[backend == "cjnative" && os != "Windows"]
+@When[backend == "cjnative" && !wasm32_js && os != "Windows"]
 public func dumpHeapData(path: Path): Unit {
     let resolvedPath = validateAndResolvePath(path,
         "Invalid argument 'path': path is invalid or contains forbidden characters.")
@@ -197,7 +197,7 @@ public func dumpHeapData(path: Path): Unit {
     }
 }
 
-@When[backend == "cjnative" && os == "Windows"]
+@When[backend == "cjnative" && !wasm32_js && os == "Windows"]
 public func dumpHeapData(path: Path): Unit {
     let resolvedPath = validateAndResolvePath(path,
         "Invalid argument 'path': path is invalid or contains forbidden characters.")

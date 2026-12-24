@@ -63,6 +63,20 @@ static void Attach(CjwExecContext* ctx, unsigned depth)
     cjw_safepoint();
 }
 
+void cjw_thread_counts(size_t* total, size_t* blocked)
+{
+    size_t nTotal = 0;
+    size_t nBlocked = 0;
+    LockRegistry();
+    for (CjwExecContext* ctx = contexts; ctx != NULL; ctx = ctx->next) {
+        ++nTotal;
+        if (ctx->activeDepth == 0) { ++nBlocked; }
+    }
+    UnlockRegistry();
+    if (total != NULL) { *total = nTotal ? nTotal : 1u; }
+    if (blocked != NULL) { *blocked = nBlocked; }
+}
+
 CjwExecContext* cjw_context(void)
 {
     if (!current) { Attach(&local, 1); }

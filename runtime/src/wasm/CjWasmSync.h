@@ -82,6 +82,7 @@ static inline void cjw_unlock_scope(int* unused) { (void)unused; cjw_heap_unlock
 typedef void (*CjwVisitChain)(CjwRootFrame* top);
 typedef void (*CjwVisitRoot)(void* value, const void* slot);
 void cjw_trace_contexts(CjwVisitChain chain, CjwVisitRoot root);
+void cjw_thread_counts(size_t* total, size_t* blocked);
 
 // Generated suspending imports use the protected call boundary.
 void cjw_jspi_call(CjwCall import, void* arg);
