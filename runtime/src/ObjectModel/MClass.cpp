@@ -702,10 +702,7 @@ void TypeInfo::TryUpdateExtensionData(TypeInfo* itf, ExtensionData* extensionDat
     }
 
     // Each receiver has its own outer-type cache, even when it shares the table.
-    if (IsMTableDescUnInitialized()) {
-        return;
-    }
-    MTableDesc* desc = GetMTableDesc();
+    MTableDesc* desc = GetInitializedMTableDesc();
     if (desc == nullptr) {
         return;
     }
@@ -1219,8 +1216,8 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableSlow(TypeInfo* itf)
     // Fast path: flags published (acquire) then locked find. The map is never
     // immutable — FindExtensionDataRecursively can still emplace — so every
     // find holds mTableMutex. The flags only skip the initial resolve.
-    MTableDesc* desc = GetMTableDesc();
-    if (LIKELY(!IsMTableDescUnInitialized() && desc != nullptr && desc->IsFullyHandled())) {
+    MTableDesc* desc = GetInitializedMTableDesc();
+    if (LIKELY(desc != nullptr && desc->IsFullyHandled())) {
         const U32 itfUUID = itf->GetUUIDInReadScope();
         // Unloadable images keep the counted read path. On retained images,
         // a hit copies the same independently live pointer the API returns;
@@ -1305,11 +1302,11 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
     if (UNLIKELY(IsTempEnum() && superTi != nullptr)) {
         return superTi->GetMethodOuterTI(itf, index);
     }
-    if (UNLIKELY(IsMTableDescUnInitialized() || GetMTableDesc() == nullptr ||
-                 !GetMTableDesc()->IsFullyHandled())) {
+    MTableDesc* desc = GetInitializedMTableDesc();
+    if (UNLIKELY(desc == nullptr || !desc->IsFullyHandled())) {
         (void)FindExtensionData(itf, true);
+        desc = GetInitializedMTableDesc();
     }
-    MTableDesc* desc = GetMTableDesc();
     CHECK(desc != nullptr);
     {
         MTableDesc::StableReadGuard stableRead(*desc);
@@ -1440,9 +1437,9 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 ind
         }
         const U64 generation = MTableDesc::LoadStableGeneration();
 #endif
-        MTableDesc* desc = GetMTableDesc();
+        MTableDesc* desc = nullptr;
         if (LIKELY(this != itf && GetUUIDInReadScope() != 0 && !(IsTempEnum() && GetSuperTypeInfo() != nullptr) &&
-                   !IsMTableDescUnInitialized() && desc != nullptr && desc->IsFullyHandled())) {
+                   (desc = GetInitializedMTableDesc()) != nullptr && desc->IsFullyHandled())) {
             const U32 itfUUID = itf->GetUUIDInReadScope();
             if (LIKELY(GetUUIDInReadScope() != itfUUID)) {
                 MTableDesc::StableReadGuard stableRead(*desc);

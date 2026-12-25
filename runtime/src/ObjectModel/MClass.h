@@ -1294,16 +1294,31 @@ private:
     // 0: functable, 1: is_sub_type
     std::pair<FuncPtr*, bool> FindMTable(U32 itfUUID);
 
-    inline bool IsMTableDescUnInitialized() {
+    // Acquire validInheritNum before mTableDesc to pair with SetMTableDesc's
+    // release-mTableDesc then release-validInheritNum order. Returns the
+    // validated real MTableDesc*, or nullptr if still uninitialized/tagged.
+    inline MTableDesc* GetInitializedMTableDesc() const
+    {
+        U16 inherit = __atomic_load_n(&validInheritNum, __ATOMIC_ACQUIRE);
+        if ((inherit >> 15) == 1) {
+            return nullptr;
+        }
         MTableDesc* desc =
             __atomic_load_n(reinterpret_cast<MTableDesc* const*>(&mTableDesc), __ATOMIC_ACQUIRE);
-        U16 inherit = __atomic_load_n(&validInheritNum, __ATOMIC_ACQUIRE);
-        return (desc == nullptr) || (inherit >> 15 == 1)
+        if (desc == nullptr
         // mtable bitmap optimization will be enabled for non-ARM architectures.
 #ifndef __arm__
-               || (reinterpret_cast<uintptr_t>(desc) >> 63 == 1)
+            || (reinterpret_cast<uintptr_t>(desc) >> 63) == 1
 #endif
-            ;
+        ) {
+            return nullptr;
+        }
+        return desc;
+    }
+
+    inline bool IsMTableDescUnInitialized() const
+    {
+        return GetInitializedMTableDesc() == nullptr;
     }
     // This function must be called before mTableDesc is overwritten.
     inline ArchUInt GetResolveBitmapFromMTableDesc()
