@@ -28,6 +28,7 @@ public class ArrayQueue<T> <: Queue<T> {
         _data.first
     }
 
+    @Frozen
     public func add(element: T): Unit {
         _data.addLast(element)
     }
@@ -65,6 +66,7 @@ public class ArrayQueue<T> <: Queue<T> {
         _data.toArray()
     }
 
+    @Frozen
     public func reserve(additional: Int64): Unit {
         _data.reserve(additional)
     }

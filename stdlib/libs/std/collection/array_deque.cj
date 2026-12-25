@@ -81,6 +81,7 @@ public class ArrayDeque<T> <: Deque<T> {
         return _head == _tail
     }
 
+    @Frozen
     @OverflowWrapping
     public func addFirst(element: T): Unit {
         _head = if (_head == 0) {
@@ -95,6 +96,7 @@ public class ArrayDeque<T> <: Deque<T> {
         incModCount()
     }
 
+    @Frozen
     @OverflowWrapping
     public func addLast(element: T): Unit {
         let tail = _tail
@@ -149,6 +151,7 @@ public class ArrayDeque<T> <: Deque<T> {
         return res
     }
 
+    @Frozen
     private func grow(minCapacity: Int64, full!: Bool = false): Unit {
         let oldCapacity: Int64 = _data.size
         var newCapacity: Int64 = oldCapacity + (oldCapacity >> 1)
@@ -204,6 +207,7 @@ public class ArrayDeque<T> <: Deque<T> {
         incModCount()
     }
 
+    @Frozen
     public func reserve(additional: Int64): Unit {
         let free = _data.size - size
         if (additional <= free) {
@@ -218,6 +222,7 @@ public class ArrayDeque<T> <: Deque<T> {
         return ArrayDequeIterator<T>(this)
     }
 
+    @Frozen
     @OverflowWrapping
     private func incModCount(): Unit {
         _version++
@@ -229,6 +234,7 @@ private class ArrayDequeIterator<T> <: Iterator<T> {
     private var myIndex: Int64
     private let lockVersion: Int64
 
+    @Frozen
     init(data: ArrayDeque<T>) {
         myData = data
         lockVersion = data._version
