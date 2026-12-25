@@ -152,3 +152,9 @@ shows the component wiring. Every program needs `subtask-cancel`, and those that
 use streams or futures need the four `*-cancel-read` and `*-cancel-write`
 built-ins. Both the synchronous and the `async` form work. `CjWasmJspiAsmP3.s` is `CjWasmJspiAsm.s` with
 standard exception handling instructions. Keep the two in step.
+
+`std.net` waits through the same set: `stdlib/libs/std/net/native/net_wasip3.c`
+uses `cjw_wasip3_await_operation_until` and `cjw_wasip3_await_subtask_until`,
+which cancel the host operation at a deadline, and `cjw_wasip3_interrupt`, which
+cancels it when another fiber closes the socket. Its imports are in module
+`cjcj:wasip3/sockets`; `stdlib/tests/wasm/run_net_wasip3.sh` defines all of them.

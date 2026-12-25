@@ -29,6 +29,7 @@ typedef struct Waiter {
     uint32_t event;
     CjwP3Cancel cancel; // stops the operation if an exception interrupts the wait
     bool ownsSubtask;   // drop the handle when the wait ends, however it ends
+    const struct Waiter* until; // timer that ends the wait early, or NULL
     uint32_t payload;
     bool ready;
 } Waiter;
@@ -78,11 +79,12 @@ static bool Dispatch(uint32_t event)
 
 // Progress without blocking. Deliver first: a waiter that is ready resumes before more siblings
 // stack up above it.
-static bool Step(void)
+static bool Poll(void)
 {
-    if (pending && Dispatch(cjw_p3_import_ws_poll(waitSet, (uint32_t)(uintptr_t)eventPayload))) { return true; }
-    return cjw_sched_drain_one();
+    return pending && Dispatch(cjw_p3_import_ws_poll(waitSet, (uint32_t)(uintptr_t)eventPayload));
 }
+
+static bool Step(void) { return Poll() || cjw_sched_drain_one(); }
 
 static void Block(void)
 {
@@ -138,9 +140,25 @@ static void WaitEvent(void* data)
 {
     Waiter* w = data;
     while (!w->ready) {
-        if (Step()) { continue; }
-        if (PeerIsLocal(w->handle)) { Stall(); }
+        bool expired = w->until && w->until->ready;
+        if (expired ? Poll() : Step()) { continue; }
+        if (expired) { return; } // LeaveEvent cancels the operation
+        if (!w->until && PeerIsLocal(w->handle)) { Stall(); }
         else { Block(); }
+    }
+}
+
+// The synchronous built-ins trap on a member of a waitable set.
+static void Cancel(Waiter* w)
+{
+    cjw_p3_import_waitable_join(w->handle, 0);
+    uint32_t result = w->cancel(w->handle);
+    if (result == CJW_P3_BLOCKED) {
+        cjw_p3_import_waitable_join(w->handle, waitSet);
+    } else {
+        w->payload = result;
+        w->ready = true;
+        --pending;
     }
 }
 
@@ -150,18 +168,10 @@ static void LeaveEvent(void* data, bool unwinding)
     Waiter* w = data;
     if (waiters != w) { __builtin_trap(); }
     if (!w->ready && w->cancel) {
-        // An exception of a sibling passes through. The host may use the caller's buffer until the
-        // operation has resolved. Only deliver events here: a new task could throw out of the cleanup.
-        // The synchronous built-ins trap on a member of a waitable set.
-        cjw_p3_import_waitable_join(w->handle, 0);
-        uint32_t result = w->cancel(w->handle);
-        if (result == CJW_P3_BLOCKED) {
-            cjw_p3_import_waitable_join(w->handle, waitSet);
-        } else {
-            w->payload = result;
-            w->ready = true;
-            --pending;
-        }
+        // The deadline passed, or an exception of a sibling passes through. The host may use the caller's
+        // buffer until the operation has resolved. Only deliver events here: a new task could throw out of
+        // the cleanup.
+        Cancel(w);
     }
     while (!w->ready && (w->cancel || w->ownsSubtask)) { Block(); }
     waiters = w->next;
@@ -170,20 +180,75 @@ static void LeaveEvent(void* data, bool unwinding)
     if (w->ownsSubtask) { cjw_p3_import_subtask_drop(w->handle); }
 }
 
-static uint32_t Await(Waiter w)
+static void Enter(Waiter* w)
 {
     if (!waitSet) { waitSet = cjw_p3_import_ws_new(); }
-    w.next = waiters;
-    cjw_p3_import_waitable_join(w.handle, waitSet);
-    waiters = &w;
+    w->next = waiters;
+    cjw_p3_import_waitable_join(w->handle, waitSet);
+    waiters = w;
     ++pending;
+}
+
+static uint32_t Await(Waiter w)
+{
+    Enter(&w);
     cjw_call_with_cleanup(WaitEvent, &w, LeaveEvent);
     return w.payload;
+}
+
+typedef struct {
+    Waiter timer; // first: LeaveEvent receives the same pointer
+    Waiter operation;
+} TimedWait;
+
+static void WaitTimed(void* data)
+{
+    TimedWait* t = data;
+    t->operation.payload = Await(t->operation);
+}
+
+static uint32_t AwaitUntil(Waiter w, uint64_t deadline)
+{
+    if (deadline == UINT64_MAX) { return Await(w); }
+    uint64_t now = cjw_wasip3_monotonic_now();
+    TimedWait t = { .operation = w };
+    uint32_t status = deadline > now ? cjw_p3_import_monotonic_wait_for(deadline - now) : CJW_P3_SUBTASK_RETURNED;
+    t.timer = (Waiter){ .handle = status >> 4, .event = CJW_P3_EVENT_SUBTASK,
+        .cancel = cjw_p3_import_subtask_cancel, .ownsSubtask = true };
+    t.operation.until = &t.timer;
+    if ((status & 0xf) == CJW_P3_SUBTASK_RETURNED) { // no handle was allocated
+        t.timer.ready = true;
+        return Await(t.operation);
+    }
+    Enter(&t.timer);
+    cjw_call_with_cleanup(WaitTimed, &t, LeaveEvent);
+    return t.operation.payload;
 }
 
 uint32_t cjw_wasip3_await_operation(uint32_t handle, uint32_t event, CjwP3Cancel cancel)
 {
     return Await((Waiter){ .handle = handle, .event = event, .cancel = cancel });
+}
+
+uint32_t cjw_wasip3_await_operation_until(uint32_t handle, uint32_t event, CjwP3Cancel cancel, uint64_t deadline)
+{
+    return AwaitUntil((Waiter){ .handle = handle, .event = event, .cancel = cancel }, deadline);
+}
+
+uint32_t cjw_wasip3_await_subtask_until(uint32_t status, uint64_t deadline)
+{
+    if ((status & 0xf) == CJW_P3_SUBTASK_RETURNED) { return CJW_P3_SUBTASK_RETURNED; }
+    return AwaitUntil((Waiter){ .handle = status >> 4, .event = CJW_P3_EVENT_SUBTASK,
+        .cancel = cjw_p3_import_subtask_cancel, .ownsSubtask = true }, deadline);
+}
+
+void cjw_wasip3_interrupt(uint32_t handle)
+{
+    for (Waiter* w = waiters; w; w = w->next) {
+        if (w->handle != handle || w->ready || !w->cancel) { continue; }
+        Cancel(w);
+        while (!w->ready) { Block(); }
+    }
 }
 
 int32_t cjw_wasip3_await_waitable(uint32_t handle, uint32_t expectedEvent, uint32_t* outPayload)

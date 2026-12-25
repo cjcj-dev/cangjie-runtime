@@ -28,6 +28,14 @@ int32_t cjw_wasip3_await_subtask(uint32_t status);
 int32_t cjw_wasip3_await_waitable(uint32_t handle, uint32_t expectedEvent, uint32_t* outPayload);
 uint64_t cjw_wasip3_monotonic_now(void);
 int32_t cjw_wasip3_sleep_ns(uint64_t ns);
+// As above, but cancel the operation once the monotonic clock passes `deadline` (UINT64_MAX: never). The result
+// is the final canonical state, so an operation that completes during its cancellation keeps its result.
+typedef uint32_t (*CjwP3Cancel)(uint32_t handle); // result as from the canonical built-in
+uint32_t cjw_wasip3_await_operation_until(uint32_t handle, uint32_t event, CjwP3Cancel cancel, uint64_t deadline);
+uint32_t cjw_wasip3_await_subtask_until(uint32_t status, uint64_t deadline);
+// Cancels the operation another fiber awaits on `handle`. That fiber gets the final state when it resumes, and
+// uses the handle once more to leave the waitable set, so only it may drop the handle.
+void cjw_wasip3_interrupt(uint32_t handle);
 
 // Stream transfers return the byte count and store CJW_P3_COMPLETED, _DROPPED or _CANCELLED.
 // _DROPPED may accompany the last bytes. Using the end again after it, except to close it, traps.
@@ -60,7 +68,6 @@ int32_t cjw_wasip3_callback(int32_t event, int32_t p1, int32_t p2);
 void* cabi_realloc(void* oldPtr, size_t oldSize, size_t align, size_t newSize);
 
 // Runtime internal.
-typedef uint32_t (*CjwP3Cancel)(uint32_t handle); // result as from the canonical built-in
 uint32_t cjw_wasip3_await_operation(uint32_t handle, uint32_t event, CjwP3Cancel cancel);
 void cjw_wasip3_track_pair(uint32_t rx, uint32_t tx);
 bool cjw_wasip3_wait_word(_Atomic uint32_t* word, uint32_t expected, int64_t ns);

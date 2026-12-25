@@ -4,8 +4,8 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-if(TRIPLE MATCHES "^wasm32-wasip[23]$")
-    add_library(cangjie-std-netFFI STATIC socket_buffer.c net_wasip2.c)
+if(TRIPLE MATCHES "^wasm32-(wasip[23])$")
+    add_library(cangjie-std-netFFI STATIC socket_buffer.c net_${CMAKE_MATCH_1}.c)
     return()
 endif()
 
