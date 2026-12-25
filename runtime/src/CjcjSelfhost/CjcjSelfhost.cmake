@@ -4,26 +4,27 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-# CJCJ_SELFHOST_RUNTIME: compile pure-Cangjie cjcj-runtime packages with
-# `cjc --freestanding -O2`, emit their `.cjo` metadata, and link their
-# direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, `_CN7rt_sync*`,
-# `_CN9rt_loader*`, `_CN5rt_eh*`) + 1-byte `ret` freestanding package
-# lifecycle stubs (`_CGP<len><pkg>{ii,il,if}Hv`) directly into
-# libcangjie-runtime.so / libcangjie-runtime.a (with zero `@C` wrappers).
+# CJCJ_SELFHOST_RUNTIME: compile all 11 pure-Cangjie native cjcj-runtime
+# packages with `cjc --freestanding -O2`, emit their `.cjo` metadata, and link
+# their direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, `_CN7rt_sync*`,
+# `_CN9rt_loader*`, `_CN5rt_eh*`, `_CN6rt_zgc*`, `_CN12rt_zgc_cycle*`,
+# `_CN8rt_sched*`, `_CN6rt_api*`) + 1-byte `ret` freestanding package lifecycle
+# stubs (`_CGP<len><pkg>{ii,il,if}Hv`) directly into libcangjie-runtime.{so,a}
+# (with zero `@C` wrappers).
 #
 #   ON  (default on native Linux x86_64):
 #       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` (14 rtObj*
 #         + 11 leaf helpers) + `modules/rt_obj.cjo`.
 #       - When CJCJ_SELFHOST_EXTENDED_PACKAGES is AUTO (default) or ON and
 #         CJCJ_SELFHOST_CJC supports cross-package `--freestanding` `rt_mem`
-#         (v0.0.8+ with FreestandingCore fix `2652075404`), also folds in
-#         `rt_asm`, `rt_sys`, `rt_mem`, `rt_loader`, `rt_sync`, and `rt_eh`
-#         (exporting `_CN7rt_sync*` incl. `_CN7rt_sync14syncSleepNanosHl`,
-#         `_CN9rt_loader*`, `_CN5rt_eh*`, and all 7 `.cjo` modules).
+#         (v0.0.8+ with FreestandingCore fix `2652075404`), folds in ALL 11
+#         native pure-Cangjie packages (`rt_asm`, `rt_sys`, `rt_mem`, `rt_obj`,
+#         `rt_loader`, `rt_zgc`, `rt_sched`, `rt_zgc_cycle`, `rt_sync`,
+#         `rt_eh`, `rt_api`) and stages all 11 `.cjo` modules.
 #       - Compiles out the replaced C++ TypeInfo leaf definitions in
 #         CompilerCalls.cpp and CommonAlias.h under `CJCJ_SELFHOST_TYPEINFO_LEAF=1`.
-#         (Legacy C++ `CJ_MCC_Mutex*`/`CJ_MCC_Monitor*` remain intact until
-#         saferegion/moving-GC cutover.)
+#         (Legacy C++ ZGC/CJThread/Mutex/Monitor entrypoints remain intact with
+#         zero heap-owner conflict.)
 #       - When CJCJ_SELFHOST_LEGACY_C_ALIASES=ON (default), binds zero-byte
 #         ELF `--defsym` aliases (`CJ_MCC_*` / `MCC_*` -> `_CN6rt_obj*`) so
 #         unmigrated C++ callers and prebuilt binaries resolve to the exact
@@ -58,7 +59,7 @@ option(CJCJ_SELFHOST_LEGACY_C_ALIASES
        "Emit zero-byte ELF --defsym aliases (CJ_MCC_*/MCC_* -> _CN6rt_obj*) for unmigrated C++/prebuilt callers"
        ON)
 set(CJCJ_SELFHOST_EXTENDED_PACKAGES "AUTO" CACHE STRING
-    "Fold rt_asm/rt_sys/rt_mem/rt_loader/rt_sync/rt_eh into libcangjie-runtime (AUTO|ON|OFF)")
+    "Fold all 11 native cjcj-runtime packages into libcangjie-runtime (AUTO|ON|OFF)")
 
 # Canonical Pure-Cangjie ABI export table (`<legacy_CJ_MCC_name>:<pure_cj_mangled_sym>`).
 set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
@@ -141,6 +142,171 @@ set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh20safepointPageDestroyHv"
     "_CN5rt_eh17classifySegvFaultHmimm")
 
+# Wave 11 Pure-Cangjie ABI exports (`rt_zgc`, `rt_zgc_cycle`, `rt_sched`, `rt_api`).
+set(CJCJ_SELFHOST_RT_ZGC_EXPORTS
+    "_CN6rt_zgc11zIsPowerOf2Hm"
+    "_CN6rt_zgc8zAlignUpHmm"
+    "_CN6rt_zgc10zAlignDownHmm"
+    "_CN6rt_zgc11zHashUInt32Hj"
+    "_CN6rt_zgc19zForwardingNEntriesHm"
+    "_CN6rt_zgc15zPageAgeIsYoungHh"
+    "_CN6rt_zgc18zPageAgeGenerationHh"
+    "_CN6rt_zgc12zPageAgeNextHhh"
+    "_CN6rt_zgc25zStoreBarrierBufferCreateHm"
+    "_CN6rt_zgc26zStoreBarrierBufferDestroyHPRNY_19ZStoreBarrierBufferE"
+    "_CN6rt_zgc26zStoreBarrierBufferCurrentHPRNY_19ZStoreBarrierBufferE"
+    "_CN6rt_zgc26zStoreBarrierBufferPendingHPRNY_19ZStoreBarrierBufferE"
+    "_CN6rt_zgc24zStoreBarrierBufferClearHPRNY_19ZStoreBarrierBufferE"
+    "_CN6rt_zgc16zMarkStackCreateHb"
+    "_CN6rt_zgc17zMarkStackDestroyHPRNY_16ZMarkStripeStackE"
+    "_CN6rt_zgc17zMarkStackIsEmptyHPRNY_16ZMarkStripeStackE"
+    "_CN6rt_zgc16zMarkStackIsFullHPRNY_16ZMarkStripeStackE"
+    "_CN6rt_zgc14zMarkStackSizeHPRNY_16ZMarkStripeStackE"
+    "_CN6rt_zgc18zMarkStackCapacityHPRNY_16ZMarkStripeStackE"
+    "_CN6rt_zgc20zMarkStripeSetCreateHm"
+    "_CN6rt_zgc21zMarkStripeSetDestroyHPRNY_14ZMarkStripeSetE"
+    "_CN6rt_zgc21zMarkStripeSetIsEmptyHPRNY_14ZMarkStripeSetE"
+    "_CN6rt_zgc24zMarkStripeSetPopulationHPRNY_14ZMarkStripeSetE"
+    "_CN6rt_zgc35zMarkStripeSetStripeIndexForAddressHPRNY_14ZMarkStripeSetEm"
+    "_CN6rt_zgc14zMarkTlsCreateHm"
+    "_CN6rt_zgc15zMarkTlsDestroyHPRNY_22ZMarkThreadLocalStacksE"
+    "_CN6rt_zgc15zMarkTlsIsEmptyHPRNY_22ZMarkThreadLocalStacksE"
+    "_CN6rt_zgc12zU64ToU64PtrHm"
+    "_CN6rt_zgc13zU64ToBytePtrHm"
+    "_CN6rt_zgc15zRawCallocBytesHmm"
+    "_CN6rt_zgc13zRawFreeBytesHPh"
+    "_CN6rt_zgc19zMarkStripeSetStealHPRNY_14ZMarkStripeSetEm"
+    "_CN6rt_zgc17Z_PAGE_SIZE_SMALLE"
+    "_CN6rt_zgc25Z_OBJECT_SIZE_LIMIT_SMALLE"
+    "_CN6rt_zgc28Z_STORE_BARRIER_BUFFER_BYTESE"
+    "_CN6rt_zgc19Z_MARK_STRIPE_SHIFTE")
+
+set(CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
+    "_CN12rt_zgc_cycle11zHeapCreateHmmm"
+    "_CN12rt_zgc_cycle12zHeapDestroyHm"
+    "_CN12rt_zgc_cycle14zMutatorCreateHmm"
+    "_CN12rt_zgc_cycle14zMutatorResumeHm"
+    "_CN12rt_zgc_cycle12zMutatorParkHm"
+    "_CN12rt_zgc_cycle12zMutatorPollHm"
+    "_CN12rt_zgc_cycle13zMutatorAllocHmmm"
+    "_CN12rt_zgc_cycle9zRootSlotHmm"
+    "_CN12rt_zgc_cycle8zRootSetHmmm"
+    "_CN12rt_zgc_cycle8zRootGetHmm"
+    "_CN12rt_zgc_cycle10zFieldLoadHmm"
+    "_CN12rt_zgc_cycle11zFieldStoreHmmm"
+    "_CN12rt_zgc_cycle11zTypeInfoOfHm"
+    "_CN12rt_zgc_cycle11zObjectSizeHm"
+    "_CN12rt_zgc_cycle10zAllocPageHmhmh"
+    "_CN12rt_zgc_cycle9zFreePageHmm"
+    "_CN12rt_zgc_cycle9zUncommitHmm"
+    "_CN12rt_zgc_cycle12zPageTypeForHm"
+    "_CN12rt_zgc_cycle12zPageSizeForHhm"
+    "_CN12rt_zgc_cycle12zLoadBarrierHmm"
+    "_CN12rt_zgc_cycle9zRememberHmm"
+    "_CN12rt_zgc_cycle9zOffsetOfHmm"
+    "_CN12rt_zgc_cycle10zAddressOfHmm"
+    "_CN12rt_zgc_cycle7zPageOfHmm"
+    "_CN12rt_zgc_cycle10zIsOldPageHm"
+    "_CN12rt_zgc_cycle12zIsYoungPageHm"
+    "_CN12rt_zgc_cycle19zDriverCollectMinorHm"
+    "_CN12rt_zgc_cycle19zDriverCollectMajorHm"
+    "_CN12rt_zgc_cycle11zDriverStatHmm"
+    "_CN12rt_zgc_cycle13ZH_STAT_MINORE"
+    "_CN12rt_zgc_cycle13ZH_STAT_MAJORE"
+    "_CN12rt_zgc_cycle16ZH_STAT_BAD_REFSE"
+    "_CN12rt_zgc_cycle14ZH_STAT_MARKEDE"
+    "_CN12rt_zgc_cycle13zCollectYoungHmb"
+    "_CN12rt_zgc_cycle11zCollectOldHm"
+    "_CN12rt_zgc_cycle4zAddHmm"
+    "_CN12rt_zgc_cycle6zLdAcqHm")
+
+set(CJCJ_SELFHOST_RT_SCHED_EXPORTS
+    "_CN8rt_sched17dequeIsPowerOfTwoHm"
+    "_CN8rt_sched9dequeInitHPRNY_14WorkStealDequeEPmm"
+    "_CN8rt_sched13dequeCapacityHPRNY_14WorkStealDequeE"
+    "_CN8rt_sched14dequeApproxLenHPRNY_14WorkStealDequeE"
+    "_CN8rt_sched12dequeIsEmptyHPRNY_14WorkStealDequeE"
+    "_CN8rt_sched10pushBottomHPRNY_14WorkStealDequeEm"
+    "_CN8rt_sched9popBottomHPRNY_14WorkStealDequeE"
+    "_CN8rt_sched8stealTopHPRNY_14WorkStealDequeE"
+    "_CN8rt_sched14stealHalfBatchHPRNY_14WorkStealDequeEPmm"
+    "_CN8rt_sched12alignDownU64Hmm"
+    "_CN8rt_sched10alignUpU64Hmm"
+    "_CN8rt_sched23stableStackRetainTargetHmm"
+    "_CN8rt_sched17reservedLatchInitHPRNY_17ReservedSizeLatchEm"
+    "_CN8rt_sched19reservedLatchTrySetHPRNY_17ReservedSizeLatchEm"
+    "_CN8rt_sched19reservedLatchFreezeHPRNY_17ReservedSizeLatchE"
+    "_CN8rt_sched19schedMonotonicNanosHv"
+    "_CN8rt_sched15schedSleepNanosHl"
+    "_CN8rt_sched16schedThreadYieldHv"
+    "_CN8rt_sched15rawMutexTryLockHPRNY_12RawSpinMutexE"
+    "_CN8rt_sched12rawMutexLockHPRNY_12RawSpinMutexE"
+    "_CN8rt_sched14rawMutexUnlockHPRNY_12RawSpinMutexE"
+    "_CN8rt_sched26handshakeComputeSpinTimeNsHj"
+    "_CN8rt_sched18handshakeEnterSafeHPRNY_14HandshakeStateE"
+    "_CN8rt_sched18handshakeLeaveSafeHPRNY_14HandshakeStateE"
+    "_CN8rt_sched21handshakeObservedSafeHPRNY_14HandshakeStateE"
+    "_CN8rt_sched21handshakeHasOperationHPRNY_14HandshakeStateE"
+    "_CN8rt_sched18handshakeStateInitHPRNY_14HandshakeStateEPRNY_22HandshakeTargetMutatorEPRNY_18HandshakeQueueNodeEm"
+    "_CN8rt_sched17targetMutatorInitHPRNY_22HandshakeTargetMutatorEmmPm"
+    "_CN8rt_sched21processorRunQueueInitHPRNY_17ProcessorRunQueueEPmm"
+    "_CN8rt_sched21processorEnqueueLocalHPRNY_17ProcessorRunQueueEmb"
+    "_CN8rt_sched17processorPopLocalHPRNY_17ProcessorRunQueueE"
+    "_CN8rt_sched13prunqDequePtrHPRNY_17ProcessorRunQueueE"
+    "_CN8rt_sched19DEQUE_STEAL_SUCCESSE"
+    "_CN8rt_sched13atomicLoadI64HPli"
+    "_CN8rt_sched13atomicLoadU64HPmi"
+    "_CN8rt_sched14atomicStoreI32HPiii"
+    "_CN8rt_sched14atomicStoreU64HPmmi"
+    "_CN8rt_sched15atomicCasValU64HPmmm"
+    "_CN8rt_sched18schedAtomicLoadPtrHPPui")
+
+set(CJCJ_SELFHOST_RT_API_EXPORTS
+    "_CN6rt_api18rtApiIsInitializedHv"
+    "_CN6rt_api9rtApiInitHv"
+    "_CN6rt_api13rtApiShutdownHv"
+    "_CN6rt_api13rtApiHeapBaseHv"
+    "_CN6rt_api13rtApiHeapSizeHv"
+    "_CN6rt_api12rtApiBootPidHv"
+    "_CN6rt_api12rtApiBootTidHv"
+    "_CN6rt_api16rtApiBootTlsBaseHv"
+    "_CN6rt_api16rtApiUptimeNanosHv"
+    "_CN6rt_api14rtApiNewObjectHPRN6rt_obj11TypeInfoRawEj"
+    "_CN6rt_api13rtApiNewArrayHPRN6rt_obj11TypeInfoRawElj"
+    "_CN6rt_api16rtApiGetObjClassHm"
+    "_CN6rt_api14rtApiIsSubTypeHPRN6rt_obj11TypeInfoRawEY2_"
+    "_CN6rt_api17rtApiReadRefFieldHm"
+    "_CN6rt_api25rtApiLoadBarrierPreloadedHmm"
+    "_CN6rt_api28rtApiFlushStoreBarrierBufferHv"
+    "_CN6rt_api20rtApiIsSlotStoreGoodHm"
+    "_CN6rt_api28rtApiStoreBarrierOnHeapFieldHm"
+    "_CN6rt_api18rtApiWriteRefFieldHmm"
+    "_CN6rt_api23rtApiRelocateEdenObjectHmm"
+    "_CN6rt_api14rtApiEnterSafeHm"
+    "_CN6rt_api14rtApiLeaveSafeHm"
+    "_CN6rt_api22rtApiRequestMinorCycleHv"
+    "_CN6rt_api14rtApiSpawnTaskHmb"
+    "_CN6rt_api17rtApiPopLocalTaskHv"
+    "_CN6rt_api14rtApiStealTaskHv"
+    "_CN6rt_api25rtApiGetAllocatedHeapSizeHv"
+    "_CN6rt_api15rtApiGetGCCountHv"
+    "_CN6rt_api27rtApiGetHandshakesCompletedHv"
+    "_CN6rt_api27rtApiGetStoreBarrierFlushesHv"
+    "_CN6rt_api23rtApiGetActiveTaskCountHv"
+    "_CN6rt_api23rtApiGetTlabZeroedBytesHv"
+    "_CN6rt_api22zRuntimeCallbacksResetHPRNY_17ZRuntimeCallbacksE"
+    "_CN6rt_api25zRuntimeCallbacksRegisterHPRNY_17ZRuntimeCallbacksEmmmmm"
+    "_CN6rt_api24zRuntimeCallbacksIsWiredHPRNY_17ZRuntimeCallbacksE"
+    "_CN6rt_api27zRuntimeCallbacksRecordCallHPRNY_17ZRuntimeCallbacksE"
+    "_CN6rt_api28zRuntimeCallbacksInvocationsHPRNY_17ZRuntimeCallbacksE"
+    "_CN6rt_api25RT_API_DEFAULT_HEAP_BYTESE"
+    "_CN6rt_api14rtApiStateInitHv"
+    "_CN6rt_api18rtApiStateShutdownHv"
+    "_CN6rt_api19rtApiDecActiveTasksHv"
+    "_CN6rt_api14g_ctrlSlabAddrE"
+    "_CN6rt_api14g_heapBaseAddrE"
+    "_CN6rt_api11g_heapBytesE")
+
 set(CJCJ_SELFHOST_RT_OBJ_STUBS
     "_CGP6rt_objiiHv"
     "_CGP6rt_objilHv"
@@ -151,8 +317,12 @@ set(CJCJ_SELFHOST_EXTENDED_STUBS
     "_CGP6rt_sysiiHv" "_CGP6rt_sysilHv" "_CGP6rt_sysifHv"
     "_CGP6rt_memiiHv" "_CGP6rt_memilHv" "_CGP6rt_memifHv"
     "_CGP9rt_loaderiiHv" "_CGP9rt_loaderilHv" "_CGP9rt_loaderifHv"
+    "_CGP6rt_zgciiHv" "_CGP6rt_zgcilHv" "_CGP6rt_zgcifHv"
+    "_CGP8rt_schediiHv" "_CGP8rt_schedilHv" "_CGP8rt_schedifHv"
+    "_CGP12rt_zgc_cycleiiHv" "_CGP12rt_zgc_cycleilHv" "_CGP12rt_zgc_cycleifHv"
     "_CGP7rt_synciiHv" "_CGP7rt_syncilHv" "_CGP7rt_syncifHv"
-    "_CGP5rt_ehiiHv" "_CGP5rt_ehilHv" "_CGP5rt_ehifHv")
+    "_CGP5rt_ehiiHv" "_CGP5rt_ehilHv" "_CGP5rt_ehifHv"
+    "_CGP6rt_apiiiHv" "_CGP6rt_apiilHv" "_CGP6rt_apiifHv")
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
@@ -234,7 +404,9 @@ function(cjcj_selfhost_configure)
         set(_has_ext_srcs ON)
         foreach(_rel "packages/rt_asm/src/x86_64.S" "packages/rt_sys/src/syscall_linux.cj"
                      "packages/rt_mem/src/raw_ptr.cj" "packages/rt_loader/src/image_registry.cj"
-                     "packages/rt_sync/src/sync_primitives.cj" "packages/rt_eh/src/stack_unwind.cj")
+                     "packages/rt_zgc/src/z_address.cj" "packages/rt_sched/work_deque.cj"
+                     "packages/rt_zgc_cycle/src/z_driver.cj" "packages/rt_sync/src/sync_primitives.cj"
+                     "packages/rt_eh/src/stack_unwind.cj" "packages/rt_api/src/rt_entrypoints.cj")
             if (NOT EXISTS "${CJCJ_RUNTIME_DIR}/${_rel}")
                 set(_has_ext_srcs OFF)
             endif()
@@ -265,7 +437,7 @@ function(cjcj_selfhost_configure)
                 message(STATUS "CJCJ_SELFHOST_EXTENDED_PACKAGES=AUTO: cjc lacks cross-package --freestanding rt_mem support; exporting rt_obj only")
             endif()
         elseif (_ext_mode STREQUAL "ON")
-            message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' lacks rt_asm/rt_sys/rt_mem/rt_loader/rt_sync/rt_eh sources")
+            message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' lacks all 11 native cjcj-runtime package sources")
         endif()
     endif()
 
@@ -299,7 +471,9 @@ function(cjcj_selfhost_configure)
 
     if (_enable_extended)
         foreach(_sym IN LISTS CJCJ_SELFHOST_RT_SYNC_EXPORTS CJCJ_SELFHOST_RT_LOADER_EXPORTS
-                              CJCJ_SELFHOST_RT_EH_EXPORTS CJCJ_SELFHOST_EXTENDED_STUBS)
+                              CJCJ_SELFHOST_RT_EH_EXPORTS CJCJ_SELFHOST_RT_ZGC_EXPORTS
+                              CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS CJCJ_SELFHOST_RT_SCHED_EXPORTS
+                              CJCJ_SELFHOST_RT_API_EXPORTS CJCJ_SELFHOST_EXTENDED_STUBS)
             list(APPEND _ld_flags -u "${_sym}")
             string(APPEND _keep_lines "${_sym}\n")
         endforeach()
@@ -319,18 +493,34 @@ function(cjcj_selfhost_configure)
         VERBATIM)
 
     if (_enable_extended)
-        # Full 7-package pure-Cangjie ABI fold-in:
-        #   rt_asm (+ x86_64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader -> rt_sync -> rt_eh
+        # Full 11-package native pure-Cangjie ABI fold-in:
+        #   rt_asm (+ x86_64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader
+        #   -> rt_zgc -> rt_sched -> rt_zgc_cycle -> rt_sync -> rt_eh -> rt_api
         file(GLOB _rt_asm_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/*.cj")
         file(GLOB _rt_sys_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sys/src/*.cj")
         file(GLOB _rt_mem_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_mem/src/*.cj")
         file(GLOB _rt_loader_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_loader/src/*.cj")
+        file(GLOB _rt_zgc_cycle_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_zgc_cycle/src/*.cj")
         file(GLOB _rt_sync_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src/*.cj")
         file(GLOB _rt_eh_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_eh/src/*.cj")
+        file(GLOB _rt_api_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_api/src/*.cj")
         set(_rt_obj_srcs
             "${CJCJ_RUNTIME_DIR}/packages/rt_obj/object_header.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_obj/stackmap.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_obj/eh_lsda.cj")
+        set(_rt_zgc_srcs
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_address.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_granule_map.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_page.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_page_table.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_forwarding.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_barrier.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_zgc/src/z_mark_stack.cj")
+        set(_rt_sched_srcs
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/atomic_prim.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/work_deque.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/handshake.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/cjthread.cj")
         set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/x86_64.S")
 
         add_custom_command(
@@ -382,6 +572,30 @@ function(cjcj_selfhost_configure)
             COMMENT "cjc --freestanding -O2: cjcj-runtime rt_loader" VERBATIM)
 
         add_custom_command(
+            OUTPUT "${_out}/librt_zgc.a" "${_out}/rt_zgc.cjo" "${_mod_out}/rt_zgc.cjo" "${_stage_mod_out}/rt_zgc.cjo"
+            COMMAND ${_cjc} ${_rt_zgc_srcs} --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_zgc.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_zgc.cjo" "${_mod_out}/rt_zgc.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_zgc.cjo" "${_stage_mod_out}/rt_zgc.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_zgc_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_zgc" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_sched.a" "${_out}/rt_sched.cjo" "${_mod_out}/rt_sched.cjo" "${_stage_mod_out}/rt_sched.cjo"
+            COMMAND ${_cjc} ${_rt_sched_srcs} --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_sched.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sched.cjo" "${_mod_out}/rt_sched.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sched.cjo" "${_stage_mod_out}/rt_sched.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sched_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_sched" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_zgc_cycle.a" "${_out}/rt_zgc_cycle.cjo" "${_mod_out}/rt_zgc_cycle.cjo" "${_stage_mod_out}/rt_zgc_cycle.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_zgc_cycle/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_zgc_cycle.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_zgc_cycle.cjo" "${_mod_out}/rt_zgc_cycle.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_zgc_cycle.cjo" "${_stage_mod_out}/rt_zgc_cycle.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_zgc_cycle_srcs} "${_out}/rt_zgc.cjo" "${_out}/rt_sched.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_zgc_cycle" VERBATIM)
+
+        add_custom_command(
             OUTPUT "${_out}/librt_sync.a" "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
             COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_sync.a"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo"
@@ -397,31 +611,47 @@ function(cjcj_selfhost_configure)
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_eh_srcs} "${_out}/rt_loader.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
             COMMENT "cjc --freestanding -O2: cjcj-runtime rt_eh" VERBATIM)
 
+        add_custom_command(
+            OUTPUT "${_out}/librt_api.a" "${_out}/rt_api.cjo" "${_mod_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_api/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_api.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_api.cjo" "${_mod_out}/rt_api.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_api_srcs} "${_out}/rt_sched.cjo" "${_out}/rt_zgc.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_api" VERBATIM)
+
         set(_all_cjos
             "${_mod_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
             "${_mod_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
             "${_mod_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
             "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
             "${_mod_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
+            "${_mod_out}/rt_zgc.cjo" "${_stage_mod_out}/rt_zgc.cjo"
+            "${_mod_out}/rt_sched.cjo" "${_stage_mod_out}/rt_sched.cjo"
+            "${_mod_out}/rt_zgc_cycle.cjo" "${_stage_mod_out}/rt_zgc_cycle.cjo"
             "${_mod_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
-            "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo")
+            "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
+            "${_mod_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo")
 
         add_custom_command(
             OUTPUT "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
                 --start-group
-                "${_out}/librt_eh.a" "${_out}/librt_sync.a" "${_out}/librt_loader.a"
-                "${_out}/librt_obj.a" "${_out}/librt_mem.a" "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+                "${_out}/librt_api.a" "${_out}/librt_eh.a" "${_out}/librt_sync.a"
+                "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
+                "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
+                "${_out}/librt_sys.a" "${_out}/librt_asm.a"
                 --end-group
                 "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o"
                 -o "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
                 "${_out}/cjcj_selfhost_merged.o"
             WORKING_DIRECTORY "${_out}"
-            DEPENDS "${_out}/librt_eh.a" "${_out}/librt_sync.a" "${_out}/librt_loader.a"
-                    "${_out}/librt_obj.a" "${_out}/librt_mem.a" "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+            DEPENDS "${_out}/librt_api.a" "${_out}/librt_eh.a" "${_out}/librt_sync.a"
+                    "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
+                    "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
+                    "${_out}/librt_sys.a" "${_out}/librt_asm.a"
                     "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
-            COMMENT "Linking 7-package pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
+            COMMENT "Linking 11-package pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
             VERBATIM)
     else()
         # rt_obj-only fallback for pre-2652075404 cjc binaries.
@@ -455,7 +685,7 @@ function(cjcj_selfhost_configure)
     set(CJCJ_SELFHOST_OBJECTS ${_objs} PARENT_SCOPE)
     set(CJCJ_SELFHOST_MODULES_DIR "${_mod_out}" PARENT_SCOPE)
     set(CJCJ_SELFHOST_EXTENDED_ACTIVE "${_enable_extended}" PARENT_SCOPE)
-    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, extended_7pkg=${_enable_extended}, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
+    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, extended_11pkg=${_enable_extended}, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
                    "cjc=${CJCJ_SELFHOST_CJC} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 

@@ -19,12 +19,16 @@ CANGJIE {
           _Z30CJ_MRT_GetCJThreadNumberUnsafev;_Z25CJ_MRT_GetAllCJThreadInfoPvj;RegisterStackInfoCallbacks;
           g_cjStoreBarrierBufferCurrentOffset;g_cjStoreBarrierBufferBufferOffset;g_cjStoreBarrierEntrySize;g_cjStoreBarrierEntryPOffset;g_cjStoreBarrierEntryPrevOffset;
           g_cjHeapRangeStart;g_cjHeapRangeEnd;g_cjHeapRangeCount;g_cjLoadShift;g_cjFixedLoadShift16;
+          _CN6rt_asm*; _CGP6rt_asm*;
+          _CN6rt_sys*; _CGP6rt_sys*;
+          _CN6rt_mem*; _CGP6rt_mem*;
           _CN6rt_obj*; _CGP6rt_obj*;
-          _CN7rt_sync*; _CGP7rt_sync*;
           _CN9rt_loader*; _CGP9rt_loader*;
-          _CN5rt_eh*; _CGP5rt_eh*;
           _CN6rt_zgc*; _CGP6rt_zgc*;
+          _CN12rt_zgc_cycle*; _CGP12rt_zgc_cycle*;
           _CN8rt_sched*; _CGP8rt_sched*;
+          _CN7rt_sync*; _CGP7rt_sync*;
+          _CN5rt_eh*; _CGP5rt_eh*;
           _CN6rt_api*; _CGP6rt_api*;
   local: *; # Hide everything else.
 };
