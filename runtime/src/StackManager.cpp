@@ -23,6 +23,10 @@
 #include "UnwindStack/PrintSignalStackInfo.h"
 #include "UnwindStack/PrintStackInfo.h"
 #include "UnwindStack/StackGrowStackInfo.h"
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+extern "C" uint32_t _CN6rt_obj23rtStackMapDecodeLineNumHPhrrb(
+    const uint8_t* stackMapPtr, uintptr_t funcStartPC, uintptr_t framePC, bool hasStackPointerMap);
+#endif
 #ifdef _WIN64
 #include <windows.h>
 #include "UnwindWin.h"
@@ -122,10 +126,20 @@ void StackManager::PrintStackTraceForCpuProfile(UnwindContext* unContext, unsign
     for (const auto& frame : stacks) {
         FuncDescRef funcDesc = frame.GetFuncDesc();
         if (funcDesc == nullptr) { continue; }
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+        const auto* stackMapPtr = reinterpret_cast<const uint8_t*>(funcDesc->GetStackMap());
+        CHECK_DETAIL(stackMapPtr != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
+                     reinterpret_cast<const void*>(frame.GetFuncStartPC()),
+                     reinterpret_cast<const void*>(frame.mFrame.GetIP()));
+        uint32_t lineNum = _CN6rt_obj23rtStackMapDecodeLineNumHPhrrb(
+            stackMapPtr, reinterpret_cast<uintptr_t>(frame.GetFuncStartPC()),
+            reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()), CangjieRuntime::HasStackPointerMap());
+#else
         StackMapBuilder stackMapBuild(reinterpret_cast<uintptr_t>(frame.GetFuncStartPC()),
             reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()), 0, reinterpret_cast<uint64_t*>(funcDesc));
         MethodMap methodMap = stackMapBuild.Build<MethodMap>();
         uint32_t lineNum = methodMap.IsValid() ? methodMap.GetLineNum() : 0;
+#endif
         funcDescRefs.emplace_back(reinterpret_cast<uint64_t>(funcDesc));
         frameTypes.emplace_back(frame.GetFrameType());
         lineNumbers.emplace_back(lineNum);

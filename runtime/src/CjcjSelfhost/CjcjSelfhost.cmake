@@ -291,7 +291,48 @@ set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
     "CJ_MCC_IsTuple:_CN6rt_obj12rtObjIsTupleHPu"
     "CJ_MCC_IsReflectUnsupportedType:_CN6rt_obj29rtObjIsReflectUnsupportedTypeHPu"
     "CJ_MCC_GetTypeArgs:_CN6rt_obj16rtObjGetTypeArgsHPu"
-    "CJ_MCC_GetSuperTypeInfo:_CN6rt_obj21rtObjGetSuperTypeInfoHPu")
+    "CJ_MCC_GetSuperTypeInfo:_CN6rt_obj21rtObjGetSuperTypeInfoHPu"
+    "CJ_MCC_IsWrapperClassForAutoEnv:_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu"
+    "CJ_MCC_GetNumOfFunctionSignatureTypes:_CN6rt_obj35rtObjGetNumOfFunctionSignatureTypesHPu"
+    "CJ_MCC_GetFunctionSignatureTypes:_CN6rt_obj30rtObjGetFunctionSignatureTypesHPu")
+
+# Pure-Cangjie `rt_loader` reflection & metadata table leaf exports (`reflect_meta.cj`).
+set(CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS
+    "CJ_MCC_GetTypeInfoModifier:_CN9rt_loader25loaderGetTypeInfoModifierHPu"
+    "CJ_MCC_IsBox:_CN9rt_loader11loaderIsBoxHPu"
+    "CJ_MCC_GetQualifiedNameLength:_CN9rt_loader28loaderGetQualifiedNameLengthHPu"
+    "CJ_MCC_GetQualifiedName:_CN9rt_loader22loaderGetQualifiedNameHPuPh"
+    "CJ_MCC_GetNumOfInstanceMethodInfos:_CN9rt_loader33loaderGetNumOfInstanceMethodInfosHPu"
+    "CJ_MCC_GetInstanceMethodInfo:_CN9rt_loader27loaderGetInstanceMethodInfoHPuj"
+    "CJ_MCC_GetNumOfStaticMethodInfos:_CN9rt_loader31loaderGetNumOfStaticMethodInfosHPu"
+    "CJ_MCC_GetStaticMethodInfo:_CN9rt_loader25loaderGetStaticMethodInfoHPuj"
+    "CJ_MCC_GetMethodName:_CN9rt_loader19loaderGetMethodNameHPu"
+    "CJ_MCC_GetMethodModifier:_CN9rt_loader23loaderGetMethodModifierHPu"
+    "CJ_MCC_MethodEntryPointIsNull:_CN9rt_loader28loaderMethodEntryPointIsNullHPu"
+    "CJ_MCC_GetNumOfActualParameters:_CN9rt_loader30loaderGetNumOfActualParametersHPu"
+    "CJ_MCC_GetNumOfGenericParameters:_CN9rt_loader31loaderGetNumOfGenericParametersHPu"
+    "CJ_MCC_GetGenericParameterInfo:_CN9rt_loader29loaderGetGenericParameterInfoHPuj"
+    "CJ_MCC_GetNumOfInstanceFieldInfos:_CN9rt_loader32loaderGetNumOfInstanceFieldInfosHPu"
+    "CJ_MCC_GetInstanceFieldInfo:_CN9rt_loader26loaderGetInstanceFieldInfoHPuj"
+    "CJ_MCC_GetNumOfStaticFieldInfos:_CN9rt_loader30loaderGetNumOfStaticFieldInfosHPu"
+    "CJ_MCC_GetStaticFieldInfo:_CN9rt_loader24loaderGetStaticFieldInfoHPuj"
+    "CJ_MCC_GetInstanceFieldModifier:_CN9rt_loader30loaderGetInstanceFieldModifierHPu"
+    "CJ_MCC_GetInstanceFieldName:_CN9rt_loader26loaderGetInstanceFieldNameHPuPu"
+    "CJ_MCC_GetInstanceFieldType:_CN9rt_loader26loaderGetInstanceFieldTypeHPuPu"
+    "CJ_MCC_GetStaticFieldModifier:_CN9rt_loader28loaderGetStaticFieldModifierHPu"
+    "CJ_MCC_GetStaticFieldName:_CN9rt_loader24loaderGetStaticFieldNameHPu"
+    "CJ_MCC_GetStaticFieldType:_CN9rt_loader24loaderGetStaticFieldTypeHPu"
+    "CJ_MCC_GetParameterName:_CN9rt_loader22loaderGetParameterNameHPu"
+    "CJ_MCC_GetParameterIndex:_CN9rt_loader23loaderGetParameterIndexHPu"
+    "CJ_MCC_GetParameterType:_CN9rt_loader22loaderGetParameterTypeHPu"
+    "CJ_MCC_GetNumOfEnumConstructorInfos:_CN9rt_loader34loaderGetNumOfEnumConstructorInfosHPu"
+    "CJ_MCC_GetEnumConstructorInfo:_CN9rt_loader28loaderGetEnumConstructorInfoHPuj"
+    "CJ_MCC_GetEnumConstructorName:_CN9rt_loader28loaderGetEnumConstructorNameHPu")
+
+# Pure-Cangjie `rt_eh` exception ABI exports (`exception_state.cj`).
+set(CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
+    "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
+    "__ccc_personality_v0:_CN5rt_eh15ehPersonalityV0Hv")
 
 # Supporting `@Frozen` pure-Cangjie leaf helpers referenced by `rtObj*` in
 # `rt_obj.cjo` and directly by `cjc --runtime-abi=cangjie` (`CangjieRuntimeABI.cj`).
@@ -333,6 +374,11 @@ set(CJCJ_SELFHOST_RT_SYNC_EXPORTS
     "_CN7rt_sync14syncSleepNanosHl"
     "_CN7rt_sync18syncMonotonicNanosHv")
 
+set(CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS
+    "_CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj"
+    "_CN6rt_obj23rtStackMapDecodeLineNumHPhrrb"
+    "_CN6rt_obj11scanEhTableHPhrrPRNY_11TypeInfoRawE")
+
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
     "_CN9rt_loader21loaderUnregisterImageHm"
@@ -340,7 +386,15 @@ set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderFindFuncStartHm"
     "_CN9rt_loader20loaderLiveImageCountHv"
     "_CN9rt_loader22loaderIsStaticTypeInfoHm"
-    "_CN9rt_loader27elfLocateMainMetadataHeaderHm")
+    "_CN9rt_loader27elfLocateMainMetadataHeaderHm"
+    "_CN9rt_loader15cjHeaderIsValidHm"
+    "_CN9rt_loader18cjHeaderTableBeginHml"
+    "_CN9rt_loader17cjHeaderTableSizeHml"
+    "_CN9rt_loader25cjHeaderReadGcFlagsPackedHm"
+    "_CN9rt_loader23cjHeaderValidateGcFlagsHm"
+    "_CN9rt_loader22cjHeaderSdkVersionCStrHm"
+    "_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl"
+    "_CN9rt_loader13strPoolDecodeHmmPhl")
 
 set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh18ehGetThreadWrapperHv"
@@ -349,6 +403,7 @@ set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh16unwindCapturePcsHmmlb"
     "_CN5rt_eh14unwindDecodePcHmPhlPhl"
     "_CN5rt_eh18ehLookupLandingPadHmm"
+    "_CN5rt_eh10ehScanLsdaHPhmmmPmPm"
     "_CN5rt_eh17safepointPageInitHv"
     "_CN5rt_eh16safepointPageArmHv"
     "_CN5rt_eh19safepointPageDisarmHv"
@@ -681,10 +736,26 @@ function(cjcj_selfhost_configure)
     endforeach()
 
     if (_enable_extended)
-        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_SYNC_EXPORTS CJCJ_SELFHOST_RT_LOADER_EXPORTS
-                              CJCJ_SELFHOST_RT_EH_EXPORTS CJCJ_SELFHOST_RT_ZGC_EXPORTS
-                              CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS CJCJ_SELFHOST_RT_SCHED_EXPORTS
-                              CJCJ_SELFHOST_RT_API_EXPORTS CJCJ_SELFHOST_EXTENDED_STUBS)
+        foreach(_entry IN LISTS CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS)
+            string(REGEX REPLACE ":.*$" "" _legacy "${_entry}")
+            string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
+            list(APPEND _ld_flags -u "${_cj_sym}")
+            string(APPEND _keep_lines "${_cj_sym}\n")
+            if (CJCJ_SELFHOST_LEGACY_C_ALIASES)
+                list(APPEND _ld_flags "--defsym" "${_legacy}=${_cj_sym}")
+                string(APPEND _keep_lines "${_legacy}\n")
+                if (_legacy MATCHES "^CJ_MCC_")
+                    string(REGEX REPLACE "^CJ_" "" _twin "${_legacy}")
+                    list(APPEND _ld_flags "--defsym" "${_twin}=${_cj_sym}")
+                    string(APPEND _keep_lines "${_twin}\n")
+                endif()
+            endif()
+        endforeach()
+        foreach(_sym IN LISTS CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS CJCJ_SELFHOST_RT_SYNC_EXPORTS
+                              CJCJ_SELFHOST_RT_LOADER_EXPORTS CJCJ_SELFHOST_RT_EH_EXPORTS
+                              CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
+                              CJCJ_SELFHOST_RT_SCHED_EXPORTS CJCJ_SELFHOST_RT_API_EXPORTS
+                              CJCJ_SELFHOST_EXTENDED_STUBS)
             list(APPEND _ld_flags -u "${_sym}")
             string(APPEND _keep_lines "${_sym}\n")
         endforeach()
@@ -943,6 +1014,9 @@ endfunction()
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
+    if (CJCJ_SELFHOST_EXTENDED_ACTIVE)
+        add_compile_definitions(CJCJ_SELFHOST_LOADER_EH_LEAF=1)
+    endif()
 endif()
 
 # Attach the pure-Cangjie objects to a runtime library target.

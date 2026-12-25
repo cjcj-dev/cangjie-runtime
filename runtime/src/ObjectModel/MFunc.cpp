@@ -7,9 +7,17 @@
 
 #include <cmath>
 #include "MFuncdesc.h"
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 #include "Utils/SLRUCache.h"
+#endif
+
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+extern "C" int64_t _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+    uint64_t desc, uint32_t strRelOff, uint8_t* out, int64_t cap);
+#endif
 
 namespace MapleRuntime {
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 constexpr uint8_t probationalSegmentSize = 8;
 constexpr uint8_t protectedSegmentSize = 8;
 static SLRU g_stringPoolDictsCache(probationalSegmentSize, protectedSegmentSize);
@@ -207,9 +215,33 @@ CString FastULEBDecode(CString &bytes, Uptr offset)
     }
     return Merge(segments, totalLen);
 }
+#endif // !CJCJ_SELFHOST_LOADER_EH_LEAF
 
 CString MFuncDesc::GetStringFromDict(U32 offset) const
 {
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+    char stackBuf[1024];
+    const uint64_t descAddr = reinterpret_cast<uint64_t>(this);
+    const int64_t len = _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+        descAddr, offset, reinterpret_cast<uint8_t*>(stackBuf), static_cast<int64_t>(sizeof(stackBuf)));
+    if (len <= 0) {
+        return CString();
+    }
+    if (len < static_cast<int64_t>(sizeof(stackBuf))) {
+        return CString(stackBuf);
+    }
+    const size_t heapCap = static_cast<size_t>(len) + 1;
+    char* heapBuf = static_cast<char*>(malloc(heapCap));
+    if (heapBuf == nullptr) {
+        LOG(RTLOG_FATAL, "string decode: malloc failed! (size: %zu)", heapCap);
+        return CString();
+    }
+    (void)_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+        descAddr, offset, reinterpret_cast<uint8_t*>(heapBuf), static_cast<int64_t>(heapCap));
+    CString result(heapBuf);
+    free(heapBuf);
+    return result;
+#else
     Uptr base = reinterpret_cast<Uptr>(this);
     CString str = reinterpret_cast<const char*>(offset + base);
     if (str.IsEmpty()) {
@@ -217,5 +249,6 @@ CString MFuncDesc::GetStringFromDict(U32 offset) const
     }
 
     return FastULEBDecode(str, dictOffsets + base);
+#endif
 }
 }

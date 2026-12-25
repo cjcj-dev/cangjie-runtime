@@ -5,19 +5,17 @@
 // `rt_eh`, `rt_zgc`, `rt_zgc_cycle`, `rt_sched`, `rt_api` — with `rt_asm`,
 // `rt_sys`, `rt_mem` folded transitively: 11/11 native packages live!) and
 // links ONLY against `libcangjie-runtime.so` (ZERO `librt_*.a`, ZERO
-// `foreign func`, ZERO `@C`!).
-//   - Compiled at `-O0`: calls `_CN6rt_obj*`, `_CN7rt_sync*`, `_CN9rt_loader*`,
-//     `_CN5rt_eh*`, `_CN6rt_zgc*`, `_CN12rt_zgc_cycle*`, `_CN8rt_sched*`,
-//     `_CN6rt_api*` out-of-line dynamically in `libcangjie-runtime.so`.
-//   - Compiled at `-O2`: inlines `@Frozen` leaf queries from `modules/*.cjo`
-//     and calls out-of-line runtime symbols directly via native Cangjie ABI.
+// `foreign func`, ZERO `@C`!). Exercises direct pure-Cangjie ABI execution
+// including the Wave 11 `rt_obj` + `rt_loader` + `rt_eh` leaf decoders.
 
 import rt_obj.{
     TypeInfoRaw,
     rtObjGetObjClass, rtObjGetTypeForAny, rtObjGetTypeName,
     rtObjIsInterface, rtObjIsClass, rtObjIsStruct, rtObjIsPrimitive,
     rtObjIsGeneric, rtObjIsEnum, rtObjIsFunction, rtObjIsTuple,
-    rtObjIsReflectUnsupportedType, rtObjGetTypeArgs, rtObjGetSuperTypeInfo
+    rtObjIsReflectUnsupportedType, rtObjGetTypeArgs, rtObjGetSuperTypeInfo,
+    rtObjIsWrapperClassForAutoEnv, rtObjGetNumOfFunctionSignatureTypes,
+    rtObjGetFunctionSignatureTypes, rtStackMapDecodePrologue, rtStackMapDecodeLineNum
 }
 import rt_sync.{
     syncMutexInit, syncMutexTryLock, syncMutexLock, syncMutexCheckStatus, syncMutexUnlock,
@@ -25,10 +23,18 @@ import rt_sync.{
     syncSleepNanos, syncMonotonicNanos
 }
 import rt_loader.{
-    loaderLiveImageCount, loaderFindFuncDesc, loaderIsStaticTypeInfo
+    loaderLiveImageCount, loaderFindFuncDesc, loaderIsStaticTypeInfo,
+    cjHeaderIsValid, cjHeaderTableBegin, cjHeaderTableSize,
+    cjHeaderReadGcFlagsPacked, cjHeaderValidateGcFlags, cjHeaderSdkVersionCStr,
+    funcDescDecodeAtOffset, loaderGetTypeInfoModifier, loaderIsBox,
+    loaderGetQualifiedNameLength, loaderGetMethodName, loaderGetMethodModifier,
+    loaderMethodEntryPointIsNull, loaderGetNumOfActualParameters,
+    loaderGetInstanceFieldModifier, loaderGetStaticFieldModifier,
+    loaderGetParameterIndex, loaderGetNumOfEnumConstructorInfos
 }
 import rt_eh.{
     ehGetThreadWrapper, ehRecordThrow, ehClearWrapper,
+    ehEndCatch, ehPersonalityV0, ehScanLsda,
     safepointPageInit, safepointPageArm, safepointPageIsArmed,
     safepointPageDisarm, safepointPageDestroy, classifySegvFault
 }
@@ -105,8 +111,10 @@ const TI_OFF_KIND: Int64 = 8
 const TI_OFF_FLAG: Int64 = 9
 const TI_OFF_SIZE: Int64 = 12
 const TI_OFF_GCTIB: Int64 = 16
+const TI_OFF_TYPE_ARGS_NUM: Int64 = 29
 const TI_OFF_ARGS: Int64 = 48
 const TI_OFF_SUPER: Int64 = 64
+const TI_OFF_REFLECT: Int64 = 88
 
 const KIND_INT64: Int8 = 12i8
 const KIND_VARRAY: Int8 = 20i8
@@ -150,14 +158,17 @@ unsafe func setWord(tiPtr: CPointer<Unit>, off: Int64, val: UInt64): Unit {
 main(): Int64 {
     var rc: Int64 = 0
     unsafe {
-        // --- [1] rt_obj: all 14 canonical pure-Cangjie ABI entrypoints ---
-        let tiWords = Array<UInt64>(4 * TI_WORDS, repeat: 0u64)
+        // --- [1] rt_obj: all 17 canonical pure-Cangjie ABI entrypoints + StackMap leaf decoders ---
+        let tiWords = Array<UInt64>(5 * TI_WORDS, repeat: 0u64)
         let objWords = Array<UInt64>(2, repeat: 0u64)
-        let nameBytes = Array<UInt8>(8, repeat: 0u8)
+        let nameBytes = Array<UInt8>(16, repeat: 0u8)
         nameBytes[0] = 68u8 // 'D'
         nameBytes[1] = 111u8 // 'o'
         nameBytes[2] = 103u8 // 'g'
-        let argsWords = Array<UInt64>(2, repeat: 0u64)
+        // cwName at +8: "p:$Cw$e\0"
+        nameBytes[8] = 112u8; nameBytes[9] = 58u8; nameBytes[10] = 36u8; nameBytes[11] = 67u8
+        nameBytes[12] = 119u8; nameBytes[13] = 36u8; nameBytes[14] = 101u8; nameBytes[15] = 0u8
+        let argsWords = Array<UInt64>(4, repeat: 0u64)
 
         let hTi = acquireArrayRawData(tiWords)
         let hObj = acquireArrayRawData(objWords)
@@ -169,8 +180,10 @@ main(): Int64 {
         let classPtr = CPointer<Unit>(base + 1 * 96)
         let funcPtr = CPointer<Unit>(base + 2 * 96)
         let closurePtr = CPointer<Unit>(base + 3 * 96)
+        let sigPtr = CPointer<Unit>(base + 4 * 96)
 
         hArgs.pointer.write(0, UInt64(superPtr.toUIntNative()))
+        hArgs.pointer.write(2, UInt64(sigPtr.toUIntNative()))
 
         setKind(superPtr, KIND_CLASS)
         setWord(classPtr, TI_OFF_NAME, UInt64(hName.pointer.toUIntNative()))
@@ -178,8 +191,14 @@ main(): Int64 {
         setWord(classPtr, TI_OFF_ARGS, UInt64(hArgs.pointer.toUIntNative()))
         setWord(classPtr, TI_OFF_SUPER, UInt64(superPtr.toUIntNative()))
 
+        setKind(sigPtr, KIND_TUPLE)
+        (CPointer<UInt8>(sigPtr) + TI_OFF_TYPE_ARGS_NUM).write(2u8)
+        setWord(sigPtr, TI_OFF_ARGS, UInt64(hArgs.pointer.toUIntNative()))
+
         setKind(funcPtr, KIND_FUNC)
+        setWord(funcPtr, TI_OFF_ARGS, UInt64((hArgs.pointer + 2).toUIntNative()))
         setKind(closurePtr, KIND_CLASS)
+        setWord(closurePtr, TI_OFF_NAME, UInt64((hName.pointer + 8).toUIntNative()))
         setWord(closurePtr, TI_OFF_SUPER, UInt64(funcPtr.toUIntNative()))
 
         hObj.pointer.write(0, UInt64(classPtr.toUIntNative()) | (0x00A5u64 << 48))
@@ -206,6 +225,18 @@ main(): Int64 {
         if (rc == 0 && (!rtObjIsFunction(funcPtr) || !rtObjIsFunction(closurePtr) || rtObjIsFunction(classPtr))) {
             println("FAIL: rtObjIsFunction"); rc = 7
         }
+        if (rc == 0 && (!rtObjIsWrapperClassForAutoEnv(closurePtr) || rtObjIsWrapperClassForAutoEnv(classPtr))) {
+            println("FAIL: rtObjIsWrapperClassForAutoEnv"); rc = 18
+        }
+        if (rc == 0 && (rtObjGetNumOfFunctionSignatureTypes(funcPtr) != 2u32 ||
+                        rtObjGetNumOfFunctionSignatureTypes(closurePtr) != 2u32 ||
+                        rtObjGetFunctionSignatureTypes(closurePtr).toUIntNative() != hArgs.pointer.toUIntNative())) {
+            println("FAIL: rtObjGetFunctionSignatureTypes"); rc = 19
+        }
+        if (rc == 0 && (rtStackMapDecodePrologue(CPointer<UInt8>(), CPointer<UInt32>(), CPointer<UInt32>(), 0u32) != 0u32 ||
+                        rtStackMapDecodeLineNum(CPointer<UInt8>(), 0, 0, true) != 0u32)) {
+            println("FAIL: rtStackMapDecode null guards"); rc = 19
+        }
 
         setKind(superPtr, KIND_EXPORTED_REF)
         if (rc == 0 && !probeClassPred(superPtr)) { println("FAIL: EXPORTED_REF"); rc = 8 }
@@ -230,6 +261,28 @@ main(): Int64 {
             println("FAIL: IsReflectUnsupportedType"); rc = 17
         }
 
+        // --- [3a] rt_loader reflection metadata queries on synthetic ReflectInfo ---
+        let riWords = Array<UInt64>(8, repeat: 0u64)
+        let hRi = acquireArrayRawData(riWords)
+        CPointer<UInt32>(CPointer<UInt8>(hRi.pointer) + 8).write(0x25u32) // MODIFIER_BOXCLASS (0x20) | 0x05
+        (CPointer<UInt8>(classPtr) + TI_OFF_FLAG).write(0x40u8)           // FLAG_REFLECTION
+        setWord(classPtr, TI_OFF_REFLECT, UInt64(hRi.pointer.toUIntNative()))
+        if (rc == 0 && (loaderGetTypeInfoModifier(classPtr) != 0x25u32 || !loaderIsBox(classPtr))) {
+            println("FAIL: loaderGetTypeInfoModifier/loaderIsBox"); rc = 33
+        }
+        if (rc == 0 && (loaderGetQualifiedNameLength(classPtr) != 0u32 ||
+                        !loaderGetMethodName(CPointer<Unit>()).isNull() ||
+                        loaderGetMethodModifier(CPointer<Unit>()) != 0u32 ||
+                        !loaderMethodEntryPointIsNull(CPointer<Unit>()) ||
+                        loaderGetNumOfActualParameters(CPointer<Unit>()) != 0u32 ||
+                        loaderGetInstanceFieldModifier(CPointer<Unit>()) != 0u32 ||
+                        loaderGetStaticFieldModifier(CPointer<Unit>()) != 0u32 ||
+                        loaderGetParameterIndex(CPointer<Unit>()) != 0u32 ||
+                        loaderGetNumOfEnumConstructorInfos(classPtr) != 0u32)) {
+            println("FAIL: rt_loader reflect leaf null/type guards"); rc = 34
+        }
+
+        releaseArrayRawData(hRi)
         releaseArrayRawData(hArgs)
         releaseArrayRawData(hName)
         releaseArrayRawData(hObj)
@@ -264,16 +317,30 @@ main(): Int64 {
         }
         releaseArrayRawData(hSync)
 
-        // --- [3] rt_loader: direct pure-Cangjie image registry & query calls ---
+        // --- [3b] rt_loader: direct pure-Cangjie image registry & CJFileHeaderV2 / MFuncDesc queries ---
         if (rc == 0) {
             let liveImgs = loaderLiveImageCount()
             if (liveImgs != 0u64) { println("FAIL: loaderLiveImageCount"); rc = 30 }
             if (loaderFindFuncDesc(0u64) != 0u64) { println("FAIL: loaderFindFuncDesc(0)"); rc = 31 }
             if (loaderIsStaticTypeInfo(0u64)) { println("FAIL: loaderIsStaticTypeInfo(0)"); rc = 32 }
+            if (cjHeaderIsValid(0u64) ||
+                cjHeaderTableBegin(0u64, 0) != 0u64 ||
+                cjHeaderTableSize(0u64, 0) != 0u32 ||
+                cjHeaderReadGcFlagsPacked(0u64) != 0u32 ||
+                cjHeaderValidateGcFlags(0u64) == 0i32 ||
+                !cjHeaderSdkVersionCStr(0u64).isNull() ||
+                funcDescDecodeAtOffset(0u64, 8u32, CPointer<UInt8>(), 0) != 0) {
+                println("FAIL: cjHeader*/funcDescDecodeAtOffset null guards"); rc = 35
+            }
         }
 
-        // --- [4] rt_eh: direct pure-Cangjie ExceptionWrapper & Safepoint/SEGV classifier ---
+        // --- [4] rt_eh: direct pure-Cangjie ExceptionWrapper, LSDA scanner & Safepoint/SEGV classifier ---
         if (rc == 0) {
+            ehEndCatch()
+            if (ehPersonalityV0() != 0i32) { println("FAIL: ehPersonalityV0"); rc = 48 }
+            if (ehScanLsda(CPointer<UInt8>(), 0u64, 0u64, 0u64, CPointer<UInt64>(), CPointer<UInt64>())) {
+                println("FAIL: ehScanLsda(null)"); rc = 49
+            }
             let w1 = ehGetThreadWrapper()
             let w2 = ehGetThreadWrapper()
             if (w1 == 0u64 || w1 != w2) { println("FAIL: ehGetThreadWrapper"); rc = 40 }

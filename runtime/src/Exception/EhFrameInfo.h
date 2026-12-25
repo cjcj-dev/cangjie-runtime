@@ -24,6 +24,11 @@
 #if defined(_WIN64)
 #include "os/Windows/UnwindWin.h"
 #endif
+
+#if defined(CJCJ_SELFHOST_LOADER_EH_LEAF) && defined(__x86_64__) && !defined(_WIN64)
+extern "C" uint32_t _CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj(
+    const uint8_t* stackMapPtr, uint32_t* outRegIdx, uint32_t* outSlotOff, uint32_t cap);
+#endif
 namespace MapleRuntime {
 
 class IEHFrameInfo {
@@ -114,6 +119,18 @@ public:
                      reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(mFrame.GetIP()));
         CHECK_DETAIL(funcDesc->GetStackMap() != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
                      reinterpret_cast<const void*>(startProc), reinterpret_cast<const void*>(mFrame.GetIP()));
+#if defined(CJCJ_SELFHOST_LOADER_EH_LEAF) && defined(__x86_64__) && !defined(_WIN64)
+        uint32_t regIdxBuf[32];
+        uint32_t slotOffBuf[32];
+        const uint32_t savedCount = _CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj(
+            reinterpret_cast<const uint8_t*>(funcDesc->GetStackMap()), regIdxBuf, slotOffBuf, 32u);
+        for (uint32_t i = 0; i < savedCount; ++i) {
+            const uint32_t idx = regIdxBuf[i];
+            const uint32_t offset = slotOffBuf[i];
+            uint64_t* slotAddr = reinterpret_cast<uint64_t*>(calleeFrameAddress + SLOT_SIZE_FACTOR * offset);
+            context.SetValueByIdx(idx, *slotAddr);
+        }
+#else
         const FramePrologue prologue(funcDesc->GetStackMap());
         const auto& saved = prologue.GetRegisters();
         for (size_t i = 0; i < saved.calleeSaved.size(); ++i) {
@@ -154,6 +171,7 @@ public:
             context.SetValueByIdx(idx, *slotAddr);
 #endif
         }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF && __x86_64__
 #if defined(__x86_64__)
         context.rbp = *reinterpret_cast<uint64_t*>(calleeFrameAddress);
 #elif defined(__aarch64__)

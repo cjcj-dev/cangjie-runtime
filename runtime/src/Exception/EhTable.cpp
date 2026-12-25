@@ -11,7 +11,38 @@
 #include "Exception.h"
 #include "ObjectModel/MObject.inline.h"
 
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+extern "C" bool _CN5rt_eh10ehScanLsdaHPhmmmPmPm(
+    const uint8_t* lsda, uint64_t funcStartPC, uint64_t returnPC,
+    uint64_t thrownTiAddr, uint64_t* outTypeIndex, uint64_t* outLandingPad);
+#endif
+
 namespace MapleRuntime {
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+EHTable::EHTable(const uint32_t* pc, const ExceptionWrapper& eWrapper, const uint32_t* startIp, const uint8_t* lsda,
+                 ScanResult& result)
+{
+    ExceptionRef exceptionRef = eWrapper.GetExceptionRef();
+    const uint64_t thrownTiAddr = exceptionRef != nullptr
+        ? reinterpret_cast<uint64_t>(exceptionRef->GetTypeInfo())
+        : 0ULL;
+    uint64_t typeIdx = 0;
+    uint64_t landingPad = 0;
+    const bool caught = _CN5rt_eh10ehScanLsdaHPhmmmPmPm(
+        lsda, reinterpret_cast<uint64_t>(startIp), reinterpret_cast<uint64_t>(pc),
+        thrownTiAddr, &typeIdx, &landingPad);
+    result.typeIndex = typeIdx;
+    result.landingPad = landingPad;
+    result.isCaught = caught;
+}
+#else
+EHTable::EHTable(const uint32_t* pc, const ExceptionWrapper& eWrapper, const uint32_t* startIp, const uint8_t* lsda,
+                 ScanResult& result)
+{
+    BuildEHTable(lsda);
+    ScanEHTable(pc, eWrapper, startIp, result);
+}
+
 void* EHTable::ReadAbsPtr(const uint8_t* p) const
 {
 #ifdef __arm__
@@ -224,4 +255,5 @@ uint64_t EHTable::MatchActionTable(uint64_t actionEntryIdx, const ExceptionRef& 
         }
     }
 }
+#endif // !CJCJ_SELFHOST_LOADER_EH_LEAF
 } // namespace MapleRuntime

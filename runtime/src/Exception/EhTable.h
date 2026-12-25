@@ -40,14 +40,12 @@ struct ScanResult {
 // language-specific data area
 struct EHTable {
     EHTable() = delete;
-    explicit EHTable(const uint8_t* lsda) { BuildEHTable(lsda); }
-
     EHTable(const uint32_t* pc, const ExceptionWrapper& eWrapper, const uint32_t* startIp, const uint8_t* lsda,
-            ScanResult& result)
-    {
-        BuildEHTable(lsda);
-        ScanEHTable(pc, eWrapper, startIp, result);
-    }
+            ScanResult& result);
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+    ~EHTable() = default;
+#else
+    explicit EHTable(const uint8_t* lsda) { BuildEHTable(lsda); }
 
     ~EHTable()
     {
@@ -72,11 +70,13 @@ struct EHTable {
     uint64_t MatchActionTable(uint64_t actionEntryIdx, const ExceptionRef& exceptionRef, uint8_t flag) const;
 
     static uint64_t ReadULEB128(const uint8_t** data);
+#endif
     static bool IsAbnormalEHTable(const uint8_t* lsda)
     {
         return lsda == nullptr;
     }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 private:
     static int64_t ReadSLEB128(const uint8_t** data);
 
@@ -94,6 +94,7 @@ private:
     const uint8_t* actionTableStart{ nullptr };
     const uint8_t* ttypeEncoding{ nullptr };
     const uint8_t* exceptionTypeStart{ nullptr };
+#endif
 };
 } // namespace MapleRuntime
 #endif // MRT_EH_TABLE_H

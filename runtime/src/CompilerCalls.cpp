@@ -480,7 +480,6 @@ extern "C" TypeInfo* MCC_GetObjClass(const ObjectPtr obj)
 }
 
 extern "C" TypeInfo* MCC_GetTypeForAny(const ObjectPtr obj) { return obj->GetTypeInfo(); }
-#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 extern "C" bool MCC_IsWrapperClassForAutoEnv(const TypeInfo* ti)
 {
@@ -495,6 +494,9 @@ extern "C" bool MCC_IsWrapperClassForAutoEnv(const TypeInfo* ti)
         return false;
     }
 }
+#else
+extern "C" bool _CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu(const TypeInfo* ti);
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 static bool IsLocalAddress(const void* address);
 static void StoreMaybeLocalRef(ObjectPtr value, ObjectPtr owner, RefField<false>* field);
@@ -787,7 +789,9 @@ extern "C" void* MCC_GetExceptionWrapper() { return ExceptionManager::GetExcepti
 
 extern "C" uint32_t MCC_GetExceptionTypeID() { return ExceptionManager::GetExceptionTypeID(); }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF // cjcj-runtime rt_eh defines ehEndCatch via Pure-Cangjie ABI
 extern "C" void MCC_EndCatch(){};
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" MRT_OPTIONAL_DISABLE_TAIL_CALL void MCC_ThrowStackOverflowError(uint32_t size = 0)
 {
@@ -1584,13 +1588,17 @@ extern "C" StaticFieldInfo* MCC_GetPackageGlobalFieldInfo(PackageInfo* packageIn
 }
 
 // for reflection, method
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF // cjcj-runtime rt_loader defines these via Pure-Cangjie ABI
 extern "C" const char* MCC_GetMethodName(MethodInfo* methodInfo) { return methodInfo->GetMethodName(); }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" TypeInfo* MCC_GetMethodReturnType(MethodInfo* methodInfo) { return methodInfo->GetReturnType(); }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" U32 MCC_GetMethodModifier(MethodInfo* methodInfo) { return methodInfo->GetModifier(); }
 
 extern "C" bool MCC_MethodEntryPointIsNull(MethodInfo* methodInfo) { return methodInfo->MethodEntryPointIsNull(); }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 // The CJ_MCC_ApplyCJ* stubs that can grow the stack arm one attempt (MRT_ArmEntryStackGrow).
 static bool TakeEntryStackGrowArm()
@@ -1625,6 +1633,7 @@ extern "C" void* MCC_ApplyCJGenericStaticMethod(MethodInfo* methodInfo, void* ge
     return methodInfo->ApplyCJMethod(nullptr, genericArgs, args, thisTi, TakeEntryStackGrowArm());
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" U32 MCC_GetNumOfActualParameters(MethodInfo* methodInfo)
 {
     return methodInfo->GetNumOfActualParameterInfos();
@@ -1633,16 +1642,19 @@ extern "C" U32 MCC_GetNumOfGenericParameters(MethodInfo* methodInfo)
 {
     return methodInfo->GetNumOfGenericParameterInfos();
 }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" ParameterInfo* MCC_GetActualParameterInfo(MethodInfo* methodInfo, U32 index)
 {
     return methodInfo->GetActualParameterInfo(index);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" GenericTypeInfo* MCC_GetGenericParameterInfo(MethodInfo* methodInfo, U32 index)
 {
     return methodInfo->GetGenericParameterInfo(index);
 }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" bool MCC_CheckMethodActualArgs(MethodInfo* methodInfo, void* genericArgs, void* args)
 {
@@ -1832,6 +1844,7 @@ extern "C" bool MCC_IsReflectUnsupportedType(TypeInfo* ti) { return ti->IsReflec
 #endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // reflect support enum
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" U32 MCC_GetNumOfEnumConstructorInfos(TypeInfo* ti)
 {
     if (!ti->IsEnum() && !ti->IsTempEnum()) {
@@ -1849,6 +1862,7 @@ extern "C" const char* MCC_GetEnumConstructorName(EnumCtorInfo* ti)
 {
     return ti->GetName();
 }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" EnumCtorInfo* MCC_GetEnumConstructorInfoFromAny(ObjRef obj)
 {
@@ -1865,17 +1879,18 @@ extern "C" EnumCtorInfo* MCC_GetEnumConstructorInfoFromAny(ObjRef obj)
     return enumInfo->GetEnumCtor(tag);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" bool MCC_IsBox(TypeInfo* ti)
 {
     return ti->IsBoxClass();
 }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 #ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" TypeInfo** MCC_GetTypeArgs(TypeInfo* ti)
 {
     return ti->GetTypeArgs();
 }
-#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // reflect support function
 extern "C" U32 MCC_GetNumOfFunctionSignatureTypes(TypeInfo* funcTi)
@@ -1917,6 +1932,7 @@ extern "C" TypeInfo** MCC_GetFunctionSignatureTypes(TypeInfo* funcTi)
     TypeInfo** params = funcType->GetTypeArgs();
     return params;
 }
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // for tuple
 extern "C" U32 MCC_GetNumOfFieldTypes(TypeInfo* ti)
@@ -2044,6 +2060,7 @@ extern "C" ObjRef MCC_GetAssociatedValues(ObjRef obj, TypeInfo* arrayTi)
     return arrayObj;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 // @deprecated
 extern "C" U32 MCC_GetQualifiedNameLength(TypeInfo* ti) { return 0; }
 // @deprecated
@@ -2094,6 +2111,7 @@ extern "C" StaticFieldInfo* MCC_GetStaticFieldInfo(TypeInfo* ti, U32 index)
 }
 
 extern "C" U32 MCC_GetTypeInfoModifier(TypeInfo* ti) { return ti->GetModifier(); }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 
 #ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
@@ -2111,6 +2129,7 @@ extern "C" TypeInfo* MCC_GetInterface(TypeInfo* ti, U32 idx)
 }
 
 // field
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" const char* MCC_GetInstanceFieldName(InstanceFieldInfo* fieldInfo, TypeInfo* declaringTypeInfo)
 {
     return fieldInfo->GetName(declaringTypeInfo);
@@ -2128,6 +2147,7 @@ extern "C" TypeInfo* MCC_GetStaticFieldType(StaticFieldInfo* fieldInfo) { return
 extern "C" U32 MCC_GetInstanceFieldModifier(InstanceFieldInfo* fieldInfo) { return fieldInfo->GetModifier(); }
 
 extern "C" U32 MCC_GetStaticFieldModifier(StaticFieldInfo* fieldInfo) { return fieldInfo->GetModifier(); }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" void* MCC_GetInstanceFieldValue(InstanceFieldInfo* fieldInfo, TypeInfo* declaringTypeInfo, ObjRef obj)
 {
@@ -2158,11 +2178,13 @@ extern "C" void* MCC_GetStaticFieldAnnotations(StaticFieldInfo* fieldInfo, TypeI
 }
 
 // for reflect, parameter
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" const char* MCC_GetParameterName(ParameterInfo* parameterInfo) { return parameterInfo->GetName(); }
 
 extern "C" U32 MCC_GetParameterIndex(ParameterInfo* parameterInfo) { return parameterInfo->GetIndex(); }
 
 extern "C" TypeInfo* MCC_GetParameterType(ParameterInfo* parameterInfo) { return parameterInfo->GetType(); }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" void* MCC_GetParameterAnnotations(ParameterInfo* parameterInfo, TypeInfo* arrayTi)
 {
@@ -3151,7 +3173,9 @@ extern "C" void CJ_MCC_ArrayCopyGeneric(const ObjectPtr dstObj, MAddress dstFiel
 // LLVM lowers cj_copy_struct_field to this symbol (Windows export ordinal 134).
 extern "C" void CJ_MCC_CopyStructField(BaseObject*, void*, size_t, BaseObject*, void*, size_t) {}
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF // cjcj-runtime rt_eh defines ehPersonalityV0 via Pure-Cangjie ABI
 extern "C" int32_t __ccc_personality_v0() { return 0; }
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 void CJ_MCC_CrossAccessBarrier(U64 cjExport)
 {
@@ -3180,7 +3204,11 @@ extern "C" uintptr_t CJ_MCC_GetJSLambdaAddr(const ObjectPtr obj)
     constexpr size_t realAutoEnvObjOffset = 16;
 
     // Loop to check if it's a wrapper class, if so, get realAutoEnvObj until finding a non-wrapper class
+#ifdef CJCJ_SELFHOST_TYPEINFO_LEAF
+    while (_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu(currentObj->GetTypeInfo())) {
+#else
     while (MCC_IsWrapperClassForAutoEnv(currentObj->GetTypeInfo())) {
+#endif
         currentObj = HeapAccess<>::oop_load(&(currentObj->GetRefField(TYPEINFO_PTR_SIZE + realAutoEnvObjOffset)));
     }
 

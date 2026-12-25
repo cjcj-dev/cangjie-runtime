@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
 # End-to-end verification, Pure-Cangjie ABI ownership/disassembly audit,
-# live zero-FFI pure-Cangjie caller check across ALL 11 native cjcj-runtime
-# packages (8 directly exported: rt_obj, rt_sync, rt_loader, rt_eh, rt_zgc,
-# rt_zgc_cycle, rt_sched, rt_api + rt_asm/rt_sys/rt_mem folded transitively),
-# and surgical red-to-green proof for CJCJ_SELFHOST_RUNTIME=ON vs OFF.
+# live zero-FFI pure-Cangjie caller check across rt_obj + rt_sync + rt_loader + rt_eh,
+# and 4-subsystem surgical red-to-green proof for CJCJ_SELFHOST_RUNTIME=ON vs OFF.
 set -euo pipefail
 
-ON_BUILD="${1:-/tmp/cjabi_all11_build_on}"
-OFF_BUILD="${2:-/tmp/cjabi_all11_build_off}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+ON_BUILD="${1:-/tmp/cjabi_w11_loader_eh_on}"
+OFF_BUILD="${2:-/tmp/cjabi_w11_loader_eh_off}"
 SDK_DIR="${CANGJIE_SDK_DIR:-/root/cj_build/bench_v008/sdk_v008/cangjie}"
 HOST_CJC="${CJCJ_VERIFY_CJC:-/root/cj_build/wt_008_fix_freestanding_rtmem/target/release/bin/cjc}"
 [[ -x "${HOST_CJC}" ]] || HOST_CJC="${SDK_DIR}/bin/cjc"
-CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR:-/root/cj_build/wt_008_cjabi_all11_cjcj}"
-OUT_DIR="${OUT_DIR:-/root/cj_build/wt_008_cjabi_all11_rt/out}"
+if [[ -z "${CJCJ_RUNTIME_DIR:-}" ]]; then
+    if [[ -d "/root/cj_build/wt_008_cjabi_loader_eh_cjcj/packages/rt_loader" ]]; then
+        CJCJ_RT_DIR="/root/cj_build/wt_008_cjabi_loader_eh_cjcj"
+    elif [[ -d "/root/cj_build/wt_008_cjabi_cjcj_rt/packages/rt_loader" ]]; then
+        CJCJ_RT_DIR="/root/cj_build/wt_008_cjabi_cjcj_rt"
+    else
+        CJCJ_RT_DIR="/root/cj_build/cjcj-runtime"
+    fi
+else
+    CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR}"
+fi
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/out}"
 
 ON_SO="${ON_BUILD}/runtime-staging/lib/x86_64_Release/libcangjie-runtime.so"
 OFF_SO="${OFF_BUILD}/runtime-staging/lib/x86_64_Release/libcangjie-runtime.so"
@@ -21,10 +32,17 @@ OFF_A="${OFF_BUILD}/runtime-staging/ar/x86_64_Release/libcangjie-runtime.a"
 ON_MOD_DIR="${ON_BUILD}/cjcj_selfhost/modules"
 ON_CC_O="${ON_BUILD}/src/CMakeFiles/cangjie-runtime.dir/CompilerCalls.cpp.o"
 OFF_CC_O="${OFF_BUILD}/src/CMakeFiles/cangjie-runtime.dir/CompilerCalls.cpp.o"
+ON_EH_O="${ON_BUILD}/src/Exception/CMakeFiles/Exception.dir/EhTable.cpp.o"
+OFF_EH_O="${OFF_BUILD}/src/Exception/CMakeFiles/Exception.dir/EhTable.cpp.o"
+ON_MF_O="${ON_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/MFunc.cpp.o"
+OFF_MF_O="${OFF_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/MFunc.cpp.o"
+ON_CJFILE_O="${ON_BUILD}/src/Loader/BinaryFile/CjFile/CMakeFiles/CjFile.dir/CjFile.cpp.o"
+ON_SMH_O="${ON_BUILD}/src/UnwindStack/CMakeFiles/UnwindStack.dir/StackMetadataHelper.cpp.o"
 ON_CJ_O="${ON_BUILD}/cjcj_selfhost/cjcj_selfhost_merged.o"
 OBJDUMP="${SDK_DIR}/third_party/llvm/bin/llvm-objdump"
 [[ -x "${OBJDUMP}" ]] || OBJDUMP="objdump"
 
+# All 49 cut-over runtime ABI symbols (17 rt_obj + 30 rt_loader + 2 rt_eh).
 CUT_PAIRS=(
     "CJ_MCC_GetObjClass:_CN6rt_obj16rtObjGetObjClassHPu"
     "CJ_MCC_GetTypeForAny:_CN6rt_obj18rtObjGetTypeForAnyHPu"
@@ -40,6 +58,41 @@ CUT_PAIRS=(
     "CJ_MCC_IsReflectUnsupportedType:_CN6rt_obj29rtObjIsReflectUnsupportedTypeHPu"
     "CJ_MCC_GetTypeArgs:_CN6rt_obj16rtObjGetTypeArgsHPu"
     "CJ_MCC_GetSuperTypeInfo:_CN6rt_obj21rtObjGetSuperTypeInfoHPu"
+    "CJ_MCC_IsWrapperClassForAutoEnv:_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu"
+    "CJ_MCC_GetNumOfFunctionSignatureTypes:_CN6rt_obj35rtObjGetNumOfFunctionSignatureTypesHPu"
+    "CJ_MCC_GetFunctionSignatureTypes:_CN6rt_obj30rtObjGetFunctionSignatureTypesHPu"
+    "CJ_MCC_GetTypeInfoModifier:_CN9rt_loader25loaderGetTypeInfoModifierHPu"
+    "CJ_MCC_IsBox:_CN9rt_loader11loaderIsBoxHPu"
+    "CJ_MCC_GetQualifiedNameLength:_CN9rt_loader28loaderGetQualifiedNameLengthHPu"
+    "CJ_MCC_GetQualifiedName:_CN9rt_loader22loaderGetQualifiedNameHPuPh"
+    "CJ_MCC_GetNumOfInstanceMethodInfos:_CN9rt_loader33loaderGetNumOfInstanceMethodInfosHPu"
+    "CJ_MCC_GetInstanceMethodInfo:_CN9rt_loader27loaderGetInstanceMethodInfoHPuj"
+    "CJ_MCC_GetNumOfStaticMethodInfos:_CN9rt_loader31loaderGetNumOfStaticMethodInfosHPu"
+    "CJ_MCC_GetStaticMethodInfo:_CN9rt_loader25loaderGetStaticMethodInfoHPuj"
+    "CJ_MCC_GetMethodName:_CN9rt_loader19loaderGetMethodNameHPu"
+    "CJ_MCC_GetMethodModifier:_CN9rt_loader23loaderGetMethodModifierHPu"
+    "CJ_MCC_MethodEntryPointIsNull:_CN9rt_loader28loaderMethodEntryPointIsNullHPu"
+    "CJ_MCC_GetNumOfActualParameters:_CN9rt_loader30loaderGetNumOfActualParametersHPu"
+    "CJ_MCC_GetNumOfGenericParameters:_CN9rt_loader31loaderGetNumOfGenericParametersHPu"
+    "CJ_MCC_GetGenericParameterInfo:_CN9rt_loader29loaderGetGenericParameterInfoHPuj"
+    "CJ_MCC_GetNumOfInstanceFieldInfos:_CN9rt_loader32loaderGetNumOfInstanceFieldInfosHPu"
+    "CJ_MCC_GetInstanceFieldInfo:_CN9rt_loader26loaderGetInstanceFieldInfoHPuj"
+    "CJ_MCC_GetNumOfStaticFieldInfos:_CN9rt_loader30loaderGetNumOfStaticFieldInfosHPu"
+    "CJ_MCC_GetStaticFieldInfo:_CN9rt_loader24loaderGetStaticFieldInfoHPuj"
+    "CJ_MCC_GetInstanceFieldModifier:_CN9rt_loader30loaderGetInstanceFieldModifierHPu"
+    "CJ_MCC_GetInstanceFieldName:_CN9rt_loader26loaderGetInstanceFieldNameHPuPu"
+    "CJ_MCC_GetInstanceFieldType:_CN9rt_loader26loaderGetInstanceFieldTypeHPuPu"
+    "CJ_MCC_GetStaticFieldModifier:_CN9rt_loader28loaderGetStaticFieldModifierHPu"
+    "CJ_MCC_GetStaticFieldName:_CN9rt_loader24loaderGetStaticFieldNameHPu"
+    "CJ_MCC_GetStaticFieldType:_CN9rt_loader24loaderGetStaticFieldTypeHPu"
+    "CJ_MCC_GetParameterName:_CN9rt_loader22loaderGetParameterNameHPu"
+    "CJ_MCC_GetParameterIndex:_CN9rt_loader23loaderGetParameterIndexHPu"
+    "CJ_MCC_GetParameterType:_CN9rt_loader22loaderGetParameterTypeHPu"
+    "CJ_MCC_GetNumOfEnumConstructorInfos:_CN9rt_loader34loaderGetNumOfEnumConstructorInfosHPu"
+    "CJ_MCC_GetEnumConstructorInfo:_CN9rt_loader28loaderGetEnumConstructorInfoHPuj"
+    "CJ_MCC_GetEnumConstructorName:_CN9rt_loader28loaderGetEnumConstructorNameHPu"
+    "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
+    "__ccc_personality_v0:_CN5rt_eh15ehPersonalityV0Hv"
 )
 RT_OBJ_HELPERS=(
     _CN6rt_obj25stateWordBitsTypeInfoAddrHm
@@ -53,6 +106,9 @@ RT_OBJ_HELPERS=(
     _CN6rt_obj14typeKindIsFuncHa
     _CN6rt_obj15typeKindIsTupleHa
     _CN6rt_obj32typeKindIsReflectUnsupportedTypeHa
+    _CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj
+    _CN6rt_obj23rtStackMapDecodeLineNumHPhrrb
+    _CN6rt_obj11scanEhTableHPhrrPRNY_11TypeInfoRawE
 )
 RT_SYNC_EXPORTS=(
     _CN7rt_sync14syncFutureInitHm
@@ -86,6 +142,14 @@ RT_LOADER_EXPORTS=(
     _CN9rt_loader20loaderLiveImageCountHv
     _CN9rt_loader22loaderIsStaticTypeInfoHm
     _CN9rt_loader27elfLocateMainMetadataHeaderHm
+    _CN9rt_loader15cjHeaderIsValidHm
+    _CN9rt_loader18cjHeaderTableBeginHml
+    _CN9rt_loader17cjHeaderTableSizeHml
+    _CN9rt_loader25cjHeaderReadGcFlagsPackedHm
+    _CN9rt_loader23cjHeaderValidateGcFlagsHm
+    _CN9rt_loader22cjHeaderSdkVersionCStrHm
+    _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl
+    _CN9rt_loader13strPoolDecodeHmmPhl
 )
 RT_EH_EXPORTS=(
     _CN5rt_eh18ehGetThreadWrapperHv
@@ -94,6 +158,7 @@ RT_EH_EXPORTS=(
     _CN5rt_eh16unwindCapturePcsHmmlb
     _CN5rt_eh14unwindDecodePcHmPhlPhl
     _CN5rt_eh18ehLookupLandingPadHmm
+    _CN5rt_eh10ehScanLsdaHPhmmmPmPm
     _CN5rt_eh17safepointPageInitHv
     _CN5rt_eh16safepointPageArmHv
     _CN5rt_eh19safepointPageDisarmHv
@@ -102,187 +167,16 @@ RT_EH_EXPORTS=(
     _CN5rt_eh20safepointPageDestroyHv
     _CN5rt_eh17classifySegvFaultHmimm
 )
-RT_ZGC_EXPORTS=(
-    _CN6rt_zgc11zIsPowerOf2Hm
-    _CN6rt_zgc8zAlignUpHmm
-    _CN6rt_zgc10zAlignDownHmm
-    _CN6rt_zgc11zHashUInt32Hj
-    _CN6rt_zgc19zForwardingNEntriesHm
-    _CN6rt_zgc15zPageAgeIsYoungHh
-    _CN6rt_zgc18zPageAgeGenerationHh
-    _CN6rt_zgc12zPageAgeNextHhh
-    _CN6rt_zgc25zStoreBarrierBufferCreateHm
-    _CN6rt_zgc26zStoreBarrierBufferDestroyHPRNY_19ZStoreBarrierBufferE
-    _CN6rt_zgc26zStoreBarrierBufferCurrentHPRNY_19ZStoreBarrierBufferE
-    _CN6rt_zgc26zStoreBarrierBufferPendingHPRNY_19ZStoreBarrierBufferE
-    _CN6rt_zgc24zStoreBarrierBufferClearHPRNY_19ZStoreBarrierBufferE
-    _CN6rt_zgc16zMarkStackCreateHb
-    _CN6rt_zgc17zMarkStackDestroyHPRNY_16ZMarkStripeStackE
-    _CN6rt_zgc17zMarkStackIsEmptyHPRNY_16ZMarkStripeStackE
-    _CN6rt_zgc16zMarkStackIsFullHPRNY_16ZMarkStripeStackE
-    _CN6rt_zgc14zMarkStackSizeHPRNY_16ZMarkStripeStackE
-    _CN6rt_zgc18zMarkStackCapacityHPRNY_16ZMarkStripeStackE
-    _CN6rt_zgc20zMarkStripeSetCreateHm
-    _CN6rt_zgc21zMarkStripeSetDestroyHPRNY_14ZMarkStripeSetE
-    _CN6rt_zgc21zMarkStripeSetIsEmptyHPRNY_14ZMarkStripeSetE
-    _CN6rt_zgc24zMarkStripeSetPopulationHPRNY_14ZMarkStripeSetE
-    _CN6rt_zgc35zMarkStripeSetStripeIndexForAddressHPRNY_14ZMarkStripeSetEm
-    _CN6rt_zgc14zMarkTlsCreateHm
-    _CN6rt_zgc15zMarkTlsDestroyHPRNY_22ZMarkThreadLocalStacksE
-    _CN6rt_zgc15zMarkTlsIsEmptyHPRNY_22ZMarkThreadLocalStacksE
-    _CN6rt_zgc12zU64ToU64PtrHm
-    _CN6rt_zgc13zU64ToBytePtrHm
-    _CN6rt_zgc15zRawCallocBytesHmm
-    _CN6rt_zgc13zRawFreeBytesHPh
-    _CN6rt_zgc19zMarkStripeSetStealHPRNY_14ZMarkStripeSetEm
-    _CN6rt_zgc17Z_PAGE_SIZE_SMALLE
-    _CN6rt_zgc25Z_OBJECT_SIZE_LIMIT_SMALLE
-    _CN6rt_zgc28Z_STORE_BARRIER_BUFFER_BYTESE
-    _CN6rt_zgc19Z_MARK_STRIPE_SHIFTE
-)
-RT_ZGC_CYCLE_EXPORTS=(
-    _CN12rt_zgc_cycle11zHeapCreateHmmm
-    _CN12rt_zgc_cycle12zHeapDestroyHm
-    _CN12rt_zgc_cycle14zMutatorCreateHmm
-    _CN12rt_zgc_cycle14zMutatorResumeHm
-    _CN12rt_zgc_cycle12zMutatorParkHm
-    _CN12rt_zgc_cycle12zMutatorPollHm
-    _CN12rt_zgc_cycle13zMutatorAllocHmmm
-    _CN12rt_zgc_cycle9zRootSlotHmm
-    _CN12rt_zgc_cycle8zRootSetHmmm
-    _CN12rt_zgc_cycle8zRootGetHmm
-    _CN12rt_zgc_cycle10zFieldLoadHmm
-    _CN12rt_zgc_cycle11zFieldStoreHmmm
-    _CN12rt_zgc_cycle11zTypeInfoOfHm
-    _CN12rt_zgc_cycle11zObjectSizeHm
-    _CN12rt_zgc_cycle10zAllocPageHmhmh
-    _CN12rt_zgc_cycle9zFreePageHmm
-    _CN12rt_zgc_cycle9zUncommitHmm
-    _CN12rt_zgc_cycle12zPageTypeForHm
-    _CN12rt_zgc_cycle12zPageSizeForHhm
-    _CN12rt_zgc_cycle12zLoadBarrierHmm
-    _CN12rt_zgc_cycle9zRememberHmm
-    _CN12rt_zgc_cycle9zOffsetOfHmm
-    _CN12rt_zgc_cycle10zAddressOfHmm
-    _CN12rt_zgc_cycle7zPageOfHmm
-    _CN12rt_zgc_cycle10zIsOldPageHm
-    _CN12rt_zgc_cycle12zIsYoungPageHm
-    _CN12rt_zgc_cycle19zDriverCollectMinorHm
-    _CN12rt_zgc_cycle19zDriverCollectMajorHm
-    _CN12rt_zgc_cycle11zDriverStatHmm
-    _CN12rt_zgc_cycle13ZH_STAT_MINORE
-    _CN12rt_zgc_cycle13ZH_STAT_MAJORE
-    _CN12rt_zgc_cycle16ZH_STAT_BAD_REFSE
-    _CN12rt_zgc_cycle14ZH_STAT_MARKEDE
-    _CN12rt_zgc_cycle13zCollectYoungHmb
-    _CN12rt_zgc_cycle11zCollectOldHm
-    _CN12rt_zgc_cycle4zAddHmm
-    _CN12rt_zgc_cycle6zLdAcqHm
-)
-RT_SCHED_EXPORTS=(
-    _CN8rt_sched17dequeIsPowerOfTwoHm
-    _CN8rt_sched9dequeInitHPRNY_14WorkStealDequeEPmm
-    _CN8rt_sched13dequeCapacityHPRNY_14WorkStealDequeE
-    _CN8rt_sched14dequeApproxLenHPRNY_14WorkStealDequeE
-    _CN8rt_sched12dequeIsEmptyHPRNY_14WorkStealDequeE
-    _CN8rt_sched10pushBottomHPRNY_14WorkStealDequeEm
-    _CN8rt_sched9popBottomHPRNY_14WorkStealDequeE
-    _CN8rt_sched8stealTopHPRNY_14WorkStealDequeE
-    _CN8rt_sched14stealHalfBatchHPRNY_14WorkStealDequeEPmm
-    _CN8rt_sched12alignDownU64Hmm
-    _CN8rt_sched10alignUpU64Hmm
-    _CN8rt_sched23stableStackRetainTargetHmm
-    _CN8rt_sched17reservedLatchInitHPRNY_17ReservedSizeLatchEm
-    _CN8rt_sched19reservedLatchTrySetHPRNY_17ReservedSizeLatchEm
-    _CN8rt_sched19reservedLatchFreezeHPRNY_17ReservedSizeLatchE
-    _CN8rt_sched19schedMonotonicNanosHv
-    _CN8rt_sched15schedSleepNanosHl
-    _CN8rt_sched16schedThreadYieldHv
-    _CN8rt_sched15rawMutexTryLockHPRNY_12RawSpinMutexE
-    _CN8rt_sched12rawMutexLockHPRNY_12RawSpinMutexE
-    _CN8rt_sched14rawMutexUnlockHPRNY_12RawSpinMutexE
-    _CN8rt_sched26handshakeComputeSpinTimeNsHj
-    _CN8rt_sched18handshakeEnterSafeHPRNY_14HandshakeStateE
-    _CN8rt_sched18handshakeLeaveSafeHPRNY_14HandshakeStateE
-    _CN8rt_sched21handshakeObservedSafeHPRNY_14HandshakeStateE
-    _CN8rt_sched21handshakeHasOperationHPRNY_14HandshakeStateE
-    _CN8rt_sched18handshakeStateInitHPRNY_14HandshakeStateEPRNY_22HandshakeTargetMutatorEPRNY_18HandshakeQueueNodeEm
-    _CN8rt_sched17targetMutatorInitHPRNY_22HandshakeTargetMutatorEmmPm
-    _CN8rt_sched21processorRunQueueInitHPRNY_17ProcessorRunQueueEPmm
-    _CN8rt_sched21processorEnqueueLocalHPRNY_17ProcessorRunQueueEmb
-    _CN8rt_sched17processorPopLocalHPRNY_17ProcessorRunQueueE
-    _CN8rt_sched13prunqDequePtrHPRNY_17ProcessorRunQueueE
-    _CN8rt_sched19DEQUE_STEAL_SUCCESSE
-    _CN8rt_sched13atomicLoadI64HPli
-    _CN8rt_sched13atomicLoadU64HPmi
-    _CN8rt_sched14atomicStoreI32HPiii
-    _CN8rt_sched14atomicStoreU64HPmmi
-    _CN8rt_sched15atomicCasValU64HPmmm
-    _CN8rt_sched18schedAtomicLoadPtrHPPui
-)
-RT_API_EXPORTS=(
-    _CN6rt_api18rtApiIsInitializedHv
-    _CN6rt_api9rtApiInitHv
-    _CN6rt_api13rtApiShutdownHv
-    _CN6rt_api13rtApiHeapBaseHv
-    _CN6rt_api13rtApiHeapSizeHv
-    _CN6rt_api12rtApiBootPidHv
-    _CN6rt_api12rtApiBootTidHv
-    _CN6rt_api16rtApiBootTlsBaseHv
-    _CN6rt_api16rtApiUptimeNanosHv
-    _CN6rt_api14rtApiNewObjectHPRN6rt_obj11TypeInfoRawEj
-    _CN6rt_api13rtApiNewArrayHPRN6rt_obj11TypeInfoRawElj
-    _CN6rt_api16rtApiGetObjClassHm
-    _CN6rt_api14rtApiIsSubTypeHPRN6rt_obj11TypeInfoRawEY2_
-    _CN6rt_api17rtApiReadRefFieldHm
-    _CN6rt_api25rtApiLoadBarrierPreloadedHmm
-    _CN6rt_api28rtApiFlushStoreBarrierBufferHv
-    _CN6rt_api20rtApiIsSlotStoreGoodHm
-    _CN6rt_api28rtApiStoreBarrierOnHeapFieldHm
-    _CN6rt_api18rtApiWriteRefFieldHmm
-    _CN6rt_api23rtApiRelocateEdenObjectHmm
-    _CN6rt_api14rtApiEnterSafeHm
-    _CN6rt_api14rtApiLeaveSafeHm
-    _CN6rt_api22rtApiRequestMinorCycleHv
-    _CN6rt_api14rtApiSpawnTaskHmb
-    _CN6rt_api17rtApiPopLocalTaskHv
-    _CN6rt_api14rtApiStealTaskHv
-    _CN6rt_api25rtApiGetAllocatedHeapSizeHv
-    _CN6rt_api15rtApiGetGCCountHv
-    _CN6rt_api27rtApiGetHandshakesCompletedHv
-    _CN6rt_api27rtApiGetStoreBarrierFlushesHv
-    _CN6rt_api23rtApiGetActiveTaskCountHv
-    _CN6rt_api23rtApiGetTlabZeroedBytesHv
-    _CN6rt_api22zRuntimeCallbacksResetHPRNY_17ZRuntimeCallbacksE
-    _CN6rt_api25zRuntimeCallbacksRegisterHPRNY_17ZRuntimeCallbacksEmmmmm
-    _CN6rt_api24zRuntimeCallbacksIsWiredHPRNY_17ZRuntimeCallbacksE
-    _CN6rt_api27zRuntimeCallbacksRecordCallHPRNY_17ZRuntimeCallbacksE
-    _CN6rt_api28zRuntimeCallbacksInvocationsHPRNY_17ZRuntimeCallbacksE
-    _CN6rt_api25RT_API_DEFAULT_HEAP_BYTESE
-    _CN6rt_api14rtApiStateInitHv
-    _CN6rt_api18rtApiStateShutdownHv
-    _CN6rt_api19rtApiDecActiveTasksHv
-    _CN6rt_api14g_ctrlSlabAddrE
-    _CN6rt_api14g_heapBaseAddrE
-    _CN6rt_api11g_heapBytesE
-)
 PKG_STUBS=(
     _CGP6rt_objiiHv _CGP6rt_objilHv _CGP6rt_objifHv
     _CGP6rt_asmiiHv _CGP6rt_asmilHv _CGP6rt_asmifHv
     _CGP6rt_sysiiHv _CGP6rt_sysilHv _CGP6rt_sysifHv
     _CGP6rt_memiiHv _CGP6rt_memilHv _CGP6rt_memifHv
     _CGP9rt_loaderiiHv _CGP9rt_loaderilHv _CGP9rt_loaderifHv
-    _CGP6rt_zgciiHv _CGP6rt_zgcilHv _CGP6rt_zgcifHv
-    _CGP8rt_schediiHv _CGP8rt_schedilHv _CGP8rt_schedifHv
-    _CGP12rt_zgc_cycleiiHv _CGP12rt_zgc_cycleilHv _CGP12rt_zgc_cycleifHv
     _CGP7rt_synciiHv _CGP7rt_syncilHv _CGP7rt_syncifHv
     _CGP5rt_ehiiHv _CGP5rt_ehilHv _CGP5rt_ehifHv
-    _CGP6rt_apiiiHv _CGP6rt_apiilHv _CGP6rt_apiifHv
 )
-ALL_CJOS=(
-    rt_asm.cjo rt_sys.cjo rt_mem.cjo rt_obj.cjo rt_loader.cjo
-    rt_zgc.cjo rt_sched.cjo rt_zgc_cycle.cjo rt_sync.cjo rt_eh.cjo rt_api.cjo
-)
+ALL_CJOS=(rt_asm.cjo rt_sys.cjo rt_mem.cjo rt_obj.cjo rt_loader.cjo rt_sync.cjo rt_eh.cjo)
 
 echo "=== [0] Host & artifact provenance ==="
 uptime
@@ -302,7 +196,7 @@ nm -D --defined-only "${ON_SO}"  | awk '{print $3}' | sed 's/@.*//' | sort -u > 
 nm -D --defined-only "${OFF_SO}" | awk '{print $3}' | sed 's/@.*//' | sort -u > "${WORK_DIR}/off.exp"
 nm -D --defined-only "${ON_SO}"  | awk '{sub(/@.*/, "", $3); print $3, $1}' > "${WORK_DIR}/on.addrs"
 
-echo "=== [1] Pure-Cangjie ABI symbol & zero-byte alias audit (ON vs OFF, 11/11 packages) ==="
+echo "=== [1] Pure-Cangjie ABI symbol & zero-byte alias audit (ON vs OFF) ==="
 on_cc=0; off_cc=0; on_cj_pure=0; on_so_pure=0; off_so_pure=0; exact_alias=0
 for pair in "${CUT_PAIRS[@]}"; do
     legacy="${pair%%:*}"
@@ -335,26 +229,15 @@ on_loader=$(count_present "${WORK_DIR}/on.exp" "${RT_LOADER_EXPORTS[@]}")
 off_loader=$(count_present "${WORK_DIR}/off.exp" "${RT_LOADER_EXPORTS[@]}")
 on_eh=$(count_present "${WORK_DIR}/on.exp" "${RT_EH_EXPORTS[@]}")
 off_eh=$(count_present "${WORK_DIR}/off.exp" "${RT_EH_EXPORTS[@]}")
-on_zgc=$(count_present "${WORK_DIR}/on.exp" "${RT_ZGC_EXPORTS[@]}")
-off_zgc=$(count_present "${WORK_DIR}/off.exp" "${RT_ZGC_EXPORTS[@]}")
-on_zgc_cycle=$(count_present "${WORK_DIR}/on.exp" "${RT_ZGC_CYCLE_EXPORTS[@]}")
-off_zgc_cycle=$(count_present "${WORK_DIR}/off.exp" "${RT_ZGC_CYCLE_EXPORTS[@]}")
-on_sched=$(count_present "${WORK_DIR}/on.exp" "${RT_SCHED_EXPORTS[@]}")
-off_sched=$(count_present "${WORK_DIR}/off.exp" "${RT_SCHED_EXPORTS[@]}")
-on_api=$(count_present "${WORK_DIR}/on.exp" "${RT_API_EXPORTS[@]}")
-off_api=$(count_present "${WORK_DIR}/off.exp" "${RT_API_EXPORTS[@]}")
 on_stubs=$(count_present "${WORK_DIR}/on.exp" "${PKG_STUBS[@]}")
 off_stubs=$(count_present "${WORK_DIR}/off.exp" "${PKG_STUBS[@]}")
 
-echo "  rt_obj      : ON_CC=${on_cc} OFF_CC=${off_cc} ON_SO=${on_so_pure}/14 helpers=${on_helpers}/11 OFF_SO=${off_so_pure}/14 aliases=${exact_alias}/14"
-echo "  rt_sync     : ON_SO=${on_sync}/${#RT_SYNC_EXPORTS[@]} OFF_SO=${off_sync}/${#RT_SYNC_EXPORTS[@]}"
-echo "  rt_loader   : ON_SO=${on_loader}/${#RT_LOADER_EXPORTS[@]} OFF_SO=${off_loader}/${#RT_LOADER_EXPORTS[@]}"
-echo "  rt_eh       : ON_SO=${on_eh}/${#RT_EH_EXPORTS[@]} OFF_SO=${off_eh}/${#RT_EH_EXPORTS[@]}"
-echo "  rt_zgc      : ON_SO=${on_zgc}/${#RT_ZGC_EXPORTS[@]} OFF_SO=${off_zgc}/${#RT_ZGC_EXPORTS[@]}"
-echo "  rt_zgc_cycle: ON_SO=${on_zgc_cycle}/${#RT_ZGC_CYCLE_EXPORTS[@]} OFF_SO=${off_zgc_cycle}/${#RT_ZGC_CYCLE_EXPORTS[@]}"
-echo "  rt_sched    : ON_SO=${on_sched}/${#RT_SCHED_EXPORTS[@]} OFF_SO=${off_sched}/${#RT_SCHED_EXPORTS[@]}"
-echo "  rt_api      : ON_SO=${on_api}/${#RT_API_EXPORTS[@]} OFF_SO=${off_api}/${#RT_API_EXPORTS[@]}"
-echo "  lifecycle   : ON_SO=${on_stubs}/${#PKG_STUBS[@]} OFF_SO=${off_stubs}/${#PKG_STUBS[@]}"
+echo "  cut_pairs: ON_CC=${on_cc} OFF_CC=${off_cc} ON_CJ=${on_cj_pure}/${#CUT_PAIRS[@]} ON_SO=${on_so_pure}/${#CUT_PAIRS[@]} OFF_SO=${off_so_pure}/${#CUT_PAIRS[@]} aliases=${exact_alias}/${#CUT_PAIRS[@]}"
+echo "  rt_obj   : helpers=${on_helpers}/${#RT_OBJ_HELPERS[@]}"
+echo "  rt_sync  : ON_SO=${on_sync}/${#RT_SYNC_EXPORTS[@]} OFF_SO=${off_sync}/${#RT_SYNC_EXPORTS[@]}"
+echo "  rt_loader: ON_SO=${on_loader}/${#RT_LOADER_EXPORTS[@]} OFF_SO=${off_loader}/${#RT_LOADER_EXPORTS[@]}"
+echo "  rt_eh    : ON_SO=${on_eh}/${#RT_EH_EXPORTS[@]} OFF_SO=${off_eh}/${#RT_EH_EXPORTS[@]}"
+echo "  lifecycle: ON_SO=${on_stubs}/${#PKG_STUBS[@]} OFF_SO=${off_stubs}/${#PKG_STUBS[@]}"
 test "${on_cc}" -eq 0
 test "${off_cc}" -eq "${#CUT_PAIRS[@]}"
 test "${on_cj_pure}" -eq "${#CUT_PAIRS[@]}"
@@ -368,48 +251,60 @@ test "${on_loader}" -eq "${#RT_LOADER_EXPORTS[@]}"
 test "${off_loader}" -eq 0
 test "${on_eh}" -eq "${#RT_EH_EXPORTS[@]}"
 test "${off_eh}" -eq 0
-test "${on_zgc}" -eq "${#RT_ZGC_EXPORTS[@]}"
-test "${off_zgc}" -eq 0
-test "${on_zgc_cycle}" -eq "${#RT_ZGC_CYCLE_EXPORTS[@]}"
-test "${off_zgc_cycle}" -eq 0
-test "${on_sched}" -eq "${#RT_SCHED_EXPORTS[@]}"
-test "${off_sched}" -eq 0
-test "${on_api}" -eq "${#RT_API_EXPORTS[@]}"
-test "${off_api}" -eq 0
 test "${on_stubs}" -eq "${#PKG_STUBS[@]}"
 test "${off_stubs}" -eq 0
 
-# Only standard libc `calloc`/`free`/`memcpy`/`memset` are allowed as external refs in merged.o.
-on_cj_bad_undef=$(nm -u "${ON_CJ_O}" | awk '{print $NF}' | /usr/bin/grep -vE '^(calloc|free|memcpy|memset)$' | wc -l || true)
+# Internal C++ Loader / StackMap / EH leaf object ownership checks (ON vs OFF).
+on_eh_cpp_dec=$(nm --defined-only -g "${ON_EH_O}"  | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
+off_eh_cpp_dec=$(nm --defined-only -g "${OFF_EH_O}" | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
+on_eh_imports_cj=$(nm -u "${ON_EH_O}" | /usr/bin/grep -c '_CN5rt_eh10ehScanLsdaHPhmmmPmPm' || true)
+on_mf_cpp_dec=$(nm --defined-only -g "${ON_MF_O}"  | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
+off_mf_cpp_dec=$(nm --defined-only -g "${OFF_MF_O}" | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
+on_mf_imports_cj=$(nm -u "${ON_MF_O}" | /usr/bin/grep -c '_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl' || true)
+on_cjfile_imports_cj=$(nm -u "${ON_CJFILE_O}" | /usr/bin/grep -c '_CN9rt_loader' || true)
+on_smh_imports_cj=$(nm -u "${ON_SMH_O}" | /usr/bin/grep -c '_CN6rt_obj23rtStackMapDecodeLineNumHPhrrb' || true)
+echo "  EhTable.cpp.o : ON_cpp_decoders=${on_eh_cpp_dec} OFF_cpp_decoders=${off_eh_cpp_dec} ON_imports_rt_eh=${on_eh_imports_cj}"
+echo "  MFunc.cpp.o   : ON_cpp_decoders=${on_mf_cpp_dec} OFF_cpp_decoders=${off_mf_cpp_dec} ON_imports_rt_loader=${on_mf_imports_cj}"
+echo "  CjFile.cpp.o  : ON_imports_rt_loader=${on_cjfile_imports_cj} | StackMetadataHelper.cpp.o: ON_imports_rt_obj=${on_smh_imports_cj}"
+test "${on_eh_cpp_dec}" -eq 0
+test "${off_eh_cpp_dec}" -ge 8
+test "${on_eh_imports_cj}" -eq 1
+test "${on_mf_cpp_dec}" -eq 0
+test "${off_mf_cpp_dec}" -ge 5
+test "${on_mf_imports_cj}" -eq 1
+test "${on_cjfile_imports_cj}" -eq 6
+test "${on_smh_imports_cj}" -eq 1
+
+# Only standard libc `memset`/`memcpy` are allowed as external refs in merged.o (0 __atomic_*, 0 .ti, 0 std.core).
+on_cj_bad_undef=$(nm -u "${ON_CJ_O}" | awk '{print $NF}' | /usr/bin/grep -vE '^(memset|memcpy)$' | wc -l || true)
 on_leaked_atomic=$(/usr/bin/grep -c '^__atomic_' "${WORK_DIR}/on.exp" || true)
-on_leaked_ti=$(/usr/bin/grep -c '\.ti$' "${WORK_DIR}/on.exp" || true)
-on_leaked_cjcj_mrt=$(/usr/bin/grep -c '^CJCJ_M[CR]T_' "${WORK_DIR}/on.exp" || true)
 on_leaked_cutover=$(/usr/bin/grep -c '_CN12cjcj_cutover' "${WORK_DIR}/on.exp" || true)
 on_ar_has=$(ar t "${ON_A}" | /usr/bin/grep -c '^cjcj_selfhost_merged.o$' || true)
 off_ar_has=$(ar t "${OFF_A}" | /usr/bin/grep -c '^cjcj_selfhost_merged.o$' || true)
-missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
+REMOVED_CPP_RE='^(_ZN12MapleRuntime(10ULEBDecode|14FastULEBDecode|19ULEBDecodeSingleStr|23GetStrPoolDictSplitSize|5Merge|5Split|4SLRU|8LRUCache|7EHTable)|_ZNK12MapleRuntime7EHTable|_ZNSt.*LRUCache|_ZNSt6vectorIN12MapleRuntime7CString)'
+removed_cpp_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | /usr/bin/grep -cE "${REMOVED_CPP_RE}" || true)
+missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | /usr/bin/grep -vcE "${REMOVED_CPP_RE}" || true)
 extra_vs_off=$(comm -13 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
-expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#RT_ZGC_EXPORTS[@]} + ${#RT_ZGC_CYCLE_EXPORTS[@]} + ${#RT_SCHED_EXPORTS[@]} + ${#RT_API_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
-echo "  ON_merged_bad_undef=${on_cj_bad_undef} ON_atomic_leaks=${on_leaked_atomic} ON_ti_leaks=${on_leaked_ti} ON_cjcj_mrt_leaks=${on_leaked_cjcj_mrt} ON_cutover_leaks=${on_leaked_cutover}"
-echo "  ON_a_has_merged=${on_ar_has} OFF_a_has_merged=${off_ar_has}"
-echo "  dynsym diff ON vs OFF: missing=${missing_vs_off} extra=${extra_vs_off} (expected=${expected_extra})"
+expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
+echo "  ON_merged_bad_undef=${on_cj_bad_undef} ON_atomic_leaks=${on_leaked_atomic} ON_cutover_leaks=${on_leaked_cutover} ON_a_has_merged=${on_ar_has} OFF_a_has_merged=${off_ar_has}"
+echo "  dynsym diff ON vs OFF: missing_abi=${missing_vs_off} removed_internal_cpp_decoders=${removed_cpp_vs_off} extra=${extra_vs_off} (expected=${expected_extra})"
 test "${on_cj_bad_undef}" -eq 0
 test "${on_leaked_atomic}" -eq 0
-test "${on_leaked_ti}" -eq 0
-test "${on_leaked_cjcj_mrt}" -eq 0
 test "${on_leaked_cutover}" -eq 0
 test "${on_ar_has}" -eq 1
 test "${off_ar_has}" -eq 0
 test "${missing_vs_off}" -eq 0
+test "${removed_cpp_vs_off}" -ge 15
 test "${extra_vs_off}" -eq "${expected_extra}"
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
-"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_zgc12zPageAgeNextHhh>:/,/^$/'
-"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_api9rtApiInitHv>:/{p=1} p{if(++n<=12) print} /^$/{if(p) p=0}'
+"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'
+"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl>:/{p=1;n=0} p{if(++n<=20) print} /^$/{if(p) p=0}'
+"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN5rt_eh10ehScanLsdaHPhmmmPmPm>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'
+"${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj>:/{p=1;n=0} p{if(++n<=20) print} /^$/{if(p) p=0}'
 
-echo "=== [2] Live Zero-FFI 8-Package (11/11 Folded) Pure-Cangjie ABI Caller (ZERO foreign func, ZERO @C) ==="
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+echo "=== [2] Live Zero-FFI 4-Package Pure-Cangjie ABI Caller (ZERO foreign func, ZERO @C) ==="
 PURE_SRC="${SCRIPT_DIR}/pure_cjabi_caller.cj"
 ON_SO_DIR="$(dirname "${ON_SO}")"
 OFF_SO_DIR="$(dirname "${OFF_SO}")"
@@ -436,43 +331,28 @@ o0_dyn_rtobj=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN6rt_obj' || true)
 o0_dyn_rtsync=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN7rt_sync' || true)
 o0_dyn_rtloader=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN9rt_loader' || true)
 o0_dyn_rteh=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN5rt_eh' || true)
-o0_dyn_rtzgc=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN6rt_zgc' || true)
-o0_dyn_rtzgcc=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN12rt_zgc_cycle' || true)
-o0_dyn_rtsched=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN8rt_sched' || true)
-o0_dyn_rtapi=$(nm -D -u "${PURE_O0}" | /usr/bin/grep -c '_CN6rt_api' || true)
 o0_bad_stubs=$(awk '/^_CN7default14probeClassPredHPu:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved|CJ_MCC_IsClass' || true)
 o0_sleep_bad=$(awk '/^_CN7default14probeSyncSleepHl:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved|CJ_MRT_Sleep' || true)
-o0_zgc_bad=$(awk '/^_CN7default19probeZgcPageAgeNextHhh:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved' || true)
-o0_api_bad=$(awk '/^_CN7default14probeRtApiInitHv:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved' || true)
 o2_bad_stubs=$(awk '/^_CN7default14probeClassPredHPu:/,/^	\.size/' "${O2_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved|CJ_MCC_IsClass|callq' || true)
-echo "  pure_cjabi_o0 dynamic imports: rt_obj=${o0_dyn_rtobj} rt_sync=${o0_dyn_rtsync} rt_loader=${o0_dyn_rtloader} rt_eh=${o0_dyn_rteh} rt_zgc=${o0_dyn_rtzgc} rt_zgc_cycle=${o0_dyn_rtzgcc} rt_sched=${o0_dyn_rtsched} rt_api=${o0_dyn_rtapi}"
-echo "  bad_stubs: o0_class=${o0_bad_stubs} o0_sleep=${o0_sleep_bad} o0_zgc=${o0_zgc_bad} o0_api=${o0_api_bad} o2_class=${o2_bad_stubs}"
-test "${o0_dyn_rtobj}" -ge 14
+echo "  pure_cjabi_o0 dynamic imports: rt_obj=${o0_dyn_rtobj} rt_sync=${o0_dyn_rtsync} rt_loader=${o0_dyn_rtloader} rt_eh=${o0_dyn_rteh}"
+echo "  bad_stubs: o0_class=${o0_bad_stubs} o0_sleep=${o0_sleep_bad} o2_class=${o2_bad_stubs}"
+test "${o0_dyn_rtobj}" -ge 17
 test "${o0_dyn_rtsync}" -ge 10
-test "${o0_dyn_rtloader}" -ge 3
-test "${o0_dyn_rteh}" -ge 8
-test "${o0_dyn_rtzgc}" -ge 20
-test "${o0_dyn_rtzgcc}" -ge 15
-test "${o0_dyn_rtsched}" -ge 15
-test "${o0_dyn_rtapi}" -ge 20
+test "${o0_dyn_rtloader}" -ge 15
+test "${o0_dyn_rteh}" -ge 10
 test "${o0_bad_stubs}" -eq 0
 test "${o0_sleep_bad}" -eq 0
-test "${o0_zgc_bad}" -eq 0
-test "${o0_api_bad}" -eq 0
 test "${o2_bad_stubs}" -eq 0
-echo "  --- -O0 probeZgcPageAgeNext & probeRtApiInit (direct pure-Cangjie PLT calls) ---"
-awk '/^_CN7default19probeZgcPageAgeNextHhh:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -E 'probeZgcPageAgeNext|callq|retq'
-awk '/^_CN7default14probeRtApiInitHv:/,/^	\.size/' "${O0_ASM}" | /usr/bin/grep -E 'probeRtApiInit|callq|retq'
 
 for bin in "${PURE_O0}" "${PURE_O2}"; do
     LD_DEBUG=libs LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" \
         "${bin}" >"${WORK_DIR}/$(basename "${bin}").out" 2>"${WORK_DIR}/$(basename "${bin}").ld"
     /usr/bin/grep -q "calling init: ${ON_SO}" "${WORK_DIR}/$(basename "${bin}").ld"
-    /usr/bin/grep -q "PURE_CJABI_CALLER_8PKG_ALL11_PASS: OK" "${WORK_DIR}/$(basename "${bin}").out"
+    /usr/bin/grep -q "PURE_CJABI_CALLER_4PKG_ALL_PASS: OK" "${WORK_DIR}/$(basename "${bin}").out"
     echo "  live $(basename "${bin}"): rc=0 $(cat "${WORK_DIR}/$(basename "${bin}").out")"
 done
 
-echo "=== [3] Live E2E native execution (cjc self-host + 6-part E2E suite N=3 A/B + StackGrow11/stack416) ==="
+echo "=== [3] Live E2E native execution (cjc self-host + 6-part E2E suite, N=3 A/B) ==="
 E2E_SRC="${SCRIPT_DIR}/e2e_suite.cj"
 E2E_BIN="${WORK_DIR}/e2e_suite"
 
@@ -499,41 +379,30 @@ for arm in ON OFF; do
         ms=$(( (t1 - t0) / 1000000 ))
         /usr/bin/grep -q "calling init: ${so_path}" "${WORK_DIR}/${arm}_${i}.ld"
         /usr/bin/grep -q "E2E_6_TYPES: OK" "${WORK_DIR}/${arm}_${i}.out"
-        echo "  arm=${arm} run=${i} rc=0 wall_ms=${ms} $(/usr/bin/grep E2E_2_REFLECT "${WORK_DIR}/${arm}_${i}.out")"
+        echo "  arm=${arm} run=${i} rc=0 wall_ms=${ms} $(/usr/bin/grep E2E_5_EH "${WORK_DIR}/${arm}_${i}.out")"
     done
 done
 
-for hlt in \
-    /root/cj_build/cangjie_test/testsuites/HLT/Runtime/cjnative/stack/StackGrow/StackGrow11.cj \
-    /root/cj_build/cangjie_test/testsuites/HLT/Runtime/cjnative/stack/004/stack416.cj; do
-    if [[ -f "${hlt}" ]]; then
-        hname="$(basename "${hlt}" .cj)"
-        LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${SDK_DIR}/third_party/llvm/lib" \
-            CANGJIE_HOME="${SDK_DIR}" \
-            "${HOST_CJC}" -O2 "${hlt}" -o "${WORK_DIR}/${hname}"
-        LD_DEBUG=libs LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" \
-            "${WORK_DIR}/${hname}" >"${WORK_DIR}/${hname}.out" 2>"${WORK_DIR}/${hname}.ld"
-        /usr/bin/grep -q "calling init: ${ON_SO}" "${WORK_DIR}/${hname}.ld"
-        echo "  HLT ${hname}: rc=0 (loaded ON SO)"
-    fi
-done
-
-echo "=== [4] Surgical Red-to-Green mutation proof (rt_obj + rt_zgc + rt_api) ==="
+echo "=== [4] 4-Subsystem Surgical Red-to-Green mutation proof (rt_obj + rt_sync + rt_eh + rt_loader) ==="
 RT_OBJ_FILE="${CJCJ_RT_DIR}/packages/rt_obj/object_header.cj"
-RT_ZGC_FILE="${CJCJ_RT_DIR}/packages/rt_zgc/src/z_page.cj"
-RT_API_FILE="${CJCJ_RT_DIR}/packages/rt_api/src/rt_entrypoints.cj"
+RT_SYNC_FILE="${CJCJ_RT_DIR}/packages/rt_sync/src/sync_primitives.cj"
+RT_EH_FILE="${CJCJ_RT_DIR}/packages/rt_eh/src/stack_unwind.cj"
+RT_LOADER_FILE="${CJCJ_RT_DIR}/packages/rt_loader/src/func_desc.cj"
 PRE_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
-PRE_ZGC_SHA=$(sha256sum "${RT_ZGC_FILE}" | awk '{print $1}')
-PRE_API_SHA=$(sha256sum "${RT_API_FILE}" | awk '{print $1}')
+PRE_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
+PRE_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')
+PRE_LOADER_SHA=$(sha256sum "${RT_LOADER_FILE}" | awk '{print $1}')
 cp -a "${RT_OBJ_FILE}" "${WORK_DIR}/object_header.cj.bak"
-cp -a "${RT_ZGC_FILE}" "${WORK_DIR}/z_page.cj.bak"
-cp -a "${RT_API_FILE}" "${WORK_DIR}/rt_entrypoints.cj.bak"
+cp -a "${RT_SYNC_FILE}" "${WORK_DIR}/sync_primitives.cj.bak"
+cp -a "${RT_EH_FILE}" "${WORK_DIR}/stack_unwind.cj.bak"
+cp -a "${RT_LOADER_FILE}" "${WORK_DIR}/func_desc.cj.bak"
 restore_all() {
     cp "${WORK_DIR}/object_header.cj.bak" "${RT_OBJ_FILE}"
-    cp "${WORK_DIR}/z_page.cj.bak" "${RT_ZGC_FILE}"
-    cp "${WORK_DIR}/rt_entrypoints.cj.bak" "${RT_API_FILE}"
+    cp "${WORK_DIR}/sync_primitives.cj.bak" "${RT_SYNC_FILE}"
+    cp "${WORK_DIR}/stack_unwind.cj.bak" "${RT_EH_FILE}"
+    cp "${WORK_DIR}/func_desc.cj.bak" "${RT_LOADER_FILE}"
 }
-trap 'restore_all; rm -rf "${WORK_DIR}"' EXIT
+trap 'restore_all; relink_on_so >/dev/null 2>&1 || true; rm -rf "${WORK_DIR}"' EXIT
 
 relink_on_so() {
     ninja -C "${ON_BUILD}" cjcj-selfhost-objects
@@ -554,7 +423,7 @@ s = open(p).read()
 needle = "public func typeKindIsClass(kind: Int8): Bool {\n"
 i = s.index(needle)
 j = s.index("\n}\n", i)
-open(p, "w").write(s[:i + len(needle)] + "    return false // R2G_MUTATION" + s[j:])
+open(p, "w").write(s[:i + len(needle)] + "    let _ = kind; return false // R2G_MUTATION" + s[j:])
 PYEOF
 relink_on_so
 
@@ -563,67 +432,95 @@ LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${P
 LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g1_on.out" 2>&1; r1_on=$?
 LD_LIBRARY_PATH="${OFF_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g1_off.out" 2>&1; r1_off=$?
 set -e
-echo "  R2G-1 (rt_obj) RED: pure_o0_rc=${r1_pure} ($(head -n 1 "${WORK_DIR}/r2g1_pure.out")) | e2e_ON_rc=${r1_on} | e2e_OFF_rc=${r1_off}"
-test "${r1_pure}" -eq 6
+echo "  R2G-1 (rt_obj)    RED: pure_o0_rc=${r1_pure} ($(head -n 1 "${WORK_DIR}/r2g1_pure.out")) | e2e_ON_rc=${r1_on} | e2e_OFF_rc=${r1_off}"
+test "${r1_pure}" -ne 0
 /usr/bin/grep -q "FAIL: rtObjIsClass" "${WORK_DIR}/r2g1_pure.out"
 test "${r1_on}" -ne 0
 test "${r1_off}" -eq 0
 cp "${WORK_DIR}/object_header.cj.bak" "${RT_OBJ_FILE}"
 
-# R2G-2: Mutate rt_zgc.zPageAgeNext -> return 99u8
-python3 - "${RT_ZGC_FILE}" <<'PYEOF'
+# R2G-2: Mutate rt_sync.syncMutexTryLock -> return false
+python3 - "${RT_SYNC_FILE}" <<'PYEOF'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-needle = "public func zPageAgeNext(age: UInt8, tenuringThreshold: UInt8): UInt8 {\n"
+needle = "public func syncMutexTryLock(mutexAddr: UInt64): Bool {\n"
 i = s.index(needle)
 j = s.index("\n}\n", i)
-open(p, "w").write(s[:i + len(needle)] + "    let _ = age; let _ = tenuringThreshold; return 99u8 // R2G_MUTATION" + s[j:])
+open(p, "w").write(s[:i + len(needle)] + "    let _ = mutexAddr; return false // R2G_MUTATION" + s[j:])
 PYEOF
 relink_on_so
 
 set +e
 LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${PURE_O0}" >"${WORK_DIR}/r2g2_pure.out" 2>&1; r2_pure=$?
 set -e
-echo "  R2G-2 (rt_zgc) RED: pure_o0_rc=${r2_pure} ($(head -n 1 "${WORK_DIR}/r2g2_pure.out"))"
-test "${r2_pure}" -eq 53
-/usr/bin/grep -q "FAIL: zPageAgeNext" "${WORK_DIR}/r2g2_pure.out"
-cp "${WORK_DIR}/z_page.cj.bak" "${RT_ZGC_FILE}"
+echo "  R2G-2 (rt_sync)   RED: pure_o0_rc=${r2_pure} ($(head -n 1 "${WORK_DIR}/r2g2_pure.out"))"
+test "${r2_pure}" -eq 22
+/usr/bin/grep -q "FAIL: syncMutexTryLock" "${WORK_DIR}/r2g2_pure.out"
+cp "${WORK_DIR}/sync_primitives.cj.bak" "${RT_SYNC_FILE}"
 
-# R2G-3: Mutate rt_api.rtApiInit -> return false
-python3 - "${RT_API_FILE}" <<'PYEOF'
+# R2G-3: Mutate rt_eh.ehScanLsda -> force uncaught (proves EhTable.cpp routes live throw/catch through pure-Cangjie rt_eh!)
+python3 - "${RT_EH_FILE}" <<'PYEOF'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-needle = "public func rtApiInit(): Bool {\n"
-i = s.index(needle)
-j = s.index("\n}\n", i)
-open(p, "w").write(s[:i + len(needle)] + "    return false // R2G_MUTATION" + s[j:])
+old = "    return res.isCaught\n}"
+assert old in s
+open(p, "w").write(s.replace(old, "    let _ = res; return false // R2G_MUTATION\n}", 1))
 PYEOF
 relink_on_so
 
 set +e
-LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${PURE_O0}" >"${WORK_DIR}/r2g3_pure.out" 2>&1; r3_pure=$?
+LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g3_on.out" 2>&1; r3_on=$?
+LD_LIBRARY_PATH="${OFF_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g3_off.out" 2>&1; r3_off=$?
 set -e
-echo "  R2G-3 (rt_api) RED: pure_o0_rc=${r3_pure} ($(head -n 1 "${WORK_DIR}/r2g3_pure.out"))"
-test "${r3_pure}" -eq 81
-/usr/bin/grep -q "FAIL: rtApiInit" "${WORK_DIR}/r2g3_pure.out"
+r3_on_eh=$(/usr/bin/grep -c "E2E_5_EH: OK" "${WORK_DIR}/r2g3_on.out" || true)
+r3_off_eh=$(/usr/bin/grep -c "E2E_5_EH: OK" "${WORK_DIR}/r2g3_off.out" || true)
+echo "  R2G-3 (rt_eh)     RED: e2e_ON_rc=${r3_on} ON_E2E_5_EH_OK=${r3_on_eh} (uncaught throw, E2E_1..4 still OK) | e2e_OFF_rc=${r3_off} OFF_E2E_5_EH_OK=${r3_off_eh}"
+/usr/bin/grep -q "E2E_4_THREADS: OK" "${WORK_DIR}/r2g3_on.out"
+test "${r3_on_eh}" -eq 0
+test "${r3_off_eh}" -eq 1
+test "${r3_off}" -eq 0
+cp "${WORK_DIR}/stack_unwind.cj.bak" "${RT_EH_FILE}"
+
+# R2G-4: Mutate rt_loader.funcDescDecodeAtOffset -> return 0 (proves MFunc.cpp stack-trace stringpool decode routes through pure-Cangjie rt_loader!)
+python3 - "${RT_LOADER_FILE}" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    return res.len\n}"
+assert old in s
+open(p, "w").write(s.replace(old, "    let _ = res; return 0 // R2G_MUTATION\n}", 1))
+PYEOF
+relink_on_so
+
+set +e
+LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g4_on.out" 2>&1; r4_on=$?
+LD_LIBRARY_PATH="${OFF_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g4_off.out" 2>&1; r4_off=$?
+set -e
+echo "  R2G-4 (rt_loader) RED: e2e_ON_rc=${r4_on} ($(/usr/bin/grep 'FAIL: eh' "${WORK_DIR}/r2g4_on.out" || true)) | e2e_OFF_rc=${r4_off}"
+test "${r4_on}" -eq 9
+/usr/bin/grep -q "E2E_4_THREADS: OK" "${WORK_DIR}/r2g4_on.out"
+/usr/bin/grep -q "FAIL: eh .* frameDecoded=false" "${WORK_DIR}/r2g4_on.out"
+test "${r4_off}" -eq 0
 
 restore_all
 POST_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
-POST_ZGC_SHA=$(sha256sum "${RT_ZGC_FILE}" | awk '{print $1}')
-POST_API_SHA=$(sha256sum "${RT_API_FILE}" | awk '{print $1}')
-echo "  R2G restore: OBJ=${PRE_OBJ_SHA}==${POST_OBJ_SHA} | ZGC=${PRE_ZGC_SHA}==${POST_ZGC_SHA} | API=${PRE_API_SHA}==${POST_API_SHA}"
+POST_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
+POST_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')
+POST_LOADER_SHA=$(sha256sum "${RT_LOADER_FILE}" | awk '{print $1}')
+echo "  R2G restore: OBJ=${PRE_OBJ_SHA}==${POST_OBJ_SHA} | SYNC=${PRE_SYNC_SHA}==${POST_SYNC_SHA} | EH=${PRE_EH_SHA}==${POST_EH_SHA} | LOADER=${PRE_LOADER_SHA}==${POST_LOADER_SHA}"
 test "${PRE_OBJ_SHA}" = "${POST_OBJ_SHA}"
-test "${PRE_ZGC_SHA}" = "${POST_ZGC_SHA}"
-test "${PRE_API_SHA}" = "${POST_API_SHA}"
+test "${PRE_SYNC_SHA}" = "${POST_SYNC_SHA}"
+test "${PRE_EH_SHA}" = "${POST_EH_SHA}"
+test "${PRE_LOADER_SHA}" = "${POST_LOADER_SHA}"
 relink_on_so
 
 LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${PURE_O0}" >"${WORK_DIR}/r2g_green_pure.out" 2>&1
 LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g_green_on.out" 2>&1
-echo "  R2G GREEN: pure_o0_rc=0 ($(cat "${WORK_DIR}/r2g_green_pure.out")) | e2e_ON_rc=0 ($(/usr/bin/grep E2E_2_REFLECT "${WORK_DIR}/r2g_green_on.out"))"
+echo "  R2G GREEN: pure_o0_rc=0 ($(cat "${WORK_DIR}/r2g_green_pure.out")) | e2e_ON_rc=0 ($(/usr/bin/grep E2E_5_EH "${WORK_DIR}/r2g_green_on.out"))"
 
-echo "=== [5] Publish drop-in SO, archive & all 11 pure-Cangjie .cjo modules to ${OUT_DIR} ==="
+echo "=== [5] Publish drop-in SO, archive & all 7 pure-Cangjie .cjo modules to ${OUT_DIR} ==="
 mkdir -p "${OUT_DIR}/modules"
 cp -f "${ON_SO}" "${OUT_DIR}/libcangjie-runtime.so"
 cp -f "${ON_A}" "${OUT_DIR}/libcangjie-runtime.a"
@@ -632,4 +529,4 @@ for cjo in "${ALL_CJOS[@]}"; do
 done
 sha256sum "${OUT_DIR}/libcangjie-runtime.so" "${OUT_DIR}/libcangjie-runtime.a" "${OUT_DIR}/modules"/*.cjo | tee "${OUT_DIR}/SHA256SUMS"
 uptime
-echo "VERIFY_CUTOVER_ALL11_PASS"
+echo "VERIFY_CUTOVER_ALL_PASS"

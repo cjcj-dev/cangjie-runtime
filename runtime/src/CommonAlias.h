@@ -63,7 +63,9 @@ extern "C" MRT_EXPORT void CJ_MCC_RegisterImplicitExceptionRaisers(void* raiser)
     __attribute__((alias("MCC_RegisterImplicitExceptionRaisers")));
 extern "C" MRT_EXPORT void* CJ_MCC_GetExceptionWrapper() __attribute__((alias("MCC_GetExceptionWrapper")));
 extern "C" MRT_EXPORT uint32_t CJ_MCC_GetExceptionTypeID() __attribute__((alias("MCC_GetExceptionTypeID")));
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF // cjcj-runtime rt_eh defines CJ_MCC_EndCatch via Pure-Cangjie ABI
 extern "C" MRT_EXPORT void CJ_MCC_EndCatch() __attribute__((alias("MCC_EndCatch")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" MRT_EXPORT void CJ_MCC_ReleaseRawData(ArrayRef array, void* rawPtr)
     __attribute__((alias("MCC_ReleaseRawData")));
@@ -75,10 +77,10 @@ extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetOrCreateTypeInfoForReflect(TypeTemplat
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetObjClass(const ObjectPtr obj) __attribute__((alias("MCC_GetObjClass")));
 
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetTypeForAny(const ObjectPtr obj) __attribute__((alias("MCC_GetTypeForAny")));
-#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 extern "C" MRT_EXPORT bool CJ_MCC_IsWrapperClassForAutoEnv(TypeInfo* ti)
     __attribute__((alias("MCC_IsWrapperClassForAutoEnv")));
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // for dynamic loader
 extern "C" MRT_EXPORT PackageInfo* CJ_MCC_GetPackageByQualifiedName(const char* packageName)
@@ -108,10 +110,13 @@ extern "C" MRT_EXPORT InstanceFieldInfo* CJ_MCC_GetPackageGlobalFieldInfo(Packag
     __attribute__((alias("MCC_GetPackageGlobalFieldInfo")));
 
 // for reflect, method
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF // cjcj-runtime rt_loader defines these via Pure-Cangjie ABI
 extern "C" MRT_EXPORT const char* CJ_MCC_GetMethodName(MethodInfo* methodInfo)
     __attribute__((alias("MCC_GetMethodName")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetMethodReturnType(MethodInfo* methodInfo)
     __attribute__((alias("MCC_GetMethodReturnType")));
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT U32 CJ_MCC_GetMethodModifier(MethodInfo* methodInfo)
     __attribute__((alias("MCC_GetMethodModifier")));
 extern "C" MRT_EXPORT U32 CJ_MCC_MethodEntryPointIsNull(MethodInfo* methodInfo)
@@ -122,17 +127,21 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfActualParameters(MethodInfo* methodInfo
 
 extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfGenericParameters(MethodInfo* methodInfo)
     __attribute__((alias("MCC_GetNumOfGenericParameters")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" MRT_EXPORT ParameterInfoRef CJ_MCC_GetActualParameterInfo(MethodInfo* methodInfo, U32 index)
     __attribute__((alias("MCC_GetActualParameterInfo")));
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT GenericTypeInfo* CJ_MCC_GetGenericParameterInfo(MethodInfo* methodInfo, U32 index)
     __attribute__((alias("MCC_GetGenericParameterInfo")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" MRT_EXPORT GenericTypeInfo* CJ_MCC_CheckMethodActualArgs(MethodInfo* methodInfo,
     void* genericArgs, void* args) __attribute__((alias("MCC_CheckMethodActualArgs")));
 
 // for reflect, field
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT const char* CJ_MCC_GetInstanceFieldName(InstanceFieldInfo* fieldInfo)
     __attribute__((alias("MCC_GetInstanceFieldName")));
 extern "C" MRT_EXPORT const char* CJ_MCC_GetStaticFieldName(StaticFieldInfo* fieldInfo)
@@ -149,6 +158,7 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetInstanceFieldModifier(InstanceFieldInfo* fie
 
 extern "C" MRT_EXPORT U32 CJ_MCC_GetStaticFieldModifier(InstanceFieldInfo* fieldInfo)
     __attribute__((alias("MCC_GetStaticFieldModifier")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
 extern "C" MRT_EXPORT void CJ_MCC_SetInstanceFieldValue(InstanceFieldInfo* fieldInfo, ObjRef obj, ObjRef newValue)
     __attribute__((alias("MCC_SetInstanceFieldValue")));
@@ -173,24 +183,28 @@ extern "C" MRT_EXPORT bool CJ_MCC_IsFunction(TypeInfo* ti) __attribute__((alias(
 extern "C" MRT_EXPORT bool CJ_MCC_IsTuple(TypeInfo* ti) __attribute__((alias("MCC_IsTuple")));
 extern "C" MRT_EXPORT bool CJ_MCC_IsReflectUnsupportedType(TypeInfo* ti)
     __attribute__((alias("MCC_IsReflectUnsupportedType")));
-#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 extern "C" MRT_EXPORT TypeInfo** CJ_MCC_GetFunctionSignatureTypes(TypeInfo* funcTi)
     __attribute__((alias("MCC_GetFunctionSignatureTypes")));
 extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfFunctionSignatureTypes(TypeInfo* funcTi)
     __attribute__((alias("MCC_GetNumOfFunctionSignatureTypes")));
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // for enum
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfEnumConstructorInfos(TypeInfo* ti)
     __attribute__((alias("MCC_GetNumOfEnumConstructorInfos")));
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetEnumConstructorInfo(TypeInfo* ti, U32 idx)
     __attribute__((alias("MCC_GetEnumConstructorInfo")));
 extern "C" MRT_EXPORT const char* CJ_MCC_GetEnumConstructorName(EnumCtorInfo* ti)
     __attribute__((alias("MCC_GetEnumConstructorName")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT EnumCtorInfo* CJ_MCC_GetEnumConstructorInfoFromAny(ObjRef obj)
     __attribute__((alias("MCC_GetEnumConstructorInfoFromAny")));
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT bool CJ_MCC_IsBox(TypeInfo* ti)
     __attribute__((alias("MCC_IsBox")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 #ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT TypeInfo** CJ_MCC_GetTypeArgs(TypeInfo* ti)
     __attribute__((alias("MCC_GetTypeArgs")));
@@ -202,11 +216,13 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfFieldTypes(TypeInfo* ti)
 extern "C" MRT_EXPORT TypeInfo** CJ_MCC_GetFieldTypes(TypeInfo* ti)
     __attribute__((alias("MCC_GetFieldTypes")));
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 extern "C" MRT_EXPORT U32 CJ_MCC_GetQualifiedNameLength(TypeInfo* ti)
     __attribute__((alias("MCC_GetQualifiedNameLength")));
 extern "C" MRT_EXPORT void CJ_MCC_GetQualifiedName(TypeInfo* ti, char* qualifiedName)
     __attribute__((alias("MCC_GetQualifiedName")));
 extern "C" MRT_EXPORT U32 CJ_MCC_GetTypeInfoModifier(TypeInfo* ti) __attribute__((alias("MCC_GetTypeInfoModifier")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 #ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetSuperTypeInfo(TypeInfo* ti) __attribute__((alias("MCC_GetSuperTypeInfo")));
 #endif // CJCJ_SELFHOST_TYPEINFO_LEAF
@@ -217,6 +233,7 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfInterface(TypeInfo* ti)
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetInterface(TypeInfo* ti, U32 index)
     __attribute__((alias("MCC_GetInterface")));
 
+#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 // InstanceMemberFunctionInfos
 extern "C" MRT_EXPORT U32 CJ_MCC_GetNumOfInstanceMethodInfos(TypeInfo* cls)
     __attribute__((alias("MCC_GetNumOfInstanceMethodInfos")));
@@ -248,4 +265,5 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetParameterIndex(ParameterInfoRef parameterInf
     __attribute__((alias("MCC_GetParameterIndex")));
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetParameterType(ParameterInfoRef parameterInfo)
     __attribute__((alias("MCC_GetParameterType")));
+#endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 #endif
