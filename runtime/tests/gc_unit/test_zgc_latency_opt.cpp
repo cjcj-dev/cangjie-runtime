@@ -24,6 +24,10 @@
 #include "Heap/z/zMarkContext.hpp"
 #include "Heap/z/zMarkStack.hpp"
 #include "Heap/z/zPage.inline.hpp"
+#include "Heap/z/zRemembered.hpp"
+#include "Heap/z/zRememberedSet.hpp"
+#include "Heap/z/zStoreBarrierBuffer.hpp"
+#include "Heap/z/zStoreBarrierBuffer.inline.hpp"
 #include "Mutator/Mutator.h"
 #include "Mutator/Mutator.inline.h"
 #include "Mutator/MutatorManager.h"
@@ -38,6 +42,7 @@ namespace {
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
 
+#if defined(__linux__) && defined(MRT_TESTABLE_INTERNALS)
 bool WaitUntil(const std::function<bool()>& pred, int timeoutMs = 5000)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -49,6 +54,7 @@ bool WaitUntil(const std::function<bool()>& pred, int timeoutMs = 5000)
     }
     return true;
 }
+#endif
 } // namespace
 
 #if defined(__linux__) && defined(MRT_TESTABLE_INTERNALS)
@@ -478,5 +484,211 @@ GC_OTHER_VM_TEST(ZgcLatencyOpt, OldObjectLeafMarkingAccountsWithoutStackPush)
         5 * AlignUp(size_t{32}, page->object_alignment());
     GC_EXPECT_EQ(page->live_objects(), expectedObjs);
     GC_EXPECT_EQ(page->live_bytes(), expectedBytes);
+}
+#endif
+
+#if defined(__linux__)
+GC_OTHER_VM_TEST(ZgcLatencyOpt, RemsetDirectLeafAccountingAndReRemember)
+{
+    GcHeapFixture fx;
+    ZAddress::OnHeapCreated(fx.heapStart);
+    ZAddress::OnHeapExtended(fx.heapStart + GcHeapFixture::kUnits * ZGranuleSize);
+
+    ZPage* oldPage = fx.region0();
+    ZPage* youngPage = fx.region1();
+    oldPage->reset(PageAge::old);
+    if (!oldPage->is_remset_cleared_current()) {
+        oldPage->clear_remset_previous();
+    }
+    youngPage->reset(PageAge::eden);
+
+    alignas(TypeInfo) unsigned char leafTiStorage[sizeof(TypeInfo)]{};
+    auto* leafTi = reinterpret_cast<TypeInfo*>(leafTiStorage);
+    leafTi->SetType(TypeKind::TYPE_KIND_CLASS);
+    leafTi->SetInstanceSize(24);
+    TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
+        reinterpret_cast<uintptr_t>(leafTiStorage), sizeof(leafTiStorage));
+
+    alignas(TypeInfo) unsigned char nonLeafTiStorage[sizeof(TypeInfo)]{};
+    auto* nonLeafTi = reinterpret_cast<TypeInfo*>(nonLeafTiStorage);
+    nonLeafTi->SetType(TypeKind::TYPE_KIND_CLASS);
+    nonLeafTi->SetFlagHasRefField();
+    nonLeafTi->SetInstanceSize(sizeof(uintptr_t));
+    GCTib nonLeafTib{};
+    nonLeafTib.tag = SIGN_BIT | 1;
+    nonLeafTi->SetGCTib(nonLeafTib);
+    TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
+        reinterpret_cast<uintptr_t>(nonLeafTiStorage), sizeof(nonLeafTiStorage));
+
+    auto place = [&](MAddress& cursor, TypeInfo* ti, size_t totalBytes) -> BaseObject* {
+        MAddress addr = AlignUp(cursor, size_t{8});
+        *reinterpret_cast<uintptr_t*>(addr) = reinterpret_cast<uintptr_t>(ti);
+        cursor = addr + AlignUp(totalBytes, size_t{8});
+        return reinterpret_cast<BaseObject*>(addr);
+    };
+
+    MAddress oldCur = oldPage->GetRegionStart() + 64;
+    auto* oldHolder = place(oldCur, leafTi, TYPEINFO_PTR_SIZE + 6 * sizeof(uintptr_t));
+    auto* oldPeer = place(oldCur, leafTi, 32);
+    oldPage->SetRegionAllocPtr(oldCur);
+
+    MAddress youngCur = youngPage->GetRegionStart() + 64;
+    std::vector<BaseObject*> youngLeaves;
+    for (int i = 0; i < 3; ++i) {
+        youngLeaves.push_back(place(youngCur, leafTi, 32));
+    }
+    auto* youngNonLeaf = place(youngCur, nonLeafTi, TYPEINFO_PTR_SIZE + sizeof(uintptr_t));
+    HeapSlotAt<>(reinterpret_cast<MAddress>(youngNonLeaf) + TYPEINFO_PTR_SIZE).StoreColoured(zpointer::null);
+    youngPage->SetRegionAllocPtr(youngCur);
+
+    auto* slots = reinterpret_cast<HeapSlot<>*>(reinterpret_cast<MAddress>(oldHolder) + TYPEINFO_PTR_SIZE);
+    for (int i = 0; i < 3; ++i) {
+        slots[i].StoreColoured(ZAddress::store_good(from_object(youngLeaves[i])));
+    }
+    slots[3].StoreColoured(ZAddress::store_good(from_object(youngNonLeaf)));
+    slots[4].StoreColoured(ZAddress::store_good(from_object(oldPeer)));
+    slots[5].StoreColoured(zpointer::null);
+
+    auto& young = *ZGeneration::young();
+    ZGlobalsPointers::flip_young_mark_start();
+    young.set_phase(ZGeneration::Phase::Mark);
+    ZPageTest::MakeRelocatable(*youngPage);
+    young.Mark().ResizeWorkers(1);
+    young.Mark().Stripes().SetNStripes(1);
+
+    WorkerFixture worker;
+    MarkThreadLocalStacks stacks(1);
+    MarkContext ctx(1, 0, young.Mark().Stripes(), stacks);
+
+    for (int i = 0; i < 3; ++i) {
+        GC_EXPECT_TRUE(ZBarrier::RemsetBarrierOnOopField(slots[i], &stacks, &ctx.Cache()));
+        GC_EXPECT_TRUE(ZBarrier::IsMarkYoungGoodFastPath(slots[i].GetFieldValue()));
+    }
+    // All 3 young leaf referents must be marked and accounted directly without pushing to stack.
+    GC_EXPECT_EQ(stacks.Population(), size_t{0});
+
+    GC_EXPECT_TRUE(ZBarrier::RemsetBarrierOnOopField(slots[3], &stacks, &ctx.Cache()));
+    GC_EXPECT_EQ(stacks.Population(), size_t{1});
+
+    GC_EXPECT_FALSE(ZBarrier::RemsetBarrierOnOopField(slots[4], &stacks, &ctx.Cache()));
+    GC_EXPECT_FALSE(ZBarrier::RemsetBarrierOnOopField(slots[5], &stacks, &ctx.Cache()));
+    GC_EXPECT_TRUE(ZBarrier::IsMarkYoungGoodFastPath(slots[4].GetFieldValue()));
+    GC_EXPECT_TRUE(ZBarrier::IsMarkYoungGoodFastPath(slots[5].GetFieldValue()));
+
+    young.Mark().Drain(ctx, 0);
+    ctx.Cache().Flush();
+
+    for (BaseObject* leaf : youngLeaves) {
+        GC_EXPECT_TRUE(youngPage->is_object_strongly_live(from_object(leaf)));
+    }
+    GC_EXPECT_TRUE(youngPage->is_object_strongly_live(from_object(youngNonLeaf)));
+    const size_t expectedBytes =
+        3 * AlignUp(size_t{32}, youngPage->object_alignment()) +
+        AlignUp(youngNonLeaf->GetSize(), youngPage->object_alignment());
+    GC_EXPECT_EQ(youngPage->live_objects(), uint32_t{4});
+    GC_EXPECT_EQ(youngPage->live_bytes(), expectedBytes);
+}
+
+GC_OTHER_VM_TEST(ZgcLatencyOpt, StoreBarrierFlushRemembersOutsideMarkAndMarksInMark)
+{
+    GcHeapFixture fx;
+    ZAddress::OnHeapCreated(fx.heapStart);
+    ZAddress::OnHeapExtended(fx.heapStart + GcHeapFixture::kUnits * ZGranuleSize);
+
+    ZPage* oldPage = fx.region0();
+    ZPage* youngPage = fx.region1();
+    oldPage->reset(PageAge::old);
+    youngPage->reset(PageAge::eden);
+
+    alignas(TypeInfo) unsigned char leafTiStorage[sizeof(TypeInfo)]{};
+    auto* leafTi = reinterpret_cast<TypeInfo*>(leafTiStorage);
+    leafTi->SetType(TypeKind::TYPE_KIND_CLASS);
+    leafTi->SetInstanceSize(24);
+    TypeInfoManager::GetTypeInfoManager().NoteTypeInfoImage(
+        reinterpret_cast<uintptr_t>(leafTiStorage), sizeof(leafTiStorage));
+
+    auto place = [&](MAddress& cursor, TypeInfo* ti, size_t totalBytes) -> BaseObject* {
+        MAddress addr = AlignUp(cursor, size_t{8});
+        *reinterpret_cast<uintptr_t*>(addr) = reinterpret_cast<uintptr_t>(ti);
+        cursor = addr + AlignUp(totalBytes, size_t{8});
+        return reinterpret_cast<BaseObject*>(addr);
+    };
+
+    MAddress oldCur = oldPage->GetRegionStart() + 64;
+    auto* oldObj = place(oldCur, leafTi, TYPEINFO_PTR_SIZE + 2 * sizeof(uintptr_t));
+    oldPage->SetRegionAllocPtr(oldCur);
+
+    MAddress youngCur = youngPage->GetRegionStart() + 64;
+    auto* y0 = place(youngCur, leafTi, 32);
+    auto* y1 = place(youngCur, leafTi, 32);
+    youngPage->SetRegionAllocPtr(youngCur);
+
+    auto* slot0 = HeapSlotAt<>(reinterpret_cast<MAddress>(oldObj) + TYPEINFO_PTR_SIZE).AsZPointer();
+    auto* slot1 = HeapSlotAt<>(reinterpret_cast<MAddress>(oldObj) + TYPEINFO_PTR_SIZE + sizeof(uintptr_t)).AsZPointer();
+
+    auto& young = *ZGeneration::young();
+    auto& old = *ZGeneration::old();
+    ZPageTest::MakeRelocatable(*youngPage);
+
+    // Phase A: outside Mark phase -> remembers old slot, does NOT mark y0.
+    young.set_phase(ZGeneration::Phase::Relocate);
+    old.set_phase(ZGeneration::Phase::Relocate);
+    StoreBarrierBuffer buf;
+    buf.Initialize(::g_cjStoreGoodMask);
+    buf.add(slot0, ZAddress::store_good(from_object(y0)));
+    buf.Flush();
+    GC_EXPECT_TRUE(buf.IsEmpty());
+    GC_EXPECT_TRUE(oldPage->is_remembered(slot0));
+    GC_EXPECT_FALSE(youngPage->is_object_marked_strong(from_object(y0)));
+
+    // Phase B: during young Mark phase -> remembers slot1 AND enqueues y1 for marking.
+    ZGlobalsPointers::flip_young_mark_start();
+    young.set_phase(ZGeneration::Phase::Mark);
+    young.Mark().ResizeWorkers(1);
+    young.Mark().Stripes().SetNStripes(1);
+
+    buf.add(slot1, ZAddress::store_good(from_object(y1)));
+    buf.Flush();
+    GC_EXPECT_TRUE(buf.IsEmpty());
+    GC_EXPECT_TRUE(oldPage->is_remembered(slot1));
+    GC_EXPECT_TRUE(young.Mark().FlushStacks());
+
+    WorkerFixture worker;
+    MarkThreadLocalStacks drainStacks;
+    MarkContext ctx(1, 0, young.Mark().Stripes(), drainStacks);
+    young.Mark().FollowWork(ctx, true);
+    ctx.Cache().Flush();
+    GC_EXPECT_TRUE(youngPage->is_object_strongly_live(from_object(y1)));
+}
+
+GC_OTHER_VM_TEST(ZgcLatencyOpt, PageCachedAlignmentShiftAndInlineTypeInfoParity)
+{
+    GcHeapFixture fx;
+    ZAddress::OnHeapCreated(fx.heapStart);
+    ZAddress::OnHeapExtended(fx.heapStart + GcHeapFixture::kUnits * ZGranuleSize);
+
+    ZPage* smallPage = fx.region1();
+    GC_EXPECT_EQ(smallPage->object_alignment_shift(), ZObjectAlignmentSmallShift);
+
+    ZVirtualMemory largeVmem(to_zoffset(0), ZGranuleSize);
+    ZPage largePage(ZPageType::large, PageAge::eden, largeVmem);
+    GC_EXPECT_EQ(largePage.object_alignment_shift(), ZObjectAlignmentLargeShift);
+
+    alignas(TypeInfo) unsigned char tiStorage[sizeof(TypeInfo)]{};
+    auto* ti = reinterpret_cast<TypeInfo*>(tiStorage);
+    ti->SetType(TypeKind::TYPE_KIND_CLASS);
+    ti->SetInstanceSize(16);
+
+    alignas(8) unsigned char objStorage[32]{};
+    auto* obj = reinterpret_cast<BaseObject*>(objStorage);
+    obj->SetClassInfo(ti);
+    GC_EXPECT_TRUE(obj->GetTypeInfoInline() == ti);
+    GC_EXPECT_TRUE(obj->GetTypeInfoInline() == obj->GetTypeInfo());
+
+    // Setting upper-16-bit ObjectState flags must not corrupt the 48-bit TypeInfo pointer.
+    obj->SetInvisibleObject(true);
+    GC_EXPECT_TRUE(obj->IsInvisibleObject());
+    GC_EXPECT_TRUE(obj->GetTypeInfoInline() == ti);
+    GC_EXPECT_TRUE(obj->GetTypeInfoInline() == obj->GetTypeInfo());
 }
 #endif

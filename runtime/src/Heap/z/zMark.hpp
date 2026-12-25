@@ -121,6 +121,7 @@ public:
     MarkingStacks::MarkingGeneration Generation() const { return generation; }
 
     bool FollowWork(bool partial);
+    bool FollowWork(MarkContext& context, bool partial);
     bool Drain(MarkContext& context, size_t workerId);
 
 

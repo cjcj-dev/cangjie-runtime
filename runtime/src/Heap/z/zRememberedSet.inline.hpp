@@ -84,6 +84,11 @@ inline bool ZRememberedSet::set_current(uintptr_t offset)
     return res;
 }
 
+inline void ZRememberedSet::prefetch_current(uintptr_t offset) const
+{
+    _bitmap[_current].prefetch_word(to_index(offset), true);
+}
+
 inline void ZRememberedSet::unset_non_par_current(uintptr_t offset)
 {
     current()->clear_bit(to_index(offset));

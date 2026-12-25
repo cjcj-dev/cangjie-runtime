@@ -195,6 +195,15 @@ zaddress ZBarrier::MarkYoungSlowPath(zaddress address)
     return address;
 }
 
+void ZBarrier::MarkYoungPageSlowPath(zaddress address, ZPage* page, MarkThreadLocalStacks* stacks, MarkLiveCache* cache)
+{
+    auto& young = (*ZGeneration::young());
+    ASSERT(young.IsPhaseMark());
+    assert_is_oop(address);
+    ASSERT(page->IsYoungRegion());
+    young.Mark().MarkObject<false, true, true, false>(address, page, stacks, cache);
+}
+
 // ZGC zBarrier.cpp:280-285: keep-alive loads publish resurrecting marks.
 zaddress ZBarrier::keep_alive_slow_path(zaddress addr)
 {

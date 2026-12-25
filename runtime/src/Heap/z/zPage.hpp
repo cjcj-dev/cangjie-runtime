@@ -60,6 +60,7 @@ private:
     const ZPageType _type;
     ZGenerationId _generation_id;
     PageAge _age;
+    const uint8_t _object_alignment_shift;
     uint32_t _seqnum;
     uint32_t _seqnum_other;
     uint32_t _partition_id;
@@ -195,6 +196,8 @@ public:
     // the bit(s); inc_live reports the first live claim for the caller's
     // ZMarkCache / inc_live accounting (zMark.cpp:405-425).
     bool mark_object(zaddress addr, bool finalizable, bool& inc_live);
+    void prefetch_livemap(zaddress addr) const;
+    void prefetch_remset_current(volatile zpointer* p) const;
 
     void inc_live(uint32_t objects, size_t bytes);
     uint32_t live_objects() const;

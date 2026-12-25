@@ -195,11 +195,50 @@ void StoreBarrierBuffer::Flush()
 {
     // OpenJDK zStoreBarrierBuffer.cpp:270-284. The handshake prepares
     // the watermark before consuming current-phase entries.
-    for (size_t i = Current(); i < kStoreBarrierBufferLength; ++i) {
-        const StoreBarrierEntry& entry = buffer[i];
+    const size_t start = Current();
+    if (start >= kStoreBarrierBufferLength) {
+        clear();
+        return;
+    }
+    const bool youngMark = ZGeneration::young()->is_phase_mark();
+    const bool oldMark = ZGeneration::old()->is_phase_mark();
+    const bool anyMark = youngMark || oldMark;
+
+    ZPage* slotPages[kStoreBarrierBufferLength];
+    for (size_t i = start; i < kStoreBarrierBufferLength; ++i) {
         if (ENABLE_DEBUG_CHECKS) { check_live_slot(i); }
-        const zaddress addr = ZBarrier::make_load_good(entry.prev);
-        ZBarrier::mark_and_remember(entry.p, addr);
+        ZPage* const slotPage = Heap::page(buffer[i].p);
+        slotPages[i] = slotPage;
+        if (!slotPage->IsYoungRegion()) {
+            slotPage->prefetch_remset_current(buffer[i].p);
+        }
+        if (anyMark && !is_null_any(buffer[i].prev)) {
+            const zpointer prev = buffer[i].prev;
+            if (LIKELY(ZPointer::is_load_good_or_null(prev))) {
+                const zaddress addr = ZPointer::uncolor(prev);
+                if (!is_null(addr) && Heap::IsHeapAddress(to_object(addr))) {
+                    ZPage* const targetPage = Heap::page(addr);
+                    if ((targetPage->IsYoungRegion() && youngMark) ||
+                        (!targetPage->IsYoungRegion() && oldMark)) {
+                        targetPage->prefetch_livemap(addr);
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t i = start; i < kStoreBarrierBufferLength; ++i) {
+        const StoreBarrierEntry& entry = buffer[i];
+        if (anyMark && !is_null_any(entry.prev)) {
+            const zaddress addr = ZBarrier::make_load_good(entry.prev);
+            if (!is_null(addr)) {
+                ZBarrier::Mark<false, false, true, false>(addr);
+            }
+        }
+        ZPage* const slotPage = slotPages[i];
+        if (!slotPage->IsYoungRegion()) {
+            slotPage->remember(entry.p);
+        }
     }
     clear();
 }

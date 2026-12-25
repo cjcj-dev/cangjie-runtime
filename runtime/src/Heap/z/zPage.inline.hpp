@@ -68,20 +68,11 @@ inline uintptr_t ZPage::alloc_object_atomic(size_t size)
     }
 }
 
-// zPage.inline.hpp:72-101 object_alignment_shift: large pages hold one object
-// at start; small pages use the minimum object alignment.
+// zPage.inline.hpp:72-101 object_alignment_shift: cached in ZPage's 1-byte
+// padding slot after _age (type is const, shifts are fixed at startup).
 inline int ZPage::object_alignment_shift() const
 {
-    switch (type()) {
-        case ZPageType::small:
-            return ZObjectAlignmentSmallShift;
-        case ZPageType::medium:
-            return ZObjectAlignmentMediumShift;
-        case ZPageType::large:
-            return ZObjectAlignmentLargeShift;
-        default:
-            return ZObjectAlignmentSmallShift;
-    }
+    return _object_alignment_shift;
 }
 
 inline size_t ZPage::object_alignment() const
@@ -203,6 +194,16 @@ inline bool ZPage::mark_object(zaddress addr, bool finalizable, bool& inc_live)
     // Set mark bit
     const BitMap::idx_t index = bit_index(addr);
     return livemap().set(generation_id(), index, finalizable, inc_live);
+}
+
+inline void ZPage::prefetch_livemap(zaddress addr) const
+{
+    livemap().prefetch_bit(bit_index(addr));
+}
+
+inline void ZPage::prefetch_remset_current(volatile zpointer* p) const
+{
+    _remembered_set.prefetch_current(local_offset(to_zaddress_unsafe(p)));
 }
 
 // zPage.inline.hpp:296-317.

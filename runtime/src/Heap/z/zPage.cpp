@@ -166,10 +166,24 @@ void ZPage::ResetPageSequence()
 } // namespace MapleRuntime
 
 namespace MapleRuntime {
+static uint8_t AlignmentShiftForPageType(ZPageType type)
+{
+    switch (type) {
+        case ZPageType::medium:
+            return static_cast<uint8_t>(ZObjectAlignmentMediumShift);
+        case ZPageType::large:
+            return static_cast<uint8_t>(ZObjectAlignmentLargeShift);
+        case ZPageType::small:
+        default:
+            return static_cast<uint8_t>(ZObjectAlignmentSmallShift);
+    }
+}
+
 ZPage::ZPage()
     : _type(ZPageType::small),
       _generation_id(ZGenerationId::old),
       _age(PageAge::old),
+      _object_alignment_shift(AlignmentShiftForPageType(ZPageType::small)),
       _seqnum(0),
       _seqnum_other(0),
       _partition_id(0),
@@ -185,6 +199,7 @@ ZPage::ZPage(ZPageType type, PageAge age, const ZVirtualMemory& vmem)
     : _type(type),
       _generation_id(age != PageAge::old ? ZGenerationId::young : ZGenerationId::old),
       _age(age),
+      _object_alignment_shift(AlignmentShiftForPageType(type)),
       _seqnum(0),
       _seqnum_other(0),
       _partition_id(0),

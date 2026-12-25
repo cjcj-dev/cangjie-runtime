@@ -86,6 +86,8 @@ public:
     zaddress find(zaddress_unsafe from) const;
     zaddress find(zaddress_unsafe from, ForwardingCursor* cursor) const;
     zaddress find(zaddress from, ForwardingCursor* cursor) const;
+    void prefetch_entry(zaddress_unsafe from, bool for_write = false) const;
+    void prefetch_entry(zaddress from, bool for_write = false) const;
 
     template<typename Fn>
     void for_each_from(Fn&& fn) const

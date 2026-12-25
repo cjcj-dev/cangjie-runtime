@@ -159,6 +159,23 @@ inline zaddress ZForwarding::find(zoffset from, ForwardingCursor* cursor) const
     const ForwardingEntry entry = find_index(index(from), cursor);
     return entry.populated() ? ZOffset::address(to_zoffset(entry.to_offset())) : zaddress::null;
 }
+
+inline void ZForwarding::prefetch_entry(zaddress_unsafe from, bool for_write) const
+{
+    const uintptr_t fromIndex = index(ZAddress::offset(from));
+    const size_t mask = _entries.length() - 1;
+    const size_t slot = static_cast<size_t>(ZHash::uint32_to_uint32(static_cast<uint32_t>(fromIndex))) & mask;
+    if (for_write) {
+        __builtin_prefetch(entries() + slot, 1, 1);
+    } else {
+        __builtin_prefetch(entries() + slot, 0, 1);
+    }
+}
+
+inline void ZForwarding::prefetch_entry(zaddress from, bool for_write) const
+{
+    prefetch_entry(to_zaddress_unsafe(untype(from)), for_write);
+}
 }
 
 namespace MapleRuntime {

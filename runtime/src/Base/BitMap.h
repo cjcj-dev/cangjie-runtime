@@ -154,6 +154,18 @@ public:
         return (*word_addr(index) & bit_mask(index)) != 0;
     }
 
+    void prefetch_word(idx_t bit, bool for_write = false) const
+    {
+        if (LIKELY(_map != nullptr)) {
+            const bm_word_t* const addr = _map + raw_to_words_align_down(bit);
+            if (for_write) {
+                __builtin_prefetch(addr, 1, 1);
+            } else {
+                __builtin_prefetch(addr, 0, 1);
+            }
+        }
+    }
+
     // memory_order must be memory_order_relaxed or memory_order_acquire.
     bool par_at(idx_t index, std::memory_order memory_order = std::memory_order_acquire) const
     {

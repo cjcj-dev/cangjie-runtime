@@ -80,6 +80,7 @@ public:
 
     bool get(ZGenerationId id, BitMap::idx_t index) const;
     bool set(ZGenerationId id, BitMap::idx_t index, bool finalizable, bool& inc_live);
+    void prefetch_bit(BitMap::idx_t index) const;
 
     void inc_live(uint32_t objects, size_t bytes);
 

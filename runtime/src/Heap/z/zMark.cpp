@@ -455,6 +455,12 @@ bool ZMark::FollowWork(bool partial)
 {
     const uint32_t workerId = WorkerThread::worker_id();
     MarkContext context(nworkers, workerId, stripes, Stacks());
+    return FollowWork(context, partial);
+}
+
+bool ZMark::FollowWork(MarkContext& context, bool partial)
+{
+    const uint32_t workerId = WorkerThread::worker_id();
     for (;;) {
         if (!Drain(context, workerId)) {
             terminate.Leave();
@@ -564,7 +570,7 @@ void ZMark::MarkAndFollow(MarkContext& ctx, const MarkStackEntry& entry)
     }
     BaseObject* const object = to_object(address);
     if (!follow && !incLive) { return; }
-    TypeInfo* const klass = object->GetTypeInfo();
+    TypeInfo* const klass = object->GetTypeInfoInline();
     if (incLive) {
         const size_t bytes = AlignUp(object->GetSize(klass), page->object_alignment());
         ctx.Cache().IncLive(page, bytes);
@@ -879,10 +885,40 @@ void ZMark::push_partial_array(MarkContext& ctx, zpointer* start, size_t length,
     ctx.Stacks().Push(stripes, stripe, entry, false);
 }
 
+static inline void PrefetchMarkTarget(zpointer observed, bool wantYoung)
+{
+    if (is_null_any(observed)) {
+        return;
+    }
+    if (LIKELY(ZPointer::is_load_good_or_null(observed))) {
+        const zaddress addr = ZPointer::uncolor(observed);
+        if (LIKELY(!is_null(addr) && Heap::IsHeapAddress(to_object(addr)))) {
+            ZPage* const page = Heap::page(addr);
+            if (page->IsYoungRegion() == wantYoung) {
+                page->prefetch_livemap(addr);
+                __builtin_prefetch(to_object(addr), 0, 1);
+            }
+        }
+        return;
+    }
+    ZGeneration* const gen = ZBarrier::remap_generation(observed);
+    const zaddress_unsafe unsafe = ZPointer::uncolor_unsafe(observed);
+    if (ZForwarding* const fwd = gen->forwarding_table().get(unsafe)) {
+        fwd->prefetch_entry(unsafe, false);
+    }
+}
+
 template<size_t stride, bool finalizable>
 static void mark_barrier_on_old_oop_array(MarkContext& ctx, zpointer* start, size_t length)
 {
+    constexpr size_t prefetchDist = 8;
     for (size_t i = 0; i < length; ++i) {
+        if (i + prefetchDist < length) {
+            const zpointer upcoming = HeapSlotAt(start + (i + prefetchDist) * stride).GetFieldValue(std::memory_order_relaxed);
+            if (!ZPointer::is_mark_good(upcoming)) {
+                PrefetchMarkTarget(upcoming, false);
+            }
+        }
         ZBarrier::MarkBarrierOnOldOopField(HeapSlotAt(start + i * stride), finalizable, &ctx.Stacks(), &ctx.Cache());
     }
 }
@@ -902,7 +938,15 @@ void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_
             mark_barrier_on_old_oop_array<2, false>(ctx, start, length);
         }
     } else if (young) {
+        constexpr size_t prefetchDist = 8;
+        const uintptr_t bad = ZPointerStoreBadMask;
         for (size_t i = 0; i < length; ++i) {
+            if (i + prefetchDist < length) {
+                const zpointer upcoming = HeapSlotAt(start + i + prefetchDist).GetFieldValue(std::memory_order_relaxed);
+                if ((raw(upcoming) & bad) != 0 && !is_null_any(upcoming)) {
+                    PrefetchMarkTarget(upcoming, true);
+                }
+            }
             ZBarrier::MarkBarrierOnYoungOopField(HeapSlotAt(start + i), &stacks, &cache);
         }
     } else if (finalizable) {

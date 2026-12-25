@@ -105,6 +105,7 @@ public:
     bool at_current(uintptr_t offset) const;
     bool at_previous(uintptr_t offset) const;
     bool set_current(uintptr_t offset);
+    void prefetch_current(uintptr_t offset) const;
     void unset_non_par_current(uintptr_t offset);
     void unset_range_non_par_current(uintptr_t offset, size_t size);
 

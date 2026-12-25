@@ -18,6 +18,8 @@ namespace MapleRuntime {
 class ZForwarding;
 class ZForwardingTable;
 class ZMark;
+class MarkThreadLocalStacks;
+class MarkLiveCache;
 class ZPage;
 class RegionManager;
 class ZPageTable;
@@ -54,8 +56,12 @@ private:
     void oops_do_forwarded_via_containing(const std::vector<ZRememberedSetContaining>* array, Function function) const;
 
     bool should_scan_page(ZPage* page) const;
-    bool scan_page_and_clear_remset(ZPage* page) const;
-    bool scan_forwarding(ZForwarding* forwarding, void* context) const;
+    bool scan_page_and_clear_remset(ZPage* page, MarkThreadLocalStacks* stacks = nullptr,
+                                    MarkLiveCache* cache = nullptr) const;
+    bool scan_forwarding(ZForwarding* forwarding, void* context, MarkThreadLocalStacks* stacks = nullptr,
+                         MarkLiveCache* cache = nullptr) const;
+    bool scan_field_on_page(volatile zpointer* p, ZPage* oldPage, MarkThreadLocalStacks* stacks,
+                            MarkLiveCache* cache) const;
 
 public:
     ZRemembered(ZPageTable* page_table, const ZForwardingTable* old_forwarding_table, RegionManager* page_allocator);

@@ -202,6 +202,40 @@ inline zaddress ZBarrier::RemsetBarrierOnOopField(RefField<>& field)
     return result;
 }
 
+// Single-page-lookup remembered-set barrier for GC workers with local stacks
+// and live cache: resolves Heap::page(addr) once for mark, recolor, and
+// young-generation classification, and accounts leaf referents in place.
+inline bool ZBarrier::RemsetBarrierOnOopField(RefField<>& field, MarkThreadLocalStacks* stacks, MarkLiveCache* cache)
+{
+#if defined(MRT_DEBUG) && MRT_DEBUG == 1
+    z_verify_safepoints_are_blocked();
+#endif
+    const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
+    if (IsMarkYoungGoodFastPath(observed)) {
+        const zaddress addr = ZPointer::uncolor(observed);
+        return !is_null(addr) && Heap::IsHeapAddress(to_object(addr)) && Heap::page(addr)->IsYoungRegion();
+    }
+    const zaddress addr = make_load_good(observed);
+    if (is_null(addr)) {
+        const zpointer good_ptr = ColorMarkGood(addr, observed);
+        assert(!is_null(good_ptr));
+        self_heal(IsMarkYoungGoodFastPath, field.AsZPointer(), observed, good_ptr, false);
+        return false;
+    }
+    bool targetIsYoung = false;
+    if (LIKELY(Heap::IsHeapAddress(to_object(addr)))) {
+        ZPage* const targetPage = Heap::page(addr);
+        targetIsYoung = targetPage->IsYoungRegion();
+        if (targetIsYoung) {
+            MarkYoungPageSlowPath(addr, targetPage, stacks, cache);
+        }
+    }
+    const zpointer good_ptr = targetIsYoung ? ColorMarkGood(addr, observed) : ColorMarkYoungGood(addr, observed);
+    assert(!is_null(good_ptr));
+    self_heal(IsMarkYoungGoodFastPath, field.AsZPointer(), observed, good_ptr, false);
+    return targetIsYoung;
+}
+
 inline bool ZBarrier::is_load_good_or_null_fast_path(zpointer ptr)
 {
     return ZPointer::is_load_good_or_null(ptr);

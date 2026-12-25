@@ -58,6 +58,9 @@ public:
     {
 #ifdef __arm__
         uint32_t address = this->typeInfo;
+#elif defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        uint64_t bits = __atomic_load_n(reinterpret_cast<const uint64_t*>(this), __ATOMIC_RELAXED);
+        uintptr_t address = static_cast<uintptr_t>(bits & ((1ULL << ADDRESS_BIT_COUNT) - 1));
 #else
         uintptr_t low = this->typeInfoLow32;
         uintptr_t high = this->typeInfoHigh16;

@@ -46,6 +46,7 @@ public:
     static void MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks,
                                            MarkLiveCache* cache = nullptr);
     static zaddress RemsetBarrierOnOopField(RefField<>& field);
+    static bool RemsetBarrierOnOopField(RefField<>& field, MarkThreadLocalStacks* stacks, MarkLiveCache* cache);
 
 
 
@@ -131,6 +132,8 @@ public:
     static bool IsMarkYoungGoodFastPath(zpointer value);
     static zpointer ColorMarkYoungGood(zaddress address, zpointer previous);
     static zaddress MarkYoungSlowPath(zaddress address);
+    static void MarkYoungPageSlowPath(zaddress address, ZPage* page, MarkThreadLocalStacks* stacks,
+                                      MarkLiveCache* cache);
     static void MarkIfYoung(zaddress address);
     template<bool resurrect, bool gcThread, bool follow>
     static void MarkYoung(zaddress address);

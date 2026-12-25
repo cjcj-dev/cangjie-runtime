@@ -115,6 +115,11 @@ inline bool ZLiveMap::set(ZGenerationId id, BitMap::idx_t index, bool finalizabl
     return _bitmap.par_set_bit_pair(index, finalizable, inc_live);
 }
 
+inline void ZLiveMap::prefetch_bit(BitMap::idx_t index) const
+{
+    _bitmap.prefetch_word(index, true);
+}
+
 // ZGC zLiveMap.inline.hpp:117-120.
 inline void ZLiveMap::inc_live(uint32_t objects, size_t bytes)
 {

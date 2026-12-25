@@ -142,7 +142,7 @@ static void RemapAndMaybeAddRemset(volatile zpointer* p, zpointer ptr)
 
 static void AddRemsetForFlipPromotedObject(BaseObject* object)
 {
-    TypeInfo* const klass = object->GetTypeInfo();
+    TypeInfo* const klass = object->GetTypeInfoInline();
     if (klass->IsRawArray() && !ZVerifyOops) {
         const size_t ref = ZFlatArray::PairReferenceOffset(klass->GetComponentTypeInfo());
         if (ref != ZFlatArray::NoReference) {
@@ -231,7 +231,7 @@ zaddress ZRelocate::relocate_object_inner(ZForwarding* forwarding, zaddress from
     // ZGC zRelocate.cpp:354-380: allocation, disjoint copy, insert, undo.
     assert(Heap::GetHeap().IsSurvivedObject(to_object(from)) && "Should be live");
     const BaseObject* const fromObj = to_object(from);
-    const size_t size = fromObj->GetSize(fromObj->GetTypeInfo());
+    const size_t size = fromObj->GetSize(fromObj->GetTypeInfoInline());
     const PageAge toAge = forwarding->to_age();
     const zaddress to = to_zaddress(Heap::GetHeap().object_allocator().alloc_for_relocation(size, toAge));
     if (is_null(to)) {
@@ -400,7 +400,7 @@ public:
         ZPage* const toPage = Heap::page(to);
         const uintptr_t fromLocal = fromPage->local_offset(from);
         const BaseObject* const toObj = to_object(to);
-        const size_t size = toObj->GetSize(toObj->GetTypeInfo());
+        const size_t size = toObj->GetSize(toObj->GetTypeInfoInline());
         const bool iterateCurrent = ZGeneration::old()->active_remset_is_current() && !forwarding->in_place();
         auto iter = iterateCurrent
             ? fromPage->remset_iterator_limited_current(fromLocal, size)
@@ -481,7 +481,28 @@ private:
     // holds no live bit and is never visited.
     void iterate_objects(ZPage* page)
     {
-        page->object_iterate([&](BaseObject* object) { relocate_object(from_object(object)); });
+        constexpr size_t BatchSize = 16;
+        zaddress batch[BatchSize];
+        size_t count = 0;
+        const auto flushBatch = [&]() {
+            for (size_t i = 0; i < count; ++i) {
+                forwarding->prefetch_entry(batch[i], true);
+                __builtin_prefetch(to_object(batch[i]), 0, 1);
+            }
+            for (size_t i = 0; i < count; ++i) {
+                relocate_object(batch[i]);
+            }
+            count = 0;
+        };
+        page->object_iterate([&](BaseObject* object) {
+            batch[count++] = from_object(object);
+            if (count == BatchSize) {
+                flushBatch();
+            }
+        });
+        if (count != 0) {
+            flushBatch();
+        }
     }
     void increase_other_forwarded(size_t size)
     {
@@ -492,7 +513,7 @@ private:
     zaddress try_relocate_object_inner(zaddress from, uint32_t partition)
     {
         const BaseObject* const fromObj = to_object(from);
-    const size_t size = fromObj->GetSize(fromObj->GetTypeInfo());
+        const size_t size = fromObj->GetSize(fromObj->GetTypeInfoInline());
         ZPage* target = targets->get(partition, forwarding->to_age());
         ForwardingCursor cursor;
         if (const zaddress hit = forwarding->find(from, &cursor); !is_null(hit)) {

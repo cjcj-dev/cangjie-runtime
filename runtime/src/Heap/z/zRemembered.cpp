@@ -101,7 +101,7 @@ void ZRemembered::oops_do_forwarded_via_containing(const std::vector<ZRemembered
             from_addr = containing._addr;
             to_addr = ZGeneration::old()->relocate_or_remap_object(from_addr);
             const BaseObject* const toObj = to_object(to_addr);
-            object_size = toObj->GetSize(toObj->GetTypeInfo());
+            object_size = toObj->GetSize(toObj->GetTypeInfoInline());
         }
         const uintptr_t field_offset = untype(to_zaddress_unsafe(containing._field_addr)) - untype(from_addr);
         if (field_offset < object_size) {
@@ -126,7 +126,31 @@ bool ZRemembered::should_scan_page(ZPage* page) const
     return false;
 }
 
-bool ZRemembered::scan_page_and_clear_remset(ZPage* page) const
+static inline void PrefetchRemsetSlot(volatile zpointer* p)
+{
+    const zpointer obs = HeapSlotAt(p).GetFieldValue(std::memory_order_relaxed);
+    if (is_null_any(obs)) {
+        return;
+    }
+    if (LIKELY(ZPointer::is_load_good_or_null(obs))) {
+        const zaddress addr = ZPointer::uncolor(obs);
+        if (LIKELY(!is_null(addr) && Heap::IsHeapAddress(to_object(addr)))) {
+            ZPage* const targetPage = Heap::page(addr);
+            if (targetPage->IsYoungRegion()) {
+                targetPage->prefetch_livemap(addr);
+                __builtin_prefetch(to_object(addr), 0, 1);
+            }
+        }
+        return;
+    }
+    ZGeneration* const gen = ZBarrier::remap_generation(obs);
+    const zaddress_unsafe unsafe = ZPointer::uncolor_unsafe(obs);
+    if (ZForwarding* const fwd = gen->forwarding_table().get(unsafe)) {
+        fwd->prefetch_entry(unsafe, false);
+    }
+}
+
+bool ZRemembered::scan_page_and_clear_remset(ZPage* page, MarkThreadLocalStacks* stacks, MarkLiveCache* cache) const
 {
     const bool can_trust_live_bits =
         page->is_relocatable() && !ZGeneration::old()->is_phase_mark();
@@ -134,11 +158,31 @@ bool ZRemembered::scan_page_and_clear_remset(ZPage* page) const
     // ZGC zRemembered.cpp:127-168 scans one page inside a single STS-joined
     // interval; the only yield is between pages (zRemembered.cpp:536). A
     // mid-page yield lets a safepoint release the page under the scan.
-    const auto scan = [&](volatile zpointer* p) { result |= scan_field(p); };
+    constexpr size_t BatchSize = 16;
+    volatile zpointer* batch[BatchSize];
+    size_t count = 0;
+    const auto flushBatch = [&]() {
+        for (size_t i = 0; i < count; ++i) {
+            PrefetchRemsetSlot(batch[i]);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            result |= scan_field_on_page(batch[i], page, stacks, cache);
+        }
+        count = 0;
+    };
+    const auto scan = [&](volatile zpointer* p) {
+        batch[count++] = p;
+        if (count == BatchSize) {
+            flushBatch();
+        }
+    };
     if (!can_trust_live_bits) {
         page->oops_do_remembered(scan);
     } else if (page->is_marked()) {
         page->oops_do_remembered_in_live(scan);
+    }
+    if (count != 0) {
+        flushBatch();
     }
     if (ZVerifyRemembered) {
         // Order pointer self healing before clearing the previous remset bits.
@@ -169,7 +213,8 @@ struct ZRememberedScanForwardingContext {
     std::vector<ZRememberedSetContaining> _containing_array;
 };
 
-bool ZRemembered::scan_forwarding(ZForwarding* forwarding, void* context_void) const
+bool ZRemembered::scan_forwarding(ZForwarding* forwarding, void* context_void, MarkThreadLocalStacks* stacks,
+                                  MarkLiveCache* cache) const
 {
     auto* context = static_cast<ZRememberedScanForwardingContext*>(context_void);
     bool result = false;
@@ -179,11 +224,11 @@ bool ZRemembered::scan_forwarding(ZForwarding* forwarding, void* context_void) c
         fill_containing(&context->_containing_array, forwarding->page());
         forwarding->release_page();
         oops_do_forwarded_via_containing(&context->_containing_array, [&](volatile zpointer* p) {
-            result |= scan_field(p);
+            result |= scan_field_on_page(p, nullptr, stacks, cache);
         });
     } else {
         forwarding->relocated_remembered_fields_apply_to_published([&](volatile zpointer* field) {
-            result |= scan_field(field);
+            result |= scan_field_on_page(field, nullptr, stacks, cache);
         });
     }
     return result;
@@ -245,10 +290,19 @@ void ZRemembered::remap_current(ZRemsetTableIterator* iter)
 
 bool ZRemembered::scan_field(volatile zpointer* p) const
 {
+    return scan_field_on_page(p, nullptr, nullptr, nullptr);
+}
+
+bool ZRemembered::scan_field_on_page(volatile zpointer* p, ZPage* oldPage, MarkThreadLocalStacks* stacks,
+                                     MarkLiveCache* cache) const
+{
     RefField<>& field = HeapSlotAt(p);
-    const zaddress addr = ZBarrier::RemsetBarrierOnOopField(field);
-    if (!is_null(addr) && Heap::is_young(addr)) {
-        remember(p);
+    if (ZBarrier::RemsetBarrierOnOopField(field, stacks, cache)) {
+        if (oldPage != nullptr) {
+            oldPage->remember(p);
+        } else {
+            remember(p);
+        }
         return true;
     }
     return false;
@@ -287,25 +341,29 @@ public:
     void work_inner()
     {
         ZRememberedScanForwardingContext context;
-        if (!_mark->FollowWorkPartial()) {
+        const uint32_t workerId = WorkerThread::worker_id();
+        MarkContext markContext(_mark->NWorkers(), workerId, _mark->Stripes(), _mark->Stacks());
+        if (!_mark->FollowWork(markContext, true)) {
             return;
         }
+        MarkThreadLocalStacks* const stacks = &markContext.Stacks();
+        MarkLiveCache* const cache = &markContext.Cache();
         for (ZRemsetTableEntry entry; _remset_table_iterator.next(&entry);) {
             bool left_marking = false;
             ZForwarding* forwarding = entry._forwarding;
             ZPage* page = entry._page;
             if (forwarding != nullptr) {
-                bool found_roots = _remembered->scan_forwarding(forwarding, &context);
+                bool found_roots = _remembered->scan_forwarding(forwarding, &context, stacks, cache);
                 ZVerify::AfterScan(forwarding);
                 if (found_roots) {
-                    left_marking = !_mark->FollowWorkPartial();
+                    left_marking = !_mark->FollowWork(markContext, true);
                 }
             }
             if (page != nullptr) {
                 if (_remembered->should_scan_page(page)) {
-                    bool found_roots = _remembered->scan_page_and_clear_remset(page);
+                    bool found_roots = _remembered->scan_page_and_clear_remset(page, stacks, cache);
                     if (found_roots && !left_marking) {
-                        left_marking = !_mark->FollowWorkPartial();
+                        left_marking = !_mark->FollowWork(markContext, true);
                     }
                 }
                 _remembered->register_found_old(page);
@@ -315,7 +373,7 @@ public:
                 return;
             }
         }
-        _mark->FollowWorkComplete();
+        _mark->FollowWork(markContext, false);
     }
 
     void work() override

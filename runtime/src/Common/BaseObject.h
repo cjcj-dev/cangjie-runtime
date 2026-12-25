@@ -20,21 +20,22 @@ namespace MapleRuntime {
 class BaseObject {
 public:
     TypeInfo* GetTypeInfo() const;
+    inline TypeInfo* GetTypeInfoInline() const { return stateWord.GetTypeInfo(); }
 
-    inline bool HasRefField() const { return GetTypeInfo()->HasRefField(); }
+    inline bool HasRefField() const { return GetTypeInfoInline()->HasRefField(); }
 
-    inline bool IsWeakRef() const { return GetTypeInfo()->IsWeakRefType(); }
+    inline bool IsWeakRef() const { return GetTypeInfoInline()->IsWeakRefType(); }
 
     static ptrdiff_t referent_offset(BaseObject* object);
     static bool is_referent_field(BaseObject* obj, ptrdiff_t offset);
 
     inline bool IsValidObject() const { return stateWord.IsValidStateWord(); }
 
-    inline bool IsRawArray() const { return GetTypeInfo()->IsRawArray(); }
+    inline bool IsRawArray() const { return GetTypeInfoInline()->IsRawArray(); }
 
-    inline TypeInfo* GetComponentTypeInfo() const { return GetTypeInfo()->GetComponentTypeInfo(); }
+    inline TypeInfo* GetComponentTypeInfo() const { return GetTypeInfoInline()->GetComponentTypeInfo(); }
 
-    inline GCTib GetGCTib() const { return GetTypeInfo()->GetGCTib(); }
+    inline GCTib GetGCTib() const { return GetTypeInfoInline()->GetGCTib(); }
 
     template<typename Visitor>
     void ForEachRefField(const Visitor& visitor);

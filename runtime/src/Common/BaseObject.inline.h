@@ -71,7 +71,7 @@ static void ForEachElementInArray(ObjectPtr obj, TypeInfo* klass, const Visitor&
 template<typename Visitor>
 void BaseObject::ForEachRefField(const Visitor& visitor)
 {
-    ForEachRefField(visitor, GetTypeInfo());
+    ForEachRefField(visitor, GetTypeInfoInline());
 }
 
 template<typename Visitor>
@@ -91,7 +91,7 @@ void BaseObject::ForEachRefField(const Visitor& visitor, TypeInfo* typeInfo)
 template<typename Visitor>
 void BaseObject::ForEachRefInStruct(const Visitor& visitor, MAddress aggStart, MAddress aggEnd)
 {
-    TypeInfo* typeInfo = GetTypeInfo();
+    TypeInfo* typeInfo = GetTypeInfoInline();
     if (typeInfo->HasRefField()) {
         if (UNLIKELY(typeInfo->IsRawArray())) {
             ForEachAggRefFieldInArray(visitor, aggStart, aggEnd);

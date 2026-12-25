@@ -47,9 +47,9 @@ inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStac
         // The array worker already owns the mark bit and a live-byte cache.
         // For a leaf, accounting is the entire remaining MarkAndFollow job.
         if (cache != nullptr) {
-            CHECK_DETAIL(page->IsRelocatable(), "mark consumer requires a relocatable page");
+            DCHECK_D(page->IsRelocatable(), "mark consumer requires a relocatable page");
             BaseObject* object = to_object(address);
-            TypeInfo* klass = object->GetTypeInfo();
+            TypeInfo* klass = object->GetTypeInfoInline();
             if (!klass->HasRefField() && !klass->IsReferenceType()) {
                 if (incLive) {
                     cache->IncLive(page, AlignUp(object->GetSize(klass), page->object_alignment()));
