@@ -117,6 +117,7 @@ public class TreeSet<T> <: OrderedSet<T> where T <: Comparable<T> {
      * @return bool returns true if contained; otherwise, false.
      *
      */
+    @Frozen
     public func contains(element: T): Bool {
         return myMap.contains(element)
     }
@@ -139,6 +140,7 @@ public class TreeSet<T> <: OrderedSet<T> where T <: Comparable<T> {
      * @return Bool returns true if element is added; otherwise, false.
      *
      */
+    @Frozen
     public func add(element: T): Bool {
         return this.myMap.add(element, ()).isNone()
     }

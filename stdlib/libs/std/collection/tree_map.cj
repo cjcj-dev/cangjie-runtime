@@ -94,6 +94,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public func get(key: K): ?V {
         let sr = searchEntry(this.root, key)
         return match (sr.replaceNode) {
@@ -110,6 +111,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public func contains(key: K): Bool {
         searchEntry(this.root, key).replaceNode.isSome()
     }
@@ -140,6 +142,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public func add(key: K, value: V): Option<V> {
         //If the root node is full, split the root node.
         if (this.root.entrySize == MAX_ENTRY_SIZE) {
@@ -491,6 +494,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public operator func [](key: K): V {
         return match (this.get(key)) {
             case None => throw NoneValueException("Value does not exist.")
@@ -506,6 +510,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public operator func [](key: K, value!: V): Unit {
         this.add(key, value)
     }
@@ -758,6 +763,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Query the node location. */
+    @Frozen
     func searchEntry(node: ?Node<K, V>, key: K): SearchResult<K, V> {
         if (let Some(node) <- node) {
             var sr: SearchResult<K, V> = node.searchEntry(key)
@@ -779,6 +785,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Insert a node. */
+    @Frozen
     func inserEntry(node: Node<K, V>, entry: TreeMapEntry<K, V>): Option<V> {
         //Query the location to be inserted.
         let sr: SearchResult<K, V> = node.searchEntry(entry.key)
@@ -815,6 +822,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Split a node. */
+    @Frozen
     func splitNode(node: Node<K, V>, splitNode: Node<K, V>, index: Int64) {
         //Right node after splitting
         var rightNode: Node<K, V> = Node<K, V>(node)
@@ -1564,6 +1572,7 @@ class Node<K, V> where K <: Comparable<K> {
         return entrySize == 0
     }
 
+    @Frozen
     func searchEntry(key: K): SearchResult<K, V> {
         if (entrySize == 0) {
             return SearchResult(0, None)
@@ -1602,6 +1611,7 @@ class Node<K, V> where K <: Comparable<K> {
         return entries.get(index)
     }
 
+    @Frozen
     func insertEntry(entry: TreeMapEntry<K, V>): Option<V> {
         var sr = searchEntry(entry.key)
         match (sr.replaceNode) {
@@ -1616,6 +1626,7 @@ class Node<K, V> where K <: Comparable<K> {
         }
     }
 
+    @Frozen
     func insertEntry(index: Int64, entry: TreeMapEntry<K, V>): Unit {
         this.entries.add(entry, at: index)
     }
@@ -1632,6 +1643,7 @@ class Node<K, V> where K <: Comparable<K> {
         this.children.remove(at: index)
     }
 
+    @Frozen
     func insertChild(index: Int64, node: Node<K, V>) {
         this.children.add(node, at: index)
     }
