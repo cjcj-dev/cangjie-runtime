@@ -277,6 +277,7 @@ guest no_writer 5
 guest big_stream 6
 guest host_stream 7
 guest reactor 8 reactor
+guest mixed_deadlock 9
 check suite callback 0 'PASS wasip3_async'
 check suite start 0 'PASS wasip3_async'
 check deadlock callback 1 'waiting without a runnable task'
@@ -288,3 +289,4 @@ LIMIT=10 check no_writer callback 1 'waiting without a runnable task'
 check big_stream callback 0 'PASS 268435456 bytes'
 check host_stream callback 0 'PASS host stream'
 check reactor reactor 0 20260424
+LIMIT=2 check mixed_deadlock callback 1 'resuming a fiber suspended below the running one'

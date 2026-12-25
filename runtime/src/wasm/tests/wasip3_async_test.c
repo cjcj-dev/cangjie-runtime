@@ -14,6 +14,7 @@
 #define BIG_STREAM 6
 #define HOST_STREAM 7
 #define REACTOR 8
+#define MIXED_DEADLOCK 9
 #ifndef TEST_MODE
 #define TEST_MODE SUITE
 #endif
@@ -475,6 +476,13 @@ static void HostReader(void* unit, void* future, void* ti)
 }
 #endif
 
+static void LocalReaderTask(void* unit, void* future, void* ti)
+{
+    (void)unit; (void)ti;
+    ReadOnStack(NULL);
+    CJ_MCC_FutureNotifyAll(future);
+}
+
 static int Entry(void)
 {
     for (int i = 0; i < MAX_FUTURES; ++i) { cjw_add_root(&futures[i]); }
@@ -490,6 +498,13 @@ static int Entry(void)
         Join(0);
     }
     if (TEST_MODE == NO_WRITER) { ReadOnStack(NULL); }
+    if (TEST_MODE == MIXED_DEADLOCK) {
+        // Parent sleeps 3s on host clock while a child blocks on a local stream with no writer.
+        // Diagnosis must be immediate without waiting for the unrelated 3s host timer.
+        Start(0, LocalReaderTask);
+        CJ_MRT_Sleep(3000 * MS);
+        Join(0);
+    }
     if (TEST_MODE == BIG_STREAM) {
         big = calloc(BIG, 1);
         CHECK(big);

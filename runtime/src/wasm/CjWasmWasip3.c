@@ -122,20 +122,14 @@ static bool PeerIsLocal(uint32_t handle)
 }
 
 // The running fiber waits for code in this component, but no task is left to start and the fibers
-// below resume only after this one. It can never continue. Host events still tell whether a fiber
-// below could have.
+// below resume only after this one. It can never continue; do not block on unrelated host waits below.
 static void Stall(void)
 {
-    bool buried = false, host = false;
+    bool buried = false;
     for (Waiter* w = waiters; w; w = w->next) {
-        buried |= w->ready;
-        host |= !w->ready && !PeerIsLocal(w->handle);
+        buried |= w->ready || !PeerIsLocal(w->handle);
     }
     for (WordWait* w = wordWaits; w; w = w->next) { buried |= atomic_load(w->word) != w->expected; }
-    if (!buried && host) {
-        Block();
-        return;
-    }
     cjw_unsupported(buried ? "resuming a fiber suspended below the running one" :
         "waiting without a runnable task", CJW_RC_THREADS);
 }
