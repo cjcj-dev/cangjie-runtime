@@ -179,8 +179,9 @@ make_cangjie_lib(
     CANGJIE_STD_LIB_DEPENDS
         std-core
         std-collection.concurrent
-    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.objectpool.a
-    FLAGS -lcangjie-std-objectpoolFFI)
+    FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.objectpool.a
+        cangjie-std-objectpoolFFI)
 
 add_and_combine_static_lib(
     OUTPUT_NAME libcangjie-std-objectpool.a

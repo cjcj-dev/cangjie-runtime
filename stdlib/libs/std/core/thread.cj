@@ -278,27 +278,32 @@ public class Thread {
         _rtCJThreadHandleRefCount.fetchAdd(-1)
     }
 
+    private static func initCurrentThread(): Thread {
+        let thread = Thread()
+        // We should also set the runtime CJThread handle here
+        let rtCJThreadHandle = unsafe { CJ_MRT_GetCurrentCJThread() }
+        // `rtCJThreadHandle` is always not null.
+        if (rtCJThreadHandle.isNull()) {
+            throw Error("Internal error: invalid CJThread handle!")
+        }
+        thread.setRuntimeCJThreadHandle(rtCJThreadHandle)
+        setThreadObject(thread)
+        return thread
+    }
+
     // If a Cangjie thread is created without a Future object,
     // its Thread object will be lazy-constructed.
+    @Frozen
     public static prop currentThread: Thread {
         get() {
             if (isThreadObjectInited()) {
                 return getThreadObject()
-            } else {
-                let thread = Thread()
-                // We should also set the runtime CJThread handle here
-                let rtCJThreadHandle = unsafe { CJ_MRT_GetCurrentCJThread() }
-                // `rtCJThreadHandle` is always not null.
-                if (rtCJThreadHandle.isNull()) {
-                    throw Error("Internal error: invalid CJThread handle!")
-                }
-                thread.setRuntimeCJThreadHandle(rtCJThreadHandle)
-                setThreadObject(thread)
-                thread
             }
+            return initCurrentThread()
         }
     }
 
+    @Frozen
     public prop id: Int64 {
         get() {
             var cjThreadId = _id.load()

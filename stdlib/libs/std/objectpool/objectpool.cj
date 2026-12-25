@@ -10,9 +10,6 @@ package std.objectpool
 
 import std.collection.concurrent.*
 
-@FastNative
-foreign func CJ_Gettid(): UInt64
-
 const POOL_COUNT: UInt64 = 50 // count of LocalPool in each ObjectPool
 const MIN_SIZE: Int64 = 1 << 10
 const MAX_SIZE: Int64 = 1 << 31
@@ -30,8 +27,15 @@ public class ObjectPool<T> where T <: Object {
         this.resetFunc = resetFunc
     }
 
+    @Frozen
+    @OverflowWrapping
+    private static func shardIndex(): Int64 {
+        return Int64(UInt64(Thread.currentThread.id) % POOL_COUNT)
+    }
+
+    @Frozen
     public func get(): T {
-        if (let Some(object) <- pool[Int64(unsafe { CJ_Gettid() } % POOL_COUNT)].remove()) {
+        if (let Some(object) <- pool[shardIndex()].remove()) {
             if (let Some(resetFn) <- resetFunc) {
                 return resetFn(object)
             }
@@ -44,7 +48,8 @@ public class ObjectPool<T> where T <: Object {
         return newFunc()
     }
 
+    @Frozen
     public func put(item: T): Unit {
-        pool[Int64(unsafe { CJ_Gettid() } % POOL_COUNT)].add(item)
+        pool[shardIndex()].add(item)
     }
 }
