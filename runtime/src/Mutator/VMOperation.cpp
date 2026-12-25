@@ -10,6 +10,7 @@
 #include "Common/SuspendibleThreadSet.h"
 #include "Mutator/MutatorManager.h"
 #include "Mutator/ThreadLocal.h"
+#include "Mutator/ThreadSMR.h"
 
 namespace MapleRuntime {
 namespace {
@@ -198,6 +199,9 @@ void VMThread::loop()
 
 void VMThread::run()
 {
+    // HotSpot thread.hpp:174-175: keep a persistent SMR hazard slot for the
+    // VM thread so STW pauses and handshakes avoid per-handle SMR registration.
+    SMRThread smrThread;
     ThreadLocal::SetThreadType(ThreadType::VM_THREAD);
     {
         std::lock_guard<std::mutex> guard(lock);

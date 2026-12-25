@@ -649,15 +649,7 @@ void MutatorManager::StopTheWorld()
 
     AcquireMutatorManagementWLock();
 
-    size_t mutatorCount = GetMutatorCount();
-    if (UNLIKELY(mutatorCount == 0)) {
-        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
-        worldStopped.store(true, std::memory_order_release);
-        return;
-    }
-    SetSuspensionMutatorCount(static_cast<uint32_t>(mutatorCount));
-    DemandSuspensionForSync();
-    WaitUntilAllMutatorStopped();
+    (void)SuspendAndWaitForMutators();
 
     worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
     worldStopped.store(true, std::memory_order_release);
@@ -708,17 +700,9 @@ void MutatorManager::StartLightSync()
     saferegionStateChanged = saferegionEntered;
 #endif
 
-    size_t mutatorCount = GetMutatorCount();
-    if (UNLIKELY(mutatorCount == 0)) {
-        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
-        worldStopped.store(true, std::memory_order_release);
-    } else {
-        SetSuspensionMutatorCount(static_cast<uint32_t>(mutatorCount));
-        DemandSuspensionForSync();
-        WaitUntilAllMutatorStopped();
-        worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
-        worldStopped.store(true, std::memory_order_release);
-    }
+    (void)SuspendAndWaitForMutators();
+    worldStoppedOwner.store(ThreadLocal::GetThreadLocalData(), std::memory_order_relaxed);
+    worldStopped.store(true, std::memory_order_release);
 }
 
 void MutatorManager::StopLightSync() noexcept
@@ -754,49 +738,152 @@ void MutatorManager::StopLightSync() noexcept
 #endif
 }
 
-void MutatorManager::WaitUntilAllMutatorStopped()
+bool MutatorManager::SuspendAndWaitForMutators()
 {
-    uint64_t beginTime = TimeUtil::MilliSeconds();
-    std::list<Mutator*> unstoppedMutators;
-    auto func = [&unstoppedMutators](Mutator& mutator) {
-        if ((!mutator.InSaferegion())) {
-            unstoppedMutators.emplace_back(&mutator);
-        }
-    };
-    VisitAllMutators(func);
+    // HotSpot safepoint.cpp:202-275,346-376: under the exclusive thread-list
+    // lock, walk the ThreadsList once, arm every active mutator, and compact
+    // running mutators in place without heap-allocating std::list nodes.
+    constexpr size_t kInlineMutators = 64;
+    Mutator* inlineBuf[kInlineMutators];
+    std::vector<Mutator*> overflowBuf;
+    size_t count = 0;
 
-    size_t remainMutatorsSize = unstoppedMutators.size();
-    if (remainMutatorsSize == 0) {
-        return;
+    ThreadsListHandle threads;
+    threads.list()->visit_active([&](Mutator& thread) {
+        auto lock = thread.LockLifecycle();
+        if (thread.IsGCDetached()) { return; }
+        if (LIKELY(count < kInlineMutators)) {
+            inlineBuf[count++] = &thread;
+        } else {
+            if (overflowBuf.empty()) {
+                overflowBuf.reserve(kInlineMutators * 2);
+                overflowBuf.insert(overflowBuf.end(), inlineBuf, inlineBuf + kInlineMutators);
+            }
+            overflowBuf.push_back(&thread);
+            ++count;
+        }
+    });
+
+    if (UNLIKELY(count == 0)) {
+        return false;
     }
 
-    // Synchronize operation to ensure that all mutators complete phase transition
-    // Use unstoppedMutators to avoid traversing the entire mutatorList
+    Mutator** active = overflowBuf.empty() ? inlineBuf : overflowBuf.data();
+    SetSuspensionMutatorCount(static_cast<uint32_t>(count));
+    for (size_t i = 0; i < count; ++i) {
+        active[i]->SetSuspensionFlag(Mutator::SuspensionType::SUSPENSION_FOR_SYNC);
+    }
+    ArmAllThreadPolls();
+
+    size_t remaining = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!active[i]->InSaferegion()) {
+            active[remaining++] = active[i];
+        }
+    }
+    if (remaining != 0) {
+        WaitUntilMutatorsStopped(active, remaining);
+    }
+    return true;
+}
+
+void MutatorManager::WaitUntilMutatorsStopped(Mutator** unstopped, size_t remaining)
+{
+    // HotSpot safepoint.cpp:181-189,230-275 & handshake.cpp:109-187:
+    // compact remaining running mutators in place, spin briefly on multi-core
+    // hosts so active mutators hit polls without paying a syscall per check,
+    // then sleep 10us (first 1ms) / 1ms to avoid starving targets.
+    const size_t initialRemaining = remaining;
+    const uint64_t timeoutMs =
+        (((initialRemaining / STW_TIMEOUTS_THREADS_BASE_COUNT) * STW_TIMEOUTS_BASE_MS) + STW_TIMEOUTS_BASE_MS);
+    static const uint64_t spinLimitNs =
+        static_cast<uint64_t>(std::min(100U, 5U * (std::max(1U, std::thread::hardware_concurrency()) - 1U))) * 1000ULL;
+    constexpr uint64_t kShortBackoffLimitNs = 1000000ULL;
+
+    const uint64_t startNs = TimeUtil::NanoSeconds();
+    uint64_t lastProgressNs = startNs;
+    uint64_t timeoutStartMs = startNs / 1000000ULL;
     int timeoutTimes = 0;
+    uint32_t spinChecks = 0;
+    bool inBackoff = (spinLimitNs == 0);
+
     while (true) {
-        for (auto it = unstoppedMutators.begin(); it != unstoppedMutators.end();) {
-            Mutator* mutator = *it;
-            if (mutator->InSaferegion()) {
-                // current it(mutator) is finished by GC
-                it = unstoppedMutators.erase(it);
-            } else {
-                ++it; // skip current round & check it next round
+        size_t nextRemaining = 0;
+        for (size_t i = 0; i < remaining; ++i) {
+            Mutator* mutator = unstopped[i];
+            if (!mutator->InSaferegion()) {
+                unstopped[nextRemaining++] = mutator;
             }
         }
-
-        if (unstoppedMutators.size() == 0) {
+        if (nextRemaining == 0) {
             return;
         }
-
-        if (UNLIKELY(TimeUtil::MilliSeconds() - beginTime >
-            (((remainMutatorsSize / STW_TIMEOUTS_THREADS_BASE_COUNT) * STW_TIMEOUTS_BASE_MS) + STW_TIMEOUTS_BASE_MS))) {
+        if (nextRemaining != remaining) {
+            remaining = nextRemaining;
+            lastProgressNs = TimeUtil::NanoSeconds();
+            spinChecks = 0;
+            inBackoff = (spinLimitNs == 0);
+            continue;
+        }
+        if (!inBackoff) {
+            if ((++spinChecks & 63U) != 0) {
+#if defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#elif defined(__aarch64__)
+                __asm__ volatile("yield" ::: "memory");
+#endif
+                continue;
+            }
+            const uint64_t nowNs = TimeUtil::NanoSeconds();
+            if (nowNs - lastProgressNs < spinLimitNs) {
+#if defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#elif defined(__aarch64__)
+                __asm__ volatile("yield" ::: "memory");
+#endif
+                continue;
+            }
+            inBackoff = true;
+        }
+        const uint64_t nowNs = TimeUtil::NanoSeconds();
+        const uint64_t nowMs = nowNs / 1000000ULL;
+        if (UNLIKELY(nowMs - timeoutStartMs > timeoutMs)) {
             timeoutTimes++;
-            beginTime = TimeUtil::MilliSeconds();
+            timeoutStartMs = nowMs;
             DumpMutators(timeoutTimes);
         }
-
-        (void)sched_yield();
+        if (nowNs - startNs < kShortBackoffLimitNs) {
+            std::this_thread::sleep_for(std::chrono::microseconds(10));
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
+}
+
+void MutatorManager::WaitUntilAllMutatorStopped()
+{
+    constexpr size_t kInlineMutators = 64;
+    Mutator* inlineBuf[kInlineMutators];
+    std::vector<Mutator*> overflowBuf;
+    size_t remaining = 0;
+    VisitAllMutators([&](Mutator& mutator) {
+        if (mutator.InSaferegion()) { return; }
+        if (LIKELY(remaining < kInlineMutators)) {
+            inlineBuf[remaining++] = &mutator;
+        } else {
+            if (overflowBuf.empty()) {
+                overflowBuf.reserve(kInlineMutators * 2);
+                overflowBuf.insert(overflowBuf.end(), inlineBuf, inlineBuf + kInlineMutators);
+            }
+            overflowBuf.push_back(&mutator);
+            ++remaining;
+        }
+    });
+    if (remaining == 0) {
+        return;
+    }
+    Mutator** unstopped = overflowBuf.empty() ? inlineBuf : overflowBuf.data();
+    WaitUntilMutatorsStopped(unstopped, remaining);
 }
 
 

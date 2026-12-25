@@ -18,6 +18,10 @@ struct SMRState {
     ThreadsList* retired = nullptr;
     std::list<SMRThread*> executors;
     std::vector<uintptr_t> hazards;
+    // HotSpot threadSMR.hpp / threadSMR.cpp:557-567: double-checked fast-path
+    // flags avoid acquiring State().mutex on every ThreadsListHandle release.
+    std::atomic<size_t> deleteNotify{0};
+    std::atomic<bool> hasRetired{false};
 };
 SMRState& State()
 {
@@ -205,6 +209,11 @@ void ThreadsSMRSupport::free_list(ThreadsList* list)
         list->next = state.retired;
         state.retired = list;
     }
+    if (state.retired != nullptr) {
+        // Publish before scanning hazards so any concurrent reader clearing its
+        // hazard either lets us observe hazard == 0 or observes hasRetired.
+        state.hasRetired.store(true, std::memory_order_seq_cst);
+    }
     // threadSMR.cpp:932-938: gather every hazard ptr first, then an acquire
     // barrier, and only then read the nested reference counters. Reading the
     // counters before the hazards can miss a nested handoff that bumps the
@@ -232,6 +241,7 @@ void ThreadsSMRSupport::free_list(ThreadsList* list)
             delete candidate;
         }
     }
+    state.hasRetired.store(state.retired != nullptr, std::memory_order_release);
 }
 
 // Called under the registration/deletion lock, as in threadSMR.cpp:985.
@@ -257,7 +267,11 @@ void ThreadsSMRSupport::wait_until_not_protected(Mutator* thread)
 {
     auto& state = State();
     std::unique_lock<std::mutex> lock(state.mutex);
+    // HotSpot threadSMR.cpp:985,1021: publish deleteNotify before scanning
+    // hazards so SafeThreadsListPtr::release_stable_list takes the wakeup path.
+    state.deleteNotify.fetch_add(1, std::memory_order_seq_cst);
     state.released.wait(lock, [&] { return !is_a_protected_JavaThread(thread); });
+    state.deleteNotify.fetch_sub(1, std::memory_order_release);
 }
 
 void ThreadsSMRSupport::smr_delete(Mutator* thread)
@@ -316,8 +330,14 @@ void SafeThreadsListPtr::release_stable_list()
 {
     CHECK_DETAIL(thread->listPtr == this, "SMR handles must be released in stack order");
     thread->listPtr = previous;
-    thread->hazard.store(0);
-    if (hasRefCount) { heldList->nestedHandleCount.fetch_sub(1); }
-    ThreadsSMRSupport::release_stable_list_wake_up();
+    thread->hazard.store(0, std::memory_order_seq_cst);
+    if (hasRefCount) { heldList->nestedHandleCount.fetch_sub(1, std::memory_order_seq_cst); }
+    // HotSpot threadSMR.cpp:557-567: double-check delete_notify (and pending
+    // retired lists) before taking the global Thread-SMR lock.
+    auto& state = State();
+    if (UNLIKELY(state.deleteNotify.load(std::memory_order_seq_cst) != 0 ||
+                 state.hasRetired.load(std::memory_order_seq_cst))) {
+        ThreadsSMRSupport::release_stable_list_wake_up();
+    }
 }
 } // namespace MapleRuntime

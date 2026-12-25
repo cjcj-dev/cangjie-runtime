@@ -18,6 +18,7 @@
 #include "Base/LogFile.h"
 #include "Base/Panic.h"
 #include "Mutator/ThreadLocal.h"
+#include "Mutator/ThreadSMR.h"
 #include "Mutator/VMOperation.h"
 #include "Common/SuspendibleThreadSet.h"
 #include "Mutator/MutatorManager.h"
@@ -279,6 +280,9 @@ void* WorkerThread::entry(void* arg)
 
 void WorkerThread::run()
 {
+    // HotSpot thread.hpp:174-175: keep a persistent SMR hazard slot per GC
+    // worker so root/relocation thread iterators avoid per-handle registration.
+    SMRThread smrThread;
     while (true) {
         _dispatcher->worker_run_task();
         if (_exit_requested) {
