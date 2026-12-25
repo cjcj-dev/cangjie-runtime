@@ -160,6 +160,14 @@ int64_t CJ_CORE_CountOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
     return total;
 }
 
+#if defined(__ELF__)
+/* Preserve DSO ABI trampolines for precompiled binaries that inlined older @Frozen std.core String methods. */
+extern int64_t CJ_CORE_CompatIndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
+    __asm__("std.core:CJ_CORE_IndexOfByte") __attribute__((alias("CJ_CORE_IndexOfByte")));
+extern int64_t CJ_CORE_CompatCountOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
+    __asm__("std.core:CJ_CORE_CountOfByte") __attribute__((alias("CJ_CORE_CountOfByte")));
+#endif
+
 int64_t* CJ_CORE_CountAndIndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
 {
     if (orgSize < 0) {

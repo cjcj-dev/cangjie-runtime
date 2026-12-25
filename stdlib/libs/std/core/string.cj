@@ -16,12 +16,6 @@ func vectorCompare32(arr1: RawArray<Byte> @local?, offset1: Int64, arr2: RawArra
 @Intrinsic
 func vectorCompare32(arr1: RawArray<Byte>, offset1: Int64, arr2: RawArray<Byte>, offset2: Int64): Int64
 
-@FastNative
-foreign func CJ_CORE_IndexOfByte(data: CPointer<Byte>, length: Int64, target: Byte): Int64
-
-@FastNative
-foreign func CJ_CORE_CountOfByte(data: CPointer<Byte>, length: Int64, target: Byte): Int64
-
 @Intrinsic
 func vectorIndexByte32(arr: RawArray<Byte>, offset: Int64, target: Byte): Int64
 
@@ -867,26 +861,37 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         var i = fromIndex
         let rawptr = this.myData
         var begin = Int64(this.start) + i
-        // Probe nearby bytes before paying the pinning cost for a long search.
-        let limit = if (size - i >= 2048) { i + 512 } else { size }
-        while (i + VECTOR_OFFSET_32 <= limit) {
+        let len = size
+        while (i + 128 <= len) {
+            let r0 = vectorIndexByte32(rawptr, begin, b)
+            if (r0 != 32) {
+                return i + r0
+            }
+            let r1 = vectorIndexByte32(rawptr, begin + 32, b)
+            if (r1 != 32) {
+                return i + 32 + r1
+            }
+            let r2 = vectorIndexByte32(rawptr, begin + 64, b)
+            if (r2 != 32) {
+                return i + 64 + r2
+            }
+            let r3 = vectorIndexByte32(rawptr, begin + 96, b)
+            if (r3 != 32) {
+                return i + 96 + r3
+            }
+            i += 128
+            begin += 128
+        }
+        while (i + VECTOR_OFFSET_32 <= len) {
             let vecCmpRes: Int64 = vectorIndexByte32(rawptr, begin, b)
-            // when any position byte is matched, return a value different from 32
             if (vecCmpRes != 32) {
                 return i + vecCmpRes
             }
             i += VECTOR_OFFSET_32
             begin += VECTOR_OFFSET_32
         }
-
-        if (limit < size) {
-            let ptr = acquireRaw()
-            let pos = unsafe { CJ_CORE_IndexOfByte(ptr + i, size - i, b) }
-            releaseRaw(ptr)
-            return if (pos < 0) { -1 } else { i + pos }
-        }
-        for (j in i..size) {
-            if (arrayGetUnchecked(this.myData, Int64(this.start) + j) == b) {
+        for (j in i..len) {
+            if (arrayGetUnchecked(rawptr, Int64(this.start) + j) == b) {
                 return j
             }
         }
@@ -1075,14 +1080,11 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (str.length == 0) {
             return utf8RuneSize(myData, Int64(start), Int64(length)) + 1
         }
+        if (str.length == 1) {
+            let b = arrayGetUnchecked(str.myData, Int64(str.start))
+            return countOfByte(myData, Int64(start), size, b)
+        }
         unsafe {
-            if (str.length == 1) {
-                let b = arrayGetUnchecked(str.myData, Int64(str.start))
-                let ptr = acquireRaw()
-                let count = CJ_CORE_CountOfByte(ptr, size, b)
-                releaseRaw(ptr)
-                return count
-            }
             var ptr1: CPointer<UInt8> = this.acquireRaw()
             var ptr2: CPointer<UInt8> = str.acquireRaw()
             var res: Int64 = CJ_CORE_CountString(ptr1, ptr2, size, str.size)
@@ -1902,24 +1904,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (size < strLen) {
             return false
         }
-        if (strLen < STRING_C_THRESHOLD) {
-            for (i in 0..strLen) {
-                if (arrayGetUnchecked(this.myData, Int64(start) + i) !=
-                    arrayGetUnchecked(prefix.myData, Int64(prefix.start) + i)) {
-                    return false
-                }
-            }
-            return true
-        }
-        var res: Int64 = 0
-        unsafe {
-            var handle1: CPointer<UInt8> = acquireRawData<UInt8>(this.myData) + Int64(this.start)
-            var handle2: CPointer<UInt8> = acquireRawData<UInt8>(prefix.myData) + Int64(prefix.start)
-            res = CJ_CORE_StringMemcmp(handle1, handle2, UIntNative(strLen))
-            releaseRawData<UInt8>(this.myData, handle1 - Int64(this.start))
-            releaseRawData<UInt8>(prefix.myData, handle2 - Int64(prefix.start))
-        }
-        return res == 0
+        return compareBytes(this.myData, Int64(this.start), prefix.myData, Int64(prefix.start), strLen) == 0
     }
     @Frozen
     @OverflowWrapping
@@ -1961,25 +1946,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return false
         }
         let distance: Int64 = size - strLen
-        if (strLen < STRING_C_THRESHOLD) {
-            for (i in 0..strLen) {
-                if (arrayGetUnchecked(this.myData, Int64(start) + distance + i) !=
-                    arrayGetUnchecked(suffix.myData, Int64(suffix.start) + i)) {
-                    return false
-                }
-            }
-            return true
-        }
-
-        var res: Int64 = 0
-        unsafe {
-            var handle1: CPointer<UInt8> = acquireRawData<UInt8>(this.myData) + Int64(this.start)
-            var handle2: CPointer<UInt8> = acquireRawData<UInt8>(suffix.myData) + Int64(suffix.start)
-            res = CJ_CORE_StringMemcmp(handle1 + distance, handle2, UIntNative(strLen))
-            releaseRawData<UInt8>(this.myData, handle1 - Int64(this.start))
-            releaseRawData<UInt8>(suffix.myData, handle2 - Int64(suffix.start))
-        }
-        return res == 0
+        return compareBytes(this.myData, Int64(this.start) + distance, suffix.myData, Int64(suffix.start), strLen) == 0
     }
     @Frozen
     @OverflowWrapping
@@ -1993,13 +1960,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return false
         }
         let distance: Int64 = size - strLen
-        for (i in 0..strLen) {
-            if (arrayGetUnchecked(this.myData, Int64(start) + distance + i) !=
-                arrayGetUnchecked(suffix.myData, Int64(suffix.start) + i)) {
-                return false
-            }
-        }
-        true
+        compareBytes(this.myData, Int64(this.start) + distance, suffix.myData, Int64(suffix.start), strLen) == 0
     }
 
     @Frozen
@@ -2014,13 +1975,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return false
         }
         let distance: Int64 = size - strLen
-        for (i in 0..strLen) {
-            if (arrayGetUnchecked(this.myData, Int64(start) + distance + i) !=
-                arrayGetUnchecked(suffix.myData, Int64(suffix.start) + i)) {
-                return false
-            }
-        }
-        true
+        compareBytes(this.myData, Int64(this.start) + distance, suffix.myData, Int64(suffix.start), strLen) == 0
     }
 
     /**
@@ -3562,24 +3517,120 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
 }
 
 @When[backend == "cjnative"]
+@Frozen
 @OverflowWrapping
-func utf8RuneSize(arr: RawArray<UInt8>, start: Int64, length: Int64): Int64 {
-    if (length < STRING_C_THRESHOLD) {
-        var utf32Size = 0
-        for (i in length - 1..=0 : -1) {
-            if ((arrayGet<UInt8>(arr, start + i) & 0xC0) != 0x80) {
-                utf32Size++
+func swarRead8(arr: RawArray<UInt8>, offset: Int64): UInt64 {
+    return UInt64(arrayGetUnchecked<UInt8>(arr, offset)) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 8) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 16) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 3)) << 24) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 4)) << 32) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 5)) << 40) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 6)) << 48) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 7)) << 56)
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarZeroByteFlags(x: UInt64): UInt64 {
+    let m7f: UInt64 = 0x7F7F_7F7F_7F7F_7F7Fu64
+    return (!(((x & m7f) + m7f) | x | m7f)) >> 7
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func countOfByte(arr: RawArray<UInt8>, start: Int64, length: Int64, target: Byte): Int64 {
+    if (length <= 0) {
+        return 0
+    }
+    let end = start + length
+    var pos = start
+    var total: Int64 = 0
+    let splat: UInt64 = UInt64(target) * 0x0101_0101_0101_0101u64
+
+    if (IS_SIMD_SUPPORTED && length >= VECTOR_OFFSET_32) {
+        var acc: UInt64 = 0u64
+        var blocks: Int64 = 0
+        while (pos + VECTOR_OFFSET_32 <= end) {
+            if (vectorIndexByte32(arr, pos, target) != 32) {
+                acc += swarZeroByteFlags(swarRead8(arr, pos) ^ splat)
+                acc += swarZeroByteFlags(swarRead8(arr, pos + 8) ^ splat)
+                acc += swarZeroByteFlags(swarRead8(arr, pos + 16) ^ splat)
+                acc += swarZeroByteFlags(swarRead8(arr, pos + 24) ^ splat)
+                blocks++
+                if (blocks == 7) {
+                    total += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+                    acc = 0u64
+                    blocks = 0
+                }
             }
+            pos += VECTOR_OFFSET_32
         }
-        return utf32Size
+        if (blocks != 0) {
+            total += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+        }
+    } else if (length >= 8) {
+        var acc: UInt64 = 0u64
+        var words: Int64 = 0
+        while (pos + 8 <= end) {
+            acc += swarZeroByteFlags(swarRead8(arr, pos) ^ splat)
+            words++
+            if (words == 28) {
+                total += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+                acc = 0u64
+                words = 0
+            }
+            pos += 8
+        }
+        if (words != 0) {
+            total += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+        }
     }
 
-    unsafe {
-        let pointer: CPointer<UInt8> = acquireRawData<UInt8>(arr) + start
-        let utf32Size = CJ_CORE_StringSize(pointer, length)
-        releaseRawData(arr, pointer - start)
-        return utf32Size
+    while (pos < end) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == target) {
+            total++
+        }
+        pos++
     }
+    return total
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func utf8RuneSize(arr: RawArray<UInt8>, start: Int64, length: Int64): Int64 {
+    if (length <= 0) {
+        return 0
+    }
+    let end = start + length
+    var pos = start
+    var contTotal: Int64 = 0
+    if (length >= 8) {
+        var acc: UInt64 = 0u64
+        var words: Int64 = 0
+        while (pos + 8 <= end) {
+            let w = swarRead8(arr, pos)
+            acc += ((w & !(w << 1)) & 0x8080_8080_8080_8080u64) >> 7
+            words++
+            if (words == 28) {
+                contTotal += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+                acc = 0u64
+                words = 0
+            }
+            pos += 8
+        }
+        if (words != 0) {
+            contTotal += Int64((acc * 0x0101_0101_0101_0101u64) >> 56)
+        }
+    }
+    while (pos < end) {
+        if ((arrayGetUnchecked<UInt8>(arr, pos) & 0xC0u8) == 0x80u8) {
+            contTotal++
+        }
+        pos++
+    }
+    return length - contTotal
 }
 
 @When[backend == "cjnative"]

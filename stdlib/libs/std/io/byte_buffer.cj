@@ -8,18 +8,6 @@
 
 package std.io
 
-@FastNative
-foreign func CJ_CORE_IndexOfByte(orgStr: CPointer<UInt8>, orgSize: Int64, pat: UInt8): Int64
-
-@FastNative
-foreign func CJ_CORE_IndexOfString(
-    orgStr: CPointer<UInt8>,
-    subStr: CPointer<UInt8>,
-    orgSize: Int64,
-    subSize: Int64,
-    start: Int64
-): Int64
-
 /**
  * A ByteBuffer obtains a Byte Array to operate the Byte as Stream.
  * ByteBuffer is meant for writing and reading byte streams.

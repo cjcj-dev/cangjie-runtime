@@ -55,12 +55,6 @@ unsafe func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<U
 foreign func strlen(str: CPointer<UInt8>): UIntNative
 
 @FastNative
-foreign func CJ_CORE_StringMemcmp(str1: CPointer<UInt8>, str2: CPointer<UInt8>, n: UIntNative): Int64
-
-@FastNative
-foreign func CJ_CORE_StringSize(str: CPointer<UInt8>, len: Int64): Int64
-
-@FastNative
 foreign func CJ_CORE_Float64ToCPointer(num: Float64): CPointer<UInt8>
 
 @FastNative

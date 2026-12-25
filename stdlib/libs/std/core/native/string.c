@@ -115,6 +115,12 @@ extern int64_t CJ_CORE_StringMemcmp(const uint8_t* str1, const uint8_t* str2, co
     return memcmp(str1, str2, n);
 }
 
+#if defined(__ELF__)
+/* Preserve DSO ABI trampoline for precompiled binaries that inlined older @Frozen std.core String methods. */
+extern int64_t CJ_CORE_CompatStringMemcmp(const uint8_t* str1, const uint8_t* str2, const size_t n)
+    __asm__("std.core:CJ_CORE_StringMemcmp") __attribute__((alias("CJ_CORE_StringMemcmp")));
+#endif
+
 extern int64_t CJ_CORE_IndexOfString(
     const uint8_t* orgStr, const uint8_t* subStr, int64_t orgSize, int64_t subSize, int64_t start);
 extern int64_t CJ_CORE_LastIndexOfString(

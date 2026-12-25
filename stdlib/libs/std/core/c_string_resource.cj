@@ -57,14 +57,19 @@ extend CString <: ToString {
         return Int64(len)
     }
 
+    @Frozen
     public func isEmpty(): Bool {
-        return size() == 0
+        let chars = getChars()
+        return chars.isNull() || unsafe { chars.read() } == 0u8
     }
 
+    @Frozen
     public func isNotEmpty(): Bool {
         return !isEmpty()
     }
 
+    @Frozen
+    @OverflowWrapping
     public func startsWith(prefix: CString): Bool {
         let chars = getChars()
         if (chars.isNull()) {
@@ -74,13 +79,21 @@ extend CString <: ToString {
         if (prefixChars.isNull()) {
             return false
         }
-        let len = unsafe { strlen(chars) }
-        let prefixLen = unsafe { strlen(prefixChars) }
-        if (len < prefixLen) {
-            return false
+        if (chars.toUIntNative() == prefixChars.toUIntNative()) {
+            return true
         }
-        let cmpRet = unsafe { CJ_CORE_StringMemcmp(chars, prefixChars, prefixLen) }
-        return cmpRet == 0
+        var i: Int64 = 0
+        while (true) {
+            let p = unsafe { prefixChars.read(i) }
+            if (p == 0u8) {
+                return true
+            }
+            if (unsafe { chars.read(i) } != p) {
+                return false
+            }
+            i++
+        }
+        return true
     }
 
     public func endsWith(suffix: CString): Bool {
