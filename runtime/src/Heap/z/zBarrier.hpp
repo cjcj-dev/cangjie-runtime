@@ -39,9 +39,12 @@ public:
     static void MarkYoungGoodBarrierOnOopField(NativeSlot& field);
     static void MarkBarrierOnOldOopField(RefField<>& field, bool finalizable, MarkThreadLocalStacks* stacks = nullptr,
                                          MarkLiveCache* cache = nullptr);
-    static void MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks = nullptr);
-    static void MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks);
-    static void MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks);
+    static void MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks = nullptr,
+                                           MarkLiveCache* cache = nullptr);
+    static void MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks,
+                                                    MarkLiveCache* cache = nullptr);
+    static void MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks,
+                                           MarkLiveCache* cache = nullptr);
     static zaddress RemsetBarrierOnOopField(RefField<>& field);
 
 
@@ -120,7 +123,8 @@ public:
     static zaddress MarkSlowPath(zaddress address);
     static zaddress MarkFromOldSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr,
                                         MarkLiveCache* cache = nullptr);
-    static zaddress MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr);
+    static zaddress MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks = nullptr,
+                                          MarkLiveCache* cache = nullptr);
     template<bool resurrect, bool gcThread, bool follow, bool finalizable>
     static void Mark(zaddress addr);
     static void MarkBarrierOnOopField(RefField<>& field, bool finalizable);

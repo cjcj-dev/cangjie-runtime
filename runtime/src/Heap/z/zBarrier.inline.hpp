@@ -152,19 +152,23 @@ inline void ZBarrier::MarkBarrierOnOldOopField(RefField<>& field, bool finalizab
 }
 
 // ZZBarrier::mark_barrier_on_young_oop_field, zBarrier.inline.hpp:662-666.
-inline void ZBarrier::MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks)
+inline void ZBarrier::MarkBarrierOnYoungOopField(RefField<>& field, MarkThreadLocalStacks* stacks,
+                                                 MarkLiveCache* cache)
 {
     const zpointer observed = field.GetFieldValue(std::memory_order_relaxed);
-    MarkBarrierOnYoungOopFieldPreloaded(field, observed, stacks);
+    MarkBarrierOnYoungOopFieldPreloaded(field, observed, stacks, cache);
 }
 
-inline void ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed, MarkThreadLocalStacks* stacks)
+inline void ZBarrier::MarkBarrierOnYoungOopFieldPreloaded(RefField<>& field, zpointer observed,
+                                                          MarkThreadLocalStacks* stacks, MarkLiveCache* cache)
 {
-    (void)MarkBarrier(IsStoreGoodOrNullAnyFastPath, [stacks](zaddress addr) { return MarkFromYoungSlowPath(addr, stacks); },
+    (void)MarkBarrier(IsStoreGoodOrNullAnyFastPath,
+                      [stacks, cache](zaddress addr) { return MarkFromYoungSlowPath(addr, stacks, cache); },
                       ColorStoreGood, field, observed);
 }
 
-inline void ZBarrier::MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks)
+inline void ZBarrier::MarkBarrierOnYoungOopPairs(zpointer* start, size_t length, MarkThreadLocalStacks* stacks,
+                                                 MarkLiveCache* cache)
 {
 #if defined(MRT_DEBUG) && MRT_DEBUG == 1
     z_verify_safepoints_are_blocked();
@@ -183,7 +187,7 @@ inline void ZBarrier::MarkBarrierOnYoungOopPairs(zpointer* start, size_t length,
         // color flip. Each slot still needs its own conditional heal.
         if (observed != previous) {
             previous = observed;
-            healed = ColorStoreGood(MarkFromYoungSlowPath(make_load_good(observed), stacks), observed);
+            healed = ColorStoreGood(MarkFromYoungSlowPath(make_load_good(observed), stacks, cache), observed);
         }
         self_heal(IsStoreGoodOrNullAnyFastPath, field.AsZPointer(), observed, healed, false);
     }

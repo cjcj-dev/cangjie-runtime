@@ -120,18 +120,22 @@ zaddress ZBarrier::MarkSlowPath(zaddress address)
 }
 
 // ZZBarrier::mark_from_young_slow_path, zBarrier.cpp:158-183.
-zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks)
+zaddress ZBarrier::MarkFromYoungSlowPath(zaddress address, MarkThreadLocalStacks* stacks, MarkLiveCache* cache)
 {
     auto& young = (*ZGeneration::young());
     ASSERT(young.IsPhaseMark());
     if (is_null(address)) return address;
     auto* page = Heap::page(address);
     if (page->IsYoungRegion()) {
-        young.Mark().MarkObject<false, true, true, false>(address, page, stacks);
+        young.Mark().MarkObject<false, true, true, false>(address, page, stacks, cache);
         return address;
     }
     if (young.IsMajorRoots()) {
-        (*ZGeneration::old()).MarkObject<false, true, true, false>(address);
+        auto& old = (*ZGeneration::old());
+        ASSERT(old.IsPhaseMark());
+        // Reuse the already-resolved old page; keep young worker's live cache
+        // strictly scoped to young pages.
+        old.Mark().MarkObject<false, true, true, false>(address, page, nullptr, nullptr);
         return address;
     }
     return address;

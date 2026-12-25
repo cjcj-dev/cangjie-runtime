@@ -127,7 +127,7 @@ public:
 private:
     bool RebalanceWork(MarkContext& context, size_t workerId);
     static bool is_array(TypeInfo* type);
-    void follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, TypeInfo* klass, bool finalizable);
+    void follow_object(MarkContext& ctx, BaseObject* object, TypeInfo* klass, bool finalizable);
     void push_partial_array(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);
     void follow_array_elements_small(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);
     void follow_array_elements_large(MarkContext& ctx, zpointer* start, size_t length, bool finalizable, size_t stride);

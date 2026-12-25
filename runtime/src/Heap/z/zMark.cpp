@@ -584,7 +584,7 @@ void ZMark::MarkAndFollow(MarkContext& ctx, const MarkStackEntry& entry)
                 return;
             }
         }
-        follow_object(ctx.Stacks(), object, klass, finalizable);
+        follow_object(ctx, object, klass, finalizable);
     }
 }
 
@@ -891,10 +891,11 @@ void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_
 {
     DCHECK_D(length <= MarkPartialArray::MIN_LENGTH / stride, "Too large, should be split");
     auto& stacks = ctx.Stacks();
+    auto& cache = ctx.Cache();
     const bool young = generation == MarkingStacks::MarkingGeneration::YOUNG;
     if (stride == 2) {
         if (young) {
-            ZBarrier::MarkBarrierOnYoungOopPairs(start, length, &stacks);
+            ZBarrier::MarkBarrierOnYoungOopPairs(start, length, &stacks, &cache);
         } else if (finalizable) {
             mark_barrier_on_old_oop_array<2, true>(ctx, start, length);
         } else {
@@ -902,7 +903,7 @@ void ZMark::follow_array_elements_small(MarkContext& ctx, zpointer* start, size_
         }
     } else if (young) {
         for (size_t i = 0; i < length; ++i) {
-            ZBarrier::MarkBarrierOnYoungOopField(HeapSlotAt(start + i), &stacks);
+            ZBarrier::MarkBarrierOnYoungOopField(HeapSlotAt(start + i), &stacks, &cache);
         }
     } else if (finalizable) {
         mark_barrier_on_old_oop_array<1, true>(ctx, start, length);
@@ -961,6 +962,7 @@ void ZMark::follow_partial_array(MarkContext& ctx, const MarkStackEntry& entry, 
 template <bool finalizable, ZGenerationIdOptional generation>
 class ZMarkBarrierFollowOopClosure final : public OopIterateClosure {
     MarkThreadLocalStacks& stacks;
+    MarkLiveCache& cache;
     static ReferenceDiscoverer* discoverer()
     {
         if (!finalizable) {
@@ -970,16 +972,17 @@ class ZMarkBarrierFollowOopClosure final : public OopIterateClosure {
         }
     }
 public:
-    explicit ZMarkBarrierFollowOopClosure(MarkThreadLocalStacks& stacks)
-        : OopIterateClosure(discoverer()), stacks(stacks) {}
+    explicit ZMarkBarrierFollowOopClosure(MarkContext& ctx)
+        : OopIterateClosure(discoverer()), stacks(ctx.Stacks()), cache(ctx.Cache()) {}
     void do_oop(RefField<>* field) override
     {
         switch (generation) {
             case ZGenerationIdOptional::young:
-                ZBarrier::MarkBarrierOnYoungOopField(*field, &stacks);
+                ZBarrier::MarkBarrierOnYoungOopField(*field, &stacks, &cache);
                 break;
             case ZGenerationIdOptional::old:
-                ZBarrier::MarkBarrierOnOldOopField(*field, finalizable, &stacks);
+                ZBarrier::MarkBarrierOnOldOopField(*field, finalizable, &stacks,
+                                                   finalizable ? nullptr : &cache);
                 break;
             case ZGenerationIdOptional::none:
                 ZBarrier::MarkBarrierOnOopField(*field, finalizable);
@@ -989,18 +992,18 @@ public:
 };
 
 // ZGC zMark.cpp:371-392: select the static closure before VM enumeration.
-void ZMark::follow_object(MarkThreadLocalStacks& stacks, BaseObject* object, TypeInfo* klass, bool finalizable)
+void ZMark::follow_object(MarkContext& ctx, BaseObject* object, TypeInfo* klass, bool finalizable)
 {
     if (generation == MarkingStacks::MarkingGeneration::MAJOR) {
         if (finalizable) {
-            ZMarkBarrierFollowOopClosure<true, ZGenerationIdOptional::old> closure(stacks);
+            ZMarkBarrierFollowOopClosure<true, ZGenerationIdOptional::old> closure(ctx);
             ZIterator::oop_iterate(object, klass, &closure);
         } else {
-            ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::old> closure(stacks);
+            ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::old> closure(ctx);
             ZIterator::oop_iterate(object, klass, &closure);
         }
     } else {
-        ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure(stacks);
+        ZMarkBarrierFollowOopClosure<false, ZGenerationIdOptional::young> closure(ctx);
         ZIterator::oop_iterate(object, klass, &closure);
     }
 }

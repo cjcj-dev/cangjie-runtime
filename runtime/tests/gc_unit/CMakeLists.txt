@@ -151,6 +151,7 @@ set(GC_UNIT_SOURCES
     test_find_function_by_pc.cpp
     test_stack_object_typeinfo_membership.cpp
     test_securec.cpp
+    test_zgc_latency_opt.cpp
 )
 
 add_executable(cj_gc_unit ${GC_UNIT_SOURCES})
