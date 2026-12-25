@@ -141,18 +141,50 @@ public struct CjwChunk {
     public var blocks: CPointer<CjwBlock> = CPointer<CjwBlock>()
 }
 
+// The allocation fast path reads single fields by index (CUR_*), because a CPointer read copies the
+// whole struct. The offsets of CjwBlock, CjwChunk and CjwAllocCursor below are the wasm32 ones.
 @C
 public struct CjwAllocCursor {
+    public var freeCache: UInt64 = 0u64                            // free cells left in the current word
+    public var wordMask: UInt64 = 0u64                             // cell starts of the current word
+    public var wordPtr: CPointer<UInt64> = CPointer<UInt64>()      // allocation bits of the current word
+    public var wordBase: CPointer<UInt8> = CPointer<UInt8>()       // address of bit 0 of the current word
+    public var cell: UInt32 = 0u32                                 // bytes per cell, constant per class
+    public var fresh: UInt32 = 0u32                                // the free cells are already zero
     public var block: CPointer<CjwBlock> = CPointer<CjwBlock>()
     public var bits: CPointer<UInt64> = CPointer<UInt64>()
-    public var base: UInt32 = 0u32
+    public var base: CPointer<UInt8> = CPointer<UInt8>()
     public var word: UInt32 = 0u32
-    public var freeCache: UInt64 = 0u64
-    public var fresh: UInt8 = 0u8
-    public var pad0: UInt8 = 0u8
-    public var pad1: UInt16 = 0u16
-    public var pad2: UInt32 = 0u32
 }
+
+// CjwAllocCursor fields as an index into 8-byte (CUR64_*) or 4-byte (CUR_*) elements.
+const CUR64_FREE: Int64 = 0
+const CUR64_MASK: Int64 = 1
+const CUR_WORD_PTR: Int64 = 4
+const CUR_WORD_BASE: Int64 = 5
+const CUR_CELL: Int64 = 6
+const CUR_FRESH: Int64 = 7
+const CUR_BLOCK: Int64 = 8
+const CUR_BITS: Int64 = 9
+const CUR_BASE: Int64 = 10
+const CUR_WORD: Int64 = 11
+
+// CjwBlock fields as an index into 4-byte (BLK_*), 2-byte (BLK16_*) or 1-byte (BLK8_*) elements.
+const BLK_CHUNK: Int64 = 0
+const BLK_NEXT: Int64 = 1
+const BLK_RUN: Int64 = 3
+const BLK16_USED: Int64 = 8
+const BLK16_MARK_COUNT: Int64 = 9
+const BLK8_KIND: Int64 = 20
+const BLK8_CLS: Int64 = 21
+const BLK8_FLAGS: Int64 = 22
+
+// CjwChunk fields as an index into 4-byte elements.
+const CHK_BASE: Int64 = 1
+const CHK_NBLOCKS: Int64 = 2
+const CHK_ALLOC_BITS: Int64 = 3
+const CHK_MARK_BITS: Int64 = 4
+const CHK_BLOCKS: Int64 = 5
 
 // ---- Heap Global State --------------------------------------------------------
 // Always null: linear memory starts at address 0. A variable rather than a constant,
@@ -170,6 +202,7 @@ public var g_heapMaxAddr: UInt64 = 0u64
 public var g_gcMemEnd: UInt64 = 0u64
 
 public var g_partialBlocks: UInt32 = 0u32
+public var g_partialTails: UInt32 = 0u32
 public var g_cursors: UInt32 = 0u32
 
 // Class tables (allocated once at init; avoids VArray bounds-check exception emission under @NoHeapAlloc)
@@ -178,6 +211,17 @@ public var g_granuleToClass: UInt32 = 0u32      // [257]
 public var g_classDivMagic: UInt32 = 0u32     // [29]
 public var g_classCellMask: UInt32 = 0u32     // [29 * 8]
 public var g_classCells: UInt32 = 0u32        // [29]
+
+// Typed copies of the tables on the hot paths: no g_memBase load per access.
+public var g_granuleCursor: CPointer<CPointer<CjwAllocCursor>> = CPointer<CPointer<CjwAllocCursor>>() // [257]
+public var g_hotPageDir: CPointer<CPointer<CjwChunk>> = CPointer<CPointer<CjwChunk>>()
+public var g_hotClassBytes: CPointer<UInt16> = CPointer<UInt16>()
+
+// Bytes the fast path may still allocate before allocSlow must run (CjWasmHeap.c:93-94). It is 0
+// before the heap is set up, during a collection, and while finalizers wait to be drained.
+// flushFastBytes moves g_fastBudget - g_fastRemain into the statistics.
+public var g_fastBudget: UInt32 = 0u32
+public var g_fastRemain: UInt32 = 0u32
 
 // 4-level 5-bit free run directory (CjWasmHeap.c:270-275)
 public var g_freeRuns: UInt32 = 0u32
@@ -224,19 +268,19 @@ public func cjwFail(errCode: UInt32, exitCode: Int32): Unit {
     }
 }
 
-// ---- Bit Utilities (no LLVM intrinsic needed; pure branchless/log2 @NoHeapAlloc) ----
+// ---- Bit Utilities ----
+// LLVM turns a shift-left-until-zero loop into one i32.ctz / i64.ctz instruction.
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
 public func ctz32(x: UInt32): UInt32 {
     if (x == 0u32) { return 32u32 }
-    var v = x
-    var n: UInt32 = 0u32
-    if ((v & 0xFFFFu32) == 0u32) { n += 16u32; v >>= 16 }
-    if ((v & 0xFFu32) == 0u32) { n += 8u32; v >>= 8 }
-    if ((v & 0xFu32) == 0u32) { n += 4u32; v >>= 4 }
-    if ((v & 0x3u32) == 0u32) { n += 2u32; v >>= 2 }
-    if ((v & 0x1u32) == 0u32) { n += 1u32 }
+    var v = x << 1
+    var n: UInt32 = 31u32
+    while (v != 0u32) {
+        v <<= 1
+        n -= 1u32
+    }
     return n
 }
 
@@ -245,14 +289,12 @@ public func ctz32(x: UInt32): UInt32 {
 @OverflowWrapping
 public func ctz64(x: UInt64): UInt32 {
     if (x == 0u64) { return 64u32 }
-    var v = x
-    var n: UInt32 = 0u32
-    if ((v & 0xFFFFFFFFu64) == 0u64) { n += 32u32; v >>= 32 }
-    if ((v & 0xFFFFu64) == 0u64) { n += 16u32; v >>= 16 }
-    if ((v & 0xFFu64) == 0u64) { n += 8u32; v >>= 8 }
-    if ((v & 0xFu64) == 0u64) { n += 4u32; v >>= 4 }
-    if ((v & 0x3u64) == 0u64) { n += 2u32; v >>= 2 }
-    if ((v & 0x1u64) == 0u64) { n += 1u32 }
+    var v = x << 1
+    var n: UInt32 = 63u32
+    while (v != 0u64) {
+        v <<= 1
+        n -= 1u32
+    }
     return n
 }
 
@@ -497,6 +539,7 @@ public func initClassTables(): Unit {
                 cells += 1u32
             }
             p_classCells().write(Int64(cls), UInt16(cells))
+            CPointer<UInt32>(p_cursors() + Int64(cls)).write(CUR_CELL, cell)
             var i: UInt32 = 0u32
             while (i < cells) {
                 let gran = (i * cell) >> CJW_GRANULE_SHIFT
@@ -507,6 +550,16 @@ public func initClassTables(): Unit {
             }
             cls += 1u32
         }
+
+        // The fast path finds its cursor with one load, indexed by (size + CJW_GRANULE) >> CJW_GRANULE_SHIFT.
+        g_granuleCursor = CPointer<CPointer<CjwAllocCursor>>(calloc(257, sizeOf<CPointer<CjwAllocCursor>>()))
+        g = 0u32
+        while (g <= 256u32) {
+            g_granuleCursor.write(Int64(g), p_cursors() + Int64(p_granuleToClass().read(Int64(g))))
+            g += 1u32
+        }
+        g_hotClassBytes = p_classBytes()
+        g_hotPageDir = p_pageDir()
     }
 }
 
@@ -518,6 +571,7 @@ func cjwRuntimeInitTables(): Unit {
     unsafe {
         g_pageDir = UInt32(CPointer<CPointer<CjwChunk>>(calloc(UIntNative(CJW_PAGE_DIR_LEN), sizeOf<CPointer<CjwChunk>>())).toUIntNative())
         g_partialBlocks = UInt32(CPointer<CPointer<CjwBlock>>(calloc(UIntNative(CJW_NCLASSES), sizeOf<CPointer<CjwBlock>>())).toUIntNative())
+        g_partialTails = UInt32(CPointer<CPointer<CjwBlock>>(calloc(UIntNative(CJW_NCLASSES), sizeOf<CPointer<CjwBlock>>())).toUIntNative())
         g_cursors = UInt32(CPointer<CjwAllocCursor>(calloc(UIntNative(CJW_NCLASSES), sizeOf<CjwAllocCursor>())).toUIntNative())
         g_runBits = UInt32(CPointer<UInt32>(calloc(32768, sizeOf<UInt32>())).toUIntNative())
         g_groups = UInt32(CPointer<UInt32>(calloc(1024, sizeOf<UInt32>())).toUIntNative())
@@ -593,7 +647,7 @@ public func blockAddr(c: CPointer<CjwChunk>, b: UInt32): UInt32 {
 @NoStackGrow
 @OverflowWrapping
 public func findChunk(a: UInt32): CPointer<CjwChunk> {
-    unsafe { return p_pageDir().read(Int64(a >> 16)) }
+    unsafe { return g_hotPageDir.read(Int64(a >> 16)) }
 }
 
 // Compute block index (blk - c.blocks) using constant-divisor fast paths for wasm32 (24B)
@@ -874,19 +928,6 @@ public func sizeClassOf(unit: UInt32): UInt32 {
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func linkPartial(blk: CPointer<CjwBlock>): Unit {
-    unsafe {
-        var bVal = blk.read(0)
-        let cls = Int64(bVal.cls)
-        bVal.next = p_partialBlocks().read(cls)
-        blk.write(0, bVal)
-        p_partialBlocks().write(cls, blk)
-    }
-}
-
-@NoHeapAlloc
-@NoStackGrow
-@OverflowWrapping
 func carveBlock(cls: UInt32): CPointer<CjwBlock> {
     let blk = takeRun(1u32)
     if (!blk.isNull()) {
@@ -904,39 +945,124 @@ func carveBlock(cls: UInt32): CPointer<CjwBlock> {
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
+func zeroCell(p: CPointer<UInt8>, cell: UInt32): Unit {
+    unsafe {
+        if (cell > 64u32) {
+            let _ = memset(CPointer<Unit>(p), 0i32, UIntNative(cell))
+            return
+        }
+        // Cells are 16..64 bytes here: overlapping stores from both ends cover every size.
+        let q = CPointer<UInt64>(p)
+        let n = Int64(cell >> 3)
+        q.write(0, 0u64)
+        q.write(1, 0u64)
+        q.write(n - 2, 0u64)
+        q.write(n - 1, 0u64)
+        if (cell > 32u32) {
+            q.write(2, 0u64)
+            q.write(3, 0u64)
+            q.write(n - 4, 0u64)
+            q.write(n - 3, 0u64)
+        }
+    }
+}
+
+// Claims the lowest free cell of the current word. freeBits is the cursor's freeCache and not 0.
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func popCell(cur: CPointer<UInt32>, freeBits: UInt64): CPointer<UInt8> {
+    unsafe {
+        let lanes = CPointer<UInt64>(cur)
+        let nextFree = freeBits & (freeBits - 1u64)
+        lanes.write(CUR64_FREE, nextFree)
+        CPointer<CPointer<UInt64>>(cur).read(CUR_WORD_PTR).write(0, lanes.read(CUR64_MASK) ^ nextFree)
+        let p = CPointer<CPointer<UInt8>>(cur).read(CUR_WORD_BASE) + Int64(ctz64(freeBits) << CJW_GRANULE_SHIFT)
+        if (cur.read(CUR_FRESH) == 0u32) { zeroCell(p, cur.read(CUR_CELL)) }
+        return p
+    }
+}
+
+// The allocation fast path (AllocManagedFast in CjWasmHeap.c): null unless the budget covers the
+// cell and the class's current bitmap word still has a free one.
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func allocFast(size: UInt32): CPointer<UInt8> {
+    let remain = g_fastRemain
+    if (remain == 0u32 || size >= CJW_SMALL_MAX) { return CPointer<UInt8>() }
+    unsafe {
+        let cur = CPointer<UInt32>(g_granuleCursor.read(Int64((size + CJW_GRANULE) >> CJW_GRANULE_SHIFT)))
+        let cell = cur.read(CUR_CELL)
+        let freeBits = CPointer<UInt64>(cur).read(CUR64_FREE)
+        if (cell > remain || freeBits == 0u64) { return CPointer<UInt8>() }
+        g_fastRemain = remain - cell
+        return popCell(cur, freeBits)
+    }
+}
+
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func flushFastBytes(): Unit {
+    let delta = UInt64(g_fastBudget - g_fastRemain)
+    if (delta != 0u64) {
+        g_sinceGc += delta
+        g_stats_liveBytes += delta
+        g_stats_allocatedBytesTotal += delta
+        g_fastBudget = g_fastRemain
+    }
+}
+
+// Call after any change to the state it reads (RefreshFastBudget in CjWasmHeap.c).
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func refreshFastBudget(): Unit {
+    flushFastBytes()
+    var budget: UInt32 = 0u32
+    if (g_heapInitialized != 0u8 && g_redzone == 0u8 && g_inGc == 0u8 && g_gcEvery == 0u8 &&
+        (g_draining != 0u8 || g_pendingHead >= g_npending)) {
+        let threshold = UInt64(g_autoThreshold)
+        if (g_collecting == 0u8 || threshold == 0u64) {
+            budget = 0xFFFFFFFFu32
+        } else if (g_sinceGc < threshold) {
+            budget = UInt32(threshold - g_sinceGc)
+        }
+    }
+    g_fastBudget = budget
+    g_fastRemain = budget
+}
+
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
 func allocFromCursor(cursorPtr: CPointer<CjwAllocCursor>, cls: UInt32): UInt32 {
     unsafe {
-        var cur = cursorPtr.read(0)
-        var freeBits = cur.freeCache
+        let cur = CPointer<UInt32>(cursorPtr)
+        let ptrs = CPointer<CPointer<UInt64>>(cursorPtr)
+        let lanes = CPointer<UInt64>(cursorPtr)
+        var freeBits = lanes.read(CUR64_FREE)
         if (freeBits == 0u64) {
-            if (cur.block.isNull()) { return 0u32 }
+            if (cur.read(CUR_BLOCK) == 0u32) { return 0u32 }
+            let bits = ptrs.read(CUR_BITS)
+            let masks = p_classCellMask() + Int64(cls * CJW_BITMAP_WORDS)
+            var w = cur.read(CUR_WORD)
             while (freeBits == 0u64) {
-                cur.word += 1u32
-                if (cur.word == CJW_BITMAP_WORDS) {
-                    cur.block = CPointer<CjwBlock>()
-                    cur.freeCache = 0u64
-                    cursorPtr.write(0, cur)
+                w += 1u32
+                if (w == CJW_BITMAP_WORDS) {
+                    cur.write(CUR_BLOCK, 0u32)
                     return 0u32
                 }
-                let mask = p_classCellMask().read(Int64(cls * CJW_BITMAP_WORDS + cur.word))
-                let allocW = cur.bits.read(Int64(cur.word))
-                freeBits = mask & (allocW ^ 0xFFFFFFFFFFFFFFFFu64)
+                freeBits = masks.read(Int64(w)) & (bits.read(Int64(w)) ^ 0xFFFFFFFFFFFFFFFFu64)
             }
+            cur.write(CUR_WORD, w)
+            ptrs.write(CUR_WORD_PTR, bits + Int64(w))
+            lanes.write(CUR64_MASK, masks.read(Int64(w)))
+            // One word covers 64 granules of 8 bytes.
+            CPointer<CPointer<UInt8>>(cur).write(CUR_WORD_BASE, CPointer<CPointer<UInt8>>(cur).read(CUR_BASE) + Int64(w << 9))
         }
-        let bit = ctz64(freeBits)
-        let nextFree = freeBits & (freeBits - 1u64)
-        cur.freeCache = nextFree
-        let mask = p_classCellMask().read(Int64(cls * CJW_BITMAP_WORDS + cur.word))
-        cur.bits.write(Int64(cur.word), mask ^ nextFree)
-        var blkVal = cur.block.read(0)
-        blkVal.used += 1u16
-        cur.block.write(0, blkVal)
-        let addr = cur.base + (cur.word * 64u32 + bit) * CJW_GRANULE
-        if (cur.fresh == 0u8) {
-            wasmZeroMem(addr, UInt32(p_classBytes().read(Int64(cls))))
-        }
-        cursorPtr.write(0, cur)
-        return addr
+        return UInt32(popCell(cur, freeBits).toUIntNative())
     }
 }
 
@@ -949,24 +1075,35 @@ func tryAllocSmall(cursorPtr: CPointer<CjwAllocCursor>, cls: UInt32): UInt32 {
     unsafe {
         var blk = p_partialBlocks().read(Int64(cls))
         if (!blk.isNull()) {
-            p_partialBlocks().write(Int64(cls), blk.read(0).next)
+            p_partialBlocks().write(Int64(cls), CPointer<CPointer<CjwBlock>>(blk).read(BLK_NEXT))
         } else {
             blk = carveBlock(cls)
         }
         if (blk.isNull()) { return 0u32 }
-        var blkVal = blk.read(0)
-        let c = blkVal.chunk
+        let c = CPointer<CPointer<CjwChunk>>(blk).read(BLK_CHUNK)
         let b = blockIndex(c, blk)
-        var cur = CjwAllocCursor()
-        cur.block = blk
-        cur.base = blockAddr(c, b)
-        cur.bits = c.read(0).allocBits + Int64(b * CJW_BITMAP_WORDS)
-        cur.word = 0u32
+        let base = wasmMemPtr(blockAddr(c, b))
+        let bytes = CPointer<UInt8>(blk)
+        var fresh = UInt32(bytes.read(BLK8_FLAGS) & BK_FLAG_FRESH)
+        bytes.write(BLK8_FLAGS, 0u8)
+        if (fresh == 0u32 && CPointer<UInt16>(blk).read(BLK16_USED) == 0u16) {
+            // An empty recycled block: zero it once instead of once per cell.
+            let _ = memset(CPointer<Unit>(base), 0i32, UIntNative(CJW_BLOCK_BYTES))
+            fresh = 1u32
+        }
+        let bits = CPointer<CPointer<UInt64>>(c).read(CHK_ALLOC_BITS) + Int64(b * CJW_BITMAP_WORDS)
         let mask0 = p_classCellMask().read(Int64(cls * CJW_BITMAP_WORDS))
-        cur.freeCache = mask0 & (cur.bits.read(0) ^ 0xFFFFFFFFFFFFFFFFu64)
-        cur.fresh = if ((blkVal.flags & BK_FLAG_FRESH) != 0u8) { 1u8 } else { 0u8 }
-        blkVal.flags = 0u8
-        blk.write(0, blkVal)
+        var cur = CjwAllocCursor()
+        cur.freeCache = mask0 & (bits.read(0) ^ 0xFFFFFFFFFFFFFFFFu64)
+        cur.wordMask = mask0
+        cur.wordPtr = bits
+        cur.wordBase = base
+        cur.cell = UInt32(p_classBytes().read(Int64(cls)))
+        cur.fresh = fresh
+        cur.block = blk
+        cur.bits = bits
+        cur.base = base
+        cur.word = 0u32
         cursorPtr.write(0, cur)
         return allocFromCursor(cursorPtr, cls)
     }
@@ -1020,6 +1157,7 @@ func allocSlow(size: UInt32, cls: UInt32, cursorPtr: CPointer<CjwAllocCursor>): 
         cjwFail(CJW_ERR_INTEGRITY, CJW_RC_GC_INTEGRITY)
         return 0u32
     }
+    flushFastBytes()
     var collected = false
     if (shouldCollect(size)) {
         let _ = cjwCollectInternal()
@@ -1061,6 +1199,7 @@ func allocSlow(size: UInt32, cls: UInt32, cursorPtr: CPointer<CjwAllocCursor>): 
     g_sinceGc += got
     g_stats_liveBytes += got
     g_stats_allocatedBytesTotal += got
+    refreshFastBudget()
     return p
 }
 
@@ -1071,6 +1210,8 @@ func allocSlow(size: UInt32, cls: UInt32, cursorPtr: CPointer<CjwAllocCursor>): 
 @NoStackGrow
 @OverflowWrapping
 public func cjw_heap_alloc(reqSize: UInt32): UInt32 {
+    let p = allocFast(reqSize)
+    if (!p.isNull()) { return UInt32(p.toUIntNative()) }
     ensureHeap()
     var size = reqSize
     if (size == 0u32) { size = CJW_GRANULE }
@@ -1082,18 +1223,7 @@ public func cjw_heap_alloc(reqSize: UInt32): UInt32 {
     if (cls == CJW_NCLASSES) {
         return allocSlow(size, cls, CPointer<CjwAllocCursor>())
     }
-    let cursorPtr = unsafe { p_cursors() + Int64(cls) }
-    if (g_inGc == 0u8 && !shouldCollect(size)) {
-        let p = allocFromCursor(cursorPtr, cls)
-        if (p != 0u32) {
-            let got = unsafe { UInt64(p_classBytes().read(Int64(cls))) }
-            g_sinceGc += got
-            g_stats_liveBytes += got
-            g_stats_allocatedBytesTotal += got
-            return p
-        }
-    }
-    return allocSlow(size, cls, cursorPtr)
+    return allocSlow(size, cls, unsafe { p_cursors() + Int64(cls) })
 }
 
 @C
@@ -1185,28 +1315,29 @@ func newArrayOf(arrayInfo: UInt32, nElems: Int64, elemBytes: UInt32): UInt32 {
         cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
         return 0u32
     }
-    // Pre-multiplication overflow guard (mirrors CjWasmRuntime.c:37, safe under @OverflowWrapping):
-    // If elemBytes != 0, first bound nElems <= maxPayload (< 2^31) so UInt64(nElems) * UInt64(elemBytes) < 2^63
-    // cannot wrap modulo 2^64, then verify payload <= maxPayload.
+    // The product can wrap modulo 2^64 only if nElems itself exceeds maxPayload.
     let maxPayload: UInt64 = 0x7FFFFFFFu64 - UInt64(CJW_ARRAY_HEADER_SIZE)
     let count64 = UInt64(nElems)
     var payloadBytes: UInt64 = 0u64
     if (elemBytes != 0u32) {
-        if (count64 > maxPayload) {
-            cjwFail(CJW_ERR_OOM, CJW_RC_UNSUPPORTED)
-            return 0u32
-        }
         payloadBytes = count64 * UInt64(elemBytes)
-        if (payloadBytes > maxPayload) {
+        if (count64 > maxPayload || payloadBytes > maxPayload) {
             cjwFail(CJW_ERR_OOM, CJW_RC_UNSUPPORTED)
             return 0u32
         }
     }
-    let obj = unsafe { cjw_alloc(CJW_ARRAY_HEADER_SIZE + UInt32(payloadBytes), CJW_GRANULE) }
-    if (obj == 0u32) { return 0u32 }
-    wasmWriteU32(obj, arrayInfo)
-    wasmWriteI64(obj + CJW_ARRAY_LENGTH_OFFSET, nElems)
-    return obj
+    let size = CJW_ARRAY_HEADER_SIZE + UInt32(payloadBytes)
+    unsafe {
+        var obj = allocFast(size)
+        if (obj.isNull()) {
+            let slow = cjw_alloc(size, CJW_GRANULE)
+            if (slow == 0u32) { return 0u32 }
+            obj = wasmMemPtr(slow)
+        }
+        CPointer<UInt32>(obj).write(0, arrayInfo)
+        CPointer<Int64>(obj).write(1, nElems) // CJW_ARRAY_LENGTH_OFFSET
+        return UInt32(obj.toUIntNative())
+    }
 }
 
 @C
@@ -1215,10 +1346,16 @@ func newArrayOf(arrayInfo: UInt32, nElems: Int64, elemBytes: UInt32): UInt32 {
 @OverflowWrapping
 public func CJ_MCC_NewObject(typeInfo: UInt32, size: UInt32): UInt32 {
     let allocSize = if (size < CJW_OBJECT_HEADER_SIZE) { CJW_OBJECT_HEADER_SIZE } else { size }
-    let obj = unsafe { cjw_alloc(allocSize, CJW_GRANULE) }
-    if (obj == 0u32) { return 0u32 }
-    wasmWriteU32(obj, typeInfo)
-    return obj
+    unsafe {
+        var obj = allocFast(allocSize)
+        if (obj.isNull()) {
+            let slow = cjw_alloc(allocSize, CJW_GRANULE)
+            if (slow == 0u32) { return 0u32 }
+            obj = wasmMemPtr(slow)
+        }
+        CPointer<UInt32>(obj).write(0, typeInfo)
+        return UInt32(obj.toUIntNative())
+    }
 }
 
 @C
@@ -1319,10 +1456,16 @@ func ensureHeap(): Unit {
             cjw_selfhost_heap_ready()
             g_redzone = UInt8(cjw_selfhost_env(3u32))
         }
+        refreshFastBudget()
     }
 }
 
 // ---- Typed views of the address globals ----
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func p_partialTails(): CPointer<CPointer<CjwBlock>> { return CPointer<CPointer<CjwBlock>>(wasmMemPtr(g_partialTails)) }
+
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping

@@ -85,6 +85,9 @@ for mode in off on; do
   [[ $(grep -c 'gc stats:' "$WORK/$mode.stats") == 1 ]] || { cat "$WORK/$mode.stats"; fail "$mode: expected one statistics line"; }
   echo "  $mode: $(grep -o 'gc stats:.*' "$WORK/$mode.stats")"
 done
+# The allocation fast path counts its bytes lazily; both heaps must agree on the total.
+allocated() { grep -o ' allocated=[0-9]*' "$WORK/$1.stats"; }
+[[ $(allocated off) == $(allocated on) ]] || fail "allocated bytes differ: off$(allocated off), on$(allocated on)"
 grep -qa "$C_HEAP_MARK" "$WORK/off.wasm" && ! grep -qa "$SELFHOST_MARK" "$WORK/off.wasm" || fail "off.wasm does not use the C heap"
 grep -qa "$SELFHOST_MARK" "$WORK/on.wasm" && ! grep -qa "$C_HEAP_MARK" "$WORK/on.wasm" || fail "on.wasm does not use the self-hosted heap"
 echo "  on.wasm carries the self-hosted heap and no CjWasmHeap.c string"

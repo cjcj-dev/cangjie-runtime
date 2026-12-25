@@ -67,6 +67,31 @@ func churn(rounds: Int64): Int64 {
     sum
 }
 
+const KIND_CLASS: UInt8 = 0x80 // CJW_KIND_CLASS
+
+foreign func cjw_alloc(size: UInt32, align: UInt32): CPointer<UInt64>
+
+// Fills every cell it gets, so a recycled cell is zero only if the heap cleared it.
+func recycledCellsAreZero(): Bool {
+    // A collection may find a cell through a stack word, so each one gets a valid header: the
+    // TypeInfo of a class without reference fields. It is never freed.
+    let typeInfo = unsafe { LibC.malloc<UInt8>(count: 64) }
+    for (i in 0..64) { unsafe { typeInfo.write(i, 0) } }
+    unsafe { typeInfo.write(4, KIND_CLASS) }
+    let header = UInt64(typeInfo.toUIntNative())
+    for (words in 2..=12) {
+        for (_ in 0..60000) {
+            let cell = unsafe { cjw_alloc(UInt32(words * 8), 8) }
+            for (i in 0..words) {
+                if (unsafe { cell.read(i) } != 0) { return false }
+            }
+            unsafe { cell.write(0, header) }
+            for (i in 1..words) { unsafe { cell.write(i, UInt64.Max) } }
+        }
+    }
+    true
+}
+
 func makeTracked(n: Int64): Unit {
     for (i in 1..=n) { let _ = blackBox(Tracked(i)) }
 }
@@ -125,7 +150,7 @@ main(): Int64 {
     let _ = churn(20000)
     gc(heavy: true)
     failed += check("collections ran", getGCCount() >= before + 2)
-    failed += check("garbage was freed", getGCFreedSize() > 0)
+    failed += check("garbage was freed and its cells are cleared", getGCFreedSize() > 0 && recycledCellsAreZero())
     failed += check("linked objects survive", listIntact(list, 3000))
     failed += check("static root survives", match (g_kept) { case Some(n) => n.id == 4242 && n.payload[1] == 424201 case None => false })
     failed += check("live WeakRef keeps its referent", match (weakLive.value) { case Some(n) => n.id == 55 case None => false })
