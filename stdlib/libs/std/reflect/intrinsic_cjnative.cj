@@ -10,36 +10,154 @@ package std.reflect
 
 // Array strip baseptr for intrinsic function: include/cangjie/CodeGen/CGUtils.h: REFLECT_INTRINSIC_FUNC
 
+// TypeInfo leaf queries
+//
+// On the 64-bit cjnative targets these are plain Cangjie loads at the fixed TypeInfo
+// offsets, so they inline into their callers instead of calling CJ_MCC_*.
+// TypeInfoLayoutCheck in runtime/src/ObjectModel/MClass.cpp asserts these offsets, and
+// runtime/src/CjcjSelfhost/cjcj_cutover.cj reads the same ones. Every other target has a
+// different TypeInfo layout and keeps the runtime entry points.
+@When[arch == "x86_64" || arch == "aarch64"]
+const TYPE_INFO_KIND_OFFSET: Int64 = 8
+
+@When[arch == "x86_64" || arch == "aarch64"]
+const TYPE_INFO_TYPE_ARGS_OFFSET: Int64 = 48
+
+@When[arch == "x86_64" || arch == "aarch64"]
+const TYPE_INFO_SUPER_OFFSET: Int64 = 64
+
+// Values of TypeKind (runtime/src/ObjectModel/MClass.h).
+const TYPE_KIND_CLASS: Int8 = -128
+const TYPE_KIND_INTERFACE: Int8 = -127
+const TYPE_KIND_FUNC: Int8 = -125
+const TYPE_KIND_TEMP_ENUM: Int8 = -124
+const TYPE_KIND_WEAKREF_CLASS: Int8 = -123
+const TYPE_KIND_FOREIGN_PROXY: Int8 = -122
+const TYPE_KIND_EXPORTED_REF: Int8 = -121
+const TYPE_KIND_FINALREF_CLASS: Int8 = -120
+const TYPE_KIND_GENERIC_CUSTOM: Int8 = -2
+const TYPE_KIND_GENERIC_TI: Int8 = -1
+const TYPE_KIND_NOTHING: Int8 = 0
+const TYPE_KIND_CFUNC: Int8 = 19
+const TYPE_KIND_VARRAY: Int8 = 20
+const TYPE_KIND_TUPLE: Int8 = 21
+const TYPE_KIND_STRUCT: Int8 = 22
+const TYPE_KIND_ENUM: Int8 = 23
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func typeKindOf(ti: CPointer<Unit>): Int8 {
+    unsafe { (CPointer<Int8>(ti) + TYPE_INFO_KIND_OFFSET).read() }
+}
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func typeInfoWord(ti: CPointer<Unit>, offset: Int64): CPointer<Unit> {
+    unsafe { CPointer<CPointer<Unit>>(CPointer<UInt8>(ti) + offset).read() }
+}
+
 // TypeInfo
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isInterface(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isInterface(ti: CPointer<Unit>): Bool {
+    typeKindOf(ti) == TYPE_KIND_INTERFACE
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isStruct(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isStruct(ti: CPointer<Unit>): Bool {
+    typeKindOf(ti) == TYPE_KIND_STRUCT
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isPrimitive(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isPrimitive(ti: CPointer<Unit>): Bool {
+    let kind = typeKindOf(ti)
+    kind >= TYPE_KIND_NOTHING && kind <= TYPE_KIND_CFUNC
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isClass(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isClass(ti: CPointer<Unit>): Bool {
+    let kind = typeKindOf(ti)
+    kind == TYPE_KIND_CLASS || kind == TYPE_KIND_TEMP_ENUM || kind == TYPE_KIND_WEAKREF_CLASS ||
+        kind == TYPE_KIND_FINALREF_CLASS || kind == TYPE_KIND_EXPORTED_REF || kind == TYPE_KIND_FOREIGN_PROXY
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isTuple(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isTuple(ti: CPointer<Unit>): Bool {
+    typeKindOf(ti) == TYPE_KIND_TUPLE
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isFunction(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isFunction(ti: CPointer<Unit>): Bool {
+    if (typeKindOf(ti) == TYPE_KIND_FUNC) {
+        return true
+    }
+    let superTi = typeInfoWord(ti, TYPE_INFO_SUPER_OFFSET)
+    !superTi.isNull() && typeKindOf(superTi) == TYPE_KIND_FUNC
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isEnum(ti: CPointer<Unit>): Bool
 
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isEnum(ti: CPointer<Unit>): Bool {
+    let kind = typeKindOf(ti)
+    kind == TYPE_KIND_ENUM || kind == TYPE_KIND_TEMP_ENUM
+}
+
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isGeneric(ti: CPointer<Unit>): Bool
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isGeneric(ti: CPointer<Unit>): Bool {
+    let kind = typeKindOf(ti)
+    kind == TYPE_KIND_GENERIC_TI || kind == TYPE_KIND_GENERIC_CUSTOM
+}
 
 @Intrinsic
 func isBox(ti: CPointer<Unit>): Bool
 
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func getTypeArgs(ti: CPointer<Unit>): CPointer<Unit>
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func getTypeArgs(ti: CPointer<Unit>): CPointer<Unit> {
+    typeInfoWord(ti, TYPE_INFO_TYPE_ARGS_OFFSET)
+}
 
 @Intrinsic
 func getOrCreateTypeInfoForReflect(typeTemplate: CPointer<Unit>, typeArgs: Array<CPointer<Unit>>): CPointer<Unit>
@@ -53,8 +171,15 @@ func checkMethodActualArgs(methodInfo: CPointer<Unit>, genericTypeArgs: Array<CP
 @Intrinsic
 func methodEntryPointIsNull(methodInfo: CPointer<Unit>): Bool
 
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func isReflectUnsupportedType(ti: CPointer<Unit>): Bool
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func isReflectUnsupportedType(ti: CPointer<Unit>): Bool {
+    typeKindOf(ti) == TYPE_KIND_VARRAY
+}
 
 @Intrinsic
 func getTypeForAny(obj: Any): CPointer<Unit>
@@ -62,8 +187,15 @@ func getTypeForAny(obj: Any): CPointer<Unit>
 @Intrinsic
 func getTypeByMangledName<T>(): CPointer<Unit>
 
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func getTypeName(obj: CPointer<Unit>): CPointer<UInt8>
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func getTypeName(obj: CPointer<Unit>): CPointer<UInt8> {
+    unsafe { CPointer<CPointer<UInt8>>(obj).read() }
+}
 
 @Intrinsic
 func getTypeByQualifiedName(qualifiedName: CPointer<UInt8>): CPointer<Unit>
@@ -93,8 +225,15 @@ func getTypeInfoAnnotations(ti: CPointer<Unit>, arrayTi: CPointer<Unit>): Any
 @Intrinsic
 func getObjClass(obj: Object): CPointer<Unit>
 
+@When[arch != "x86_64" && arch != "aarch64"]
 @Intrinsic
 func getSuperTypeInfo(ti: CPointer<Unit>): CPointer<Unit>
+
+@When[arch == "x86_64" || arch == "aarch64"]
+@Frozen
+func getSuperTypeInfo(ti: CPointer<Unit>): CPointer<Unit> {
+    typeInfoWord(ti, TYPE_INFO_SUPER_OFFSET)
+}
 
 // InstanceFunctionInfo & StaticFunctionInfo
 @Intrinsic
