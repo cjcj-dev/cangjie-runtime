@@ -3247,12 +3247,154 @@ public interface UnicodeRuneExtension {
     func toTitleCase(opt: CasingOption): Rune
 }
 
+struct Utf8CaseBuffer {
+    var data: Array<UInt8>
+    var len: Int64
+
+    init(capacity: Int64) {
+        let cap = if (capacity > 0) { capacity } else { 16 }
+        this.data = Array<UInt8>(cap, repeat: 0)
+        this.len = 0
+    }
+
+    @OverflowWrapping
+    mut func reserveExtra(extra: Int64): Unit {
+        let needed = this.len + extra
+        if (needed <= this.data.size) {
+            return
+        }
+        let oldCap = this.data.size
+        var newCap = oldCap + (oldCap >> 1) + 8
+        if (newCap < needed) {
+            newCap = needed + 8
+        }
+        let next = Array<UInt8>(newCap, repeat: 0)
+        if (this.len > 0) {
+            this.data.copyTo(next, 0, 0, this.len)
+        }
+        this.data = next
+    }
+
+    @OverflowWrapping
+    mut func pushByte(b: UInt8): Unit {
+        reserveExtra(1)
+        unsafe { this.data.setUnchecked(this.len, b) }
+        this.len += 1
+    }
+
+    @OverflowWrapping
+    mut func pushCodePoint(cp: UInt32): Unit {
+        if (cp <= 0x7Fu32) {
+            reserveExtra(1)
+            unsafe { this.data.setUnchecked(this.len, UInt8(cp)) }
+            this.len += 1
+        } else if (cp <= 0x7FFu32) {
+            reserveExtra(2)
+            let p = this.len
+            unsafe {
+                this.data.setUnchecked(p, UInt8(((cp >> 6) & 0x1Fu32) | 0xC0u32))
+                this.data.setUnchecked(p + 1, UInt8((cp & 0x3Fu32) | 0x80u32))
+            }
+            this.len = p + 2
+        } else if (cp <= 0xFFFFu32) {
+            reserveExtra(3)
+            let p = this.len
+            unsafe {
+                this.data.setUnchecked(p, UInt8(((cp >> 12) & 0x0Fu32) | 0xE0u32))
+                this.data.setUnchecked(p + 1, UInt8(((cp >> 6) & 0x3Fu32) | 0x80u32))
+                this.data.setUnchecked(p + 2, UInt8((cp & 0x3Fu32) | 0x80u32))
+            }
+            this.len = p + 3
+        } else {
+            reserveExtra(4)
+            let p = this.len
+            unsafe {
+                this.data.setUnchecked(p, UInt8(((cp >> 18) & 0x07u32) | 0xF0u32))
+                this.data.setUnchecked(p + 1, UInt8(((cp >> 12) & 0x3Fu32) | 0x80u32))
+                this.data.setUnchecked(p + 2, UInt8(((cp >> 6) & 0x3Fu32) | 0x80u32))
+                this.data.setUnchecked(p + 3, UInt8((cp & 0x3Fu32) | 0x80u32))
+            }
+            this.len = p + 4
+        }
+    }
+
+    func finish(): String {
+        if (this.len == 0) {
+            return String.empty
+        }
+        if (this.len == this.data.size) {
+            return unsafe { String.withRawData(this.data) }
+        }
+        return unsafe { String.withRawData(this.data[0..this.len]) }
+    }
+
+    mut func emitCased(rune: Rune, caseType: CaseType): Unit {
+        let cp = UInt32(rune)
+        match (findCaseRange(rune)) {
+            case Some(caseRange) =>
+                let start = caseRange.start
+                let codePosition: Int32 = Int32(cp)
+                match (caseType) {
+                    case Upper => match {
+                        case caseRange.upper == UPPERLOWER =>
+                            this.pushCodePoint(UInt32(start + ((codePosition - start) & !1)))
+                        case caseRange.upper == SPECIAL_UNICODE =>
+                            match (findSpecialCaseRange(cp)) {
+                                case Some(specialCase) =>
+                                    for (u in specialCase.upper) {
+                                        this.pushCodePoint(u)
+                                    }
+                                case None => this.pushCodePoint(cp)
+                            }
+                        case _ =>
+                            this.pushCodePoint(safeAddCodepoint(codePosition, caseRange.upper))
+                    }
+                    case Lower => match {
+                        case caseRange.lower == UPPERLOWER =>
+                            this.pushCodePoint(UInt32(start + ((codePosition - start) | 1)))
+                        case caseRange.lower == SPECIAL_UNICODE =>
+                            match (findSpecialCaseRange(cp)) {
+                                case Some(specialCase) =>
+                                    for (u in specialCase.lower) {
+                                        this.pushCodePoint(u)
+                                    }
+                                case None => this.pushCodePoint(cp)
+                            }
+                        case _ =>
+                            this.pushCodePoint(safeAddCodepoint(codePosition, caseRange.lower))
+                    }
+                    case Title => match {
+                        case caseRange.title == UPPERLOWER =>
+                            this.pushCodePoint(UInt32(start + ((codePosition - start) & !1)))
+                        case caseRange.title == SPECIAL_UNICODE =>
+                            match (findSpecialCaseRange(cp)) {
+                                case Some(specialCase) =>
+                                    for (u in specialCase.title) {
+                                        this.pushCodePoint(u)
+                                    }
+                                case None => this.pushCodePoint(cp)
+                            }
+                        case _ =>
+                            this.pushCodePoint(safeAddCodepoint(codePosition, caseRange.title))
+                    }
+                }
+            case None =>
+                this.pushCodePoint(cp)
+        }
+    }
+}
+
 extend Rune <: UnicodeRuneExtension {
     /**
      * Returns true if this Unicode character is Letter.
      * In Unicode, Letter includes Uppercase_Letter, Lowercase_Letter, Titlecase_Letter, Modifier_Letter and Other_Letter.
      */
+    @Frozen
     public func isLetter(): Bool {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return (cp >= 0x61u32 && cp <= 0x7Au32) || (cp >= 0x41u32 && cp <= 0x5Au32)
+        }
         return isRuneInRange(LOWER_CASE_LETTER, this) || isRuneInRange(UPPER_CASE_LETTER, this) || isRuneInRange(
             TITLE_CASE_LETTER, this) || isRuneInRange(MODIFIER_LETTER, this) || isRuneInRange(OTHER_LETTER, this)
     }
@@ -3261,66 +3403,108 @@ extend Rune <: UnicodeRuneExtension {
      * Returns true if this Unicode character is Number.
      * In Unicode, Number includes Decimal_Number, Letter_Number and Other_Number.
      */
+    @Frozen
     public func isNumber(): Bool {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return cp >= 0x30u32 && cp <= 0x39u32
+        }
         return isRuneInRange(DECIMAL_NUMBER, this) || isRuneInRange(LETTER_NUMBER, this) || isRuneInRange(OTHER_NUMBER,
             this)
     }
 
     /** Returns true if this Unicode character is Lowercase. */
+    @Frozen
     public func isLowerCase(): Bool {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return cp >= 0x61u32 && cp <= 0x7Au32
+        }
         return isRuneInRange(LOWER_CASE_LETTER, this) || isRuneInRange(OTHER_LOWER_CASE, this)
     }
 
     /** Returns true if this Unicode character is Uppercase. */
+    @Frozen
     public func isUpperCase(): Bool {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return cp >= 0x41u32 && cp <= 0x5Au32
+        }
         return isRuneInRange(UPPER_CASE_LETTER, this) || isRuneInRange(OTHER_UPPER_CASE, this)
     }
 
     /** Returns true if this Unicode character is Titlecase. */
+    @Frozen
     public func isTitleCase(): Bool {
+        if (UInt32(this) < 0x80u32) {
+            return false
+        }
         return isRuneInRange(TITLE_CASE_LETTER, this)
     }
 
     /** Returns true if this Unicode character is whitespace. */
+    @Frozen
     public func isWhiteSpace(): Bool {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return cp == 0x20u32 || (cp >= 0x09u32 && cp <= 0x0Du32)
+        }
         return isRuneInRange(WHITE_SPACE, this)
     }
 
     /** Returns the uppercase of this Unicode character. */
+    @Frozen
     public func toUpperCase(): Rune {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return if (cp >= 0x61u32 && cp <= 0x7Au32) { Rune(cp - 32u32) } else { this }
+        }
         return toCase(this, CaseType.Upper)
     }
 
     /** Returns the lowercase of this Unicode character. */
+    @Frozen
     public func toLowerCase(): Rune {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return if (cp >= 0x41u32 && cp <= 0x5Au32) { Rune(cp + 32u32) } else { this }
+        }
         return toCase(this, CaseType.Lower)
     }
 
     /** Returns the titlecase of this Unicode character. */
+    @Frozen
     public func toTitleCase(): Rune {
+        let cp = UInt32(this)
+        if (cp < 0x80u32) {
+            return if (cp >= 0x61u32 && cp <= 0x7Au32) { Rune(cp - 32u32) } else { this }
+        }
         return toCase(this, CaseType.Title)
     }
 
     /** Returns the uppercase of this Unicode character. */
+    @Frozen
     public func toUpperCase(opt: CasingOption): Rune {
         match (opt) {
-            case Other => return toCase(this, CaseType.Upper)
+            case Other => return this.toUpperCase()
             case _ => return toCaseWithOption(this, CaseType.Upper, opt)
         }
     }
 
     /** Returns the lowercase of this Unicode character. */
+    @Frozen
     public func toLowerCase(opt: CasingOption): Rune {
         match (opt) {
-            case Other => return toCase(this, CaseType.Lower)
+            case Other => return this.toLowerCase()
             case _ => return toCaseWithOption(this, CaseType.Lower, opt)
         }
     }
 
     /** Returns the titlecase of this Unicode character. */
+    @Frozen
     public func toTitleCase(opt: CasingOption): Rune {
         match (opt) {
-            case Other => return toCase(this, CaseType.Title)
+            case Other => return this.toTitleCase()
             case _ => return toCaseWithOption(this, CaseType.Title, opt)
         }
     }
@@ -3497,34 +3681,97 @@ extend String <: UnicodeStringExtension {
         return hasCasedBefore
     }
 
-    private func getUInt32Arr(ct: CaseType, rune: Rune, itemBytes: Array<UInt8>, param: (Int64, Int64)): Array<UInt32> {
-        return match (ct) {
-            case Upper => toCaseSpecialArray(rune, Upper)
-            case Lower =>
-                if (rune == Rune(CAPITAL_SIGMA) && isNeedChange(itemBytes, param[0], param[1])) {
-                    [SMALL_SIGMA_END]
-                } else {
-                    toCaseSpecialArray(rune, Lower)
-                }
-            case Title => toCaseSpecialArray(rune, Title)
-        }
-    }
-
+    @OverflowWrapping
     private func toCaseInternal(ct: CaseType): String {
-        let result = ArrayList<UInt8>()
-        let itemBytes = this.toArray()
-        var i = 0
-        while (i < itemBytes.size) {
-            let (rune, num) = Rune.fromUtf8(itemBytes, i)
-            let uint32arr = getUInt32Arr(ct, rune, itemBytes, (i, num))
-            for (uint32 in uint32arr) {
-                for (code in Rune(uint32).toString().toArray()) {
-                    result.add(code)
-                }
-            }
-            i += num
+        let itemBytes = unsafe { this.rawData() }
+        let n = itemBytes.size
+        if (n == 0) {
+            return String.empty
         }
-        return String.fromUtf8(result.toArray())
+        let wantLower = match (ct) {
+            case Lower => true
+            case _ => false
+        }
+
+        // Fast ASCII prefix scan: returns `this` with zero allocations if the string is pure ASCII
+        // and already in the target case.
+        var i: Int64 = 0
+        if (wantLower) {
+            while (i < n) {
+                let b = unsafe { itemBytes.getUnchecked(i) }
+                if (b >= 0x80u8 || (b >= b'A' && b <= b'Z')) {
+                    break
+                }
+                i += 1
+            }
+        } else {
+            while (i < n) {
+                let b = unsafe { itemBytes.getUnchecked(i) }
+                if (b >= 0x80u8 || (b >= b'a' && b <= b'z')) {
+                    break
+                }
+                i += 1
+            }
+        }
+        if (i == n) {
+            return this
+        }
+
+        var out = Utf8CaseBuffer(n)
+        if (i > 0) {
+            itemBytes.copyTo(out.data, 0, 0, i)
+            out.len = i
+        }
+
+        // Fast pure-ASCII conversion loop until either end-of-string or first non-ASCII byte.
+        if (wantLower) {
+            while (i < n) {
+                let b = unsafe { itemBytes.getUnchecked(i) }
+                if (b >= 0x80u8) {
+                    break
+                }
+                let mapped = if (b >= b'A' && b <= b'Z') { b + 32u8 } else { b }
+                unsafe { out.data.setUnchecked(i, mapped) }
+                i += 1
+                out.len = i
+            }
+        } else {
+            while (i < n) {
+                let b = unsafe { itemBytes.getUnchecked(i) }
+                if (b >= 0x80u8) {
+                    break
+                }
+                let mapped = if (b >= b'a' && b <= b'z') { b - 32u8 } else { b }
+                unsafe { out.data.setUnchecked(i, mapped) }
+                i += 1
+                out.len = i
+            }
+        }
+        if (i == n) {
+            return unsafe { String.withRawData(out.data) }
+        }
+
+        while (i < n) {
+            let b = unsafe { itemBytes.getUnchecked(i) }
+            if (b < 0x80u8) {
+                let mapped = if (wantLower) {
+                    if (b >= b'A' && b <= b'Z') { b + 32u8 } else { b }
+                } else {
+                    if (b >= b'a' && b <= b'z') { b - 32u8 } else { b }
+                }
+                out.pushByte(mapped)
+                i += 1
+            } else {
+                let (rune, num) = Rune.fromUtf8(itemBytes, i)
+                if (wantLower && rune == Rune(CAPITAL_SIGMA) && isNeedChange(itemBytes, i, num)) {
+                    out.pushCodePoint(SMALL_SIGMA_END)
+                } else {
+                    out.emitCased(rune, ct)
+                }
+                i += num
+            }
+        }
+        return out.finish()
     }
 
     private func isDotFollow(data: Array<UInt8>, pos: Int64): Bool {
@@ -3606,12 +3853,17 @@ extend String <: UnicodeStringExtension {
         return (uint32arr, skipNextDotAbove)
     }
 
+    @OverflowWrapping
     private func toCaseInternalWithOption(ct: CaseType, opt: CasingOption): String {
-        let itemBytes = this.toArray()
-        let result = ArrayList<UInt8>()
+        let itemBytes = unsafe { this.rawData() }
+        let n = itemBytes.size
+        if (n == 0) {
+            return String.empty
+        }
+        var out = Utf8CaseBuffer(n)
         var i = 0
         var skipNextDotAbove = false
-        while (i < itemBytes.size) {
+        while (i < n) {
             let (rune, num) = Rune.fromUtf8(itemBytes, i)
             if (skipNextDotAbove && rune == Rune(DOT_ABOVE)) {
                 i += num
@@ -3623,13 +3875,11 @@ extend String <: UnicodeStringExtension {
                 skipNextDotAbove = true
             }
             for (uint32 in uint32arr) {
-                for (code in Rune(uint32).toString().toArray()) {
-                    result.add(code)
-                }
+                out.pushCodePoint(uint32)
             }
             i += num
         }
-        return String.fromUtf8(result.toArray())
+        return out.finish()
     }
 
     /**
@@ -3675,31 +3925,57 @@ extend String <: UnicodeStringExtension {
         return trimInternal(false, true)
     }
 
+    @OverflowWrapping
     private func trimInternal(left: Bool, right: Bool): String {
-        let myData = this.toArray()
+        let myData = unsafe { this.rawData() }
+        let n = myData.size
+        if (n == 0) {
+            return String.empty
+        }
         var start = 0
-        var end = myData.size
+        var end = n
         if (left) {
             while (start < end) {
-                var (rune, num) = Rune.fromUtf8(myData, start)
-                if (!rune.isWhiteSpace()) {
-                    break
+                let b = unsafe { myData.getUnchecked(start) }
+                if (b < 0x80u8) {
+                    if (b != 0x20u8 && (b < 0x09u8 || b > 0x0Du8)) {
+                        break
+                    }
+                    start += 1
+                } else {
+                    let (rune, num) = Rune.fromUtf8(myData, start)
+                    if (!rune.isWhiteSpace()) {
+                        break
+                    }
+                    start += num
                 }
-                start += num
             }
         }
         if (right) {
             while (end > start) {
-                var (rune, num) = Rune.getPreviousFromUtf8(myData, end)
-                if (!rune.isWhiteSpace()) {
-                    break
+                let b = unsafe { myData.getUnchecked(end - 1) }
+                if (b < 0x80u8) {
+                    if (b != 0x20u8 && (b < 0x09u8 || b > 0x0Du8)) {
+                        break
+                    }
+                    end -= 1
+                } else {
+                    let (rune, num) = Rune.getPreviousFromUtf8(myData, end)
+                    if (!rune.isWhiteSpace()) {
+                        break
+                    }
+                    end -= num
                 }
-                end -= num
             }
         }
         if (start >= end) {
             return String.empty
         }
-        return String.fromUtf8(myData[start..end])
+        let slice = if (start == 0 && end == n) { myData } else { myData[start..end] }
+        let view = if (start == 0 && end == n) { this } else { unsafe { String.withRawData(slice) } }
+        if (!view.isAscii() && !String.checkUtf8Encoding(slice)) {
+            throw IllegalArgumentException("Invalid UTF-8 byte sequence.")
+        }
+        return view
     }
 }
