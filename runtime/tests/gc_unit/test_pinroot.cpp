@@ -1063,6 +1063,16 @@ GC_COMPONENT_OTHER_VM_TEST(StableStack, BoundedSizing)
     GC_EXPECT_EQ(size, 1024*mib);
     GC_EXPECT_TRUE(CJThreadStackSizeForLow(768*mib, base, base-1024*mib, 0, &size));
     GC_EXPECT_EQ(size, 1024*mib);
+    // Exact guard-boundary hit (prologues branch on sp <= guard, so depth + reserved == current):
+    // must still double by at least one step instead of returning current unchanged.
+    GC_EXPECT_TRUE(CJThreadStackSizeForLow(256*1024, base, base-(256*1024-8192), 8192, &size));
+    GC_EXPECT_EQ(size, 512*1024);
+    GC_EXPECT_TRUE(CJThreadStackSizeForLow(64*1024, base, base-(64*1024-8192), 8192, &size));
+    GC_EXPECT_EQ(size, 128*1024);
+    GC_EXPECT_TRUE(CJThreadStackSizeForLow(768*mib, base, base-768*mib, 0, &size));
+    GC_EXPECT_EQ(size, 1024*mib);
+    GC_EXPECT_TRUE(CJThreadStackSizeForLow(1024*mib, base, base-1024*mib, 0, &size));
+    GC_EXPECT_EQ(size, 1024*mib);
     GC_EXPECT_TRUE(!CJThreadStackSizeForLow(768*mib, base, base-1024*mib-1, 0, &size));
     GC_EXPECT_TRUE(!CJThreadStackSizeForLow(0, base, base-1, 0, &size));
     GC_EXPECT_TRUE(!CJThreadStackSizeForLow(64*1024, base, 0, 0, &size));

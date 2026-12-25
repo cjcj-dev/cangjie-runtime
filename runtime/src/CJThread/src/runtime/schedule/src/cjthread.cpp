@@ -3060,9 +3060,9 @@ bool CJThreadStackSizeForLow(size_t current, uintptr_t base, uintptr_t low,
     const size_t minimum = depth + reserved;
     if (minimum > CJTHREAD_MAX_STACK_SIZE) { return false; }
     size_t size = current;
-    while (size < minimum) {
+    do {
         size = size > CJTHREAD_MAX_STACK_SIZE / 2 ? CJTHREAD_MAX_STACK_SIZE : size * 2;
-    }
+    } while (size < minimum);
     *target = size;
     return true;
 }
