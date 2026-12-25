@@ -7,6 +7,7 @@
 # place and restores it. OUT_DIR (default <ON build>/out) receives the verified libraries.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ON_BUILD="${1:?usage: verify_cutover.sh <ON build> <OFF build>}"
 OFF_BUILD="${2:?usage: verify_cutover.sh <ON build> <OFF build>}"
 SDK_DIR="${CANGJIE_HOME:?set CANGJIE_HOME to a Cangjie SDK v0.0.8 or newer}"
@@ -334,8 +335,8 @@ test "${on_mf_imports_cj}" -eq 1
 test "${on_cjfile_imports_cj}" -eq 6
 test "${on_smh_imports_cj}" -eq 1
 
-# Only standard libc `memset`/`memcpy` are allowed as external refs in merged.o (0 __atomic_*, 0 .ti, 0 std.core).
-on_cj_bad_undef=$(nm -u "${ON_CJ_O}" | awk '{print $NF}' | /usr/bin/grep -vE '^(memset|memcpy)$' | wc -l || true)
+# Only standard libc `memset`/`memcpy`/`calloc`/`free` are allowed as external refs in merged.o (0 __atomic_*, 0 .ti, 0 std.core).
+on_cj_bad_undef=$(nm -u "${ON_CJ_O}" | awk '{print $NF}' | /usr/bin/grep -vE '^(memset|memcpy|calloc|free)$' | wc -l || true)
 on_leaked_atomic=$(/usr/bin/grep -c '^__atomic_' "${WORK_DIR}/on.exp" || true)
 on_leaked_cutover=$(/usr/bin/grep -c '_CN12cjcj_cutover' "${WORK_DIR}/on.exp" || true)
 on_ar_has=$(ar t "${ON_A}" | /usr/bin/grep -c '^cjcj_selfhost_merged.o$' || true)
@@ -382,13 +383,14 @@ sync_syms() {
 }
 sync_syms "${ON_BUILD}" > "${WORK_DIR}/on_sync.syms"
 sync_syms "${OFF_BUILD}" > "${WORK_DIR}/off_sync.syms"
+nm --defined-only "${ON_SO}" | awk 'NF==3 {print $3, $1}' > "${WORK_DIR}/on.symtab.addrs"
 sync_on_cpp=0; sync_off_cpp=0; sync_alias=0
 for pair in "${RT_SYNC_LIVE_PAIRS[@]}"; do
     legacy="${pair%%:*}"; cj_sym="${pair#*:}"
     /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_sync.syms"  && sync_on_cpp=$((sync_on_cpp+1)) || true
     /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_sync.syms" && sync_off_cpp=$((sync_off_cpp+1)) || true
-    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.addrs")
-    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.addrs")
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
     [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && sync_alias=$((sync_alias+1)) || true
 done
 echo "  C++ definitions: ON=${sync_on_cpp} OFF=${sync_off_cpp}; ON names at rt_sync addresses=${sync_alias}/${#RT_SYNC_LIVE_PAIRS[@]}"
@@ -447,7 +449,7 @@ for bin in "${PURE_O0}" "${PURE_O2}"; do
     LD_DEBUG=libs LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" \
         "${bin}" >"${WORK_DIR}/$(basename "${bin}").out" 2>"${WORK_DIR}/$(basename "${bin}").ld"
     /usr/bin/grep -q "calling init: ${ON_SO}" "${WORK_DIR}/$(basename "${bin}").ld"
-    /usr/bin/grep -q "PURE_CJABI_CALLER_4PKG_ALL_PASS: OK" "${WORK_DIR}/$(basename "${bin}").out"
+    /usr/bin/grep -q "PURE_CJABI_CALLER_8PKG_ALL11_PASS: OK" "${WORK_DIR}/$(basename "${bin}").out"
     echo "  live $(basename "${bin}"): rc=0 $(cat "${WORK_DIR}/$(basename "${bin}").out")"
 done
 

@@ -212,9 +212,10 @@ EOF
 STALE_RT="${WORK_DIR}/stale_cjcj_rt"
 mkdir -p "${STALE_RT}/packages/rt_obj"
 printf "package rt_obj\npublic func legacyOnly(): Int64 { return 0 }\n" > "${STALE_RT}/packages/rt_obj/object_header.cj"
-FAKE_OLD_CJC="${WORK_DIR}/fake_old_cjc"
-printf "#!/usr/bin/env bash\necho 'Usage: cjc [options] file.cj'\nexit 0\n" > "${FAKE_OLD_CJC}"
-chmod +x "${FAKE_OLD_CJC}"
+FAKE_OLD_SDK="${WORK_DIR}/fake_old_sdk"
+mkdir -p "${FAKE_OLD_SDK}/bin"
+printf "#!/usr/bin/env bash\necho 'Usage: cjc [options] file.cj'\nexit 0\n" > "${FAKE_OLD_SDK}/bin/cjc"
+chmod +x "${FAKE_OLD_SDK}/bin/cjc"
 EMPTY_PATH_DIR="${WORK_DIR}/empty_bin"
 mkdir -p "${EMPTY_PATH_DIR}"
 
@@ -222,9 +223,12 @@ run_matrix_arm() {
     local arm_id="$1"; local expect_rc="$2"; local expect_pat="$3"; shift 3
     local bdir="${WORK_DIR}/mat_${arm_id}"
     local log="${WORK_DIR}/mat_${arm_id}.log"
+    local sdk_env=""
+    if [[ "${1:-}" == CANGJIE_HOME=* ]]; then
+        sdk_env="$1"; shift
+    fi
     set +e
-    env -u CJCJ_SELFHOST_RUNTIME -u CJCJ_RUNTIME_DIR -u CJCJ_SELFHOST_CJC \
-        -u CJCJ_SELFHOST_CANGJIE_HOME -u CJCJ_SELFHOST_CJC_LIBRARY_PATH -u CANGJIE_HOME \
+    env -u CJCJ_SELFHOST_RUNTIME -u CJCJ_RUNTIME_DIR -u CANGJIE_HOME ${sdk_env:+"${sdk_env}"} \
         cmake -G Ninja -S "${MAT_SRC}" -B "${bdir}" "$@" >"${log}" 2>&1
     local rc=$?
     set -e
@@ -257,27 +261,29 @@ run_matrix_arm "M4_ohos_android_arm64_default" 0 "MATRIX_RESULT: CJCJ_SELFHOST_R
 
 # M5-M7: GitHub Actions Stage-0 Linux builds without cjcj-runtime or --freestanding cjc default gracefully to OFF
 run_matrix_arm "M5_linux_x64_ci_missing_rt_dir" 0 "CJCJ_SELFHOST_RUNTIME=OFF \\(auto: cjcj-runtime checkout not found" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 -DSIM_CROSSCOMPILING=OFF \
-    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}"
+    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime"
 run_matrix_arm "M6_linux_arm64_ci_missing_rt_dir" 0 "CJCJ_SELFHOST_RUNTIME=OFF \\(auto: cjcj-runtime checkout not found" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DSIM_HOST_PROCESSOR=aarch64 -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=aarch64 -DSIM_CROSSCOMPILING=OFF \
-    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}"
+    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime"
 run_matrix_arm "M7_linux_x64_ci_old_cjc_default" 0 "CJCJ_SELFHOST_RUNTIME=OFF \\(auto: cjc .* lacks --freestanding" \
+    "CANGJIE_HOME=${FAKE_OLD_SDK}" \
     -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 -DSIM_CROSSCOMPILING=OFF \
-    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}" -DCJCJ_SELFHOST_CJC="${FAKE_OLD_CJC}"
+    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}"
 
 # M8a-M8b: Native Linux x86_64 & Linux aarch64 auto-enable ON when --freestanding cjc + cjcj-runtime are present
-HOST_LD_PATH="${SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${SDK_DIR}/third_party/llvm/lib"
 run_matrix_arm "M8a_linux_x64_auto_on" 0 "MATRIX_RESULT: CJCJ_SELFHOST_RUNTIME=ON EXT=ON ARCH=x86_64" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DSIM_HOST_PROCESSOR=x86_64 -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 -DSIM_CROSSCOMPILING=OFF \
-    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" \
-    -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" -DCJCJ_SELFHOST_CJC_LIBRARY_PATH="${HOST_LD_PATH}"
+    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}"
 run_matrix_arm "M8b_linux_arm64_auto_on" 0 "MATRIX_RESULT: CJCJ_SELFHOST_RUNTIME=ON EXT=ON ARCH=aarch64" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DSIM_HOST_PROCESSOR=aarch64 -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=aarch64 -DSIM_CROSSCOMPILING=OFF \
     -DCJCJ_SELFHOST_LD="$(command -v aarch64-linux-gnu-ld || command -v ld.lld)" \
     -DCJCJ_SELFHOST_OBJCOPY="$(command -v aarch64-linux-gnu-objcopy || command -v llvm-objcopy)" \
-    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" \
-    -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" -DCJCJ_SELFHOST_CJC_LIBRARY_PATH="${HOST_LD_PATH}"
+    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}"
 
 # M9-M12: Explicit -DCJCJ_SELFHOST_RUNTIME=ON strictly fails closed on invalid platform / missing dir / stale dir / old cjc
 run_matrix_arm "M9_explicit_on_darwin_failclosed" 1 "CJCJ_SELFHOST_RUNTIME=ON requires a Linux x86_64 or aarch64 ELF target" \
@@ -285,16 +291,17 @@ run_matrix_arm "M9_explicit_on_darwin_failclosed" 1 "CJCJ_SELFHOST_RUNTIME=ON re
 run_matrix_arm "M10_explicit_on_windows_failclosed" 1 "CJCJ_SELFHOST_RUNTIME=ON requires a Linux x86_64 or aarch64 ELF target" \
     -DCJCJ_SELFHOST_RUNTIME=ON -DSIM_SYSTEM_NAME=Windows -DSIM_PROCESSOR=x86_64 -DWINDOWS_FLAG=1
 run_matrix_arm "M11_explicit_on_missing_dir_failclosed" 1 "has no packages/rt_obj/object_header.cj" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DCJCJ_SELFHOST_RUNTIME=ON -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=aarch64 \
-    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" \
-    -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" -DCJCJ_SELFHOST_CJC_LIBRARY_PATH="${HOST_LD_PATH}"
+    -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime"
 run_matrix_arm "M12a_explicit_on_stale_dir_failclosed" 1 "without Pure-Cangjie ABI exports \\(rtObjGetObjClass" \
+    "CANGJIE_HOME=${SDK_DIR}" \
     -DCJCJ_SELFHOST_RUNTIME=ON -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 \
-    -DCJCJ_RUNTIME_DIR="${STALE_RT}" -DCJCJ_SELFHOST_CJC="${HOST_CJC}" \
-    -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" -DCJCJ_SELFHOST_CJC_LIBRARY_PATH="${HOST_LD_PATH}"
+    -DCJCJ_RUNTIME_DIR="${STALE_RT}"
 run_matrix_arm "M12b_explicit_on_old_cjc_failclosed" 1 "does not run or lacks --freestanding" \
+    "CANGJIE_HOME=${FAKE_OLD_SDK}" \
     -DCJCJ_SELFHOST_RUNTIME=ON -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 \
-    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}" -DCJCJ_SELFHOST_CJC="${FAKE_OLD_CJC}"
+    -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}"
 
 echo "=== [3] Full Linux AArch64 7-Package CMake Build, 88-Symbol Audit & Live qemu-aarch64 Execution ==="
 A64_PROJ="${WORK_DIR}/a64_proj"
@@ -323,11 +330,8 @@ cat > "${A64_PROJ}/a64_anchor.c" <<'EOF'
 int cjcj_selfhost_aarch64_anchor(void) { return 0; }
 EOF
 
-cmake -G Ninja -S "${A64_PROJ}" -B "${A64_BUILD}" \
+CANGJIE_HOME="${SDK_DIR}" cmake -G Ninja -S "${A64_PROJ}" -B "${A64_BUILD}" \
     -DCJCJ_SELFHOST_RUNTIME=ON \
-    -DCJCJ_SELFHOST_CJC="${HOST_CJC}" \
-    -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" \
-    -DCJCJ_SELFHOST_CJC_LIBRARY_PATH="${HOST_LD_PATH}" \
     -DCJCJ_RUNTIME_DIR="${CJCJ_RT_DIR}"
 ninja -C "${A64_BUILD}"
 
@@ -534,11 +538,10 @@ assert target in s
 open(p, "w").write(s.replace(target, 'set(_cjcj_resolved_bool ON) # R2G_CMAKE_GUARD_CUT', 1))
 PYEOF
 set +e
-env -u CJCJ_SELFHOST_RUNTIME -u CJCJ_RUNTIME_DIR -u CJCJ_SELFHOST_CJC -u CANGJIE_HOME \
+env -u CJCJ_SELFHOST_RUNTIME -u CJCJ_RUNTIME_DIR CANGJIE_HOME="${SDK_DIR}" \
     cmake -G Ninja -S "${MAT_SRC}" -B "${WORK_DIR}/r2g_cmake_cut" \
     -DSIM_SYSTEM_NAME=Linux -DSIM_PROCESSOR=x86_64 -DSIM_CROSSCOMPILING=OFF \
     -DCJCJ_RUNTIME_DIR="${WORK_DIR}/nonexistent_cjcj_runtime" \
-    -DCJCJ_SELFHOST_CJC="${HOST_CJC}" -DCJCJ_SELFHOST_CANGJIE_HOME="${SDK_DIR}" \
     >"${WORK_DIR}/r2g_a3.out" 2>&1
 r2g_a3_rc=$?
 set -e
