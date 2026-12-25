@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "CjWasmSync.h"
 #include "CjWasmRuntime.h"
+#ifdef CJW_WASIP3
+#include "CjWasmWasip3.h"
+#endif
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,12 +66,23 @@ static void Attach(CjwExecContext* ctx, unsigned depth)
     cjw_safepoint();
 }
 
+static bool IsCarrier(const CjwExecContext* ctx)
+{
+#ifdef CJW_WASIP3
+    return ctx->carrier;
+#else
+    (void)ctx;
+    return false;
+#endif
+}
+
 void cjw_thread_counts(size_t* total, size_t* blocked)
 {
     size_t nTotal = 0;
     size_t nBlocked = 0;
     LockRegistry();
     for (CjwExecContext* ctx = contexts; ctx != NULL; ctx = ctx->next) {
+        if (IsCarrier(ctx)) { continue; }
         ++nTotal;
         if (ctx->activeDepth == 0) { ++nBlocked; }
     }
@@ -350,11 +364,13 @@ void* CJ_MCC_GetAllThreadSnapshot(const void* snapshotArray, const void* stackAr
     (void)cjw_context();
     LockRegistry();
     size_t count = 0;
-    for (CjwExecContext* c = contexts; c; c = c->next) { ++count; }
+    for (CjwExecContext* c = contexts; c; c = c->next) { count += !IsCarrier(c); }
     ThreadRecord* records = calloc(count, sizeof(*records));
     if (!records) { cjw_unsupported("allocating thread snapshot records", CJW_RC_UNSUPPORTED); }
     size_t i = 0;
-    for (CjwExecContext* c = contexts; c; c = c->next) { records[i++] = CopyRecord(c); }
+    for (CjwExecContext* c = contexts; c; c = c->next) {
+        if (!IsCarrier(c)) { records[i++] = CopyRecord(c); }
+    }
     UnlockRegistry();
 
     void* array = NULL;
@@ -469,6 +485,9 @@ bool cjw_wait_word(_Atomic uint32_t* word, uint32_t expected, int64_t ns)
     int status = __builtin_wasm_memory_atomic_wait32((int*)word, (int)expected, ns);
     cjw_restore_activity(depth);
     return status != 2;
+#elif defined(CJW_WASIP3)
+    // Waiters recheck their word after every step, so cjw_notify_word has nothing to do.
+    return cjw_wasip3_wait_word(word, expected, ns);
 #else
     (void)ns;
     if (atomic_load(word) != expected) { return true; }
@@ -529,9 +548,13 @@ void CJ_MCC_MutexUnlock(void* ptr)
 void CJ_MCC_MutexLockSlowPath(void* ptr) { CJ_MCC_MutexLock(ptr); }
 static int64_t NanoTime(void)
 {
+#ifdef CJW_WASIP3
+    return (int64_t)cjw_wasip3_monotonic_now();
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { __builtin_trap(); }
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#endif
 }
 
 static void AwaitSignal(_Atomic uint32_t* word, int64_t ns)
@@ -701,6 +724,14 @@ static void* RunTask(void* arg)
     return NULL;
 }
 
+#ifdef CJW_WASIP3
+static void RunTaskOnFiber(void* task)
+{
+    cjw_context()->carrier = true;
+    RunTask(task);
+}
+#endif
+
 bool cjw_sched_drain_one(void)
 {
 #ifdef __wasm_atomics__
@@ -711,7 +742,11 @@ bool cjw_sched_drain_one(void)
     ready.head = task->next;
     if (!ready.head) { ready.tail = NULL; }
     (void)cjw_context();
+#ifdef CJW_WASIP3
+    cjw_wasip3_run_fiber(RunTaskOnFiber, task);
+#else
     RunTask(task);
+#endif
     return true;
 #endif
 }

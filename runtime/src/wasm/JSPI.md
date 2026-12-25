@@ -109,3 +109,34 @@ returns the TLAB, unregisters the context and frees the slab on the host
 stack. An escaping exception propagates to JS without installing a managed
 root in the host or a sibling. A pending promise retains its stack until it
 settles.
+
+## WASI 0.3 fibers (`CJW_WASIP3`)
+
+WASI 0.3 has no promise integration, and `cjw_switch_context` moves only the
+linear stack and the GC context. Nothing in core Wasm can set the engine's own
+call stack aside, so a suspended fiber cannot return `CALLBACK_CODE_WAIT` to
+the host. `thread.new-indirect` could do it, but Wasmtime puts it behind
+`-W component-model-threading=y`.
+
+`CjWasmWasip3.c` therefore nests fibers. A fiber that waits starts the next
+queued task above itself, on its own 1 MiB linear stack and execution context.
+When nothing is left to start, it blocks in `waitable-set-wait`, which wakes
+for any fiber's event. `cjw_wasip3_run` finishes within that one call, reports
+through `task-return-run` and returns `CALLBACK_CODE_EXIT`. The component must
+still lift it with `cjw_wasip3_callback`, which is never entered.
+
+Consequences:
+
+- Waits overlap: three 20 ms sleeps take about 20 ms.
+- A fiber resumes only after every fiber above it has returned, so it can wait
+  longer than its own event takes.
+- Two suspended fibers cannot take turns. Tasks that exchange several messages
+  with each other stop with "resuming a fiber suspended below the running one".
+  With no event outstanding at all the message is "waiting without a runnable
+  task".
+- Every suspended task costs 1 MiB of linear memory plus engine stack.
+
+The core imports are in module `cjcj:wasip3/async`. `CjWasmWasip3.c` and
+`CjWasmWasip3Channels.c` declare them, and `tests/run_wasip3_async_test.sh`
+shows the component wiring. `CjWasmJspiAsmP3.s` is `CjWasmJspiAsm.s` with
+standard exception handling instructions. Keep the two in step.

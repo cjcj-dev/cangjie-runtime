@@ -1,4 +1,4 @@
-# Standalone build of the Cangjie Wasm runtime (WASI P1 and JS by default, or P2 only).
+# Standalone build of the Cangjie Wasm runtime (WASI P1 and JS by default, or P2 or P3 only).
 #   cmake -G Ninja -S runtime/src/wasm -B <build> \
 #     -DCMAKE_C_COMPILER=<cjcj-llvm>/bin/clang -DCMAKE_AR=<cjcj-llvm>/bin/llvm-ar \
 #     -DCMAKE_RANLIB=<cjcj-llvm>/bin/llvm-ranlib \
@@ -12,6 +12,10 @@ endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
 option(CJW_WASIP2 "Build the single-threaded WASI Preview 2 runtime" OFF)
+option(CJW_WASIP3 "Build the single-threaded WASI Preview 3 Component Model Async runtime" OFF)
+if(CJW_WASIP3 AND (CJW_THREADS OR CJW_WASIP2))
+  message(FATAL_ERROR "CJW_WASIP3 excludes CJW_THREADS and CJW_WASIP2")
+endif()
 if(CJW_WASIP2)
   if(CJW_THREADS)
     message(FATAL_ERROR "wasm32-wasip2 does not support CJW_THREADS")
@@ -19,6 +23,11 @@ if(CJW_WASIP2)
   set(hosts wasip2)
   set(triple wasm32-wasip2)
   set(asm_sources CjWasmCatchP2.s)
+  set(eh_options "SHELL:-mllvm -wasm-enable-eh -mllvm -wasm-use-legacy-eh=false")
+elseif(CJW_WASIP3)
+  set(hosts wasip3)
+  set(triple wasm32-unknown-wasip3)
+  set(asm_sources CjWasmCatchP2.s CjWasmJspiAsmP3.s)
   set(eh_options "SHELL:-mllvm -wasm-enable-eh -mllvm -wasm-use-legacy-eh=false")
 else()
   # JS and Preview 1 use the same libc headers and legacy exception encoding.
@@ -29,6 +38,9 @@ else()
 endif()
 set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
     CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp ${asm_sources})
+if(CJW_WASIP3)
+  list(APPEND CJW_SOURCES CjWasmWasip3.c CjWasmWasip3Channels.c)
+endif()
 # Use the configured cross Clang driver for the freestanding EH boundary.
 set_source_files_properties(CjWasmCleanup.cpp PROPERTIES LANGUAGE C
   COMPILE_OPTIONS "-x;c++;-std=c++17;-fexceptions;-fwasm-exceptions;-ffunction-sections;-fdata-sections")
@@ -54,9 +66,16 @@ foreach(host IN LISTS hosts)
   if(host STREQUAL "js")
     target_compile_definitions(${target} PRIVATE CJW_JS=1)
   endif()
+  if(CJW_WASIP3)
+    target_compile_definitions(${target} PRIVATE CJW_WASIP3=1)
+    if(NOT EXISTS "${WASI_SYSROOT}/include/wasm32-wasip3")
+      # wasi-sdk 25 predates the wasip3 multiarch directory. Its Preview 2 headers apply.
+      target_compile_options(${target} PRIVATE "SHELL:-isystem \"${WASI_SYSROOT}/include/wasm32-wasip2\"")
+    endif()
+  endif()
   install(TARGETS ${target} ARCHIVE DESTINATION runtime/lib/wasm32_${host}_cjnative)
 endforeach()
-if(NOT CJW_WASIP2)
+if(NOT CJW_WASIP2 AND NOT CJW_WASIP3)
   # Older SDK drivers still search this directory.
   install(TARGETS cangjie-runtime ARCHIVE DESTINATION runtime/lib/wasi_wasm32_cjnative)
 endif()

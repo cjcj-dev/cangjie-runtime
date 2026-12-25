@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
 #include "CjWasmObjectModel.h"
 #include "CjWasmSync.h"
+#ifdef CJW_WASIP3
+#include "CjWasmWasip3.h"
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1274,6 +1277,11 @@ void CJ_MRT_CjRuntimeStart(int (*entry)(void))
     int rc = entry();
     // wasi-libc exit() invokes weak __stdio_exit(), flushing all open FILE* streams
     // whenever stdio is linked without pulling stdio/preopens into pure modules.
+#ifdef CJW_WASIP3
+    fflush(stdout);
+    fflush(stderr);
+    if (cjw_wasip3_finish_main(rc)) { return; }
+#endif
     exit(rc);
 }
 

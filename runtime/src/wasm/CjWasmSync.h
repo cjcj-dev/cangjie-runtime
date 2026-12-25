@@ -35,6 +35,9 @@ typedef struct CjwExecContext {
     uint32_t id;
     char name[32]; // CJTHREAD_NAME_SIZE, including the terminator
     unsigned activeDepth;
+#ifdef CJW_WASIP3
+    bool carrier; // stack under a managed thread, not a thread of its own
+#endif
 #ifdef __wasm_atomics__
     CjwAllocCursor tlab[CJW_NCLASSES];
     size_t pendingBytes;
