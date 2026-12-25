@@ -92,7 +92,7 @@ static void Block(void)
 void cjw_wasip3_track_pair(uint32_t rx, uint32_t tx)
 {
     Pair* p = malloc(sizeof(*p));
-    if (!p) { return; } // only the deadlock diagnosis depends on it
+    if (!p) { cjw_unsupported("allocating WASI 0.3 channel tracking", CJW_RC_UNSUPPORTED); }
     *p = (Pair){ .next = pairs, .ends = { rx, tx } };
     pairs = p;
 }
