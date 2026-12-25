@@ -551,8 +551,11 @@ if (MRT_PAIRED_FUSED_LOOKUP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE
     add_compile_definitions("$<$<CONFIG:Release>:MRT_PAIRED_FUSED_LOOKUP_RELEASE>")
 endif()
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/CjcjSelfhost/CjcjSelfhost.cmake)
+
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_sources(cangjie-runtime PRIVATE $<TARGET_OBJECTS:runtime-provenance>)
+cjcj_selfhost_attach(cangjie-runtime)
 if (MRT_GC_UNIT_OHOS_HOST)
     # OHOS normally gets these definitions from platform-only components.
     # Keep the native-host substitutes in the test tree and in this product SO
@@ -890,6 +893,7 @@ if (IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MAT
     OR MACOS_FLAG MATCHES 1 OR (ANDROID_FLAG MATCHES 0 AND OHOS_FLAG MATCHES 0))
     add_library(cangjie-runtime-static STATIC)
     target_sources(cangjie-runtime-static PRIVATE $<TARGET_OBJECTS:runtime-provenance>)
+    cjcj_selfhost_attach(cangjie-runtime-static)
     if (WINDOWS_FLAG MATCHES 1)
         target_sources(cangjie-runtime-static PRIVATE
             $<TARGET_OBJECTS:runtime>

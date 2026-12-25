@@ -472,6 +472,7 @@ extern "C" void MCC_WriteStaticStruct(MAddress dst, size_t dstLen, MAddress src,
         ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gcTib, ValuePayload::Kind::Native));
 }
 
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
 extern "C" TypeInfo* MCC_GetObjClass(const ObjectPtr obj)
 {
     // it may be better by installing load barrier.
@@ -479,6 +480,7 @@ extern "C" TypeInfo* MCC_GetObjClass(const ObjectPtr obj)
 }
 
 extern "C" TypeInfo* MCC_GetTypeForAny(const ObjectPtr obj) { return obj->GetTypeInfo(); }
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 extern "C" bool MCC_IsWrapperClassForAutoEnv(const TypeInfo* ti)
 {
@@ -1797,6 +1799,7 @@ extern "C" TypeInfo* MCC_GetOrCreateTypeInfoForReflect(TypeTemplate* tt, void* a
     return ti;
 }
 
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
 extern "C" const char* MCC_GetTypeName(TypeInfo* ti) { return ti->GetName(); }
 
 extern "C" bool MCC_IsInterface(TypeInfo* ti) { return ti->IsInterface(); }
@@ -1826,6 +1829,7 @@ extern "C" bool MCC_IsFunction(TypeInfo* ti)
 extern "C" bool MCC_IsTuple(TypeInfo* ti) { return ti->IsTuple(); }
 
 extern "C" bool MCC_IsReflectUnsupportedType(TypeInfo* ti) { return ti->IsReflectUnsupportedType(); }
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // reflect support enum
 extern "C" U32 MCC_GetNumOfEnumConstructorInfos(TypeInfo* ti)
@@ -1866,10 +1870,12 @@ extern "C" bool MCC_IsBox(TypeInfo* ti)
     return ti->IsBoxClass();
 }
 
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
 extern "C" TypeInfo** MCC_GetTypeArgs(TypeInfo* ti)
 {
     return ti->GetTypeArgs();
 }
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 // reflect support function
 extern "C" U32 MCC_GetNumOfFunctionSignatureTypes(TypeInfo* funcTi)
@@ -2090,7 +2096,9 @@ extern "C" StaticFieldInfo* MCC_GetStaticFieldInfo(TypeInfo* ti, U32 index)
 extern "C" U32 MCC_GetTypeInfoModifier(TypeInfo* ti) { return ti->GetModifier(); }
 
 
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
 extern "C" TypeInfo* MCC_GetSuperTypeInfo(TypeInfo* ti) { return ti->GetSuperTypeInfo(); }
+#endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
 extern "C" U32 MCC_GetNumOfInterface(TypeInfo* ti)
 {
