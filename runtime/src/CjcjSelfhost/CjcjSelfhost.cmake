@@ -4,20 +4,29 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-# CJCJ_SELFHOST_RUNTIME: link pure-Cangjie cjcj-runtime code into
-# libcangjie-runtime.so / libcangjie-runtime.a and compile out the C++
-# definitions it replaces.
+# CJCJ_SELFHOST_RUNTIME: compile pure-Cangjie cjcj-runtime packages with
+# `cjc --freestanding -O2`, emit their `.cjo` metadata, and link their
+# direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, ...) + 1-byte `ret`
+# freestanding package lifecycle stubs (`_CGP6rt_obj{ii,il,if}Hv`) directly
+# into libcangjie-runtime.so / libcangjie-runtime.a (with zero `@C` wrappers).
 #
-#   ON  (default on native Linux x86_64): the entrypoints listed in
-#       CJCJ_SELFHOST_CUTOVER_SYMBOLS are defined by objects compiled with
-#       `cjc --freestanding` from CjcjSelfhost/*.cj and cjcj-runtime packages.
+#   ON  (default on native Linux x86_64):
+#       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` + `.cjo`
+#         metadata (`${CMAKE_BINARY_DIR}/cjcj_selfhost/modules/rt_obj.cjo` and
+#         `${CMAKE_BINARY_DIR}/runtime-staging/modules/rt_obj.cjo`).
+#       - Compiles out the replaced C++ definitions in CompilerCalls.cpp and
+#         CommonAlias.h under `CJCJ_SELFHOST_TYPEINFO_LEAF=1`.
+#       - When CJCJ_SELFHOST_LEGACY_C_ALIASES=ON (default), binds zero-byte
+#         ELF `--defsym` aliases (`CJ_MCC_*` / `MCC_*` -> `_CN6rt_obj*`) so
+#         unmigrated C++ callers and prebuilt binaries resolve to the exact
+#         same pure-Cangjie machine code address with 0 wrapper instructions.
 #   OFF: byte-for-byte the C++ runtime (A/B control arm).
 #
 # Inputs (cache variables; each falls back to the environment variable of the
 # same name so build.py and CI can select them without editing this file):
-#   CJCJ_SELFHOST_CJC           cjc that accepts --freestanding (v0.0.8+)
+#   CJCJ_SELFHOST_CJC               cjc that accepts --freestanding (v0.0.8+)
 #   CJCJ_SELFHOST_CJC_LIBRARY_PATH  LD_LIBRARY_PATH for running that cjc
-#   CJCJ_RUNTIME_DIR            cjcj-runtime checkout (packages/rt_obj, ...)
+#   CJCJ_RUNTIME_DIR                cjcj-runtime checkout (packages/rt_obj, ...)
 #
 # Fail-closed: when ON, a missing cjc, a cjc without --freestanding, or a
 # missing cjcj-runtime package is a configure error, never a silent OFF.
@@ -34,16 +43,53 @@ endif()
 if (DEFINED ENV{CJCJ_SELFHOST_RUNTIME} AND NOT "$ENV{CJCJ_SELFHOST_RUNTIME}" STREQUAL "")
     set(_cjcj_selfhost_default "$ENV{CJCJ_SELFHOST_RUNTIME}")
 endif()
-option(CJCJ_SELFHOST_RUNTIME "Link pure-Cangjie cjcj-runtime entrypoints into libcangjie-runtime"
+option(CJCJ_SELFHOST_RUNTIME "Link pure-Cangjie cjcj-runtime ABI exports into libcangjie-runtime"
        ${_cjcj_selfhost_default})
+option(CJCJ_SELFHOST_LEGACY_C_ALIASES
+       "Emit zero-byte ELF --defsym aliases (CJ_MCC_*/MCC_* -> _CN6rt_obj*) for unmigrated C++/prebuilt callers"
+       ON)
 
-# Entry points defined by pure-Cangjie objects when ON. verify_cutover.sh
-# checks the built SO against exactly this list (and its MCC_* twins).
-set(CJCJ_SELFHOST_CUTOVER_SYMBOLS
-    CJ_MCC_GetObjClass CJ_MCC_GetTypeForAny CJ_MCC_GetTypeName
-    CJ_MCC_IsInterface CJ_MCC_IsClass CJ_MCC_IsStruct CJ_MCC_IsPrimitive
-    CJ_MCC_IsGeneric CJ_MCC_IsEnum CJ_MCC_IsFunction CJ_MCC_IsTuple
-    CJ_MCC_IsReflectUnsupportedType CJ_MCC_GetTypeArgs CJ_MCC_GetSuperTypeInfo)
+# Canonical Pure-Cangjie ABI export table (`<legacy_CJ_MCC_name>:<pure_cj_mangled_sym>`).
+# Every entry is defined directly in `cjcj-runtime/packages/rt_obj/object_header.cj`
+# with zero `@C` wrappers.
+set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
+    "CJ_MCC_GetObjClass:_CN6rt_obj16rtObjGetObjClassHPu"
+    "CJ_MCC_GetTypeForAny:_CN6rt_obj18rtObjGetTypeForAnyHPu"
+    "CJ_MCC_GetTypeName:_CN6rt_obj16rtObjGetTypeNameHPu"
+    "CJ_MCC_IsInterface:_CN6rt_obj16rtObjIsInterfaceHPu"
+    "CJ_MCC_IsClass:_CN6rt_obj12rtObjIsClassHPu"
+    "CJ_MCC_IsStruct:_CN6rt_obj13rtObjIsStructHPu"
+    "CJ_MCC_IsPrimitive:_CN6rt_obj16rtObjIsPrimitiveHPu"
+    "CJ_MCC_IsGeneric:_CN6rt_obj14rtObjIsGenericHPu"
+    "CJ_MCC_IsEnum:_CN6rt_obj11rtObjIsEnumHPu"
+    "CJ_MCC_IsFunction:_CN6rt_obj15rtObjIsFunctionHPu"
+    "CJ_MCC_IsTuple:_CN6rt_obj12rtObjIsTupleHPu"
+    "CJ_MCC_IsReflectUnsupportedType:_CN6rt_obj29rtObjIsReflectUnsupportedTypeHPu"
+    "CJ_MCC_GetTypeArgs:_CN6rt_obj16rtObjGetTypeArgsHPu"
+    "CJ_MCC_GetSuperTypeInfo:_CN6rt_obj21rtObjGetSuperTypeInfoHPu")
+
+# Supporting `@Frozen` pure-Cangjie leaf helpers referenced by `rtObj*` in
+# `rt_obj.cjo` so `-O2` cross-package callers link cleanly whether LLVM inlines
+# them or emits a direct out-of-line call.
+set(CJCJ_SELFHOST_RT_OBJ_HELPERS
+    "_CN6rt_obj25stateWordBitsTypeInfoAddrHm"
+    "_CN6rt_obj19typeKindIsInterfaceHa"
+    "_CN6rt_obj15typeKindIsClassHa"
+    "_CN6rt_obj16typeKindIsStructHa"
+    "_CN6rt_obj23typeKindIsPrimitiveTypeHa"
+    "_CN6rt_obj17typeKindIsGenericHa"
+    "_CN6rt_obj14typeKindIsEnumHa"
+    "_CN6rt_obj18typeKindIsTempEnumHa"
+    "_CN6rt_obj14typeKindIsFuncHa"
+    "_CN6rt_obj15typeKindIsTupleHa"
+    "_CN6rt_obj32typeKindIsReflectUnsupportedTypeHa")
+
+# Package lifecycle no-op (`ret`) stubs allowing hosted Cangjie callers (`stdlib`
+# or user code) to `import rt_obj.*` directly against `libcangjie-runtime.so`.
+set(CJCJ_SELFHOST_PKG_LIFECYCLE_STUBS
+    "_CGP6rt_objiiHv"
+    "_CGP6rt_objilHv"
+    "_CGP6rt_objifHv")
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
@@ -111,61 +157,91 @@ function(cjcj_selfhost_configure)
     endif()
 
     set(_out "${CMAKE_BINARY_DIR}/cjcj_selfhost")
-    set(_cutover_src "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/cjcj_cutover.cj")
+    set(_mod_out "${_out}/modules")
+    set(_stage_mod_out "${CMAKE_BINARY_DIR}/runtime-staging/modules")
+    set(_bridge_src "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/cjcj_abi_bridge.S")
     set(_cjc ${CMAKE_COMMAND} -E env ${_env} "${CJCJ_SELFHOST_CJC}" --freestanding -O2)
     set(_keep_file "${_out}/keep_symbols.txt")
-    set(_ld_undefs)
+    set(_ld_flags)
     set(_keep_lines "")
-    foreach(_sym IN LISTS CJCJ_SELFHOST_CUTOVER_SYMBOLS)
-        list(APPEND _ld_undefs -u "${_sym}")
-        string(APPEND _keep_lines "${_sym}\n")
-        if (_sym MATCHES "^CJ_MCC_")
-            string(REGEX REPLACE "^CJ_" "" _twin "${_sym}")
-            list(APPEND _ld_undefs -u "${_twin}")
-            string(APPEND _keep_lines "${_twin}\n")
+
+    foreach(_entry IN LISTS CJCJ_SELFHOST_RT_OBJ_EXPORTS)
+        string(REGEX REPLACE ":.*$" "" _legacy "${_entry}")
+        string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
+        list(APPEND _ld_flags -u "${_cj_sym}")
+        string(APPEND _keep_lines "${_cj_sym}\n")
+        if (CJCJ_SELFHOST_LEGACY_C_ALIASES)
+            list(APPEND _ld_flags "--defsym" "${_legacy}=${_cj_sym}")
+            string(APPEND _keep_lines "${_legacy}\n")
+            if (_legacy MATCHES "^CJ_MCC_")
+                string(REGEX REPLACE "^CJ_" "" _twin "${_legacy}")
+                list(APPEND _ld_flags "--defsym" "${_twin}=${_cj_sym}")
+                string(APPEND _keep_lines "${_twin}\n")
+            endif()
         endif()
     endforeach()
-    file(MAKE_DIRECTORY "${_out}")
+    foreach(_helper IN LISTS CJCJ_SELFHOST_RT_OBJ_HELPERS)
+        list(APPEND _ld_flags -u "${_helper}")
+        string(APPEND _keep_lines "${_helper}\n")
+    endforeach()
+    foreach(_stub IN LISTS CJCJ_SELFHOST_PKG_LIFECYCLE_STUBS)
+        list(APPEND _ld_flags -u "${_stub}")
+        string(APPEND _keep_lines "${_stub}\n")
+    endforeach()
+
+    file(MAKE_DIRECTORY "${_out}" "${_mod_out}" "${_stage_mod_out}")
     file(WRITE "${_keep_file}" "${_keep_lines}")
     find_program(_cjcj_ld NAMES ld REQUIRED)
     find_program(_cjcj_objcopy NAMES objcopy llvm-objcopy REQUIRED)
-    # Each cjc staticlib holds one object named after its package. Partial-link
-    # with --gc-sections + --strip-unneeded so only reachable cutover code and
-    # its rt_obj helpers enter libcangjie-runtime.{so,a}, with zero internal
-    # symbol leaks and zero unreferenced external symbols.
+
+    # 1. Compile cjcj-runtime `rt_obj` directly with `cjc --freestanding -O2`
+    #    producing BOTH pure-Cangjie ABI machine code (`rt_obj.o`) and `.cjo`
+    #    metadata (`rt_obj.cjo`) for hosted Cangjie callers (`stdlib` / user).
     add_custom_command(
         OUTPUT "${_out}/rt_obj.o" "${_out}/rt_obj.cjo"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_out}"
+               "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_out}" "${_mod_out}" "${_stage_mod_out}"
         COMMAND ${_cjc} "${_rt_obj_src}" --output-type=staticlib -o "${_out}/librt_obj.a"
         COMMAND "${CMAKE_AR}" x "${_out}/librt_obj.a" rt_obj.o
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
         WORKING_DIRECTORY "${_out}"
         DEPENDS "${_rt_obj_src}"
-        COMMENT "cjc --freestanding: cjcj-runtime rt_obj"
+        COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)"
         VERBATIM)
+
+    # 2. Assemble the 1-byte `ret` freestanding package lifecycle stubs.
     add_custom_command(
-        OUTPUT "${_out}/cjcj_cutover.o"
-        COMMAND ${_cjc} "${_cutover_src}" --import-path "${_out}" --output-type=staticlib
-            -o "${_out}/libcjcj_cutover.a"
-        COMMAND "${CMAKE_AR}" x "${_out}/libcjcj_cutover.a" cjcj_cutover.o
+        OUTPUT "${_out}/cjcj_abi_bridge.o"
+        COMMAND "${CMAKE_C_COMPILER}" -c "${_bridge_src}" -o "${_out}/cjcj_abi_bridge.o"
         WORKING_DIRECTORY "${_out}"
-        DEPENDS "${_cutover_src}" "${_out}/rt_obj.o" "${_out}/rt_obj.cjo"
-        COMMENT "cjc --freestanding: CjcjSelfhost cutover entrypoints"
+        DEPENDS "${_bridge_src}"
+        COMMENT "Assembling freestanding package lifecycle stubs (cjcj_abi_bridge.S)"
         VERBATIM)
+
+    # 3. Partial-link with --gc-sections + zero-byte `--defsym` legacy aliases +
+    #    --strip-unneeded so ONLY the canonical pure-Cangjie ABI symbols
+    #    (`_CN6rt_obj*`), lifecycle stubs (`_CGP6rt_obj*`), and optional zero-byte
+    #    legacy aliases enter libcangjie-runtime.{so,a}, with 0 undefs and 0 leaks.
     add_custom_command(
         OUTPUT "${_out}/cjcj_selfhost_merged.o"
-        COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_undefs}
-            "${_out}/cjcj_cutover.o" "${_out}/rt_obj.o" -o "${_out}/cjcj_selfhost_merged.o"
+        COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
+            "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" -o "${_out}/cjcj_selfhost_merged.o"
         COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
             "${_out}/cjcj_selfhost_merged.o"
         WORKING_DIRECTORY "${_out}"
-        DEPENDS "${_out}/cjcj_cutover.o" "${_out}/rt_obj.o" "${_keep_file}"
-        COMMENT "Linking pure-Cangjie runtime cutover object (cjcj_selfhost_merged.o)"
+        DEPENDS "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}"
+                "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+        COMMENT "Linking pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
         VERBATIM)
+
     set(_objs "${_out}/cjcj_selfhost_merged.o")
     set_source_files_properties(${_objs} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_custom_target(cjcj-selfhost-objects DEPENDS ${_objs})
+    add_custom_target(cjcj-selfhost-objects DEPENDS ${_objs} "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo")
     set(CJCJ_SELFHOST_OBJECTS ${_objs} PARENT_SCOPE)
-    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON: cjc=${CJCJ_SELFHOST_CJC} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
+    set(CJCJ_SELFHOST_MODULES_DIR "${_mod_out}" PARENT_SCOPE)
+    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
+                   "cjc=${CJCJ_SELFHOST_CJC} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 
 cjcj_selfhost_configure()

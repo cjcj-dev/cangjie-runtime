@@ -472,7 +472,7 @@ extern "C" void MCC_WriteStaticStruct(MAddress dst, size_t dstLen, MAddress src,
         ValuePayload(reinterpret_cast<std::byte*>(plainDst), dstLen, gcTib, ValuePayload::Kind::Native));
 }
 
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" TypeInfo* MCC_GetObjClass(const ObjectPtr obj)
 {
     // it may be better by installing load barrier.
@@ -1799,7 +1799,7 @@ extern "C" TypeInfo* MCC_GetOrCreateTypeInfoForReflect(TypeTemplate* tt, void* a
     return ti;
 }
 
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" const char* MCC_GetTypeName(TypeInfo* ti) { return ti->GetName(); }
 
 extern "C" bool MCC_IsInterface(TypeInfo* ti) { return ti->IsInterface(); }
@@ -1870,7 +1870,7 @@ extern "C" bool MCC_IsBox(TypeInfo* ti)
     return ti->IsBoxClass();
 }
 
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" TypeInfo** MCC_GetTypeArgs(TypeInfo* ti)
 {
     return ti->GetTypeArgs();
@@ -2096,7 +2096,7 @@ extern "C" StaticFieldInfo* MCC_GetStaticFieldInfo(TypeInfo* ti, U32 index)
 extern "C" U32 MCC_GetTypeInfoModifier(TypeInfo* ti) { return ti->GetModifier(); }
 
 
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" TypeInfo* MCC_GetSuperTypeInfo(TypeInfo* ti) { return ti->GetSuperTypeInfo(); }
 #endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 

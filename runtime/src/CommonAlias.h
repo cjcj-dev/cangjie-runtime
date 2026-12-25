@@ -71,7 +71,7 @@ extern "C" MRT_EXPORT void CJ_MCC_ReleaseRawData(ArrayRef array, void* rawPtr)
 extern "C" MRT_EXPORT TypeTemplate* CJ_MCC_GetTypeTemplate(char* name) __attribute__((alias("MCC_GetTypeTemplate")));
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetOrCreateTypeInfoForReflect(TypeTemplate* tt, void* args)
     __attribute__((alias("MCC_GetOrCreateTypeInfoForReflect")));
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetObjClass(const ObjectPtr obj) __attribute__((alias("MCC_GetObjClass")));
 
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetTypeForAny(const ObjectPtr obj) __attribute__((alias("MCC_GetTypeForAny")));
@@ -161,7 +161,7 @@ extern "C" MRT_EXPORT TypeInfo* CJ_MCC_getTypeByQualifiedName(const char* qualif
     __attribute__((alias("MCC_GetTypeByQualifiedName")));
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetTypeByMangledName(const char* mangledName)
     __attribute__((alias("MCC_GetTypeByMangledName")));
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT const char* CJ_MCC_GetTypeName(TypeInfo* ti) __attribute__((alias("MCC_GetTypeName")));
 extern "C" MRT_EXPORT bool CJ_MCC_IsClass(TypeInfo* ti) __attribute__((alias("MCC_IsClass")));
 extern "C" MRT_EXPORT bool CJ_MCC_IsInterface(TypeInfo* ti) __attribute__((alias("MCC_IsInterface")));
@@ -191,7 +191,7 @@ extern "C" MRT_EXPORT EnumCtorInfo* CJ_MCC_GetEnumConstructorInfoFromAny(ObjRef 
     __attribute__((alias("MCC_GetEnumConstructorInfoFromAny")));
 extern "C" MRT_EXPORT bool CJ_MCC_IsBox(TypeInfo* ti)
     __attribute__((alias("MCC_IsBox")));
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT TypeInfo** CJ_MCC_GetTypeArgs(TypeInfo* ti)
     __attribute__((alias("MCC_GetTypeArgs")));
 #endif // CJCJ_SELFHOST_TYPEINFO_LEAF
@@ -207,7 +207,7 @@ extern "C" MRT_EXPORT U32 CJ_MCC_GetQualifiedNameLength(TypeInfo* ti)
 extern "C" MRT_EXPORT void CJ_MCC_GetQualifiedName(TypeInfo* ti, char* qualifiedName)
     __attribute__((alias("MCC_GetQualifiedName")));
 extern "C" MRT_EXPORT U32 CJ_MCC_GetTypeInfoModifier(TypeInfo* ti) __attribute__((alias("MCC_GetTypeInfoModifier")));
-#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // CjcjSelfhost/cjcj_cutover.cj defines these in pure Cangjie
+#ifndef CJCJ_SELFHOST_TYPEINFO_LEAF // cjcj-runtime rt_obj defines these via Pure-Cangjie ABI (CjcjSelfhost.cmake)
 extern "C" MRT_EXPORT TypeInfo* CJ_MCC_GetSuperTypeInfo(TypeInfo* ti) __attribute__((alias("MCC_GetSuperTypeInfo")));
 #endif // CJCJ_SELFHOST_TYPEINFO_LEAF
 
