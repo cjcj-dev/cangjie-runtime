@@ -1,29 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end verification, Pure-Cangjie ABI ownership/disassembly audit,
 # live zero-FFI pure-Cangjie caller check across rt_obj + rt_sync + rt_loader + rt_eh,
-# and 4-subsystem surgical red-to-green proof for CJCJ_SELFHOST_RUNTIME=ON vs OFF.
+# and surgical red-to-green proof for CJCJ_SELFHOST_RUNTIME=ON vs OFF.
+#   CANGJIE_HOME=<sdk v0.0.8+> CJCJ_RUNTIME_DIR=<cjcj-runtime> verify_cutover.sh <ON build> <OFF build>
+# Both variables must name what the ON build was configured with. Step 4 edits CJCJ_RUNTIME_DIR in
+# place and restores it. OUT_DIR (default <ON build>/out) receives the verified libraries.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-
-ON_BUILD="${1:-/tmp/cjabi_w11_loader_eh_on}"
-OFF_BUILD="${2:-/tmp/cjabi_w11_loader_eh_off}"
-SDK_DIR="${CANGJIE_SDK_DIR:-/root/cj_build/bench_v008/sdk_v008/cangjie}"
-HOST_CJC="${CJCJ_VERIFY_CJC:-/root/cj_build/wt_008_fix_freestanding_rtmem/target/release/bin/cjc}"
-[[ -x "${HOST_CJC}" ]] || HOST_CJC="${SDK_DIR}/bin/cjc"
-if [[ -z "${CJCJ_RUNTIME_DIR:-}" ]]; then
-    if [[ -d "/root/cj_build/wt_008_cjabi_loader_eh_cjcj/packages/rt_loader" ]]; then
-        CJCJ_RT_DIR="/root/cj_build/wt_008_cjabi_loader_eh_cjcj"
-    elif [[ -d "/root/cj_build/wt_008_cjabi_cjcj_rt/packages/rt_loader" ]]; then
-        CJCJ_RT_DIR="/root/cj_build/wt_008_cjabi_cjcj_rt"
-    else
-        CJCJ_RT_DIR="/root/cj_build/cjcj-runtime"
-    fi
-else
-    CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR}"
-fi
-OUT_DIR="${OUT_DIR:-${REPO_ROOT}/out}"
+ON_BUILD="${1:?usage: verify_cutover.sh <ON build> <OFF build>}"
+OFF_BUILD="${2:?usage: verify_cutover.sh <ON build> <OFF build>}"
+SDK_DIR="${CANGJIE_HOME:?set CANGJIE_HOME to a Cangjie SDK v0.0.8 or newer}"
+HOST_CJC="${SDK_DIR}/bin/cjc"
+CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR:?set CJCJ_RUNTIME_DIR to the cjcj-runtime checkout of the ON build}"
+OUT_DIR="${OUT_DIR:-${ON_BUILD}/out}"
 
 ON_SO="${ON_BUILD}/runtime-staging/lib/x86_64_Release/libcangjie-runtime.so"
 OFF_SO="${OFF_BUILD}/runtime-staging/lib/x86_64_Release/libcangjie-runtime.so"

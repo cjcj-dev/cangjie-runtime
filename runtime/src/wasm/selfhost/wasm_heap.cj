@@ -8,8 +8,8 @@
 //   4 KiB blocks, 64 KiB Wasm pages, 29 segregated size classes, 4-level run bitmap tree).
 package rt_wasm
 
-// This package's initializer assigns every global below. The C shim runs it before the
-// image allocates (cjw_selfhost_prepare) and aborts if the heap is ever set up again.
+// cjc --freestanding initializes every global below statically. The C shim sets the heap up before
+// the image allocates (cjw_selfhost_prepare) and aborts if the heap is ever set up again.
 // Pointers are kept as addresses (see the p_* views).
 
 // ---- Minimal libc / linear-memory primitives (zero Cangjie heap allocation) ----
@@ -1292,8 +1292,8 @@ public func cjw_heap_object_bytes(p: UInt32): UInt32 {
 }
 
 // ---- Compiler Allocation Entry Points (CjWasmRuntime.c:34-86) -----------------
-// Allocation entry points that compiled code calls by name. --freestanding cjc accepts these
-// definitions; CMakeLists.txt renames them to cjw_mcc_* for a cjc without that option.
+// Allocation entry points that compiled code calls by name. Only cjc
+// --freestanding accepts a package that defines them.
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping

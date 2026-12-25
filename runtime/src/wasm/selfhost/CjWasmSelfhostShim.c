@@ -78,20 +78,12 @@ static void PrintStatsAtExit(void)
              stats.collections, stats.chunks, cjw_gc_enabled());
 }
 
-// rt_wasm's package initializer assigns every global of that package, which would wipe
-// a live heap. Run it here, before the image registers roots or allocates. It assigns
-// its globals, then initializes std.core, which enters cjw_initialize_image again. From
-// that point the heap is final. Earlier set-ups serve only rt_wasm's own string
-// literals; those have no outgoing references and behave as static data.
-#ifndef CJW_SELFHOST_FREESTANDING
-void InitHeapPackage(void) __asm__("_CGP7rt_wasmiiHv");
-#endif
-static enum { HEAP_UNPREPARED, HEAP_PREPARING, HEAP_LIVE } g_heapPhase;
+static bool g_heapLive = false;
 
 // The heap package calls this whenever it sets the heap up.
 void cjw_selfhost_heap_ready(void)
 {
-    if (g_heapPhase == HEAP_LIVE) { cjw_unsupported("resetting the live self-hosted heap", CJW_RC_GC_INTEGRITY); }
+    if (g_heapLive) { cjw_unsupported("resetting the live self-hosted heap", CJW_RC_GC_INTEGRITY); }
 }
 
 // Diagnostic redzones (CJ_WASM_HEAP_REDZONE=1): mirrors CjWasmHeap.c.
@@ -191,30 +183,13 @@ void cjw_selfhost_gc_hook(int32_t phase)
     }
 }
 
-int cjw_selfhost_prepare(void)
+// cjc --freestanding initializes the globals of rt_wasm statically, so this only sets the heap up.
+void cjw_selfhost_prepare(void)
 {
-#ifdef CJW_SELFHOST_FREESTANDING
-    // Freestanding rt_wasm initializes its globals statically without a std.core package init.
-    if (g_heapPhase == HEAP_UNPREPARED) {
-        g_heapPhase = HEAP_PREPARING;
-        (void)cjw_heap_is_object(NULL);
-        g_heapPhase = HEAP_LIVE;
-        InitDiagnostics();
-    }
-    return 0;
-#else
-    if (g_heapPhase == HEAP_UNPREPARED) {
-        g_heapPhase = HEAP_PREPARING;
-        InitHeapPackage();
-        if (g_heapPhase != HEAP_LIVE) { cjw_unsupported("a heap package that skips std.core", CJW_RC_GC_INTEGRITY); }
-        return 0;
-    }
-    if (g_heapPhase != HEAP_PREPARING) { return 0; }
-    (void)cjw_heap_is_object(NULL); // sets the heap up if nothing has allocated yet
-    g_heapPhase = HEAP_LIVE;
+    if (g_heapLive) { return; }
+    (void)cjw_heap_is_object(NULL);
+    g_heapLive = true;
     InitDiagnostics();
-    return 1;
-#endif
 }
 
 // which: 0 collect at every allocation, 1 poison freed cells, 2 growth percentage, 3 redzone mode.
@@ -280,23 +255,3 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg)
     g_gcHook = hook;
     g_gcHookArg = arg;
 }
-
-#ifndef CJW_SELFHOST_FREESTANDING
-// Without --freestanding cjc declares these names itself and rejects a package that defines them.
-#define FORWARD(name, params, ...) \
-    void* cjw_mcc_##name params; \
-    void* CJ_MCC_##name params { return cjw_mcc_##name(__VA_ARGS__); }
-#define FORWARD_OBJECT(name) FORWARD(name, (const void* ti, uint32_t size), ti, size)
-#define FORWARD_ARRAY(name) FORWARD(name, (const void* ti, int64_t n, int64_t unused), ti, n, unused)
-FORWARD_OBJECT(NewObject)
-FORWARD_OBJECT(NewPinnedObject)
-FORWARD_OBJECT(NewWeakRefObject)
-FORWARD(OnFinalizerCreated, (void* obj), obj)
-FORWARD_ARRAY(NewArray8)
-FORWARD_ARRAY(NewArray16)
-FORWARD_ARRAY(NewArray32)
-FORWARD_ARRAY(NewArray64)
-FORWARD_ARRAY(NewObjArray)
-FORWARD_ARRAY(NewArray)
-FORWARD(NewArrayGeneric, (const void* ti, int64_t n), ti, n)
-#endif
