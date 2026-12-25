@@ -648,29 +648,31 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         }
     }
 
-    func searchNearestEntryView(array: ArrayList<K>, key: K, forward!: Bool): TreeMapEntryView<K, V> {
-        var (left, right, mid) = (0, array.size - 1, 0)
-
-        while (left <= right) {
-            mid = left + (right - left) / 2
-            if (array[mid] < key) {
-                left = mid + 1
-            } else if (array[mid] > key) {
-                right = mid - 1
-            } else {
-                break
+    /*
+     * Finds the entry nearest to an absent key in one root-to-leaf descent: the smallest greater
+     * entry when forward is true, the greatest smaller entry otherwise. Every level passed on the
+     * way down is a tighter bound than its ancestors, so the deepest candidate is the nearest one.
+     */
+    func searchNearestEntryView(key: K, forward!: Bool): TreeMapEntryView<K, V> {
+        var nearest = SearchResult<K, V>(-1, None)
+        var cursor: ?Node<K, V> = this.root
+        while (let Some(node) <- cursor) {
+            let sr = node.searchEntry(key)
+            if (sr.replaceNode.isSome()) {
+                return TreeMapEntryView<K, V>(this, sr)
             }
+            if (forward) {
+                if (sr.index < node.entrySize) {
+                    nearest = SearchResult<K, V>(sr.index, node)
+                }
+            } else if (sr.index > 0) {
+                nearest = SearchResult<K, V>(sr.index - 1, node)
+            }
+            cursor = node.getChild(sr.index)
         }
-
-        let result = if (forward && left < array.size && array[left] > key) {
-            array[left]
-        } else if (!forward && right >= 0 && array[right] < key) {
-            array[right]
-        } else {
-            return TreeMapEntryView<K, V>(this, SearchResult<K, V>(-1, None))
-        }
-        return TreeMapEntryView<K, V>(this, searchEntry(this.root, result))
+        return TreeMapEntryView<K, V>(this, nearest)
     }
+
     /**
      * Generate an iterator in positive order from the current node to the end of the bound node.
      *
@@ -693,8 +695,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
                 } else if (mark > last.getOrThrow()[0]) {
                     BackwardIterator(TreeMapEntryView(this, getLastEntry()), mark, true)
                 } else if (mark > first.getOrThrow()[0]) {
-                    let view: TreeMapEntryView<K, V> = searchNearestEntryView(this.keys() |> collectArrayList, mark,
-                        forward: false)
+                    let view = searchNearestEntryView(mark, forward: false)
                     BackwardIterator(view, mark, true)
                 } else {
                     BackwardIterator(TreeMapEntryView(this, getFirstEntry()), mark, false)
@@ -724,8 +725,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
                 } else if (mark < this.first.getOrThrow()[0]) {
                     ForwardIterator(TreeMapEntryView(this, getFirstEntry()), mark, true)
                 } else if (mark <= this.last.getOrThrow()[0]) {
-                    let view: TreeMapEntryView<K, V> = searchNearestEntryView(this.keys() |> collectArrayList, mark,
-                        forward: true)
+                    let view = searchNearestEntryView(mark, forward: true)
                     ForwardIterator(view, mark, true)
                 } else {
                     ForwardIterator(TreeMapEntryView(this, getLastEntry()), mark, false)
