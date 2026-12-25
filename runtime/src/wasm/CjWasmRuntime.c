@@ -889,10 +889,14 @@ uint8_t CJ_MCC_IsTupleTypeOf(const void* obj, const void* typeInfo, const void* 
 void CJ_MRT_Sleep(int64_t ns)
 {
     if (ns <= 0) { return; }
+#ifdef CJW_WASIP3
+    (void)cjw_wasip3_sleep_ns((uint64_t)ns); // clock_nanosleep would block every sibling
+#else
     struct timespec ts = { .tv_sec = ns / 1000000000LL, .tv_nsec = ns % 1000000000LL };
     unsigned depth = cjw_park_activity();
     while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {}
     cjw_restore_activity(depth);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1285,9 +1289,16 @@ void CJ_MRT_CjRuntimeStart(int (*entry)(void))
     exit(rc);
 }
 
-extern void cjw_cangjie_main(int argc, char** argv) __asm__("main");
+extern void cjw_cangjie_main(int argc, char** argv) __asm__("main")
+#ifdef CJW_WASIP3
+    __attribute__((weak)) // a reactor has no main, but --export-dynamic keeps cjw_wasip3_run
+#endif
+    ;
 int __main_argc_argv(int argc, char** argv)
 {
+#ifdef CJW_WASIP3
+    if (!cjw_cangjie_main) { cjw_unsupported("running a library without main", CJW_RC_UNSUPPORTED); }
+#endif
     cjw_cangjie_main(argc, argv);
     return 0;
 }

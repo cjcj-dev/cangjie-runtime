@@ -22,6 +22,8 @@ enum { CJW_P3_CB_EXIT = 0, CJW_P3_CB_YIELD = 1, CJW_P3_CB_WAIT = 2 };
 
 // Suspending operations. Siblings run while the caller waits. A status is `state | (subtask << 4)`.
 // await_subtask consumes the subtask handle and returns nonzero if it was cancelled.
+// If an exception of a sibling interrupts a wait, the runtime cancels the operation and drops the subtask
+// before unwinding further. Only await_waitable leaves the operation in flight for its caller to cancel.
 int32_t cjw_wasip3_await_subtask(uint32_t status);
 int32_t cjw_wasip3_await_waitable(uint32_t handle, uint32_t expectedEvent, uint32_t* outPayload);
 uint64_t cjw_wasip3_monotonic_now(void);
@@ -29,6 +31,7 @@ int32_t cjw_wasip3_sleep_ns(uint64_t ns);
 
 // Stream transfers return the byte count and store CJW_P3_COMPLETED, _DROPPED or _CANCELLED.
 // _DROPPED may accompany the last bytes. Using the end again after it, except to close it, traps.
+// One transfer moves at most 2^28 - 1 bytes; write_all repeats it.
 void cjw_wasip3_stream_u8_new(uint32_t* outRx, uint32_t* outTx);
 int64_t cjw_wasip3_stream_u8_read(uint32_t rx, uint8_t* dst, uint32_t len, uint32_t* outState);
 int64_t cjw_wasip3_stream_u8_write_all(uint32_t tx, const uint8_t* src, uint32_t len, uint32_t* outState);
@@ -40,6 +43,10 @@ int32_t cjw_wasip3_future_u32_read(uint32_t rx, uint32_t* outValue);
 int32_t cjw_wasip3_future_u32_write(uint32_t tx, uint32_t value);
 void cjw_wasip3_future_u32_close_readable(uint32_t rx);
 void cjw_wasip3_future_u32_close_writable(uint32_t tx);
+// Call before passing an end from stream_u8_new or future_u32_new to the host or another component.
+// Until then the runtime takes a wait on its other end for a wait on this component's own tasks, and
+// reports a deadlock when none of them can run.
+void cjw_wasip3_release_end(uint32_t handle);
 // Returns the state the subtask resolved to and drops it. Wasmtime 51 gates `subtask.cancel async`
 // behind a further feature, so components should wire the synchronous form.
 uint32_t cjw_wasip3_subtask_cancel(uint32_t subtask);
@@ -53,6 +60,9 @@ int32_t cjw_wasip3_callback(int32_t event, int32_t p1, int32_t p2);
 void* cabi_realloc(void* oldPtr, size_t oldSize, size_t align, size_t newSize);
 
 // Runtime internal.
+typedef uint32_t (*CjwP3Cancel)(uint32_t handle); // result as from the canonical built-in
+uint32_t cjw_wasip3_await_operation(uint32_t handle, uint32_t event, CjwP3Cancel cancel);
+void cjw_wasip3_track_pair(uint32_t rx, uint32_t tx);
 bool cjw_wasip3_wait_word(_Atomic uint32_t* word, uint32_t expected, int64_t ns);
 void cjw_wasip3_run_fiber(CjwCall call, void* arg);
 bool cjw_wasip3_finish_main(int rc); // true if cjw_wasip3_run reports rc instead of exit()

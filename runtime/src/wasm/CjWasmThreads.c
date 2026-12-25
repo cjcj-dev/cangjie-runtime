@@ -589,6 +589,44 @@ static void MonitorNotify(Mutex* mutex, Waiter** waiters, bool all)
         if (!all) { break; }
     }
 }
+typedef struct {
+    Mutex* mutex;
+    Waiter** waiters;
+    Waiter self;
+    uint64_t depth;
+    int64_t ns;
+    bool reentered;
+} MonitorScope;
+
+static void ReenterMonitor(MonitorScope* scope)
+{
+    CJ_MCC_MutexLock(scope->mutex);
+    scope->mutex->depth = scope->depth;
+    scope->reentered = true;
+    if (atomic_load(&scope->self.signaled)) { return; }
+    Waiter** link = scope->waiters;
+    while (*link != &scope->self) { link = &(*link)->next; }
+    *link = scope->self.next;
+}
+
+// Both the wait and the lock can start a task that throws.
+static void AwaitMonitor(void* data)
+{
+    MonitorScope* scope = data;
+    AwaitSignal(&scope->self.signaled, scope->ns);
+    ReenterMonitor(scope);
+}
+
+static void LeaveMonitor(void* data, bool unwinding)
+{
+    (void)unwinding;
+    MonitorScope* scope = data;
+    if (scope->reentered) { return; }
+    ++exclusiveDepth; // starts no task: its exception would escape from this cleanup
+    ReenterMonitor(scope);
+    --exclusiveDepth;
+}
+
 static uint8_t MonitorWait(Mutex* mutex, Waiter** waiters, int64_t ns)
 {
     if (!CJ_MCC_MutexCheckStatus(mutex)) { __builtin_trap(); }
@@ -596,19 +634,13 @@ static uint8_t MonitorWait(Mutex* mutex, Waiter** waiters, int64_t ns)
 #if defined(__wasm_atomics__) && defined(CJW_JS)
     if (cjw_js_is_main_thread()) { __builtin_trap(); }
 #endif
-    Waiter w = { .next = *waiters };
-    *waiters = &w;
-    uint64_t depth = mutex->depth;
+    MonitorScope scope = { .mutex = mutex, .waiters = waiters, .self = { .next = *waiters },
+        .depth = mutex->depth, .ns = ns };
+    *waiters = &scope.self;
     mutex->depth = 1;
     CJ_MCC_MutexUnlock(mutex);
-    AwaitSignal(&w.signaled, ns);
-    CJ_MCC_MutexLock(mutex);
-    mutex->depth = depth;
-    if (atomic_load(&w.signaled)) { return true; }
-    Waiter** link = waiters;
-    while (*link != &w) { link = &(*link)->next; }
-    *link = w.next;
-    return false;
+    cjw_call_with_cleanup(AwaitMonitor, &scope, LeaveMonitor);
+    return atomic_load(&scope.self.signaled) != 0;
 }
 
 void CJ_MCC_MonitorNotify(void* ptr)

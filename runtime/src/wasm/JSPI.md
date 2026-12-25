@@ -132,11 +132,23 @@ Consequences:
   longer than its own event takes.
 - Two suspended fibers cannot take turns. Tasks that exchange several messages
   with each other stop with "resuming a fiber suspended below the running one".
-  With no event outstanding at all the message is "waiting without a runnable
-  task".
+  If no fiber below could continue either, the message is "waiting without a
+  runnable task".
+- The runtime recognises such a wait on a stream or future because both ends
+  belong to this component. Call `cjw_wasip3_release_end` before passing an end
+  from `cjw_wasip3_stream_u8_new` or `cjw_wasip3_future_u32_new` to the host or
+  another component. Otherwise a wait for that peer can be reported as a
+  deadlock. Ends received from outside need no call.
+- An exception that escapes a task passes through the fibers below it. Each
+  interrupted wait first cancels its subtask, stream or future operation, since
+  the host may still use a buffer in the frame. A subtask is also dropped, and
+  a monitor wait takes its mutex back. No task starts during this cleanup.
 - Every suspended task costs 1 MiB of linear memory plus engine stack.
+- Exports that wait, `CJ_MRT_Sleep` included, need an `async` function type.
 
 The core imports are in module `cjcj:wasip3/async`. `CjWasmWasip3.c` and
 `CjWasmWasip3Channels.c` declare them, and `tests/run_wasip3_async_test.sh`
-shows the component wiring. `CjWasmJspiAsmP3.s` is `CjWasmJspiAsm.s` with
+shows the component wiring. Every program needs `subtask-cancel`, and those that
+use streams or futures need the four `*-cancel-read` and `*-cancel-write`
+built-ins. Both the synchronous and the `async` form work. `CjWasmJspiAsmP3.s` is `CjWasmJspiAsm.s` with
 standard exception handling instructions. Keep the two in step.
