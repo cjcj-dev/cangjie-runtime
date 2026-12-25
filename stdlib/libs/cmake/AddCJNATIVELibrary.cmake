@@ -204,8 +204,9 @@ make_cangjie_lib(
         std-time
     CANGJIE_STD_LIB_INDIRECT_DEPENDS
         std-math
-    FORCE_LINK_ARCHIVES ${output_cj_object_dir}/std/std.collection.concurrent.a
-    FLAGS -lcangjie-std-collection.concurrentFFI)
+    FORCE_LINK_ARCHIVES
+        ${output_cj_object_dir}/std/std.collection.concurrent.a
+        cangjie-std-collection.concurrentFFI)
 
 add_and_combine_static_lib(
     OUTPUT_NAME libcangjie-std-collection.concurrent.a

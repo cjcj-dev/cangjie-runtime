@@ -11,23 +11,6 @@ package std.collection.concurrent
 import std.sync.*
 import std.time.*
 
-/**
- * In ArrayBlockingQueue, 'state' array is defined as a C array.
- * state_init is a foreign function to assign 0 to all elements in 'state'.
- * state_load, state_store and state_compareAndSwap are foreign functions to operate array 'state'.
- */
-@FastNative
-foreign func CjStdSyncStateInit(capacity: Int64): CPointer<UInt8>
-
-@FastNative
-foreign func CjStdSyncStateLoad(ptr: CPointer<UInt8>, index: Int64): UInt8
-
-@FastNative
-foreign func CjStdSyncStateStore(ptr: CPointer<UInt8>, index: Int64, state: UInt8): Unit
-
-@FastNative
-foreign func CjStdSyncStateCas(ptr: CPointer<UInt8>, index: Int64, expectedState: UInt8, desiredState: UInt8): Bool
-
 const STATE_BITS: UInt8 = 3
 const ROUND_BIT: UInt8 = 2
 
@@ -54,7 +37,9 @@ const LOCK_ODD: UInt8 = (1 << ROUND_BIT) | LOCK
 public class ArrayBlockingQueue<E> {
     public let capacity: Int64 // the capacity of the queue
     let buffer: Array<E> // buffer to store the elements in the queue
-    let state: CPointer<UInt8> // the state of the corresponding place in the buffer
+    // Packs eight 8-bit slot states per 64-bit atomic word, eliminating off-heap
+    // allocation, C-FFI calls, and ~init() finalizer registration.
+    let state: Array<AtomicUInt64>
 
     let allocated: AtomicUInt64 = AtomicUInt64(0) // index in buffer for the next producer
     let reserved: AtomicUInt64 = AtomicUInt64(0) // index in buffer for the next consumer
@@ -72,10 +57,8 @@ public class ArrayBlockingQueue<E> {
 
         this.capacity = capacity
         buffer = Array(capacity, repeat: unsafe { zeroValue<E>() })
-        state = unsafe { CjStdSyncStateInit(capacity) }
-        if (state.isNull()) {
-            throw IllegalMemoryException("Failed to allocate memory for capacity '${capacity}'.")
-        }
+        let wordCount = ((capacity - 1) >> 3) + 1
+        state = Array<AtomicUInt64>(wordCount, {_ => AtomicUInt64(0)})
 
         unsignedCapacity = UInt64(capacity)
     }
@@ -92,20 +75,14 @@ public class ArrayBlockingQueue<E> {
 
         this.capacity = capacity
         buffer = Array(capacity, repeat: unsafe { zeroValue<E>() })
-        state = unsafe { CjStdSyncStateInit(capacity) }
-        if (state.isNull()) {
-            throw IllegalMemoryException("Failed to allocate memory for capacity '${capacity}'.")
-        }
+        let wordCount = ((capacity - 1) >> 3) + 1
+        state = Array<AtomicUInt64>(wordCount, {_ => AtomicUInt64(0)})
 
         unsignedCapacity = UInt64(capacity)
 
         for (e in elements) {
             tryEnqueue(e)
         }
-    }
-
-    ~init() {
-        unsafe { LibC.free(state) }
     }
 
     /**
@@ -116,6 +93,7 @@ public class ArrayBlockingQueue<E> {
      * So, if elements are added or removed during execution of getting 'size',
      * the 'size' may be inaccurate.
      */
+    @Frozen
     public prop size: Int64 {
         get() {
             let front = reserved.load()
@@ -305,23 +283,24 @@ public class ArrayBlockingQueue<E> {
         peek()
     }
 
+    @Frozen
     public func peek(): Option<E> {
         while (true) {
             let roundIndex = reserved.load() // LP: if returns 'None<E>'
             let round = getRound(roundIndex)
             let index = getIndex(roundIndex)
-            let roundState = unsafe { CjStdSyncStateLoad(state, index) }
+            let roundState = stateLoad(index)
             let roundBit = roundState >> ROUND_BIT
 
             if (matchState(round, roundBit, roundState & STATE_BITS, READABLE)) {
                 // This state claim excludes removers until the payload copy finishes.
-                if (unsafe { CjStdSyncStateCas(state, index, roundState, lockState(roundBit)) }) {
+                if (stateCas(index, roundState, lockState(roundBit))) {
                     if (reserved.load() == roundIndex) { // LP: if returns 'Some(e)'
                         let e = buffer[index]
-                        unsafe { CjStdSyncStateStore(state, index, roundState) }
+                        stateStore(index, roundState)
                         return Some(e)
                     } else {
-                        unsafe { CjStdSyncStateStore(state, index, roundState) }
+                        stateStore(index, roundState)
                     }
                 }
             } else if (roundIndex >= allocated.load()) {
@@ -346,13 +325,14 @@ public class ArrayBlockingQueue<E> {
         tryAdd(element)
     }
 
+    @Frozen
     @OverflowWrapping
     public func tryAdd(element: E): Bool {
         while (true) {
             let roundIndex = allocated.load() // LP: if returns 'false'
             let round = getRound(roundIndex)
             let index = getIndex(roundIndex)
-            let roundState = unsafe { CjStdSyncStateLoad(state, index) }
+            let roundState = stateLoad(index)
             let roundBit = roundState >> ROUND_BIT
 
             if (matchState(round, roundBit, roundState & STATE_BITS, WRITEABLE)) {
@@ -361,7 +341,7 @@ public class ArrayBlockingQueue<E> {
                 }
 
                 buffer[index] = element
-                unsafe { CjStdSyncStateStore(state, index, readableState(roundBit)) }
+                stateStore(index, readableState(roundBit))
 
                 if (receiveQSize.load() != 0) {
                     sendMonitor.lock()
@@ -389,6 +369,7 @@ public class ArrayBlockingQueue<E> {
         tryRemove()
     }
 
+    @Frozen
     @OverflowWrapping
     public func tryRemove(): Option<E> {
         let (found, index, lockedState) = tryClaimRemove()
@@ -403,13 +384,14 @@ public class ArrayBlockingQueue<E> {
 
     // Returns (found, index, lockedState). A successful state CAS owns the
     // slot until the caller reads and clears its payload.
+    @Frozen
     @OverflowWrapping
     private func tryClaimRemove(): (Bool, Int64, UInt8) {
         while (true) {
             let roundIndex = reserved.load() // LP: if the queue is reported empty
             let round = getRound(roundIndex)
             let index = getIndex(roundIndex)
-            let roundState = unsafe { CjStdSyncStateLoad(state, index) }
+            let roundState = stateLoad(index)
             let roundBit = roundState >> ROUND_BIT
 
             if (matchState(round, roundBit, roundState & STATE_BITS, READABLE)) {
@@ -417,14 +399,14 @@ public class ArrayBlockingQueue<E> {
                 // A prior READABLE observation alone would let a remover clear
                 // the slot after peek's reservation check but during its copy.
                 let lockedState = lockState(roundBit)
-                if (!unsafe { CjStdSyncStateCas(state, index, roundState, lockedState) }) {
+                if (!stateCas(index, roundState, lockedState)) {
                     continue
                 }
 
                 if (reserved.compareAndSwap(roundIndex, roundIndex + 1)) { // LP: a slot is claimed
                     return (true, index, lockedState)
                 }
-                unsafe { CjStdSyncStateStore(state, index, roundState) }
+                stateStore(index, roundState)
             } else if (roundIndex >= allocated.load()) {
                 return (false, 0, 0) // buffer empty
             }
@@ -432,10 +414,11 @@ public class ArrayBlockingQueue<E> {
         return (false, 0, 0)
     }
 
+    @Frozen
     private func releaseRemovedSlot(index: Int64, lockedState: UInt8): Unit {
         let roundBit = lockedState >> ROUND_BIT // cjlint-ignore !G.VAR.02 reused for store and wakeup
         // The caller owns LOCK through payload clearing; release it for reuse.
-        unsafe { CjStdSyncStateStore(state, index, writeableState(roundBit)) }
+        stateStore(index, writeableState(roundBit))
 
         if (sendQSize.load() != 0) {
             receiveMonitor.lock()
@@ -444,6 +427,52 @@ public class ArrayBlockingQueue<E> {
         }
     }
 
+    @Frozen
+    @OverflowWrapping
+    private func stateLoad(index: Int64): UInt8 {
+        let shift = UInt64((index & 7) << 3)
+        return UInt8((state[index >> 3].load() >> shift) & 0xFFu64)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func stateStore(index: Int64, newState: UInt8): Unit {
+        let atom = state[index >> 3]
+        let shift = UInt64((index & 7) << 3)
+        let clearMask = !(0xFFu64 << shift)
+        let setBits = UInt64(newState) << shift
+        var cur = atom.load()
+        while (true) {
+            let next = (cur & clearMask) | setBits
+            if (atom.compareAndSwap(cur, next)) {
+                return
+            }
+            cur = atom.load()
+        }
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func stateCas(index: Int64, expectedState: UInt8, desiredState: UInt8): Bool {
+        let atom = state[index >> 3]
+        let shift = UInt64((index & 7) << 3)
+        let clearMask = !(0xFFu64 << shift)
+        let setBits = UInt64(desiredState) << shift
+        var cur = atom.load()
+        while (true) {
+            if (UInt8((cur >> shift) & 0xFFu64) != expectedState) {
+                return false
+            }
+            let next = (cur & clearMask) | setBits
+            if (atom.compareAndSwap(cur, next)) {
+                return true
+            }
+            cur = atom.load()
+        }
+        return false
+    }
+
+    @Frozen
     @OverflowWrapping
     private func isFull(): Bool {
         if (allocated.load() >= reserved.load() + unsignedCapacity) {
@@ -452,15 +481,18 @@ public class ArrayBlockingQueue<E> {
         return false
     }
 
+    @Frozen
     private func getRound(roundIndex: UInt64): UInt64 {
         return roundIndex / unsignedCapacity
     }
 
+    @Frozen
     private func getIndex(roundIndex: UInt64): Int64 {
         return Int64(roundIndex % unsignedCapacity)
     }
 }
 
+@Frozen
 func readableState(roundBit: UInt8): UInt8 {
     return if (roundBit == 1) {
         READABLE_ODD
@@ -469,6 +501,7 @@ func readableState(roundBit: UInt8): UInt8 {
     }
 }
 
+@Frozen
 func writeableState(roundBit: UInt8): UInt8 {
     return if (roundBit == 1) {
         WRITEABLE_EVEN
@@ -477,6 +510,7 @@ func writeableState(roundBit: UInt8): UInt8 {
     }
 }
 
+@Frozen
 func lockState(roundBit: UInt8): UInt8 {
     return if (roundBit == 1) {
         LOCK_ODD
@@ -488,6 +522,7 @@ func lockState(roundBit: UInt8): UInt8 {
 /**
  * Justify whether the round and the state are matching the expectations.
  */
+@Frozen
 func matchState(round: UInt64, roundBit: UInt8, state: UInt8, expectState: UInt8) {
     if (UInt8(round & 1) == roundBit && state == expectState) {
         return true
