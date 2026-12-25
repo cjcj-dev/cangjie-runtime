@@ -49,9 +49,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public init(elements: Collection<T>) {
-        this.myMap = HashMap<T, Unit>(elements.size)
-        for (i in elements) {
-            this.myMap.putWithoutResize(i, ())
+        if (let Some(other) <- (elements as HashSet<T>)) {
+            this.myMap = other.myMap.compactClone()
+        } else {
+            this.myMap = HashMap<T, Unit>(elements.size)
+            for (i in elements) {
+                this.myMap.putWithoutResize(i, ())
+            }
         }
     }
 
@@ -207,6 +211,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func add(all!: Collection<T>): Unit {
+        // A HashSet iterates in hash order. Growing step by step while inserting in that order piles every
+        // element into the front of each smaller table and makes probing quadratic, so size the table first.
+        // The result holds at least all.size elements, hence this never exceeds the capacity reached anyway.
+        if (let Some(other) <- (all as HashSet<T>) && other.size > this.size) {
+            this.myMap.reserve(other.size - this.size)
+        }
         for (i in all) {
             this.myMap.add(i, ())
         }

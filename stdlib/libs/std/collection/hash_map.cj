@@ -586,6 +586,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let cap = tableSizeForCapacity(elements.size)
         if (cap == 0) {
             slots = Array<HashMapSlot<K, V>>()
+        } else if (let Some(other) <- (elements as HashMap<K, V>) && other.slots.size == cap) {
+            // The source table already has the size a rebuild would pick, so its slots are valid as they are.
+            slots = other.slots.clone()
+            count = other.count
+            threshold = other.threshold
+            shift = other.shift
         } else {
             slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
             threshold = maxLoadForCap(cap)
@@ -2573,6 +2579,28 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         threshold = maxLoadForCap(newCap)
         shift = newShift
         modCount++
+    }
+
+    // Copies this map into the table that re-inserting every entry would allocate, reusing the cached hashes.
+    @Frozen
+    @OverflowWrapping
+    func compactClone(): HashMap<K, V> {
+        let oldSlots = slots
+        if (oldSlots.size == tableSizeForCapacity(count)) {
+            return HashMap<K, V>(this)
+        }
+        let copy = HashMap<K, V>(count)
+        if (count > 0) {
+            var i = 0
+            while (i < oldSlots.size) {
+                let slot = unsafe { oldSlots.getUnchecked(i) }
+                if (slot.hash != 0) {
+                    copy.insertAbsentFresh(slot.hash, slot.key, slot.value)
+                }
+                i++
+            }
+        }
+        return copy
     }
 
     @Frozen
