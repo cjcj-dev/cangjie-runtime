@@ -3089,19 +3089,8 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         }
         let orgBase = Int64(this.start)
         let patBase = Int64(str.start)
-        if (strSize == 1) {
-            let b = arrayGetUnchecked<UInt8>(str.myData, patBase)
-            if (!fromLast) {
-                return indexOfImpl(b, startIndex)
-            }
-            var i = this.size - 1
-            while (i >= startIndex) {
-                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == b) {
-                    return i
-                }
-                i--
-            }
-            return -1
+        if (strSize == 1 && !fromLast) {
+            return indexOfImpl(arrayGetUnchecked<UInt8>(str.myData, patBase), startIndex)
         }
         if (fromLast) {
             return lastIndexOfSubstr(this.myData, orgBase, this.size, str.myData, patBase, strSize, startIndex)
@@ -3446,6 +3435,13 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
 const PRIME_RK64: UInt64 = 0x9E37_79B1_85EB_CA87u64
 
 @When[backend == "cjnative"]
+const SWAR_ONES: UInt64 = 0x0101_0101_0101_0101u64
+
+// Longest needle whose bytes are all covered by the four probes of swarProbeForward/swarProbeBackward.
+@When[backend == "cjnative"]
+const SWAR_EXACT_LEN: Int64 = 4
+
+@When[backend == "cjnative"]
 @Frozen
 @OverflowWrapping
 func rkPow64(len: Int64): UInt64 {
@@ -3525,13 +3521,13 @@ func firstSubstrDiff(a: RawArray<UInt8>, x: Int64, b: RawArray<UInt8>, y: Int64,
             }
             i += VECTOR_OFFSET_32
         }
-    } else {
-        while (i + 8 <= count) {
-            if (swarRead8(a, x + i) != swarRead8(b, y + i)) {
-                break
-            }
-            i += 8
+    }
+    while (i + 8 <= count) {
+        let delta = swarRead8(a, x + i) ^ swarRead8(b, y + i)
+        if (delta != 0u64) {
+            return i + swarFirstFlag(swarZeroByteFlags(delta) ^ SWAR_ONES)
         }
+        i += 8
     }
     while (i < count) {
         if (arrayGetUnchecked<UInt8>(a, x + i) != arrayGetUnchecked<UInt8>(b, y + i)) {
@@ -3614,6 +3610,143 @@ func rkLastIndexOfSubstr(
     return -1
 }
 
+// Substring search runs in up to three stages, each of which hands over once its verification work outgrows the
+// bytes it has scanned, so the total stays linear in the haystack:
+//   1. simdProbeSubstr: 32-byte scan for one needle byte; fastest while that byte is rare.
+//   2. swarProbe*: tests four needle bytes at eight candidates per step without calls or branches per byte. The
+//      probes at 0, len/3, 2*len/3 and len-1 cover every byte of a needle of up to SWAR_EXACT_LEN bytes, so such
+//      a hit is already a match.
+//   3. rk*IndexOfSubstr: Rabin-Karp, for periodic inputs that defeat the probes.
+// The probes return an absolute candidate offset or -1. They only read words that lie inside the haystack:
+// `floor`/`ceiling` is the lowest/highest candidate whose word may be read.
+@When[backend == "cjnative"]
+@OverflowWrapping
+func swarProbeForward(
+    arr: RawArray<UInt8>, from: Int64, last: Int64, floor: Int64,
+    off1: Int64, off2: Int64, off3: Int64, splat0: UInt64, splat1: UInt64, splat2: UInt64, splat3: UInt64
+): Int64 {
+    var pos = from
+    let lastWord = last - 7
+    while (pos <= lastWord) {
+        let miss = (swarRead8(arr, pos) ^ splat0) | (swarRead8(arr, pos + off1) ^ splat1) |
+            (swarRead8(arr, pos + off2) ^ splat2) | (swarRead8(arr, pos + off3) ^ splat3)
+        if (swarHasZeroByte(miss)) {
+            return pos + swarFirstFlag(swarZeroByteFlags(miss))
+        }
+        pos += 8
+    }
+    if (pos > last) {
+        return -1
+    }
+    if (lastWord >= floor) {
+        // Fewer than 8 candidates are left: reread the last full word and drop the candidates before `pos`.
+        let miss = (swarRead8(arr, lastWord) ^ splat0) | (swarRead8(arr, lastWord + off1) ^ splat1) |
+            (swarRead8(arr, lastWord + off2) ^ splat2) | (swarRead8(arr, lastWord + off3) ^ splat3)
+        let flags = swarZeroByteFlags(miss) >> UInt64((pos - lastWord) * 8)
+        return if (flags == 0u64) { -1 } else { pos + swarFirstFlag(flags) }
+    }
+    while (pos <= last) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == UInt8(splat0 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off1) == UInt8(splat1 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off2) == UInt8(splat2 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off3) == UInt8(splat3 & 0xFFu64)) {
+            return pos
+        }
+        pos++
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func swarProbeBackward(
+    arr: RawArray<UInt8>, from: Int64, first: Int64, ceiling: Int64,
+    off1: Int64, off2: Int64, off3: Int64, splat0: UInt64, splat1: UInt64, splat2: UInt64, splat3: UInt64
+): Int64 {
+    var word = from - 7
+    while (word >= first) {
+        let miss = (swarRead8(arr, word) ^ splat0) | (swarRead8(arr, word + off1) ^ splat1) |
+            (swarRead8(arr, word + off2) ^ splat2) | (swarRead8(arr, word + off3) ^ splat3)
+        if (swarHasZeroByte(miss)) {
+            return word + swarLastFlag(swarZeroByteFlags(miss))
+        }
+        word -= 8
+    }
+    var pos = word + 7
+    if (pos < first) {
+        return -1
+    }
+    if (first + 7 <= ceiling) {
+        // Fewer than 8 candidates are left: reread the first full word and drop the candidates after `pos`.
+        let miss = (swarRead8(arr, first) ^ splat0) | (swarRead8(arr, first + off1) ^ splat1) |
+            (swarRead8(arr, first + off2) ^ splat2) | (swarRead8(arr, first + off3) ^ splat3)
+        let keep = (1u64 << UInt64((pos - first + 1) * 8)) - 1u64
+        let flags = swarZeroByteFlags(miss) & keep
+        return if (flags == 0u64) { -1 } else { first + swarLastFlag(flags) }
+    }
+    while (pos >= first) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == UInt8(splat0 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off1) == UInt8(splat1 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off2) == UInt8(splat2 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off3) == UInt8(splat3 & 0xFFu64)) {
+            return pos
+        }
+        pos--
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func simdProbeSubstr(
+    orgRaw: RawArray<UInt8>, orgEnd: Int64, from: Int64, last: Int64,
+    patRaw: RawArray<UInt8>, patBase: Int64, patLen: Int64
+): Int64 {
+    var probeOff = patLen - 1
+    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + probeOff)
+    var guardOff: Int64 = 0
+    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
+    var guardMisses: Int64 = 0
+    var work: Int64 = 0
+    var pos = from
+    while (pos <= last) {
+        let hit = scanByteInRange(orgRaw, pos + probeOff, orgEnd, probeByte)
+        if (hit < 0) {
+            return -1
+        }
+        let cand = hit - probeOff
+        if (cand > last) {
+            return -1
+        }
+        work += VECTOR_OFFSET_32
+        if (arrayGetUnchecked<UInt8>(orgRaw, cand + guardOff) == guardByte) {
+            let diff = firstSubstrDiff(orgRaw, cand, patRaw, patBase, patLen)
+            if (diff == patLen) {
+                return cand
+            }
+            work += diff
+            guardOff = probeOff
+            guardByte = probeByte
+            probeOff = diff
+            probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
+            guardMisses = 0
+        } else {
+            guardMisses++
+            if (guardMisses == 4) {
+                (probeOff, guardOff) = (guardOff, probeOff)
+                (probeByte, guardByte) = (guardByte, probeByte)
+                guardMisses = 0
+            }
+        }
+        pos = cand + 1
+        if (work > pos - from + 256) {
+            // Hand over: every candidate before `pos` has been rejected.
+            return -2 - pos
+        }
+    }
+    return -1
+}
+
 @When[backend == "cjnative"]
 @OverflowWrapping
 func indexOfSubstr(
@@ -3629,53 +3762,58 @@ func indexOfSubstr(
         let hit = scanByteInRange(orgRaw, orgBase + startIndex, orgEnd, b)
         return if (hit < 0) { -1 } else { hit - orgBase }
     }
-    let limit = orgLen - patLen
-    var probeOff = patLen - 1
-    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + probeOff)
-    var guardOff: Int64 = 0
-    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
-    var guardMisses: Int64 = 0
-    var fullMisses: Int64 = 0
-    var i = startIndex
-    while (i <= limit) {
-        let hitAbs = scanByteInRange(orgRaw, orgBase + i + probeOff, orgEnd, probeByte)
-        if (hitAbs < 0) {
-            return -1
+    var off1 = patLen / 3
+    var off2 = (patLen * 2) / 3
+    let off3 = patLen - 1
+    let splat0 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase))
+    var splat1 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off1))
+    var splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off2))
+    let splat3 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off3))
+    let last = orgEnd - patLen
+    var pos = orgBase + startIndex
+    var origin = pos
+    // Look for a nearby match first, so that dense matches do not pay for starting up the SIMD stage.
+    var stageEnd = if (IS_SIMD_SUPPORTED && last - pos >= 256) { pos + 127 } else { last }
+    var work: Int64 = 0
+    while (true) {
+        let cand = swarProbeForward(orgRaw, pos, stageEnd, orgBase, off1, off2, off3, splat0, splat1, splat2, splat3)
+        if (cand < 0) {
+            if (stageEnd == last) {
+                return -1
+            }
+            let hit = simdProbeSubstr(orgRaw, orgEnd, stageEnd + 1, last, patRaw, patBase, patLen)
+            if (hit >= 0) {
+                return hit - orgBase
+            }
+            if (hit == -1) {
+                return -1
+            }
+            pos = -2 - hit
+            if (pos > last) {
+                return -1
+            }
+            origin = pos
+            stageEnd = last
+            work = 0
+            continue
         }
-        let cand = (hitAbs - orgBase) - probeOff
-        if (cand > limit) {
-            return -1
+        if (patLen <= SWAR_EXACT_LEN) {
+            return cand - orgBase
         }
-        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + guardOff) == guardByte) {
-            if (patLen == 2) {
-                return cand
-            }
-            let diff = firstSubstrDiff(orgRaw, orgBase + cand, patRaw, patBase, patLen)
-            if (diff == patLen) {
-                return cand
-            }
-            fullMisses++
-            if (fullMisses >= 16) {
-                return rkIndexOfSubstr(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, cand + 1)
-            }
-            guardOff = probeOff
-            guardByte = probeByte
-            probeOff = diff
-            probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
-            guardMisses = 0
-        } else {
-            guardMisses++
-            if (guardMisses == 8) {
-                let tmpOff = probeOff
-                probeOff = guardOff
-                guardOff = tmpOff
-                let tmpByte = probeByte
-                probeByte = guardByte
-                guardByte = tmpByte
-                guardMisses = 0
-            }
+        let diff = firstSubstrDiff(orgRaw, cand, patRaw, patBase, patLen)
+        if (diff == patLen) {
+            return cand - orgBase
         }
-        i = cand + 1
+        pos = cand + 1
+        work += diff + 16
+        if (work > (pos - origin) * 4 + 1024) {
+            return rkIndexOfSubstr(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, pos - orgBase)
+        }
+        // Probe the byte that just disagreed instead of the older of the two inner probes.
+        off1 = off2
+        splat1 = splat2
+        off2 = diff
+        splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + diff))
     }
     return -1
 }
@@ -3689,61 +3827,43 @@ func lastIndexOfSubstr(
     if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
         return -1
     }
-    let limit = orgLen - patLen
-    if (patLen == 1) {
-        let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
-        var i = orgLen - 1
-        while (i >= startIndex) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                return i
-            }
-            i--
+    var off1 = patLen / 3
+    var off2 = (patLen * 2) / 3
+    let off3 = patLen - 1
+    let splat0 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase))
+    var splat1 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off1))
+    var splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off2))
+    let splat3 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off3))
+    let first = orgBase + startIndex
+    let last = orgBase + orgLen - patLen
+    var pos = last
+    var work: Int64 = 0
+    while (true) {
+        let cand = swarProbeBackward(orgRaw, pos, first, last, off1, off2, off3, splat0, splat1, splat2, splat3)
+        if (cand < 0) {
+            return -1
         }
-        return -1
-    }
-    var probeOff: Int64 = 0
-    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
-    var guardOff = patLen - 1
-    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase + guardOff)
-    var guardMisses: Int64 = 0
-    var fullMisses: Int64 = 0
-    var i = limit
-    while (i >= startIndex) {
-        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + probeOff) == probeByte) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + guardOff) == guardByte) {
-                if (patLen == 2) {
-                    return i
-                }
-                let diff = firstSubstrDiff(orgRaw, orgBase + i, patRaw, patBase, patLen)
-                if (diff == patLen) {
-                    return i
-                }
-                fullMisses++
-                if (fullMisses >= 16) {
-                    if (i <= startIndex) {
-                        return -1
-                    }
-                    return rkLastIndexOfSubstr(orgRaw, orgBase, i + patLen - 1, patRaw, patBase, patLen, startIndex)
-                }
-                guardOff = probeOff
-                guardByte = probeByte
-                probeOff = diff
-                probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
-                guardMisses = 0
-            } else {
-                guardMisses++
-                if (guardMisses == 8) {
-                    let tmpOff = probeOff
-                    probeOff = guardOff
-                    guardOff = tmpOff
-                    let tmpByte = probeByte
-                    probeByte = guardByte
-                    guardByte = tmpByte
-                    guardMisses = 0
-                }
-            }
+        if (patLen <= SWAR_EXACT_LEN) {
+            return cand - orgBase
         }
-        i--
+        let diff = firstSubstrDiff(orgRaw, cand, patRaw, patBase, patLen)
+        if (diff == patLen) {
+            return cand - orgBase
+        }
+        if (cand == first) {
+            return -1
+        }
+        pos = cand - 1
+        work += diff + 16
+        if (work > (last - pos) * 4 + 1024) {
+            let restLen = pos - orgBase + patLen
+            return rkLastIndexOfSubstr(orgRaw, orgBase, restLen, patRaw, patBase, patLen, startIndex)
+        }
+        // Probe the byte that just disagreed instead of the older of the two inner probes.
+        off1 = off2
+        splat1 = splat2
+        off2 = diff
+        splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + diff))
     }
     return -1
 }
@@ -3782,6 +3902,58 @@ func rkIndexOfSubstrLocal(
 }
 
 @When[backend == "cjnative" && local_mode_api == "on"]
+@Frozen
+@OverflowWrapping
+func swarRead8Local(arr: RawArray<UInt8> @local?, offset: Int64): UInt64 {
+    return UInt64(arrayGetUnchecked<UInt8>(arr, offset)) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 1)) << 8) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 2)) << 16) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 3)) << 24) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 4)) << 32) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 5)) << 40) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 6)) << 48) |
+        (UInt64(arrayGetUnchecked<UInt8>(arr, offset + 7)) << 56)
+}
+
+@When[backend == "cjnative" && local_mode_api == "on"]
+@OverflowWrapping
+func swarProbeForwardLocal(
+    arr: RawArray<UInt8> @local?, from: Int64, last: Int64, floor: Int64,
+    off1: Int64, off2: Int64, off3: Int64, splat0: UInt64, splat1: UInt64, splat2: UInt64, splat3: UInt64
+): Int64 {
+    var pos = from
+    let lastWord = last - 7
+    while (pos <= lastWord) {
+        let miss = (swarRead8Local(arr, pos) ^ splat0) | (swarRead8Local(arr, pos + off1) ^ splat1) |
+            (swarRead8Local(arr, pos + off2) ^ splat2) | (swarRead8Local(arr, pos + off3) ^ splat3)
+        if (swarHasZeroByte(miss)) {
+            return pos + swarFirstFlag(swarZeroByteFlags(miss))
+        }
+        pos += 8
+    }
+    if (pos > last) {
+        return -1
+    }
+    if (lastWord >= floor) {
+        // Fewer than 8 candidates are left: reread the last full word and drop the candidates before `pos`.
+        let miss = (swarRead8Local(arr, lastWord) ^ splat0) | (swarRead8Local(arr, lastWord + off1) ^ splat1) |
+            (swarRead8Local(arr, lastWord + off2) ^ splat2) | (swarRead8Local(arr, lastWord + off3) ^ splat3)
+        let flags = swarZeroByteFlags(miss) >> UInt64((pos - lastWord) * 8)
+        return if (flags == 0u64) { -1 } else { pos + swarFirstFlag(flags) }
+    }
+    while (pos <= last) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == UInt8(splat0 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off1) == UInt8(splat1 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off2) == UInt8(splat2 & 0xFFu64) &&
+            arrayGetUnchecked<UInt8>(arr, pos + off3) == UInt8(splat3 & 0xFFu64)) {
+            return pos
+        }
+        pos++
+    }
+    return -1
+}
+
+@When[backend == "cjnative" && local_mode_api == "on"]
 @OverflowWrapping
 func indexOfSubstrLocal(
     orgRaw: RawArray<UInt8> @local?, orgBase: Int64, orgLen: Int64,
@@ -3790,82 +3962,46 @@ func indexOfSubstrLocal(
     if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
         return -1
     }
-    if (patLen == 1) {
-        let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
-        var i = startIndex
-        while (i < orgLen) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                return i
-            }
-            i++
-        }
-        return -1
-    }
-    let limit = orgLen - patLen
-    var probeOff = patLen - 1
-    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + probeOff)
-    var guardOff: Int64 = 0
-    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
-    var guardMisses: Int64 = 0
-    var fullMisses: Int64 = 0
-    var i = startIndex
-    while (i <= limit) {
-        var cand = i
-        while (cand <= limit && arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + probeOff) != probeByte) {
-            cand++
-        }
-        if (cand > limit) {
+    var off1 = patLen / 3
+    var off2 = (patLen * 2) / 3
+    let off3 = patLen - 1
+    let splat0 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase))
+    var splat1 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off1))
+    var splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off2))
+    let splat3 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + off3))
+    let last = orgBase + orgLen - patLen
+    let origin = orgBase + startIndex
+    var pos = origin
+    var work: Int64 = 0
+    while (true) {
+        let cand = swarProbeForwardLocal(orgRaw, pos, last, orgBase, off1, off2, off3, splat0, splat1, splat2, splat3)
+        if (cand < 0) {
             return -1
         }
-        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + guardOff) == guardByte) {
-            if (patLen == 2) {
-                return cand
-            }
-            var diff: Int64 = 0
-            var matchedBlocks = true
-            if (IS_SIMD_SUPPORTED) {
-                while (diff + VECTOR_OFFSET_32 <= patLen) {
-                    let d = vectorCompare32(orgRaw, orgBase + cand + diff, patRaw, patBase + diff)
-                    if (d != 32) {
-                        diff += d
-                        matchedBlocks = false
-                        break
-                    }
-                    diff += VECTOR_OFFSET_32
-                }
-            }
-            if (matchedBlocks) {
-                while (diff < patLen &&
-                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + diff) ==
-                    arrayGetUnchecked<UInt8>(patRaw, patBase + diff)) {
-                    diff++
-                }
-            }
-            if (diff == patLen) {
-                return cand
-            }
-            fullMisses++
-            if (fullMisses >= 16) {
-                return rkIndexOfSubstrLocal(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, cand + 1)
-            }
-            guardOff = probeOff
-            guardByte = probeByte
-            probeOff = diff
-            probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
-            guardMisses = 0
-        } else {
-            guardMisses++
-            if (guardMisses == 8) {
-                let tmpOff = probeOff
-                probeOff = guardOff
-                guardOff = tmpOff
-                let tmpByte = probeByte
-                probeByte = guardByte
-                guardByte = tmpByte
-                guardMisses = 0
-            }
+        if (patLen <= SWAR_EXACT_LEN) {
+            return cand - orgBase
         }
-        i = cand + 1
+        var diff: Int64 = 0
+        while (diff + 8 <= patLen && swarRead8Local(orgRaw, cand + diff) == swarRead8Local(patRaw, patBase + diff)) {
+            diff += 8
+        }
+        while (diff < patLen &&
+            arrayGetUnchecked<UInt8>(orgRaw, cand + diff) == arrayGetUnchecked<UInt8>(patRaw, patBase + diff)) {
+            diff++
+        }
+        if (diff == patLen) {
+            return cand - orgBase
+        }
+        pos = cand + 1
+        work += diff + 16
+        if (work > (pos - origin) * 4 + 1024) {
+            return rkIndexOfSubstrLocal(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, pos - orgBase)
+        }
+        // Probe the byte that just disagreed instead of the older of the two inner probes.
+        off1 = off2
+        splat1 = splat2
+        off2 = diff
+        splat2 = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + diff))
     }
     return -1
 }
@@ -3890,6 +4026,39 @@ func swarRead8(arr: RawArray<UInt8>, offset: Int64): UInt64 {
 func swarZeroByteFlags(x: UInt64): UInt64 {
     let m7f: UInt64 = 0x7F7F_7F7F_7F7F_7F7Fu64
     return (!(((x & m7f) + m7f) | x | m7f)) >> 7
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarSplat(b: UInt8): UInt64 {
+    return UInt64(b) * SWAR_ONES
+}
+
+// Cheaper than swarZeroByteFlags(x) != 0, but does not tell which byte is zero.
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarHasZeroByte(x: UInt64): Bool {
+    return ((x - SWAR_ONES) & !x & 0x8080_8080_8080_8080u64) != 0u64
+}
+
+// Index of the lowest/highest byte set in `flags`, which holds 0 or 1 per byte and is not zero.
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarFirstFlag(flags: UInt64): Int64 {
+    return Int64(((flags & (0u64 - flags)) * 0x0001_0203_0405_0607u64) >> 56)
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarLastFlag(flags: UInt64): Int64 {
+    var x = flags | (flags >> 8)
+    x |= x >> 16
+    x |= x >> 32
+    return Int64((x * SWAR_ONES) >> 56) - 1
 }
 
 @When[backend == "cjnative"]
