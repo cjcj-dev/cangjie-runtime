@@ -2311,6 +2311,7 @@ public func atan2(y: Float16, x: Float16): Float16 {
  *
  * ref: https://pubs.opengroup.org/onlinepubs/9699919799/functions/fmod.html
  */
+@Frozen
 public func fmod(x: Float64, y: Float64): Float64 {
     if (x.isNaN() || y.isNaN()) {
         return Float64.NaN
@@ -2318,7 +2319,43 @@ public func fmod(x: Float64, y: Float64): Float64 {
     if (x.isInf() || y == 0.0) {
         throw IllegalArgumentException("Invalid arguments 'x' and 'y': 'x' cannot be infinite and 'y' cannot be zero.")
     }
-    return unsafe { CJ_MATH_Fmod(x, y) }
+    let ax = abs(x)
+    let ay = abs(y)
+    if (ax < ay) {
+        return x
+    }
+    // Subtraction is exact when the quotient is in [1, 2).
+    let diff = ax - ay
+    if (diff < ay) {
+        return if (x < 0.0) { -diff } else { diff }
+    }
+    return reduceFmod(ax.toBits(), ay.toBits(), x.toBits() >> 63)
+}
+
+// Reduce the significands in units of the divisor's least significant bit.
+// Forming a floating-point quotient would lose low bits for large ratios.
+@Frozen
+private func reduceFmod(ax: UInt64, ay: UInt64, sign: UInt64): Float64 {
+    let hidden = 1u64 << 52
+    let ex = Int64(ax >> 52)
+    let ey = Int64(ay >> 52)
+    // Subnormals use exponent 1 without the implicit leading bit.
+    var rem = if (ex == 0) { ax } else { (ax & (hidden - 1)) | hidden }
+    let divisor = if (ey == 0) { ay } else { (ay & (hidden - 1)) | hidden }
+    let scale = if (ey == 0) { 1 } else { ey }
+    var shift = if (ex == 0) { 0 } else { ex - scale }
+    // Each remainder fits in 53 bits, leaving 11 bits per reduction.
+    while (shift > 11) {
+        rem = (rem << 11) % divisor
+        if (rem == 0) {
+            return Float64.fromBits(sign << 63)
+        }
+        shift -= 11
+    }
+    rem = (rem << shift) % divisor
+    // One unit is 2^(scale - 1023 - 52), possibly subnormal.
+    let unitBits = if (scale > 52) { UInt64(scale - 52) << 52 } else { 1u64 << (scale - 1) }
+    return Float64(rem) * Float64.fromBits((sign << 63) | unitBits)
 }
 
 /**
@@ -2327,14 +2364,10 @@ public func fmod(x: Float64, y: Float64): Float64 {
  *
  * ref: https://pubs.opengroup.org/onlinepubs/9699919799/functions/fmod.html
  */
+@Frozen
 public func fmod(x: Float32, y: Float32): Float32 {
-    if (x.isNaN() || y.isNaN()) {
-        return Float32.NaN
-    }
-    if (x.isInf() || y == 0.0) {
-        throw IllegalArgumentException("Invalid arguments 'x' and 'y': 'x' cannot be infinite and 'y' cannot be zero.")
-    }
-    return unsafe { CJ_MATH_Fmodf(x, y) }
+    // The exact remainder of two binary32 values is representable in binary32.
+    return Float32(fmod(Float64(x), Float64(y)))
 }
 
 /**
@@ -2343,14 +2376,39 @@ public func fmod(x: Float32, y: Float32): Float32 {
  *
  * ref: https://pubs.opengroup.org/onlinepubs/9699919799/functions/fmod.html
  */
+@Frozen
 public func fmod(x: Float16, y: Float16): Float16 {
-    if (x.isNaN() || y.isNaN()) {
+    let ax = x.toBits() & 0x7FFFu16
+    let ay = y.toBits() & 0x7FFFu16
+    if (ax > 0x7C00 || ay > 0x7C00) {
         return Float16.NaN
     }
-    if (x.isInf() || y == 0.0) {
+    if (ax == 0x7C00 || ay == 0) {
         throw IllegalArgumentException("Invalid arguments 'x' and 'y': 'x' cannot be infinite and 'y' cannot be zero.")
     }
-    return unsafe { Float16(CJ_MATH_Fmod(Float64(x), Float64(y))) }
+    if (ax < ay) {
+        return x
+    }
+    // Even the largest binary16 fits in 40 bits when expressed in units
+    // of 2^-24. Use a single integer division and no native half conversions.
+    let rem = halfUnits(ax) % halfUnits(ay)
+    let sign = x.toBits() & 0x8000u16
+    if (rem < 1024) {
+        return Float16.fromBits(sign | UInt16(rem))
+    }
+    // The leading one becomes bit 10. Its contribution also supplies the
+    // first biased exponent bit, so add only the remaining exponent shift.
+    let shift = Int64(Float64(rem).toBits() >> 52) - 1023 - 10
+    return Float16.fromBits(sign | (UInt16(shift << 10) + UInt16(rem >> shift)))
+}
+
+@Frozen
+private func halfUnits(magnitude: UInt16): UInt64 {
+    let exp = magnitude >> 10
+    if (exp == 0) {
+        return UInt64(magnitude)
+    }
+    return UInt64((magnitude & 0x03FFu16) | 0x0400u16) << (exp - 1)
 }
 
 func isEqual(a: Float16, b: Float16): Bool {

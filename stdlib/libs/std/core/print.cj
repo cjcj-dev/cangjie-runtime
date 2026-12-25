@@ -461,16 +461,12 @@ func printFloatToStdout(f: Float64, newLine: Bool, flush: Bool): Unit {
         }
         return
     }
+    var (stackBuf, len) = formatLargeFloat64(f)
+    if (newLine) {
+        stackBuf[len] = b'\n'
+        len += 1
+    }
     unsafe {
-        var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
-        var len = CJ_BUFFER_Float64ToCPointer(f, inout stackBuf, 511)
-        if (len <= 0 || len >= 511) {
-            return
-        }
-        if (newLine) {
-            stackBuf[len] = b'\n'
-            len += 1
-        }
         let ret = CJ_CORE_PrintUTF8(inout stackBuf, len, false, flush)
         if (ret == -1) {
             throw OutOfMemoryError()

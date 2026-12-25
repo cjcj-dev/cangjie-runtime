@@ -96,9 +96,3 @@ foreign func CJ_MATH_Erf(x: Float64): Float64
 
 @FastNative
 foreign func CJ_MATH_Erff(x: Float32): Float32
-
-@FastNative
-foreign func CJ_MATH_Fmod(x: Float64, y: Float64): Float64
-
-@FastNative
-foreign func CJ_MATH_Fmodf(x: Float32, y: Float32): Float32

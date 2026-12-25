@@ -40,9 +40,6 @@ unsafe func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<U
 foreign func strlen(str: CPointer<UInt8>): UIntNative
 
 @FastNative
-foreign func CJ_BUFFER_Float64ToCPointer(num: Float64, buf: CPointer<UInt8>, destMax: Int64): Int64
-
-@FastNative
 foreign func CJ_CORE_CanUseSIMD(): Bool
 
 @When[backend == "cjnative"]

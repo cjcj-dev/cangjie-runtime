@@ -598,18 +598,13 @@ public class StringBuilder <: ToString {
     }
 
     private func appendLargeFloat64(n: Float64): Unit {
-        unsafe {
-            var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
-            let len = CJ_BUFFER_Float64ToCPointer(n, inout stackBuf, 512)
-            if (len <= 0 || len >= 512) {
-                return
-            }
-            this.grow(len)
-            let rawPtr = acquireRawData<UInt8>(this.data.rawptr)
-            let _ = memcpy(rawPtr + (this.data.start + this.endIndex), inout stackBuf, UIntNative(len))
-            releaseRawData<UInt8>(this.data.rawptr, rawPtr)
-            this.endIndex += len
+        let (buf, len) = formatLargeFloat64(n)
+        this.grow(len)
+        let start = this.data.start + this.endIndex
+        for (i in 0..len) {
+            arraySetUnchecked(this.data.rawptr, start + i, buf[i])
         }
+        this.endIndex += len
     }
 
     @Frozen
@@ -871,19 +866,64 @@ func writeFloat64Fixed6(sign: Bool, intPart: UInt64, fracPart: UInt32, dst: RawA
     }
 }
 
-func formatLargeFloat64ToString(num: Float64): String {
-    unsafe {
-        var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
-        let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
-        if (len <= 0 || len >= 512) {
-            return String()
+// Finite magnitudes >= 2^64 are integral. Expand the 53-bit significand
+// in base 10^9, then apply the remaining binary exponent in chunks.
+// At most 309 digits fit in 35 limbs. Allow a sign, ".000000" and newline.
+@Frozen
+@OverflowWrapping
+func formatLargeFloat64(num: Float64): (VArray<UInt8, $320>, Int64) {
+    let bits = num.toBits()
+    let mantissa = (bits & 0x000F_FFFF_FFFF_FFFFu64) | 0x0010_0000_0000_0000u64
+    var shift = Int64((bits >> 52) & 0x7FFu64) - 1075
+    let base = 1_000_000_000u64
+    var limbs = VArray<UInt64, $35>(repeat: 0u64)
+    limbs[0] = mantissa % base
+    limbs[1] = mantissa / base
+    var count = 2
+    while (shift > 0) {
+        // 2^29 < base, so the carry always fits in one more limb.
+        let step = if (shift > 29) { 29 } else { shift }
+        var carry = 0u64
+        for (i in 0..count) {
+            let product = (limbs[i] << step) + carry
+            limbs[i] = product % base
+            carry = product / base
         }
-        let raw = rawArrayAllocate<UInt8>(len)
-        let dst = acquireRawData<UInt8>(raw)
-        let _ = memcpy(dst, inout stackBuf, UIntNative(len))
-        releaseRawData<UInt8>(raw, dst)
-        return String(raw, 0u32, UInt32(len))
+        if (carry != 0) {
+            limbs[count] = carry
+            count++
+        }
+        shift -= step
     }
+
+    var buf = VArray<UInt8, $320>(repeat: b'0')
+    let negative = (bits >> 63) != 0
+    if (negative) {
+        buf[0] = b'-'
+    }
+    let dot = (if (negative) { 1 } else { 0 }) + (count - 1) * 9 + calcNumLen(limbs[count - 1])
+    buf[dot] = b'.'
+    var end = dot
+    for (i in 0..count) {
+        var limb = UInt32(limbs[i])
+        var pos = end
+        while (limb != 0) {
+            pos--
+            buf[pos] = b'0' + UInt8(limb % 10)
+            limb /= 10
+        }
+        end -= 9
+    }
+    return (buf, dot + 7)
+}
+
+func formatLargeFloat64ToString(num: Float64): String {
+    let (buf, len) = formatLargeFloat64(num)
+    let raw = rawArrayAllocate<UInt8>(len)
+    for (i in 0..len) {
+        arraySetUnchecked(raw, i, buf[i])
+    }
+    return String(raw, 0u32, UInt32(len))
 }
 
 @Frozen
@@ -930,16 +970,10 @@ exclave func writeFloat64Fixed6Local(sign: Bool, intPart: UInt64, fracPart: UInt
 
 @When[local_mode_api == "on"]
 exclave func formatLargeFloat64ToStringLocal(num: Float64): String @local! {
-    unsafe {
-        var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
-        let len = CJ_BUFFER_Float64ToCPointer(num, inout stackBuf, 512)
-        if (len <= 0 || len >= 512) {
-            return String()
-        }
-        let raw = rawArrayAllocate2<UInt8>(len)
-        let dst = acquireRawData<UInt8>(raw)
-        let _ = memcpy(dst, inout stackBuf, UIntNative(len))
-        releaseRawData<UInt8>(raw, dst)
-        String(raw, 0u32, UInt32(len))
+    let (buf, len) = formatLargeFloat64(num)
+    let raw = rawArrayAllocate2<UInt8>(len)
+    for (i in 0..len) {
+        arraySetUnchecked(raw, i, buf[i])
     }
+    String(raw, 0u32, UInt32(len))
 }
