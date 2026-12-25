@@ -24,6 +24,7 @@ public interface Hashable {
  * The hashcode is defined as: 3 for Ordering.GT, 2 for Ordering.EQ, 1 for Ordering.LT
  */
 extend Ordering <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         match (this) {
             case Ordering.GT => return 3
@@ -31,6 +32,7 @@ extend Ordering <: Hashable {
             case _ => return 2
         }
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         match (this) {
@@ -39,6 +41,7 @@ extend Ordering <: Hashable {
             case _ => return 2
         }
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         match (this) {
@@ -50,13 +53,16 @@ extend Ordering <: Hashable {
 }
 
 extend Unit <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return 0
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return 0
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return 0
@@ -64,12 +70,14 @@ extend Unit <: Hashable {
 }
 
 extend Bool <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         if (this) {
             return 1
         }
         return 0
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         if (this) {
@@ -77,6 +85,7 @@ extend Bool <: Hashable {
         }
         return 0
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         if (this) {
@@ -87,49 +96,59 @@ extend Bool <: Hashable {
 }
 
 extend Rune <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(UInt32(this))
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(UInt32(this))
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return Int64(UInt32(this))
     }
 }
 
+@Frozen
+@OverflowWrapping
 func i32tof32(num: Int32): Float32 {
-    var _src: Int32 = num
-    return unsafe { CPointer<Float32>(inout _src).read() }
+    return Float32.fromBits(UInt32(num))
 }
 
+@Frozen
+@OverflowWrapping
 func f32toi32(num: Float32): Int32 {
-    var _src: Float32 = num
-    return unsafe { CPointer<Int32>(inout _src).read() }
+    return Int32(num.toBits())
 }
 
+@Frozen
+@OverflowWrapping
 func i64tof64(num: Int64): Float64 {
-    var _src: Int64 = num
-    return unsafe { CPointer<Float64>(inout _src).read() }
+    return Float64.fromBits(UInt64(num))
 }
 
+@Frozen
+@OverflowWrapping
 func f642i64(num: Float64): Int64 {
-    var _src: Float64 = num
-    return unsafe { CPointer<Int64>(inout _src).read() }
+    return Int64(num.toBits())
 }
 
 extend IntNative <: Hashable {
+    @Frozen
     @OverflowWrapping
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -149,13 +168,16 @@ extend IntNative <: Hashable {
 }
 
 extend Int64 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return this
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return Int64(this)
@@ -175,14 +197,17 @@ extend Int64 <: Hashable {
 }
 
 extend Int32 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -203,14 +228,17 @@ extend Int32 <: Hashable {
 }
 
 extend Int16 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -231,14 +259,17 @@ extend Int16 <: Hashable {
 }
 
 extend Int8 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -259,15 +290,18 @@ extend Int8 <: Hashable {
 }
 
 extend UIntNative <: Hashable {
+    @Frozen
     @OverflowWrapping
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -288,15 +322,18 @@ extend UIntNative <: Hashable {
 }
 
 extend UInt64 <: Hashable {
+    @Frozen
     @OverflowWrapping
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
@@ -317,13 +354,16 @@ extend UInt64 <: Hashable {
 }
 
 extend UInt32 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return Int64(this)
@@ -343,13 +383,16 @@ extend UInt32 <: Hashable {
 }
 
 extend UInt16 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return Int64(this)
@@ -369,13 +412,16 @@ extend UInt16 <: Hashable {
 }
 
 extend UInt8 <: Hashable {
+    @Frozen
     public func hashCode(): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
         return Int64(this)
     }
+    @Frozen
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
         return Int64(this)
@@ -395,65 +441,80 @@ extend UInt8 <: Hashable {
 }
 
 extend Float64 <: Hashable {
+    @Frozen
+    @OverflowWrapping
     public func hashCode(): Int64 {
         let i = if (this == 0.0f64) {
             0
         } else {
-            unsafe { CJ_CORE_Float64ToHash(this) }
+            Int64(this.toBits())
         }
         return wyrand(i)
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
-        let i = if (this == 0.0f64) {
+        let v = Float64(this)
+        let i = if (v == 0.0f64) {
             0
         } else {
-            unsafe { CJ_CORE_Float64ToHash(this) }
+            Int64(v.toBits())
         }
         return wyrand(i)
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
-        let i = if (this == 0.0f64) {
+        let v = Float64(this)
+        let i = if (v == 0.0f64) {
             0
         } else {
-            unsafe { CJ_CORE_Float64ToHash(this) }
+            Int64(v.toBits())
         }
         return wyrand(i)
     }
 
+    @Frozen
     public static prop NaN: Float64 {
         get() {
-            Float64(0.0) / Float64(0.0)
+            Float64.fromBits(0x7FF8_0000_0000_0000u64)
         }
     }
 
+    @Frozen
     public static prop Inf: Float64 {
         get() {
-            Float64(1.0) / Float64(0.0)
+            Float64.fromBits(0x7FF0_0000_0000_0000u64)
         }
     }
 
+    @Frozen
     public static prop Max: Float64 {
         get() {
-            i64tof64((Int64(0x7FE) << 52) | 0x000FFFFFFFFFFFFF)
+            Float64.fromBits(0x7FEF_FFFF_FFFF_FFFFu64)
         }
     }
 
+    @Frozen
     public static prop Min: Float64 {
         get() {
-            (i64tof64((Int64(0x7FE) << 52) | 0x000FFFFFFFFFFFFF)) * Float64(-1.0)
+            Float64.fromBits(0xFFEF_FFFF_FFFF_FFFFu64)
         }
     }
 
+    @Frozen
     public static prop MinDenormal: Float64 {
         get() {
-            Float64(Float64(1.0 / Float64(2.0 ** 0x3FE)) * Float64(1.0 / Float64(1 << 52)))
+            Float64.fromBits(0x0000_0000_0000_0001u64)
         }
     }
+
+    @Frozen
     public static prop MinNormal: Float64 {
         get() {
-            i64tof64(Int64(0x1) << 52)
+            Float64.fromBits(0x0010_0000_0000_0000u64)
         }
     }
 
@@ -465,8 +526,9 @@ extend Float64 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isInf(): Bool {
-        return this == Float64.Inf || this == -Float64.Inf
+        return (this.toBits() & 0x7FFF_FFFF_FFFF_FFFFu64) == 0x7FF0_0000_0000_0000u64
     }
 
     /**
@@ -476,6 +538,7 @@ extend Float64 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isNaN(): Bool {
         return this != this
     }
@@ -488,9 +551,10 @@ extend Float64 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isNormal(): Bool {
-        var exp: Int64 = (f642i64(this) >> Int64(52)) & 0x7FF
-        return exp != 0 && exp != 0x7FF
+        let exp: UInt64 = (this.toBits() >> 52) & 0x7FFu64
+        return exp != 0u64 && exp != 0x7FFu64
     }
 
     public static func max(a: Float64, b: Float64, others: Array<Float64>): Float64 {
@@ -541,66 +605,80 @@ extend Float64 <: Hashable {
 }
 
 extend Float32 <: Hashable {
+    @Frozen
+    @OverflowWrapping
     public func hashCode(): Int64 {
         let i = if (this == 0.0f32) {
             0
         } else {
-            unsafe { CJ_CORE_Float32ToHash(this) }
+            Int64(Int32(this.toBits()))
         }
         return wyrand(i)
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
-        let i = if (this == 0.0f32) {
+        let v = Float32(this)
+        let i = if (v == 0.0f32) {
             0
         } else {
-            unsafe { CJ_CORE_Float32ToHash(this) }
+            Int64(Int32(v.toBits()))
         }
         return wyrand(i)
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
-        let i = if (this == 0.0f32) {
+        let v = Float32(this)
+        let i = if (v == 0.0f32) {
             0
         } else {
-            unsafe { CJ_CORE_Float32ToHash(this) }
+            Int64(Int32(v.toBits()))
         }
         return wyrand(i)
     }
 
+    @Frozen
     public static prop NaN: Float32 {
         get() {
-            Float32(0.0) / Float32(0.0)
+            Float32.fromBits(0x7FC0_0000u32)
         }
     }
 
+    @Frozen
     public static prop Inf: Float32 {
         get() {
-            Float32(1.0) / Float32(0.0)
+            Float32.fromBits(0x7F80_0000u32)
         }
     }
 
+    @Frozen
     public static prop Max: Float32 {
         get() {
-            i32tof32((Int32(0xFE) << 23) | 0x007FFFFF)
+            Float32.fromBits(0x7F7F_FFFFu32)
         }
     }
 
+    @Frozen
     public static prop Min: Float32 {
         get() {
-            (i32tof32((Int32(0xFE) << 23) | 0x007FFFFF)) * Float32(-1.0)
+            Float32.fromBits(0xFF7F_FFFFu32)
         }
     }
 
+    @Frozen
     public static prop MinDenormal: Float32 {
         get() {
-            Float32(Float64(1.0 / Float64(2.0 ** 0x7E)) * Float64(1.0 / Float64(1 << 23)))
+            Float32.fromBits(0x0000_0001u32)
         }
     }
 
+    @Frozen
     public static prop MinNormal: Float32 {
         get() {
-            i32tof32(Int32(0x1) << 23)
+            Float32.fromBits(0x0080_0000u32)
         }
     }
 
@@ -612,8 +690,9 @@ extend Float32 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isInf(): Bool {
-        return this == Float32.Inf || this == -Float32.Inf
+        return (this.toBits() & 0x7FFF_FFFFu32) == 0x7F80_0000u32
     }
 
     /**
@@ -623,6 +702,7 @@ extend Float32 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isNaN(): Bool {
         return this != this
     }
@@ -635,9 +715,10 @@ extend Float32 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isNormal(): Bool {
-        var exp: Int32 = (f32toi32(this) >> Int32(23)) & 0xFF
-        return exp != 0 && exp != 0xFF
+        let exp: UInt32 = (this.toBits() >> 23) & 0xFFu32
+        return exp != 0u32 && exp != 0xFFu32
     }
 
     public static func max(a: Float32, b: Float32, others: Array<Float32>): Float32 {
@@ -687,67 +768,91 @@ extend Float32 <: Hashable {
     }
 }
 
-extend Float16 <: Hashable {
-    public func hashCode(): Int64 {
-        let i = if (this == 0.0f16) {
-            0
-        } else {
-            unsafe { CJ_CORE_Float32ToHash(Float32(this)) }
-        }
-        return wyrand(i)
+@Frozen
+@OverflowWrapping
+func float16BitsToHashSeed(rawBits: UInt16): Int64 {
+    let b16 = UInt32(rawBits)
+    let mag = b16 & 0x7FFFu32
+    if (mag == 0u32) {
+        return 0
     }
+    let sign = (b16 & 0x8000u32) << 16
+    let exp = (b16 >> 10) & 0x1Fu32
+    let mant = b16 & 0x03FFu32
+    let b32: UInt32 = if (exp == 0u32) {
+        var m = mant
+        var e: UInt32 = 113u32
+        while ((m & 0x0400u32) == 0u32) {
+            m <<= 1
+            e -= 1u32
+        }
+        sign | (e << 23) | ((m & 0x03FFu32) << 13)
+    } else if (exp == 0x1Fu32) {
+        sign | 0x7F80_0000u32 | (mant << 13)
+    } else {
+        sign | ((exp + 112u32) << 23) | (mant << 13)
+    }
+    return Int64(Int32(b32))
+}
+
+extend Float16 <: Hashable {
+    @Frozen
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return wyrand(float16BitsToHashSeed(this.toBits()))
+    }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local?): Int64 {
-        let i = if (this == 0.0f16) {
-            0
-        } else {
-            unsafe { CJ_CORE_Float32ToHash(Float32(this)) }
-        }
-        return wyrand(i)
+        return wyrand(float16BitsToHashSeed(Float16(this).toBits()))
     }
+    @Frozen
+    @OverflowWrapping
     @When[local_mode_api == "on"]
     public func hashCode(this @local!): Int64 {
-        let i = if (this == 0.0f16) {
-            0
-        } else {
-            unsafe { CJ_CORE_Float32ToHash(Float32(this)) }
-        }
-        return wyrand(i)
+        return wyrand(float16BitsToHashSeed(Float16(this).toBits()))
     }
 
+    @Frozen
     public static prop NaN: Float16 {
         get() {
-            Float16(0.0) / Float16(0.0)
+            Float16.fromBits(0x7E00u16)
         }
     }
 
+    @Frozen
     public static prop Inf: Float16 {
         get() {
-            Float16(1.0) / Float16(0.0)
+            Float16.fromBits(0x7C00u16)
         }
     }
 
+    @Frozen
     public static prop Max: Float16 {
         get() {
-            Float16((1.0 + Float64((Float64(1 << 10) - 1.0) / Float64(1 << 10))) * Float64(2.0 ** 0xF))
+            Float16.fromBits(0x7BFFu16)
         }
     }
 
+    @Frozen
     public static prop Min: Float16 {
         get() {
-            (Float16((1.0 + Float64((Float64(1 << 10) - 1.0) / Float64(1 << 10))) * Float64(2.0 ** 0xF))) * Float16(-1.0)
+            Float16.fromBits(0xFBFFu16)
         }
     }
 
+    @Frozen
     public static prop MinDenormal: Float16 {
         get() {
-            Float16(Float64(1.0 / Float64(2.0 ** 0xE)) * Float64(1.0 / Float64(1 << 10)))
+            Float16.fromBits(0x0001u16)
         }
     }
 
+    @Frozen
     public static prop MinNormal: Float16 {
         get() {
-            Float16(Float64(1.0 / Float64(2.0 ** 0xE)) * Float64(1.0))
+            Float16.fromBits(0x0400u16)
         }
     }
 
@@ -759,8 +864,9 @@ extend Float16 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isInf(): Bool {
-        return this == Float16.Inf || this == -Float16.Inf
+        return (this.toBits() & 0x7FFFu16) == 0x7C00u16
     }
 
     /**
@@ -770,8 +876,9 @@ extend Float16 <: Hashable {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func isNaN(): Bool {
-        return this != this
+        return (this.toBits() & 0x7FFFu16) > 0x7C00u16
     }
 
     /**
@@ -896,66 +1003,82 @@ public interface Hasher {
 public struct DefaultHasher <: Hasher {
     private var res: Int64 = 0
 
+    @Frozen
     public func finish(): Int64 {
         return res
     }
 
+    @Frozen
     public mut func reset(): Unit {
         res = 0
     }
 
+    @Frozen
     public mut func write(value: Bool): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Rune): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Int8): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Int16): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Int32): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Int64): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: UInt8): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: UInt16): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: UInt32): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: UInt64): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Float16): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Float32): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: Float64): Unit {
         res = hashCombine(res, value.hashCode())
     }
 
+    @Frozen
     public mut func write(value: String): Unit {
         res = hashCombine(res, value.hashCode())
     }
@@ -964,11 +1087,14 @@ public struct DefaultHasher <: Hasher {
      * widely-used hash algorithm combining two numbers from C++ boost:
      * seed ^= hasher(v) + 0x9e3779b9 + (seed<<6) + (seed>>2)
      */
+    @Frozen
     @OverflowWrapping
     private func hashCombine(seed: Int64, hashV: Int64): Int64 {
         let a: Int64 = -7046029254386353131 // 0x9e3779b97f4a7c15
         return seed ^ (hashV + a + (seed << 6) + (seed >> 2))
     }
+
+    @Frozen
     public init(res!: Int64 = 0) {
         this.res = res
     }
@@ -987,6 +1113,7 @@ const SECRET2 = 0x8ebc6af09c88c6e3u64
 const SECRET3 = 0x589965cc75374cc3u64
 const WYHASH_SEED0 = 0x1ff5c2923a788d2cu64 // mix(SECRET0, SECRET1)
 
+@Frozen
 @OverflowWrapping
 func wyrand(seed: Int64) {
     let v: UInt64 = UInt64(seed) + SECRET0
@@ -1144,6 +1271,7 @@ func wyhash(arr: RawArray<UInt8> @local?, start: Int64, size: Int64, see: UInt64
     return mix(a ^ SECRET1 ^ SECRET0 ^ UInt64(size), b ^ seed ^ SECRET1)
 }
 
+@Frozen
 @OverflowWrapping
 func mix(A: UInt64, B: UInt64) {
     let ha: UInt64 = A >> 32

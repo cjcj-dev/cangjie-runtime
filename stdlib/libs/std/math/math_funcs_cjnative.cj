@@ -733,7 +733,6 @@ public func pow(base: Float32, exponent: Float32): Float32 {
 
 /**
  * Returns the value of the first argument raised to the power of the second argument.
- * Note: Due to the lack of support from LLVM, Int64 calls cffi while Int32 can use intrinsicPowi.
  * @param base the base.
  * @param exponent the exponent.
  * @return \f$ {base}^{exponent} \f$.
@@ -741,8 +740,67 @@ public func pow(base: Float32, exponent: Float32): Float32 {
  * @since 0.17.4
  */
 @Frozen
+@OverflowWrapping
 public func pow(base: Float64, exponent: Int64): Float64 {
-    unsafe { return CJ_CORE_FastPowerDoubleInt64(base, exponent) }
+    if (exponent == 0) {
+        return 1.0
+    }
+    if (base.isNaN()) {
+        return Float64.NaN
+    }
+    let bits = base.toBits()
+    let isNeg = (bits >> 63) != 0u64
+    let mag = bits & 0x7FFF_FFFF_FFFF_FFFFu64
+    let isOdd = (UInt64(exponent) & 1u64) != 0u64
+    if (mag == 0u64) {
+        if (!isNeg || !isOdd) {
+            return if (exponent < 0) { Float64.Inf } else { 0.0 }
+        }
+        return if (exponent < 0) { -Float64.Inf } else { -0.0 }
+    }
+    if (mag == 0x7FF0_0000_0000_0000u64) {
+        if (!isNeg || !isOdd) {
+            return if (exponent > 0) { Float64.Inf } else { 0.0 }
+        }
+        return if (exponent > 0) { -Float64.Inf } else { -0.0 }
+    }
+    let absExp: UInt64 = if (exponent > 0) {
+        UInt64(exponent)
+    } else {
+        0u64 - UInt64(exponent)
+    }
+    var mask: UInt64 = 1u64
+    var tmp = absExp
+    if (tmp >= (1u64 << 32)) { mask <<= 32; tmp >>= 32 }
+    if (tmp >= (1u64 << 16)) { mask <<= 16; tmp >>= 16 }
+    if (tmp >= (1u64 << 8))  { mask <<= 8;  tmp >>= 8  }
+    if (tmp >= (1u64 << 4))  { mask <<= 4;  tmp >>= 4  }
+    if (tmp >= (1u64 << 2))  { mask <<= 2;  tmp >>= 2  }
+    if (tmp >= 2u64)         { mask <<= 1 }
+
+    if (exponent > 0) {
+        var acc: Float64 = base
+        mask >>= 1
+        while (mask != 0u64) {
+            acc *= acc
+            if ((absExp & mask) != 0u64) {
+                acc *= base
+            }
+            mask >>= 1
+        }
+        return acc
+    } else {
+        var acc: Float64 = 1.0 / base
+        mask >>= 1
+        while (mask != 0u64) {
+            acc *= acc
+            if ((absExp & mask) != 0u64) {
+                acc /= base
+            }
+            mask >>= 1
+        }
+        return acc
+    }
 }
 
 /**

@@ -18,20 +18,16 @@ public enum Endian {
      * Get the endianness of the current running platform.
      *
      */
+    @Frozen
     public static prop Platform: Endian {
         get() {
-            let code = unsafe {
-                CJ_PlatformEndian()
-            }
-
-            match (code) {
-                case 1 => Big
-                case 2 => Little
-                case _ => throw Exception("Platform endian detection failed.")
+            var probe: UInt16 = 0x0102u16
+            let first = unsafe { CPointer<UInt8>(inout probe).read() }
+            if (first == 0x02u8) {
+                Little
+            } else {
+                Big
             }
         }
     }
 }
-
-@FastNative
-foreign func CJ_PlatformEndian(): UInt8

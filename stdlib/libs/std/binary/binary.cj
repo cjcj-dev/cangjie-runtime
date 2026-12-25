@@ -128,8 +128,17 @@ extend UInt64 <: BigEndianOrder<UInt64> & LittleEndianOrder<UInt64> & SwapEndian
         readEndian<UInt64>(buffer, true)
     }
 
+    @Frozen
+    @OverflowWrapping
     public func swapBytes(): UInt64 {
-        return unsafe { CJ_Bswap64(this) }
+        return (this >> 56) |
+            ((this >> 40) & 0x0000_0000_0000_FF00u64) |
+            ((this >> 24) & 0x0000_0000_00FF_0000u64) |
+            ((this >> 8) & 0x0000_0000_FF00_0000u64) |
+            ((this << 8) & 0x0000_00FF_0000_0000u64) |
+            ((this << 24) & 0x0000_FF00_0000_0000u64) |
+            ((this << 40) & 0x00FF_0000_0000_0000u64) |
+            (this << 56)
     }
 }
 
@@ -158,6 +167,7 @@ extend Int64 <: BigEndianOrder<Int64> & LittleEndianOrder<Int64> & SwapEndianOrd
         Int64(UInt64.readLittleEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public func swapBytes(): Int64 {
         var reversed = UInt64(this).swapBytes()
@@ -190,8 +200,13 @@ extend UInt32 <: BigEndianOrder<UInt32> & LittleEndianOrder<UInt32> & SwapEndian
         UInt32(readEndian<UInt32>(buffer, true))
     }
 
+    @Frozen
+    @OverflowWrapping
     public func swapBytes(): UInt32 {
-        return unsafe { CJ_Bswap32(this) }
+        return (this >> 24) |
+            ((this >> 8) & 0x0000_FF00u32) |
+            ((this << 8) & 0x00FF_0000u32) |
+            (this << 24)
     }
 }
 
@@ -220,6 +235,7 @@ extend Int32 <: BigEndianOrder<Int32> & LittleEndianOrder<Int32> & SwapEndianOrd
         Int32(UInt32.readLittleEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public func swapBytes(): Int32 {
         var reversed = UInt32(this).swapBytes()
@@ -252,8 +268,10 @@ extend UInt16 <: BigEndianOrder<UInt16> & LittleEndianOrder<UInt16> & SwapEndian
         UInt16(readEndian<UInt16>(buffer, true))
     }
 
+    @Frozen
+    @OverflowWrapping
     public func swapBytes(): UInt16 {
-        return unsafe { CJ_Bswap16(this) }
+        return (this >> 8) | (this << 8)
     }
 }
 
@@ -282,6 +300,7 @@ extend Int16 <: BigEndianOrder<Int16> & LittleEndianOrder<Int16> & SwapEndianOrd
         Int16(UInt16.readLittleEndian(buffer))
     }
 
+    @Frozen
     @OverflowWrapping
     public func swapBytes(): Int16 {
         var reversed = UInt16(this).swapBytes()
@@ -310,6 +329,7 @@ extend UInt8 <: BigEndianOrder<UInt8> & LittleEndianOrder<UInt8> & SwapEndianOrd
         UInt8(readEndian<UInt8>(buffer, true))
     }
 
+    @Frozen
     public func swapBytes(): UInt8 {
         this
     }
@@ -340,6 +360,7 @@ extend Int8 <: BigEndianOrder<Int8> & LittleEndianOrder<Int8> & SwapEndianOrder<
         Int8(UInt8.readLittleEndian(buffer))
     }
 
+    @Frozen
     public func swapBytes(): Int8 {
         this
     }
@@ -446,12 +467,3 @@ extend Bool <: BigEndianOrder<Bool> & LittleEndianOrder<Bool> {
         UInt8.readLittleEndian(buffer) != 0
     }
 }
-
-@FastNative
-foreign func CJ_Bswap64(n: UInt64): UInt64
-
-@FastNative
-foreign func CJ_Bswap32(n: UInt32): UInt32
-
-@FastNative
-foreign func CJ_Bswap16(n: UInt16): UInt16

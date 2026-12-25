@@ -8,9 +8,6 @@
 
 package std.math
 
-@FastNative
-foreign func CJ_CORE_FastPowerDoubleInt64(x: Float64, y: Int64): Float64
-
 /**
  * libc functions wrapper functions.
  * these wrappers are mainly used to avoid name 'pollution' to the current namespace.

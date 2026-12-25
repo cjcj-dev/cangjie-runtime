@@ -157,3 +157,15 @@ extern float CJ_MATH_Fmodf(float x, float y)
 {
     return fmodf(x, y);
 }
+
+#if defined(__ELF__)
+#include <stdint.h>
+/* Preserve DSO ABI trampoline for precompiled binaries that inlined older @Frozen std.math.pow. */
+extern double CJ_CORE_FastPowerDoubleInt64(double x, int64_t y);
+extern double CJ_MATH_CompatFastPowerDoubleInt64(double x, int64_t y)
+    __asm__("std.math:CJ_CORE_FastPowerDoubleInt64");
+extern double CJ_MATH_CompatFastPowerDoubleInt64(double x, int64_t y)
+{
+    return CJ_CORE_FastPowerDoubleInt64(x, y);
+}
+#endif
