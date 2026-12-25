@@ -4,6 +4,9 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+# Wide map for MRT_TESTABLE_INTERNALS (gc_unit) and OpenHarmony builds only.
+# The Linux product links local_export.map; see GLOBAL_EXPORT_FLAG in config.cmake.
+
 CANGJIE {
   global: CJ_MCC_ReleaseFreeHeap; *;
   local: unwindPCForSafepointHandlerStub;unwindPCForN2CStub;unwindPCForC2NStub;

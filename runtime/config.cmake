@@ -72,22 +72,6 @@ endif()
 message(STATUS "IOS_FLAG : ${IOS_FLAG}")
 message(STATUS "IOS_SIMULATOR_FLAG : ${IOS_SIMULATOR_FLAG}")
 
-if (NOT DEFINED  GLOBAL_EXPORT_FLAG)
-    set(GLOBAL_EXPORT_FLAG 1)
-endif()
-message(STATUS "GLOBAL_EXPORT_FLAG : ${GLOBAL_EXPORT_FLAG}")
-
-set(EXPORT_MAP export.map)
-if (GLOBAL_EXPORT_FLAG MATCHES 0)
-    if (OHOS_FLAG MATCHES 1)
-        set(EXPORT_MAP ohos_local_export.map)
-    elseif (ANDROID_FLAG MATCHES 3) # arm
-        set(EXPORT_MAP arm_local_export.map)
-    else()
-        set(EXPORT_MAP local_export.map)
-    endif()
-endif ()
-
 # If flag is not defined, enable it on linux/ohos by default.
 # If other sanitizer is enabled, disable gwpasan (see below).
 if (NOT DEFINED GWPASAN_SUPPORT_FLAG)
@@ -518,6 +502,32 @@ if (MRT_GC_UNIT_TESTS)
     # it links.  Turning on the test suite is itself an explicit test build.
     set(MRT_TESTABLE_INTERNALS ON)
 endif()
+
+# Select the ELF version script after the testable shape is known. The Linux
+# product exports only the closed ABI list in local_export.map (`local: *;`):
+# CJ_* entry points, _CN*/_CGP* pure-Cangjie symbols, and the embedding API.
+# Bare MCC_* implementation names and C++ _Z* symbols stay internal.
+# Testable builds keep export.map because gc_unit links those internals.
+# OpenHarmony keeps its previous default; -DGLOBAL_EXPORT_FLAG=0|1 overrides.
+if (NOT DEFINED GLOBAL_EXPORT_FLAG)
+    if (MRT_TESTABLE_INTERNALS OR (DEFINED OHOS_FLAG AND NOT OHOS_FLAG MATCHES 0))
+        set(GLOBAL_EXPORT_FLAG 1)
+    else()
+        set(GLOBAL_EXPORT_FLAG 0)
+    endif()
+endif()
+message(STATUS "GLOBAL_EXPORT_FLAG : ${GLOBAL_EXPORT_FLAG}")
+
+set(EXPORT_MAP export.map)
+if (GLOBAL_EXPORT_FLAG MATCHES 0)
+    if (OHOS_FLAG MATCHES 1)
+        set(EXPORT_MAP ohos_local_export.map)
+    elseif (ANDROID_FLAG MATCHES 3) # arm
+        set(EXPORT_MAP arm_local_export.map)
+    else()
+        set(EXPORT_MAP local_export.map)
+    endif()
+endif ()
 
 # HotSpot product builds omit assert and DEBUG_ONLY (utilities/macros.hpp:347-353).
 # The Release flags above replace CMake's defaults, including -DNDEBUG.

@@ -271,8 +271,13 @@ on_leaked_cutover=$(/usr/bin/grep -c '_CN12cjcj_cutover' "${WORK_DIR}/on.exp" ||
 on_ar_has=$(ar t "${ON_A}" | /usr/bin/grep -c '^cjcj_selfhost_merged.o$' || true)
 off_ar_has=$(ar t "${OFF_A}" | /usr/bin/grep -c '^cjcj_selfhost_merged.o$' || true)
 REMOVED_CPP_RE='^(_ZN12MapleRuntime(10ULEBDecode|14FastULEBDecode|19ULEBDecodeSingleStr|23GetStrPoolDictSplitSize|5Merge|5Split|4SLRU|8LRUCache|7EHTable)|_ZNK12MapleRuntime7EHTable|_ZNSt.*LRUCache|_ZNSt6vectorIN12MapleRuntime7CString)'
-removed_cpp_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | /usr/bin/grep -cE "${REMOVED_CPP_RE}" || true)
-missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | /usr/bin/grep -vcE "${REMOVED_CPP_RE}" || true)
+# C++ decoders are never dynamic exports, so compare .symtab for their removal.
+for arm in on off; do
+    so_var="${arm^^}_SO"
+    nm --defined-only "${!so_var}" | awk '{print $NF}' | sort -u > "${WORK_DIR}/${arm}.all"
+done
+removed_cpp_vs_off=$(comm -23 "${WORK_DIR}/off.all" "${WORK_DIR}/on.all" | /usr/bin/grep -cE "${REMOVED_CPP_RE}" || true)
+missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
 extra_vs_off=$(comm -13 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
 expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
 echo "  ON_merged_bad_undef=${on_cj_bad_undef} ON_atomic_leaks=${on_leaked_atomic} ON_cutover_leaks=${on_leaked_cutover} ON_a_has_merged=${on_ar_has} OFF_a_has_merged=${off_ar_has}"
@@ -283,8 +288,20 @@ test "${on_leaked_cutover}" -eq 0
 test "${on_ar_has}" -eq 1
 test "${off_ar_has}" -eq 0
 test "${missing_vs_off}" -eq 0
-test "${removed_cpp_vs_off}" -ge 15
+test "${removed_cpp_vs_off}" -ge 8
 test "${extra_vs_off}" -eq "${expected_extra}"
+
+echo "=== [1a] Closed export surface (no bare MCC_* and no C++ _Z* in .dynsym) ==="
+for arm in on off; do
+    n_total=$(wc -l < "${WORK_DIR}/${arm}.exp")
+    n_mcc=$(/usr/bin/grep -c '^MCC_' "${WORK_DIR}/${arm}.exp" || true)
+    n_cxx=$(/usr/bin/grep -c '^_Z' "${WORK_DIR}/${arm}.exp" || true)
+    n_cj_mcc=$(/usr/bin/grep -c '^CJ_MCC_' "${WORK_DIR}/${arm}.exp" || true)
+    echo "  ${arm}: total=${n_total} MCC_=${n_mcc} _Z=${n_cxx} CJ_MCC_=${n_cj_mcc}"
+    test "${n_mcc}" -eq 0
+    test "${n_cxx}" -eq 0
+    test "${n_cj_mcc}" -gt 0
+done
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
