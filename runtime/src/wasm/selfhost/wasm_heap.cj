@@ -36,6 +36,8 @@ foreign func cjw_selfhost_now_us(): UInt64
 foreign func cjw_selfhost_trace_roots(): Unit
 foreign func cjw_selfhost_drain_blocked(): Int32
 foreign func cjw_selfhost_invoke_finalizer(obj: UInt32, method: UInt32): Unit
+foreign func cjw_selfhost_gc_hook(phase: Int32): Unit
+foreign func cjw_selfhost_alloc_redzone(size: UInt32): UInt32
 public const CJW_WASM_PAGE: UInt32 = 65536u32
 public const CJW_BLOCK_SHIFT: UInt32 = 12u32
 public const CJW_BLOCK_BYTES: UInt32 = 4096u32        // 1 << 12
@@ -185,6 +187,7 @@ public var g_fixedThreshold: UInt8 = 0u8
 public var g_gogc: UInt32 = 100u32
 public var g_collecting: UInt8 = 0u8
 public var g_gcEvery: UInt8 = 0u8
+public var g_redzone: UInt8 = 0u8
 public var g_growFirst: UInt8 = 0u8
 public var g_inGc: UInt8 = 0u8
 public var g_autoThreshold: UInt32 = 0u32 // set by cjwRuntimeInitTables
@@ -1099,6 +1102,9 @@ public func cjw_alloc(size: UInt32, align: UInt32): UInt32 {
     // Drain pending finalizers before this allocation claims a cell (CjWasmHeap.c:1555)
     unsafe {
         cjw_finalizers_drain()
+        if (g_redzone != 0u8) {
+            return cjw_selfhost_alloc_redzone(size)
+        }
         return cjw_heap_alloc(size)
     }
 }
@@ -1305,7 +1311,10 @@ public func cjw_mcc_NewArrayGeneric(arrayInfo: UInt32, nElems: Int64): UInt32 {
 func ensureHeap(): Unit {
     if (g_heapInitialized == 0u8) {
         cjwRuntimeInitTables()
-        unsafe { cjw_selfhost_heap_ready() }
+        unsafe {
+            cjw_selfhost_heap_ready()
+            g_redzone = UInt8(cjw_selfhost_env(3u32))
+        }
     }
 }
 

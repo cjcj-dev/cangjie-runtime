@@ -45,9 +45,9 @@ owner() { # <archive> <symbol>: the member that defines it
 C_HEAP_MARK='GC integrity failure'
 SELFHOST_MARK='self-hosted heap failure'
 
-echo "[1/4] build the runtime with the option OFF and ON"
-build off
-build on -DCJW_SELFHOST_HEAP=ON -DCJW_CJC="$P2_SDK/bin/cjc" -DCJW_CANGJIE_HOME="$P2_SDK"
+echo "[1/4] build the runtime with CJW_SELFHOST_HEAP=OFF (control) and default ON"
+build off -DCJW_SELFHOST_HEAP=OFF
+build on -DCJW_CJC="$P2_SDK/bin/cjc" -DCJW_CANGJIE_HOME="$P2_SDK"
 OFF=$WORK/off/libcangjie-runtime.a; ON=$WORK/on/libcangjie-runtime.a
 
 echo "[2/4] archive symbols"

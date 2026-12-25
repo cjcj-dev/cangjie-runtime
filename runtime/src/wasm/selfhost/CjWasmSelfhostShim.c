@@ -51,6 +51,8 @@ uint64_t cjw_selfhost_now_us(void);
 void cjw_selfhost_trace_roots(void);
 int32_t cjw_selfhost_drain_blocked(void);
 void cjw_selfhost_invoke_finalizer(void* obj, void* method);
+void cjw_selfhost_gc_hook(int32_t phase);
+void* cjw_selfhost_alloc_redzone(uint32_t size);
 
 __attribute__((format(printf, 1, 2)))
 void cjw_diag(const char* fmt, ...)
@@ -107,6 +109,103 @@ void cjw_selfhost_heap_ready(void)
     if (g_heapPhase == HEAP_LIVE) { cjw_unsupported("resetting the live self-hosted heap", CJW_RC_GC_INTEGRITY); }
 }
 
+// Diagnostic redzones (CJ_WASM_HEAP_REDZONE=1): mirrors CjWasmHeap.c.
+#define CJW_RZ_BYTES 16u
+#define CJW_RZ_FILL 0xC5
+typedef struct { uint8_t* p; uint32_t size; uint32_t cell; } CjwSelfhostRedzone;
+static int g_redzone = 0;
+static CjwSelfhostRedzone* g_rz = NULL;
+static size_t g_nrz = 0, g_caprz = 0;
+static CjwGcHook g_gcHook = NULL;
+static void* g_gcHookArg = NULL;
+static bool g_diagReady = false;
+
+static void CheckRedzones(void)
+{
+    size_t keep = 0;
+    for (size_t i = 0; i < g_nrz; ++i) {
+        CjwSelfhostRedzone* r = &g_rz[i];
+        if (!cjw_heap_is_object(r->p)) { continue; }
+        for (uint32_t k = r->size; k < r->cell; ++k) {
+            if (r->p[k] != CJW_RZ_FILL) {
+                cjw_diag("cangjie wasm32 runtime: self-hosted heap redzone of object %p (requested %u bytes) "
+                         "overwritten at +%u (byte %#x)\n",
+                         (void*)r->p, r->size, k, r->p[k]);
+                _exit(CJW_RC_GC_INTEGRITY);
+            }
+        }
+        g_rz[keep++] = *r;
+    }
+    g_nrz = keep;
+}
+
+static void RedzonesAtExit(void)
+{
+    CheckRedzones();
+}
+
+static void VerifyAtExit(void)
+{
+    CjwHeapVerifyStats v;
+    cjw_gc_verify_heap(&v);
+    CjwGcStats stats;
+    cjw_gc_get_stats(&stats);
+    cjw_diag("cangjie wasm32 runtime: gc verify: objects=%zu heap_refs=%zu non_heap_refs=%zu untraceable=%zu "
+             "derived_tibs=%u unmarked_heap_words=%zu\n",
+             v.objects, v.heapRefs, v.nonHeapRefs, v.untraceable, stats.derivedGCTibs, v.unmarkedHeapWords);
+}
+
+static void InitDiagnostics(void)
+{
+    if (g_diagReady) { return; }
+    g_diagReady = true;
+    if (EnvEnabled("CJ_WASM_GC_STATS")) { atexit(PrintStatsAtExit); }
+    if (EnvEnabled("CJ_WASM_HEAP_REDZONE")) {
+        g_redzone = 1;
+        atexit(RedzonesAtExit);
+    }
+    const char* verify = getenv("CJ_WASM_GC_VERIFY");
+    if (verify != NULL && verify[0] >= '1' && verify[0] <= '3') {
+        atexit(VerifyAtExit);
+    }
+}
+
+void* cjw_selfhost_alloc_redzone(uint32_t size)
+{
+    if (size > UINT32_MAX - CJW_RZ_BYTES) {
+        cjw_selfhost_fail(1u, CJW_RC_UNSUPPORTED);
+        return NULL;
+    }
+    CheckRedzones();
+    uint8_t* p = (uint8_t*)cjw_heap_alloc(size + CJW_RZ_BYTES);
+    uint32_t cell = (uint32_t)cjw_heap_object_bytes(p);
+    memset(p + size, CJW_RZ_FILL, cell - size);
+    if (g_nrz == g_caprz) {
+        size_t next = g_caprz ? g_caprz * 2 : 256;
+        CjwSelfhostRedzone* grown = (CjwSelfhostRedzone*)realloc(g_rz, next * sizeof(CjwSelfhostRedzone));
+        if (grown == NULL) {
+            cjw_selfhost_fail(1u, CJW_RC_UNSUPPORTED);
+            return NULL;
+        }
+        g_rz = grown;
+        g_caprz = next;
+    }
+    g_rz[g_nrz++] = (CjwSelfhostRedzone){ p, size, cell };
+    return p;
+}
+
+void cjw_selfhost_gc_hook(int32_t phase)
+{
+    if (phase == CJW_GC_PHASE_END && g_redzone) {
+        CheckRedzones();
+    }
+    if (g_gcHook != NULL) {
+        CjwGcStats stats;
+        cjw_gc_get_stats(&stats);
+        g_gcHook((int)phase, &stats, g_gcHookArg);
+    }
+}
+
 int cjw_selfhost_prepare(void)
 {
     if (g_heapPhase == HEAP_UNPREPARED) {
@@ -118,24 +217,21 @@ int cjw_selfhost_prepare(void)
     if (g_heapPhase != HEAP_PREPARING) { return 0; }
     (void)cjw_heap_is_object(NULL); // sets the heap up if nothing has allocated yet
     g_heapPhase = HEAP_LIVE;
-    if (EnvEnabled("CJ_WASM_GC_STATS")) { atexit(PrintStatsAtExit); }
+    InitDiagnostics();
     return 1;
 }
 
-// which: 0 collect at every allocation, 1 poison freed cells, 2 growth percentage.
+// which: 0 collect at every allocation, 1 poison freed cells, 2 growth percentage, 3 redzone mode.
 uint32_t cjw_selfhost_env(uint32_t which)
 {
     if (which == 0) {
-        if (EnvEnabled("CJ_WASM_HEAP_REDZONE")) {
-            cjw_unsupported("CJ_WASM_HEAP_REDZONE with the self-hosted heap", CJW_RC_UNSUPPORTED);
-        }
-        const char* verify = getenv("CJ_WASM_GC_VERIFY");
-        if (verify != NULL && verify[0] >= '1' && verify[0] <= '3') {
-            cjw_unsupported("CJ_WASM_GC_VERIFY with the self-hosted heap", CJW_RC_UNSUPPORTED);
-        }
         return EnvEnabled("CJ_WASM_GC_EVERY");
     }
-    if (which == 1) { return EnvEnabled("CJ_WASM_GC_POISON"); }
+    if (which == 1) { return EnvEnabled("CJ_WASM_GC_POISON") || EnvEnabled("CJ_WASM_HEAP_REDZONE"); }
+    if (which == 3) {
+        InitDiagnostics();
+        return (uint32_t)g_redzone;
+    }
     const char* value = getenv("CJ_WASM_GOGC");
     if (value == NULL || *value == '\0') { return 100; }
     if (strcmp(value, "off") == 0) { return 0; }
@@ -195,8 +291,8 @@ void cjw_finalizer_invoke(void* obj)
 
 void cjw_gc_set_hook(CjwGcHook hook, void* arg)
 {
-    (void)arg;
-    if (hook != NULL) { cjw_unsupported("GC hooks with the self-hosted heap", CJW_RC_UNSUPPORTED); }
+    g_gcHook = hook;
+    g_gcHookArg = arg;
 }
 
 void cjw_tlab_return(CjwExecContext* context) { (void)context; }   // no per-thread buffers

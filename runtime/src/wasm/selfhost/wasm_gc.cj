@@ -785,6 +785,7 @@ public func cjw_gc_enable(): Unit {
     unsafe {
         g_gcEvery = UInt8(cjw_selfhost_env(0u32))
         g_poison = UInt8(cjw_selfhost_env(1u32))
+        g_redzone = UInt8(cjw_selfhost_env(3u32))
         if (g_collecting == 0u8) {
             g_gogc = cjw_selfhost_env(2u32)
             if (g_fixedThreshold == 0u8 && g_gogc == 0u32) { g_autoThreshold = 0u32 }
@@ -831,6 +832,7 @@ public func cjwCollectInternal(): UInt64 {
     g_inGc = 1u8
     let startUs = unsafe { cjw_selfhost_now_us() }
     g_gcMemEnd = UInt64(wasmMemorySizePages()) * UInt64(CJW_WASM_PAGE)
+    unsafe { cjw_selfhost_gc_hook(0i32) }
     g_stats_lastMarkedObjects = 0u64
     g_stats_lastMarkedBytes = 0u64
     g_markSp = 0u32
@@ -860,6 +862,7 @@ public func cjwCollectInternal(): UInt64 {
     g_growFirst = if (g_stats_liveBytes > g_stats_heapBytes / 2u64) { 1u8 } else { 0u8 }
     updateThreshold()
     g_gcTimeUs += unsafe { cjw_selfhost_now_us() } - startUs
+    unsafe { cjw_selfhost_gc_hook(1i32) }
     g_inGc = 0u8
     return freed
 }

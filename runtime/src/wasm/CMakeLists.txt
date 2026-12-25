@@ -2,7 +2,8 @@
 #   cmake -G Ninja -S runtime/src/wasm -B <build> \
 #     -DCMAKE_C_COMPILER=<cjcj-llvm>/bin/clang -DCMAKE_AR=<cjcj-llvm>/bin/llvm-ar \
 #     -DCMAKE_RANLIB=<cjcj-llvm>/bin/llvm-ranlib \
-#     -DWASI_SYSROOT=<pinned wasi-sysroot> -DCMAKE_INSTALL_PREFIX=<sdk>
+#     -DWASI_SYSROOT=<pinned wasi-sysroot> -DCMAKE_INSTALL_PREFIX=<sdk> \
+#     -DCJW_CANGJIE_HOME=<sdk with std modules for the target>   # or -DCJW_SELFHOST_HEAP=OFF
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 project(cangjie_runtime_wasm C)
@@ -13,20 +14,31 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
 option(CJW_WASIP2 "Build the single-threaded WASI Preview 2 runtime" OFF)
 option(CJW_WASIP3 "Build the single-threaded WASI Preview 3 Component Model Async runtime" OFF)
-option(CJW_SELFHOST_HEAP "Replace CjWasmHeap.c with the pure-Cangjie heap in selfhost/" OFF)
-if(CJW_SELFHOST_HEAP)
-  # cjc runs at build time; its shared libraries must be on the loader path (envsetup.sh).
-  set(CJW_CJC "" CACHE FILEPATH "cjc that compiles the self-hosted heap")
-  set(CJW_CANGJIE_HOME "" CACHE PATH "SDK with modules for the Wasm target")
-  if(CJW_THREADS)
-    message(FATAL_ERROR "CJW_SELFHOST_HEAP does not support CJW_THREADS")
-  endif()
-  if(NOT CJW_CJC OR NOT CJW_CANGJIE_HOME)
-    message(FATAL_ERROR "CJW_SELFHOST_HEAP requires CJW_CJC and CJW_CANGJIE_HOME")
-  endif()
+include(CMakeDependentOption)
+# The single-threaded runtimes (wasm32-wasi, wasm32-js, wasm32-wasip2, wasm32-wasip3) use the
+# pure-Cangjie heap in selfhost/ by default. -DCJW_SELFHOST_HEAP=OFF links CjWasmHeap.c instead,
+# for A/B comparisons. The shared-memory runtime always links CjWasmHeap.c: the self-hosted heap
+# has no locks, so CJW_THREADS=ON forces the option OFF.
+cmake_dependent_option(CJW_SELFHOST_HEAP "Use the pure-Cangjie heap in selfhost/ instead of CjWasmHeap.c" ON
+  "NOT CJW_THREADS" OFF)
+if(CJW_THREADS)
+  message(STATUS "CJW_THREADS=ON links CjWasmHeap.c (the self-hosted heap is single-threaded)")
 endif()
 if(CJW_WASIP3 AND (CJW_THREADS OR CJW_WASIP2))
   message(FATAL_ERROR "CJW_WASIP3 excludes CJW_THREADS and CJW_WASIP2")
+endif()
+if(CJW_SELFHOST_HEAP)
+  # cjc compiles selfhost/*.cj at build time against the target's std modules. CJW_CANGJIE_HOME
+  # defaults to $CANGJIE_HOME and CJW_CJC to its bin/cjc.
+  set(CJW_CANGJIE_HOME "$ENV{CANGJIE_HOME}" CACHE PATH "SDK with modules for the Wasm target")
+  set(CJW_CJC "" CACHE FILEPATH "cjc that compiles the self-hosted heap")
+  if(NOT CJW_CJC AND CJW_CANGJIE_HOME AND EXISTS "${CJW_CANGJIE_HOME}/bin/cjc")
+    set(CJW_CJC "${CJW_CANGJIE_HOME}/bin/cjc" CACHE FILEPATH "cjc that compiles the self-hosted heap" FORCE)
+  endif()
+  if(NOT CJW_CANGJIE_HOME OR NOT EXISTS "${CJW_CJC}")
+    message(FATAL_ERROR "The default self-hosted heap needs a cjc: set CJW_CANGJIE_HOME (or CANGJIE_HOME) to "
+      "an SDK with std modules for the Wasm target, or pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
+  endif()
 endif()
 if(CJW_WASIP2)
   if(CJW_THREADS)
@@ -56,6 +68,13 @@ else()
 endif()
 set(heap_source CjWasmHeap.c)
 if(CJW_SELFHOST_HEAP)
+  # The libraries cjc loads, so the build does not depend on envsetup.sh.
+  file(GLOB cjc_library_path "${CJW_CANGJIE_HOME}/runtime/lib/linux_*_cjnative")
+  list(APPEND cjc_library_path "${CJW_CANGJIE_HOME}/tools/lib" "${CJW_CANGJIE_HOME}/third_party/llvm/lib")
+  if(DEFINED ENV{LD_LIBRARY_PATH})
+    list(APPEND cjc_library_path "$ENV{LD_LIBRARY_PATH}")
+  endif()
+  string(REPLACE ";" ":" cjc_library_path "${cjc_library_path}")
   set(heap_source selfhost/CjWasmSelfhostShim.c)
   set(selfhost_cj)
   foreach(name IN ITEMS wasm_heap wasm_roots wasm_gc)
@@ -80,9 +99,14 @@ foreach(host IN LISTS hosts)
   if(CJW_SELFHOST_HEAP)
     # One directory per host: cjc also writes rt_wasm.cjo beside the object.
     set(selfhost_dir "${CMAKE_CURRENT_BINARY_DIR}/selfhost-${host}")
+    if(NOT IS_DIRECTORY "${CJW_CANGJIE_HOME}/modules/wasm32_${host}_cjnative/std")
+      message(FATAL_ERROR "${CJW_CANGJIE_HOME} has no std modules for wasm32-${host}; the default self-hosted "
+        "heap is compiled against them. Pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
+    endif()
     file(MAKE_DIRECTORY "${selfhost_dir}")
     add_custom_command(OUTPUT "${selfhost_dir}/rt_wasm.o"
       COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_HOME=${CJW_CANGJIE_HOME}"
+        "LD_LIBRARY_PATH=${cjc_library_path}"
         "${CJW_CJC}" --target=wasm32-${host} --output-type=staticlib -O2
         ${selfhost_cj} -o "${selfhost_dir}/librt_wasm.a"
       COMMAND "${CMAKE_AR}" x librt_wasm.a rt_wasm.o
