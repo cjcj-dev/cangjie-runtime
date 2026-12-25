@@ -6,16 +6,24 @@
 
 # CJCJ_SELFHOST_RUNTIME: compile pure-Cangjie cjcj-runtime packages with
 # `cjc --freestanding -O2`, emit their `.cjo` metadata, and link their
-# direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, ...) + 1-byte `ret`
-# freestanding package lifecycle stubs (`_CGP6rt_obj{ii,il,if}Hv`) directly
-# into libcangjie-runtime.so / libcangjie-runtime.a (with zero `@C` wrappers).
+# direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, `_CN7rt_sync*`,
+# `_CN9rt_loader*`, `_CN5rt_eh*`) + 1-byte `ret` freestanding package
+# lifecycle stubs (`_CGP<len><pkg>{ii,il,if}Hv`) directly into
+# libcangjie-runtime.so / libcangjie-runtime.a (with zero `@C` wrappers).
 #
 #   ON  (default on native Linux x86_64):
-#       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` + `.cjo`
-#         metadata (`${CMAKE_BINARY_DIR}/cjcj_selfhost/modules/rt_obj.cjo` and
-#         `${CMAKE_BINARY_DIR}/runtime-staging/modules/rt_obj.cjo`).
-#       - Compiles out the replaced C++ definitions in CompilerCalls.cpp and
-#         CommonAlias.h under `CJCJ_SELFHOST_TYPEINFO_LEAF=1`.
+#       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` (14 rtObj*
+#         + 11 leaf helpers) + `modules/rt_obj.cjo`.
+#       - When CJCJ_SELFHOST_EXTENDED_PACKAGES is AUTO (default) or ON and
+#         CJCJ_SELFHOST_CJC supports cross-package `--freestanding` `rt_mem`
+#         (v0.0.8+ with FreestandingCore fix `2652075404`), also folds in
+#         `rt_asm`, `rt_sys`, `rt_mem`, `rt_loader`, `rt_sync`, and `rt_eh`
+#         (exporting `_CN7rt_sync*` incl. `_CN7rt_sync14syncSleepNanosHl`,
+#         `_CN9rt_loader*`, `_CN5rt_eh*`, and all 7 `.cjo` modules).
+#       - Compiles out the replaced C++ TypeInfo leaf definitions in
+#         CompilerCalls.cpp and CommonAlias.h under `CJCJ_SELFHOST_TYPEINFO_LEAF=1`.
+#         (Legacy C++ `CJ_MCC_Mutex*`/`CJ_MCC_Monitor*` remain intact until
+#         saferegion/moving-GC cutover.)
 #       - When CJCJ_SELFHOST_LEGACY_C_ALIASES=ON (default), binds zero-byte
 #         ELF `--defsym` aliases (`CJ_MCC_*` / `MCC_*` -> `_CN6rt_obj*`) so
 #         unmigrated C++ callers and prebuilt binaries resolve to the exact
@@ -27,6 +35,7 @@
 #   CJCJ_SELFHOST_CJC               cjc that accepts --freestanding (v0.0.8+)
 #   CJCJ_SELFHOST_CJC_LIBRARY_PATH  LD_LIBRARY_PATH for running that cjc
 #   CJCJ_RUNTIME_DIR                cjcj-runtime checkout (packages/rt_obj, ...)
+#   CJCJ_SELFHOST_EXTENDED_PACKAGES AUTO|ON|OFF (default AUTO)
 #
 # Fail-closed: when ON, a missing cjc, a cjc without --freestanding, or a
 # missing cjcj-runtime package is a configure error, never a silent OFF.
@@ -48,10 +57,10 @@ option(CJCJ_SELFHOST_RUNTIME "Link pure-Cangjie cjcj-runtime ABI exports into li
 option(CJCJ_SELFHOST_LEGACY_C_ALIASES
        "Emit zero-byte ELF --defsym aliases (CJ_MCC_*/MCC_* -> _CN6rt_obj*) for unmigrated C++/prebuilt callers"
        ON)
+set(CJCJ_SELFHOST_EXTENDED_PACKAGES "AUTO" CACHE STRING
+    "Fold rt_asm/rt_sys/rt_mem/rt_loader/rt_sync/rt_eh into libcangjie-runtime (AUTO|ON|OFF)")
 
 # Canonical Pure-Cangjie ABI export table (`<legacy_CJ_MCC_name>:<pure_cj_mangled_sym>`).
-# Every entry is defined directly in `cjcj-runtime/packages/rt_obj/object_header.cj`
-# with zero `@C` wrappers.
 set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
     "CJ_MCC_GetObjClass:_CN6rt_obj16rtObjGetObjClassHPu"
     "CJ_MCC_GetTypeForAny:_CN6rt_obj18rtObjGetTypeForAnyHPu"
@@ -69,8 +78,7 @@ set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
     "CJ_MCC_GetSuperTypeInfo:_CN6rt_obj21rtObjGetSuperTypeInfoHPu")
 
 # Supporting `@Frozen` pure-Cangjie leaf helpers referenced by `rtObj*` in
-# `rt_obj.cjo` so `-O2` cross-package callers link cleanly whether LLVM inlines
-# them or emits a direct out-of-line call.
+# `rt_obj.cjo` and directly by `cjc --runtime-abi=cangjie` (`CangjieRuntimeABI.cj`).
 set(CJCJ_SELFHOST_RT_OBJ_HELPERS
     "_CN6rt_obj25stateWordBitsTypeInfoAddrHm"
     "_CN6rt_obj19typeKindIsInterfaceHa"
@@ -84,12 +92,67 @@ set(CJCJ_SELFHOST_RT_OBJ_HELPERS
     "_CN6rt_obj15typeKindIsTupleHa"
     "_CN6rt_obj32typeKindIsReflectUnsupportedTypeHa")
 
-# Package lifecycle no-op (`ret`) stubs allowing hosted Cangjie callers (`stdlib`
-# or user code) to `import rt_obj.*` directly against `libcangjie-runtime.so`.
-set(CJCJ_SELFHOST_PKG_LIFECYCLE_STUBS
+# Phase 2 Pure-Cangjie ABI exports (`rt_sync`, `rt_loader`, `rt_eh`).
+set(CJCJ_SELFHOST_RT_SYNC_EXPORTS
+    "_CN7rt_sync14syncFutureInitHm"
+    "_CN7rt_sync20syncFutureIsCompleteHm"
+    "_CN7rt_sync14syncFutureWaitHml"
+    "_CN7rt_sync19syncFutureNotifyAllHm"
+    "_CN7rt_sync13syncMutexInitHm"
+    "_CN7rt_sync13syncMutexLockHm"
+    "_CN7rt_sync18syncMutexLockCountHmm"
+    "_CN7rt_sync21syncMutexLockSlowPathHm"
+    "_CN7rt_sync16syncMutexTryLockHm"
+    "_CN7rt_sync20syncMutexCheckStatusHm"
+    "_CN7rt_sync15syncMutexUnlockHm"
+    "_CN7rt_sync20syncMutexUnlockCountHmm"
+    "_CN7rt_sync27syncWaitQueueForMonitorInitHm"
+    "_CN7rt_sync17syncWaitQueueInitHm"
+    "_CN7rt_sync15syncMonitorWaitHml"
+    "_CN7rt_sync17syncMonitorNotifyHm"
+    "_CN7rt_sync20syncMonitorNotifyAllHm"
+    "_CN7rt_sync29syncMultiConditionMonitorWaitHmml"
+    "_CN7rt_sync31syncMultiConditionMonitorNotifyHmm"
+    "_CN7rt_sync34syncMultiConditionMonitorNotifyAllHmm"
+    "_CN7rt_sync14syncSleepNanosHl"
+    "_CN7rt_sync18syncMonotonicNanosHv")
+
+set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
+    "_CN9rt_loader19loaderRegisterImageHm"
+    "_CN9rt_loader21loaderUnregisterImageHm"
+    "_CN9rt_loader18loaderFindFuncDescHm"
+    "_CN9rt_loader19loaderFindFuncStartHm"
+    "_CN9rt_loader20loaderLiveImageCountHv"
+    "_CN9rt_loader22loaderIsStaticTypeInfoHm"
+    "_CN9rt_loader27elfLocateMainMetadataHeaderHm")
+
+set(CJCJ_SELFHOST_RT_EH_EXPORTS
+    "_CN5rt_eh18ehGetThreadWrapperHv"
+    "_CN5rt_eh13ehRecordThrowHm"
+    "_CN5rt_eh14ehClearWrapperHm"
+    "_CN5rt_eh16unwindCapturePcsHmmlb"
+    "_CN5rt_eh14unwindDecodePcHmPhlPhl"
+    "_CN5rt_eh18ehLookupLandingPadHmm"
+    "_CN5rt_eh17safepointPageInitHv"
+    "_CN5rt_eh16safepointPageArmHv"
+    "_CN5rt_eh19safepointPageDisarmHv"
+    "_CN5rt_eh20safepointPageIsArmedHv"
+    "_CN5rt_eh16g_safepointArmedE"
+    "_CN5rt_eh20safepointPageDestroyHv"
+    "_CN5rt_eh17classifySegvFaultHmimm")
+
+set(CJCJ_SELFHOST_RT_OBJ_STUBS
     "_CGP6rt_objiiHv"
     "_CGP6rt_objilHv"
     "_CGP6rt_objifHv")
+
+set(CJCJ_SELFHOST_EXTENDED_STUBS
+    "_CGP6rt_asmiiHv" "_CGP6rt_asmilHv" "_CGP6rt_asmifHv"
+    "_CGP6rt_sysiiHv" "_CGP6rt_sysilHv" "_CGP6rt_sysifHv"
+    "_CGP6rt_memiiHv" "_CGP6rt_memilHv" "_CGP6rt_memifHv"
+    "_CGP9rt_loaderiiHv" "_CGP9rt_loaderilHv" "_CGP9rt_loaderifHv"
+    "_CGP7rt_synciiHv" "_CGP7rt_syncilHv" "_CGP7rt_syncifHv"
+    "_CGP5rt_ehiiHv" "_CGP5rt_ehilHv" "_CGP5rt_ehifHv")
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
@@ -161,6 +224,51 @@ function(cjcj_selfhost_configure)
     set(_stage_mod_out "${CMAKE_BINARY_DIR}/runtime-staging/modules")
     set(_bridge_src "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/cjcj_abi_bridge.S")
     set(_cjc ${CMAKE_COMMAND} -E env ${_env} "${CJCJ_SELFHOST_CJC}" --freestanding -O2)
+    file(MAKE_DIRECTORY "${_out}" "${_mod_out}" "${_stage_mod_out}")
+
+    # Probe cross-package `--freestanding -O2` support for `rt_mem` + `rt_sync` +
+    # `rt_loader` + `rt_eh` (requires FreestandingCore export-map fix `2652075404`).
+    set(_enable_extended OFF)
+    string(TOUPPER "${CJCJ_SELFHOST_EXTENDED_PACKAGES}" _ext_mode)
+    if (NOT _ext_mode STREQUAL "OFF")
+        set(_has_ext_srcs ON)
+        foreach(_rel "packages/rt_asm/src/x86_64.S" "packages/rt_sys/src/syscall_linux.cj"
+                     "packages/rt_mem/src/raw_ptr.cj" "packages/rt_loader/src/image_registry.cj"
+                     "packages/rt_sync/src/sync_primitives.cj" "packages/rt_eh/src/stack_unwind.cj")
+            if (NOT EXISTS "${CJCJ_RUNTIME_DIR}/${_rel}")
+                set(_has_ext_srcs OFF)
+            endif()
+        endforeach()
+        if (_has_ext_srcs)
+            set(_probe_dir "${_out}/probe_ext")
+            file(MAKE_DIRECTORY "${_probe_dir}")
+            file(WRITE "${_probe_dir}/p_a.cj"
+                "package p_a\n@Frozen public func pRead(p: CPointer<UInt64>): UInt64 { return unsafe { p.read() } }\n")
+            file(WRITE "${_probe_dir}/p_b.cj"
+                "package p_b\nimport p_a.pRead\npublic func pUse(p: CPointer<UInt64>): UInt64 { return pRead(p) }\n")
+            execute_process(COMMAND ${_cjc} "${_probe_dir}/p_a.cj" --output-type=staticlib
+                -o "${_probe_dir}/libp_a.a" WORKING_DIRECTORY "${_probe_dir}"
+                OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _pa_rc)
+            set(_pb_rc 1)
+            if (_pa_rc EQUAL 0)
+                execute_process(COMMAND ${_cjc} "${_probe_dir}/p_b.cj" --import-path "${_probe_dir}"
+                    --output-type=staticlib -o "${_probe_dir}/libp_b.a" WORKING_DIRECTORY "${_probe_dir}"
+                    OUTPUT_QUIET ERROR_VARIABLE _pb_err RESULT_VARIABLE _pb_rc)
+            endif()
+            file(REMOVE_RECURSE "${_probe_dir}")
+            if (_pb_rc EQUAL 0)
+                set(_enable_extended ON)
+            elseif (_ext_mode STREQUAL "ON")
+                message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_SELFHOST_CJC='${CJCJ_SELFHOST_CJC}' "
+                    "failed cross-package --freestanding CPointer probe (needs FreestandingCore fix 2652075404): ${_pb_err}")
+            else()
+                message(STATUS "CJCJ_SELFHOST_EXTENDED_PACKAGES=AUTO: cjc lacks cross-package --freestanding rt_mem support; exporting rt_obj only")
+            endif()
+        elseif (_ext_mode STREQUAL "ON")
+            message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' lacks rt_asm/rt_sys/rt_mem/rt_loader/rt_sync/rt_eh sources")
+        endif()
+    endif()
+
     set(_keep_file "${_out}/keep_symbols.txt")
     set(_ld_flags)
     set(_keep_lines "")
@@ -184,33 +292,24 @@ function(cjcj_selfhost_configure)
         list(APPEND _ld_flags -u "${_helper}")
         string(APPEND _keep_lines "${_helper}\n")
     endforeach()
-    foreach(_stub IN LISTS CJCJ_SELFHOST_PKG_LIFECYCLE_STUBS)
+    foreach(_stub IN LISTS CJCJ_SELFHOST_RT_OBJ_STUBS)
         list(APPEND _ld_flags -u "${_stub}")
         string(APPEND _keep_lines "${_stub}\n")
     endforeach()
 
-    file(MAKE_DIRECTORY "${_out}" "${_mod_out}" "${_stage_mod_out}")
+    if (_enable_extended)
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_SYNC_EXPORTS CJCJ_SELFHOST_RT_LOADER_EXPORTS
+                              CJCJ_SELFHOST_RT_EH_EXPORTS CJCJ_SELFHOST_EXTENDED_STUBS)
+            list(APPEND _ld_flags -u "${_sym}")
+            string(APPEND _keep_lines "${_sym}\n")
+        endforeach()
+    endif()
+
     file(WRITE "${_keep_file}" "${_keep_lines}")
     find_program(_cjcj_ld NAMES ld REQUIRED)
     find_program(_cjcj_objcopy NAMES objcopy llvm-objcopy REQUIRED)
 
-    # 1. Compile cjcj-runtime `rt_obj` directly with `cjc --freestanding -O2`
-    #    producing BOTH pure-Cangjie ABI machine code (`rt_obj.o`) and `.cjo`
-    #    metadata (`rt_obj.cjo`) for hosted Cangjie callers (`stdlib` / user).
-    add_custom_command(
-        OUTPUT "${_out}/rt_obj.o" "${_out}/rt_obj.cjo"
-               "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_out}" "${_mod_out}" "${_stage_mod_out}"
-        COMMAND ${_cjc} "${_rt_obj_src}" --output-type=staticlib -o "${_out}/librt_obj.a"
-        COMMAND "${CMAKE_AR}" x "${_out}/librt_obj.a" rt_obj.o
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
-        WORKING_DIRECTORY "${_out}"
-        DEPENDS "${_rt_obj_src}"
-        COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)"
-        VERBATIM)
-
-    # 2. Assemble the 1-byte `ret` freestanding package lifecycle stubs.
+    # Assemble freestanding package lifecycle stubs + internal x86_64 atomic load helpers.
     add_custom_command(
         OUTPUT "${_out}/cjcj_abi_bridge.o"
         COMMAND "${CMAKE_C_COMPILER}" -c "${_bridge_src}" -o "${_out}/cjcj_abi_bridge.o"
@@ -219,28 +318,144 @@ function(cjcj_selfhost_configure)
         COMMENT "Assembling freestanding package lifecycle stubs (cjcj_abi_bridge.S)"
         VERBATIM)
 
-    # 3. Partial-link with --gc-sections + zero-byte `--defsym` legacy aliases +
-    #    --strip-unneeded so ONLY the canonical pure-Cangjie ABI symbols
-    #    (`_CN6rt_obj*`), lifecycle stubs (`_CGP6rt_obj*`), and optional zero-byte
-    #    legacy aliases enter libcangjie-runtime.{so,a}, with 0 undefs and 0 leaks.
-    add_custom_command(
-        OUTPUT "${_out}/cjcj_selfhost_merged.o"
-        COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
-            "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" -o "${_out}/cjcj_selfhost_merged.o"
-        COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
-            "${_out}/cjcj_selfhost_merged.o"
-        WORKING_DIRECTORY "${_out}"
-        DEPENDS "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}"
-                "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
-        COMMENT "Linking pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
-        VERBATIM)
+    if (_enable_extended)
+        # Full 7-package pure-Cangjie ABI fold-in:
+        #   rt_asm (+ x86_64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader -> rt_sync -> rt_eh
+        file(GLOB _rt_asm_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/*.cj")
+        file(GLOB _rt_sys_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sys/src/*.cj")
+        file(GLOB _rt_mem_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_mem/src/*.cj")
+        file(GLOB _rt_loader_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_loader/src/*.cj")
+        file(GLOB _rt_sync_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src/*.cj")
+        file(GLOB _rt_eh_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_eh/src/*.cj")
+        set(_rt_obj_srcs
+            "${CJCJ_RUNTIME_DIR}/packages/rt_obj/object_header.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_obj/stackmap.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_obj/eh_lsda.cj")
+        set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/x86_64.S")
+
+        add_custom_command(
+            OUTPUT "${_out}/rt_asm_x86_64.o"
+            COMMAND "${CMAKE_C_COMPILER}" -c "${_rt_asm_s}" -o "${_out}/rt_asm_x86_64.o"
+            WORKING_DIRECTORY "${_out}"
+            DEPENDS "${_rt_asm_s}"
+            COMMENT "Assembling cjcj-runtime rt_asm/src/x86_64.S"
+            VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_asm.a" "${_out}/rt_asm.cjo" "${_mod_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src" --output-type=staticlib -o "${_out}/librt_asm.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_asm.cjo" "${_mod_out}/rt_asm.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_asm_srcs}
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_asm" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_sys.a" "${_out}/rt_sys.cjo" "${_mod_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_sys/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_sys.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sys.cjo" "${_mod_out}/rt_sys.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sys_srcs} "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_sys" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_mem.a" "${_out}/rt_mem.cjo" "${_mod_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_mem/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_mem.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_mem.cjo" "${_mod_out}/rt_mem.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_mem_srcs} "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_mem" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_obj.a" "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+            COMMAND ${_cjc} ${_rt_obj_srcs} --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_obj.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_obj_srcs}
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_loader.a" "${_out}/rt_loader.cjo" "${_mod_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_loader/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_loader.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_loader.cjo" "${_mod_out}/rt_loader.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_loader_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_loader" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_sync.a" "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_sync.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sync_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_sync" VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_out}/librt_eh.a" "${_out}/rt_eh.cjo" "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_eh/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_eh.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_eh.cjo" "${_mod_out}/rt_eh.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_eh_srcs} "${_out}/rt_loader.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_eh" VERBATIM)
+
+        set(_all_cjos
+            "${_mod_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
+            "${_mod_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
+            "${_mod_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
+            "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+            "${_mod_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
+            "${_mod_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
+            "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo")
+
+        add_custom_command(
+            OUTPUT "${_out}/cjcj_selfhost_merged.o"
+            COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
+                --start-group
+                "${_out}/librt_eh.a" "${_out}/librt_sync.a" "${_out}/librt_loader.a"
+                "${_out}/librt_obj.a" "${_out}/librt_mem.a" "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+                --end-group
+                "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o"
+                -o "${_out}/cjcj_selfhost_merged.o"
+            COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
+                "${_out}/cjcj_selfhost_merged.o"
+            WORKING_DIRECTORY "${_out}"
+            DEPENDS "${_out}/librt_eh.a" "${_out}/librt_sync.a" "${_out}/librt_loader.a"
+                    "${_out}/librt_obj.a" "${_out}/librt_mem.a" "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+                    "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
+            COMMENT "Linking 7-package pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
+            VERBATIM)
+    else()
+        # rt_obj-only fallback for pre-2652075404 cjc binaries.
+        add_custom_command(
+            OUTPUT "${_out}/rt_obj.o" "${_out}/rt_obj.cjo"
+                   "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+            COMMAND ${_cjc} "${_rt_obj_src}" --output-type=staticlib -o "${_out}/librt_obj.a"
+            COMMAND "${CMAKE_AR}" x "${_out}/librt_obj.a" rt_obj.o
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
+            WORKING_DIRECTORY "${_out}"
+            DEPENDS "${_rt_obj_src}"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)"
+            VERBATIM)
+        set(_all_cjos "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo")
+        add_custom_command(
+            OUTPUT "${_out}/cjcj_selfhost_merged.o"
+            COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
+                "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" -o "${_out}/cjcj_selfhost_merged.o"
+            COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
+                "${_out}/cjcj_selfhost_merged.o"
+            WORKING_DIRECTORY "${_out}"
+            DEPENDS "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
+            COMMENT "Linking pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
+            VERBATIM)
+    endif()
 
     set(_objs "${_out}/cjcj_selfhost_merged.o")
     set_source_files_properties(${_objs} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_custom_target(cjcj-selfhost-objects DEPENDS ${_objs} "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo")
+    add_custom_target(cjcj-selfhost-objects DEPENDS ${_objs} ${_all_cjos})
     set(CJCJ_SELFHOST_OBJECTS ${_objs} PARENT_SCOPE)
     set(CJCJ_SELFHOST_MODULES_DIR "${_mod_out}" PARENT_SCOPE)
-    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
+    set(CJCJ_SELFHOST_EXTENDED_ACTIVE "${_enable_extended}" PARENT_SCOPE)
+    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, extended_7pkg=${_enable_extended}, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
                    "cjc=${CJCJ_SELFHOST_CJC} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 
