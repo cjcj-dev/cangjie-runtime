@@ -644,9 +644,6 @@ class StringLazySplitIterator <: Iterator<String> {
     private var itemIndex: Int64 = 0
     private var itemTotal: Int64 = 0
 
-    /**
-     * @throws OutOfMemoryError if failed to call CJ_CORE_CountAndIndexString.
-     */
     init(orgStrData: Array<UInt8>, orgStrSize: Int64, str: String, maxSplits: Int64, removeEmpty: Bool) {
         this.orgData = orgStrData
         this.separatorLen = str.size
@@ -659,29 +656,8 @@ class StringLazySplitIterator <: Iterator<String> {
             } else {
                 this.resLen = orgStrSize
             }
-        } else if (this.orgData.size > 0 && (this.separatorLen == 1 && this.orgData.size <= 4096 || this.orgData.size <= 64)) {
-            initShortOrSingleByte(str.myData, Int64(str.start), maxSplits, removeEmpty)
-        } else {
-            unsafe {
-                let org: CPointerHandle<UInt8> = acquireArrayRawData<UInt8>(this.orgData)
-                let pat: CPointerHandle<UInt8> = acquireArrayRawData<UInt8>(str.rawData())
-                var res: CPointer<Int64> = CJ_CORE_CountAndIndexString(
-                    org.pointer,
-                    pat.pointer,
-                    this.orgData.size,
-                    this.separatorLen
-                )
-                releaseArrayRawData(org)
-                releaseArrayRawData(pat)
-                if (res.isNull()) {
-                    throw OutOfMemoryError("Failed to allocate memory in C code.")
-                }
-                try {
-                    convertCPointer2Array(res, maxSplits, removeEmpty)
-                } finally {
-                    LibC.free(res)
-                }
-            }
+        } else if (this.orgData.size > 0) {
+            initPureSubstrMatches(str.myData, Int64(str.start), maxSplits, removeEmpty)
         }
     }
 
@@ -698,34 +674,13 @@ class StringLazySplitIterator <: Iterator<String> {
             } else {
                 this.resLen = orgStrSize
             }
-        } else if (this.orgData.size > 0 && (this.separatorLen == 1 && this.orgData.size <= 4096 || this.orgData.size <= 64)) {
-            initShortOrSingleByteLocal(str.myData, Int64(str.start), maxSplits, removeEmpty)
-        } else {
-            unsafe {
-                let org: CPointerHandle<UInt8> @local? = acquireArrayRawData<UInt8>(this.orgData)
-                let pat: CPointerHandle<UInt8> @local? = acquireArrayRawData<UInt8>(str.rawData())
-                var res: CPointer<Int64> = CJ_CORE_CountAndIndexString(
-                    org.pointer,
-                    pat.pointer,
-                    this.orgData.size,
-                    this.separatorLen
-                )
-                releaseArrayRawData(org)
-                releaseArrayRawData(pat)
-                if (res.isNull()) {
-                    throw OutOfMemoryError("Failed to allocate memory in C code.")
-                }
-                try {
-                    convertCPointer2Array(res, maxSplits, removeEmpty)
-                } finally {
-                    LibC.free(res)
-                }
-            }
+        } else if (this.orgData.size > 0) {
+            initPureSubstrMatchesLocal(str.myData, Int64(str.start), maxSplits, removeEmpty)
         }
     }
 
     @OverflowWrapping
-    private func initShortOrSingleByte(patRaw: RawArray<UInt8>, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
+    private func initPureSubstrMatches(patRaw: RawArray<UInt8>, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
         let orgRaw = this.orgData.rawptr
         let orgBase = this.orgData.start
         let orgLen = this.orgData.size
@@ -734,95 +689,48 @@ class StringLazySplitIterator <: Iterator<String> {
             this.resLen = 1
             return
         }
+        var stackBuf = VArray<Int64, $32>(repeat: 0)
+        var heapBuf = EMPTY_INT64_ARRAY
         var total: Int64 = 0
         var scanStart: Int64 = 0
-        var i: Int64 = 0
-        if (sepLen == 1) {
-            let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
-            while (i < orgLen) {
-                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                    total++
-                    if (!removeEmpty || scanStart != i) {
-                        this.itemTotal++
-                    }
-                    scanStart = i + 1
-                }
-                i++
+        var cursor: Int64 = 0
+        while (cursor <= orgLen - sepLen) {
+            let pos = indexOfSubstr(orgRaw, orgBase, orgLen, patRaw, patBase, sepLen, cursor)
+            if (pos < 0) {
+                break
             }
-            if (total == 0) {
-                this.resLen = 1
-                return
-            }
-            let resArr = Array<Int64>(total, repeat: 0)
-            var outIdx: Int64 = 0
-            i = 0
-            while (i < orgLen) {
-                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                    resArr[outIdx] = i
-                    outIdx++
-                }
-                i++
-            }
-            if (removeEmpty) {
-                if (scanStart != orgLen) {
-                    this.itemTotal++
-                }
+            if (total < 32) {
+                stackBuf[total] = pos
             } else {
-                this.itemTotal = total + 1
-            }
-            this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
-            this.itemArr = resArr
-            return
-        }
-        let first = arrayGetUnchecked<UInt8>(patRaw, patBase)
-        let lastOff = sepLen - 1
-        let last = arrayGetUnchecked<UInt8>(patRaw, patBase + lastOff)
-        let limit = orgLen - sepLen
-        while (i <= limit) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
-                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
-                var j = 1
-                while (j < lastOff &&
-                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
-                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
-                    j++
-                }
-                if (j == lastOff) {
-                    total++
-                    if (!removeEmpty || scanStart != i) {
-                        this.itemTotal++
+                let spillIdx = total - 32
+                if (spillIdx >= heapBuf.size) {
+                    let nextCap = if (heapBuf.size == 0) { 64 } else { heapBuf.size << 1 }
+                    let grown = Array<Int64>(nextCap, repeat: 0)
+                    if (heapBuf.size > 0) {
+                        heapBuf.copyTo(grown, 0, 0, heapBuf.size)
                     }
-                    scanStart = i + sepLen
-                    i += sepLen
-                    continue
+                    heapBuf = grown
                 }
+                heapBuf[spillIdx] = pos
             }
-            i++
+            total++
+            if (!removeEmpty || scanStart != pos) {
+                this.itemTotal++
+            }
+            scanStart = pos + sepLen
+            cursor = scanStart
         }
         if (total == 0) {
             this.resLen = 1
             return
         }
         let resArr = Array<Int64>(total, repeat: 0)
-        var outIdx: Int64 = 0
-        i = 0
-        while (i <= limit) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
-                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
-                var j = 1
-                while (j < lastOff &&
-                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
-                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
-                    j++
-                }
-                if (j == lastOff) {
-                    resArr[outIdx] = i
-                    outIdx++
-                    i += sepLen
-                    continue
-                }
-            }
-            i++
+        let cached = if (total < 32) { total } else { 32 }
+        for (i in 0..cached) {
+            resArr[i] = stackBuf[i]
+        }
+        if (total > 32) {
+            heapBuf.copyTo(resArr, 0, 32, total - 32)
         }
         if (removeEmpty) {
             if (scanStart != orgLen) {
@@ -837,7 +745,7 @@ class StringLazySplitIterator <: Iterator<String> {
 
     @OverflowWrapping
     @When[local_mode_api == "on"]
-    private func initShortOrSingleByteLocal(patRaw: RawArray<UInt8> @local?, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
+    private func initPureSubstrMatchesLocal(patRaw: RawArray<UInt8> @local?, patBase: Int64, maxSplits: Int64, removeEmpty: Bool): Unit {
         let orgRaw = this.orgData.rawptr
         let orgBase = this.orgData.start
         let orgLen = this.orgData.size
@@ -846,95 +754,48 @@ class StringLazySplitIterator <: Iterator<String> {
             this.resLen = 1
             return
         }
+        var stackBuf = VArray<Int64, $32>(repeat: 0)
+        var heapBuf = EMPTY_INT64_ARRAY
         var total: Int64 = 0
         var scanStart: Int64 = 0
-        var i: Int64 = 0
-        if (sepLen == 1) {
-            let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
-            while (i < orgLen) {
-                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                    total++
-                    if (!removeEmpty || scanStart != i) {
-                        this.itemTotal++
-                    }
-                    scanStart = i + 1
-                }
-                i++
+        var cursor: Int64 = 0
+        while (cursor <= orgLen - sepLen) {
+            let pos = indexOfSubstrLocal(orgRaw, orgBase, orgLen, patRaw, patBase, sepLen, cursor)
+            if (pos < 0) {
+                break
             }
-            if (total == 0) {
-                this.resLen = 1
-                return
-            }
-            let resArr = Array<Int64>(total, repeat: 0)
-            var outIdx: Int64 = 0
-            i = 0
-            while (i < orgLen) {
-                if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
-                    resArr[outIdx] = i
-                    outIdx++
-                }
-                i++
-            }
-            if (removeEmpty) {
-                if (scanStart != orgLen) {
-                    this.itemTotal++
-                }
+            if (total < 32) {
+                stackBuf[total] = pos
             } else {
-                this.itemTotal = total + 1
-            }
-            this.resLen = if (0 < maxSplits && maxSplits < this.itemTotal) { maxSplits } else { this.itemTotal }
-            this.itemArr = resArr
-            return
-        }
-        let first = arrayGetUnchecked<UInt8>(patRaw, patBase)
-        let lastOff = sepLen - 1
-        let last = arrayGetUnchecked<UInt8>(patRaw, patBase + lastOff)
-        let limit = orgLen - sepLen
-        while (i <= limit) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
-                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
-                var j = 1
-                while (j < lastOff &&
-                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
-                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
-                    j++
-                }
-                if (j == lastOff) {
-                    total++
-                    if (!removeEmpty || scanStart != i) {
-                        this.itemTotal++
+                let spillIdx = total - 32
+                if (spillIdx >= heapBuf.size) {
+                    let nextCap = if (heapBuf.size == 0) { 64 } else { heapBuf.size << 1 }
+                    let grown = Array<Int64>(nextCap, repeat: 0)
+                    if (heapBuf.size > 0) {
+                        heapBuf.copyTo(grown, 0, 0, heapBuf.size)
                     }
-                    scanStart = i + sepLen
-                    i += sepLen
-                    continue
+                    heapBuf = grown
                 }
+                heapBuf[spillIdx] = pos
             }
-            i++
+            total++
+            if (!removeEmpty || scanStart != pos) {
+                this.itemTotal++
+            }
+            scanStart = pos + sepLen
+            cursor = scanStart
         }
         if (total == 0) {
             this.resLen = 1
             return
         }
         let resArr = Array<Int64>(total, repeat: 0)
-        var outIdx: Int64 = 0
-        i = 0
-        while (i <= limit) {
-            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == first &&
-                arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + lastOff) == last) {
-                var j = 1
-                while (j < lastOff &&
-                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + j) ==
-                    arrayGetUnchecked<UInt8>(patRaw, patBase + j)) {
-                    j++
-                }
-                if (j == lastOff) {
-                    resArr[outIdx] = i
-                    outIdx++
-                    i += sepLen
-                    continue
-                }
-            }
-            i++
+        let cached = if (total < 32) { total } else { 32 }
+        for (i in 0..cached) {
+            resArr[i] = stackBuf[i]
+        }
+        if (total > 32) {
+            heapBuf.copyTo(resArr, 0, 32, total - 32)
         }
         if (removeEmpty) {
             if (scanStart != orgLen) {
@@ -1015,42 +876,5 @@ class StringLazySplitIterator <: Iterator<String> {
             return unsafe { String.fromUtf8Unchecked(this.orgData.slice(this.itemStart, index - this.itemStart)) }
         }
         return unsafe { String.fromUtf8Unchecked(this.orgData.slice(this.itemStart, this.orgData.size - this.itemStart)) }
-    }
-
-    @OverflowWrapping
-    private func convertCPointer2Array(res: CPointer<Int64>, maxSplits: Int64, removeEmpty: Bool) {
-        var total = unsafe { res.read(0) }
-        var indexes: CPointer<Int64> = unsafe { res + 1 }
-        if (total == 0) {
-            this.resLen = 1
-            return
-        }
-        let resArr: Array<Int64> = Array<Int64>(total, repeat: 0)
-        var itemStart: Int64 = 0
-        var i: Int64 = 0
-        while (i < total) {
-            var index = unsafe { indexes.read(i) }
-            resArr[i] = index
-            i++
-            if (removeEmpty && itemStart == index) {
-                itemStart = index + separatorLen
-                continue
-            }
-            itemStart = index + separatorLen
-            this.itemTotal++
-        }
-        if (removeEmpty) {
-            if (itemStart != this.orgData.size) {
-                this.itemTotal++
-            }
-        } else {
-            this.itemTotal = total + 1
-        }
-        if (0 < maxSplits && maxSplits < itemTotal) {
-            this.resLen = maxSplits
-        } else {
-            this.resLen = itemTotal
-        }
-        this.itemArr = resArr
     }
 }

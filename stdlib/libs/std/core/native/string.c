@@ -264,6 +264,22 @@ int64_t* CJ_CORE_CountAndIndexString(const uint8_t* orgStr, const uint8_t* subSt
     return result;
 }
 
+#if defined(__ELF__)
+/* Preserve DSO ABI trampolines for precompiled binaries that inlined older @Frozen std.core String methods. */
+extern int64_t CJ_CORE_CompatIndexOfString(
+    const uint8_t* orgStr, const uint8_t* subStr, int64_t orgSize, int64_t subSize, int64_t start)
+    __asm__("std.core:CJ_CORE_IndexOfString") __attribute__((alias("CJ_CORE_IndexOfString")));
+extern int64_t CJ_CORE_CompatLastIndexOfString(
+    const uint8_t* orgStr, const uint8_t* subStr, int64_t orgSize, int64_t subSize, int64_t start)
+    __asm__("std.core:CJ_CORE_LastIndexOfString") __attribute__((alias("CJ_CORE_LastIndexOfString")));
+extern int64_t CJ_CORE_CompatCountString(
+    const uint8_t* orgStr, const uint8_t* subStr, int64_t orgSize, int64_t subSize)
+    __asm__("std.core:CJ_CORE_CountString") __attribute__((alias("CJ_CORE_CountString")));
+extern int64_t* CJ_CORE_CompatCountAndIndexString(
+    const uint8_t* orgStr, const uint8_t* subStr, int64_t orgSize, int64_t subSize)
+    __asm__("std.core:CJ_CORE_CountAndIndexString") __attribute__((alias("CJ_CORE_CountAndIndexString")));
+#endif
+
 extern int64_t CJ_CORE_StringSize(const uint8_t* str, int64_t len)
 {
     if (CJ_CORE_CanUseSIMD()) {

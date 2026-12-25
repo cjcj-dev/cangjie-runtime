@@ -943,11 +943,6 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return Option<Int64>.Some(index)
     }
 
-    // Reuses the same native search core as the plain overload: borrowing the backing storage through
-    // `acquireRaw` keeps the view origin and length without copying, and `CJ_CORE_IndexOfString` uses
-    // FastStrstr or a rolling hash instead of restarting the match at every position. The previous
-    // byte-by-byte loop was O(n*m) on inputs sharing a long prefix (measured: 14.40 ms plain vs
-    // 1106.91 ms for the identical heap string bound as `@local?`).
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
@@ -959,50 +954,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (this.size < strSize) {
             return None<Int64>
         }
-        let orgBase = Int64(this.start)
-        let patBase = Int64(str.start)
-        if (strSize == 1) {
-            let b = arrayGetUnchecked<UInt8>(str.myData, patBase)
-            var i = 0
-            while (i < this.size) {
-                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == b) {
-                    return Some<Int64>(i)
-                }
-                i++
-            }
-            return None<Int64>
-        }
-        if (this.size <= 64) {
-            let first = arrayGetUnchecked<UInt8>(str.myData, patBase)
-            let lastOff = strSize - 1
-            let last = arrayGetUnchecked<UInt8>(str.myData, patBase + lastOff)
-            let limit = this.size - strSize
-            var i = 0
-            while (i <= limit) {
-                if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
-                    arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
-                    var j = 1
-                    while (j < lastOff &&
-                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
-                        arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
-                        j++
-                    }
-                    if (j == lastOff) {
-                        return Some<Int64>(i)
-                    }
-                }
-                i++
-            }
-            return None<Int64>
-        }
-        var index: Int64 = -1
-        unsafe {
-            let org: CPointer<UInt8> = this.acquireRaw()
-            let pat: CPointer<UInt8> = str.acquireRaw()
-            index = CJ_CORE_IndexOfString(org, pat, this.size, strSize, 0)
-            this.releaseRaw(org)
-            str.releaseRaw(pat)
-        }
+        let index = indexOfSubstrLocal(this.myData, Int64(this.start), this.size, str.myData, Int64(str.start), strSize, 0)
         if (index < 0) {
             return None<Int64>
         }
@@ -1077,21 +1029,27 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func count(str: String): Int64 {
-        if (str.length == 0) {
+        let strSize = Int64(str.length)
+        if (strSize == 0) {
             return utf8RuneSize(myData, Int64(start), Int64(length)) + 1
         }
-        if (str.length == 1) {
+        if (strSize == 1) {
             let b = arrayGetUnchecked(str.myData, Int64(str.start))
             return countOfByte(myData, Int64(start), size, b)
         }
-        unsafe {
-            var ptr1: CPointer<UInt8> = this.acquireRaw()
-            var ptr2: CPointer<UInt8> = str.acquireRaw()
-            var res: Int64 = CJ_CORE_CountString(ptr1, ptr2, size, str.size)
-            this.releaseRaw(ptr1)
-            str.releaseRaw(ptr2)
-            return res
+        let orgBase = Int64(start)
+        let patBase = Int64(str.start)
+        var total: Int64 = 0
+        var cursor: Int64 = 0
+        while (cursor <= size - strSize) {
+            let pos = indexOfSubstr(myData, orgBase, size, str.myData, patBase, strSize, cursor)
+            if (pos < 0) {
+                break
+            }
+            total++
+            cursor = pos + strSize
         }
+        return total
     }
 
     /**
@@ -1141,30 +1099,22 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return ret
         }
         // Count segments, including empty ones unless removeEmpty is set.
+        let orgBase = Int64(start)
+        let patBase = Int64(str.start)
         var segCount: Int64 = 0
         var segStart: Int64 = 0
         i = 0
         while (i <= size - strLen) {
-            var matched: Bool = true
-            var j: Int64 = 0
-            while (j < strLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(str.myData, Int64(str.start) + j)) {
-                    matched = false
-                    break
-                }
-                j = j + 1
+            let pos = indexOfSubstrLocal(myData, orgBase, size, str.myData, patBase, strLen, i)
+            if (pos < 0) {
+                break
             }
-            if (matched) {
-                let segLen = i - segStart
-                if (!removeEmpty || segLen > 0) {
-                    segCount++
-                }
-                i = i + strLen
-                segStart = i
-            } else {
-                i = i + 1
+            let segLen = pos - segStart
+            if (!removeEmpty || segLen > 0) {
+                segCount++
             }
+            i = pos + strLen
+            segStart = i
         }
         let tailLen = size - segStart
         if (!removeEmpty || tailLen > 0) {
@@ -1176,27 +1126,17 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         var fillIdx: Int64 = 0
         i = 0
         while (i <= size - strLen) {
-            var matched: Bool = true
-            var j: Int64 = 0
-            while (j < strLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(str.myData, Int64(str.start) + j)) {
-                    matched = false
-                    break
-                }
-                j = j + 1
+            let pos = indexOfSubstrLocal(myData, orgBase, size, str.myData, patBase, strLen, i)
+            if (pos < 0) {
+                break
             }
-            if (matched) {
-                let segLen = i - segStart
-                if (!removeEmpty || segLen > 0) {
-                    ret[fillIdx] = String(myData, start + UInt32(segStart), UInt32(segLen)) @local!
-                    fillIdx++
-                }
-                i = i + strLen
-                segStart = i
-            } else {
-                i = i + 1
+            let segLen = pos - segStart
+            if (!removeEmpty || segLen > 0) {
+                ret[fillIdx] = String(myData, start + UInt32(segStart), UInt32(segLen)) @local!
+                fillIdx++
             }
+            i = pos + strLen
+            segStart = i
         }
         let tailLen2 = size - segStart
         if (!removeEmpty || tailLen2 > 0) {
@@ -1255,30 +1195,22 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             }
             return ret
         }
+        let orgBase = Int64(start)
+        let patBase = Int64(str.start)
         var segCount: Int64 = 0
         var segStart: Int64 = 0
         i = 0
         while (i <= size - strLen) {
-            var matched: Bool = true
-            var j: Int64 = 0
-            while (j < strLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(str.myData, Int64(str.start) + j)) {
-                    matched = false
-                    break
-                }
-                j = j + 1
+            let pos = indexOfSubstrLocal(myData, orgBase, size, str.myData, patBase, strLen, i)
+            if (pos < 0) {
+                break
             }
-            if (matched) {
-                let segLen = i - segStart
-                if (!removeEmpty || segLen > 0) {
-                    segCount++
-                }
-                i = i + strLen
-                segStart = i
-            } else {
-                i = i + 1
+            let segLen = pos - segStart
+            if (!removeEmpty || segLen > 0) {
+                segCount++
             }
+            i = pos + strLen
+            segStart = i
         }
         let tailLen = size - segStart
         if (!removeEmpty || tailLen > 0) {
@@ -1298,35 +1230,25 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         var fillIdx: Int64 = 0
         i = 0
         while (i <= size - strLen) {
-            var matched: Bool = true
-            var j: Int64 = 0
-            while (j < strLen) {
-                if (arrayGetUnchecked<UInt8>(myData, Int64(start) + i + j) !=
-                    arrayGetUnchecked<UInt8>(str.myData, Int64(str.start) + j)) {
-                    matched = false
-                    break
-                }
-                j = j + 1
+            let pos = indexOfSubstrLocal(myData, orgBase, size, str.myData, patBase, strLen, i)
+            if (pos < 0) {
+                break
             }
-            if (matched) {
-                let segLen = i - segStart
-                if (!removeEmpty || segLen > 0) {
-                    let itemLen = if (fillIdx == resultCount - 1 && segCount > resultCount) {
-                        size - segStart
-                    } else {
-                        segLen
-                    }
-                    ret[fillIdx] = String(myData, start + UInt32(segStart), UInt32(itemLen)) @local!
-                    fillIdx++
-                    if (fillIdx == resultCount) {
-                        return ret
-                    }
+            let segLen = pos - segStart
+            if (!removeEmpty || segLen > 0) {
+                let itemLen = if (fillIdx == resultCount - 1 && segCount > resultCount) {
+                    size - segStart
+                } else {
+                    segLen
                 }
-                i = i + strLen
-                segStart = i
-            } else {
-                i = i + 1
+                ret[fillIdx] = String(myData, start + UInt32(segStart), UInt32(itemLen)) @local!
+                fillIdx++
+                if (fillIdx == resultCount) {
+                    return ret
+                }
             }
+            i = pos + strLen
+            segStart = i
         }
         let tailLen2 = size - segStart
         if (!removeEmpty || tailLen2 > 0) {
@@ -1422,16 +1344,16 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             return String(newRawPtr, 0, UInt32(cursor))
         }
 
-        let lastMatchStart = end - oldLen
+        let patBase = Int64(old.start)
         var count: Int64 = 0
-        var pos = base
-        while (pos <= lastMatchStart) {
-            if (matchesAt(pos, old)) {
-                count++
-                pos += oldLen
-            } else {
-                pos++
+        var relPos: Int64 = 0
+        while (relPos <= size - oldLen) {
+            let hit = indexOfSubstrLocal(myData, base, size, old.myData, patBase, oldLen, relPos)
+            if (hit < 0) {
+                break
             }
+            count++
+            relPos = hit + oldLen
         }
         if (count == 0) {
             return clone()
@@ -1444,39 +1366,30 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         let resultPtr = rawArrayAllocate2<UInt8>(resultLen)
         rawArrayInitByValue(resultPtr, resultLen, 0)
         var cursor: Int64 = 0
-        var srcPos = base
-        pos = base
-        while (pos <= lastMatchStart) {
-            if (matchesAt(pos, old)) {
-                let unchanged = pos - srcPos
-                intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, srcPos, cursor, unchanged)
+        var srcRel: Int64 = 0
+        relPos = 0
+        while (relPos <= size - oldLen) {
+            let hit = indexOfSubstrLocal(myData, base, size, old.myData, patBase, oldLen, relPos)
+            if (hit < 0) {
+                break
+            }
+            let unchanged = hit - srcRel
+            if (unchanged > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, base + srcRel, cursor, unchanged)
                 cursor += unchanged
+            }
+            if (newLen > 0) {
                 intrinsicBuiltInCopyTo<UInt8>(new.myData, resultPtr, newStart, cursor, newLen)
                 cursor += newLen
-                pos += oldLen
-                srcPos = pos
-            } else {
-                pos++
             }
+            relPos = hit + oldLen
+            srcRel = relPos
         }
-        intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, srcPos, cursor, end - srcPos)
+        let tail = size - srcRel
+        if (tail > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, resultPtr, base + srcRel, cursor, tail)
+        }
         String(resultPtr, 0, UInt32(resultLen))
-    }
-
-    @Frozen
-    @OverflowWrapping
-    @When[local_mode_api == "on"]
-    private func matchesAt(this @local?, position: Int64, pattern: String @local?): Bool {
-        let patternStart = Int64(pattern.start)
-        let patternEnd = patternStart + pattern.size
-        var pos = position
-        for (i in patternStart..patternEnd) {
-            if (arrayGetUnchecked<UInt8>(myData, pos) != arrayGetUnchecked<UInt8>(pattern.myData, i)) {
-                return false
-            }
-            pos++
-        }
-        true
     }
 
     @Frozen
@@ -1514,56 +1427,112 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     private func replaceString(old: String, new: String): String {
         let oldSize: Int64 = old.size
+        if (oldSize > size) {
+            return this
+        }
         let newSize: Int64 = new.size
-        var res: CPointer<Int64> = CPointer<Int64>()
-        var indexes: CPointer<Int64> = CPointer<Int64>()
+        let orgBase = Int64(this.start)
+        let oldBase = Int64(old.start)
+        var stackIdx = VArray<Int64, $32>(repeat: 0)
+        var heapIdx = EMPTY_INT64_ARRAY
         var total: Int64 = 0
-        unsafe {
-            let org: CPointer<UInt8> = this.acquireRaw()
-            let pat: CPointer<UInt8> = old.acquireRaw()
-            res = CJ_CORE_CountAndIndexString(org, pat, size, oldSize)
-            this.releaseRaw(org)
-            old.releaseRaw(pat)
-            if (res.isNull()) {
-                throw OutOfMemoryError("Failed malloc in C code!")
-            }
-            total = res.read(0)
-            indexes = res + 1
-        }
-        try {
-            if (total == 0) {
-                return this
-            }
-
-            let diff: Int64 = newSize - oldSize
-            let countSize: Int64
-
-            if (diff > 0) {
-                let maxSize = Int64(UInt32.Max) - size
-                if (diff > maxSize / total) {
-                    throw IllegalArgumentException("String size exceeds maximum allowed size '${UInt32.Max}'.")
+        var cursor: Int64 = 0
+        if (oldSize == 1) {
+            let b = arrayGetUnchecked<UInt8>(old.myData, oldBase)
+            while (cursor < size) {
+                let pos = indexOfImpl(b, cursor)
+                if (pos < 0) {
+                    break
                 }
+                if (total < 32) {
+                    stackIdx[total] = pos
+                } else {
+                    let spillIdx = total - 32
+                    if (spillIdx >= heapIdx.size) {
+                        let nextCap = if (heapIdx.size == 0) { 64 } else { heapIdx.size << 1 }
+                        let grown = Array<Int64>(nextCap, repeat: 0)
+                        if (heapIdx.size > 0) {
+                            heapIdx.copyTo(grown, 0, 0, heapIdx.size)
+                        }
+                        heapIdx = grown
+                    }
+                    heapIdx[spillIdx] = pos
+                }
+                total++
+                cursor = pos + 1
             }
-            countSize = size + diff * total
-            var itemArray: Array<UInt8> = Array<UInt8>(countSize, repeat: 0)
-            var itemStart: Int64 = 0
-            var orgStart: Int64 = 0
-            var index: Int64 = 0
-            let data = unsafe { this.rawData() }
-            let newArr: Array<UInt8> = unsafe { new.rawData() }
-            for (i in 0..total) {
-                index = unsafe { indexes.read(i) }
-                itemArray[itemStart..(itemStart + index - orgStart)] = data[orgStart..index]
-                itemStart += index - orgStart
-                itemArray[itemStart..(itemStart + newSize)] = newArr
-                itemStart += newSize
-                orgStart = index + oldSize
+        } else {
+            while (cursor <= size - oldSize) {
+                let pos = indexOfSubstr(this.myData, orgBase, size, old.myData, oldBase, oldSize, cursor)
+                if (pos < 0) {
+                    break
+                }
+                if (total < 32) {
+                    stackIdx[total] = pos
+                } else {
+                    let spillIdx = total - 32
+                    if (spillIdx >= heapIdx.size) {
+                        let nextCap = if (heapIdx.size == 0) { 64 } else { heapIdx.size << 1 }
+                        let grown = Array<Int64>(nextCap, repeat: 0)
+                        if (heapIdx.size > 0) {
+                            heapIdx.copyTo(grown, 0, 0, heapIdx.size)
+                        }
+                        heapIdx = grown
+                    }
+                    heapIdx[spillIdx] = pos
+                }
+                total++
+                cursor = pos + oldSize
             }
-            itemArray[itemStart..(itemStart + size - orgStart)] = data[orgStart..]
-            return String(itemArray)
-        } finally {
-            unsafe { LibC.free(res) }
         }
+        if (total == 0) {
+            return this
+        }
+
+        let diff: Int64 = newSize - oldSize
+        if (diff > 0) {
+            let maxSize = Int64(UInt32.Max) - size
+            if (diff > maxSize / total) {
+                throw IllegalArgumentException("String size exceeds maximum allowed size '${UInt32.Max}'.")
+            }
+        }
+        let countSize: Int64 = size + diff * total
+        let outRaw = rawArrayAllocate<UInt8>(countSize)
+        let newBase = Int64(new.start)
+        var itemStart: Int64 = 0
+        var orgStart: Int64 = 0
+        let cached = if (total < 32) { total } else { 32 }
+        for (i in 0..cached) {
+            let index = stackIdx[i]
+            let segLen = index - orgStart
+            if (segLen > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(this.myData, outRaw, orgBase + orgStart, itemStart, segLen)
+                itemStart += segLen
+            }
+            if (newSize > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(new.myData, outRaw, newBase, itemStart, newSize)
+                itemStart += newSize
+            }
+            orgStart = index + oldSize
+        }
+        for (i in 32..total) {
+            let index = heapIdx[i - 32]
+            let segLen = index - orgStart
+            if (segLen > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(this.myData, outRaw, orgBase + orgStart, itemStart, segLen)
+                itemStart += segLen
+            }
+            if (newSize > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(new.myData, outRaw, newBase, itemStart, newSize)
+                itemStart += newSize
+            }
+            orgStart = index + oldSize
+        }
+        let tailLen = size - orgStart
+        if (tailLen > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(this.myData, outRaw, orgBase + orgStart, itemStart, tailLen)
+        }
+        return String(outRaw, 0u32, UInt32(countSize))
     }
 
     @Frozen
@@ -3134,67 +3103,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             }
             return -1
         }
-        if (this.size - startIndex <= 64) {
-            let first = arrayGetUnchecked<UInt8>(str.myData, patBase)
-            let lastOff = strSize - 1
-            let last = arrayGetUnchecked<UInt8>(str.myData, patBase + lastOff)
-            let limit = this.size - strSize
-            if (!fromLast) {
-                var i = startIndex
-                while (i <= limit) {
-                    if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
-                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
-                        var j = 1
-                        while (j < lastOff &&
-                            arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
-                            arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
-                            j++
-                        }
-                        if (j == lastOff) {
-                            return i
-                        }
-                    }
-                    i++
-                }
-                return -1
-            } else {
-                var i = limit
-                while (i >= startIndex) {
-                    if (arrayGetUnchecked<UInt8>(this.myData, orgBase + i) == first &&
-                        arrayGetUnchecked<UInt8>(this.myData, orgBase + i + lastOff) == last) {
-                        var j = 1
-                        while (j < lastOff &&
-                            arrayGetUnchecked<UInt8>(this.myData, orgBase + i + j) ==
-                            arrayGetUnchecked<UInt8>(str.myData, patBase + j)) {
-                            j++
-                        }
-                        if (j == lastOff) {
-                            return i
-                        }
-                    }
-                    i--
-                }
-                return -1
-            }
+        if (fromLast) {
+            return lastIndexOfSubstr(this.myData, orgBase, this.size, str.myData, patBase, strSize, startIndex)
         }
-        var index: Int64 = -1
-        unsafe {
-            var org: CPointer<UInt8> = acquireRawData<UInt8>(this.myData) + orgBase
-            var pat: CPointer<UInt8> = acquireRawData<UInt8>(str.myData) + patBase
-            if (fromLast) {
-                index = CJ_CORE_LastIndexOfString(org, pat, size, strSize, startIndex)
-            } else {
-                index = CJ_CORE_IndexOfString(org, pat, size, strSize, startIndex)
-            }
-            releaseRawData<UInt8>(this.myData, org - orgBase)
-            releaseRawData<UInt8>(str.myData, pat - patBase)
-        }
-        return index
+        return indexOfSubstr(this.myData, orgBase, this.size, str.myData, patBase, strSize, startIndex)
     }
 
-    /**
-     * @throws OutOfMemoryError if failed to call CJ_CORE_CountAndIndexString.
-     */
     @Frozen
     @OverflowWrapping
     private func splitOfString(str: String, maxSplits: Int64, removeEmpty: Bool): Array<String> {
@@ -3204,37 +3118,130 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         }
         if (strLen == 1) {
             let delim = arrayGetUnchecked<UInt8>(str.myData, Int64(str.start))
-            if (delim < 128u8) {
-                return this.splitOfByte(delim, maxSplits, removeEmpty)
+            return this.splitOfByte(delim, maxSplits, removeEmpty)
+        }
+        let orgBase = Int64(this.start)
+        let patBase = Int64(str.start)
+        if (!removeEmpty) {
+            if (maxSplits == 1 || strLen > size) {
+                return [this]
             }
+            var stackBuf = VArray<Int64, $32>(repeat: 0)
+            var heapBuf = EMPTY_INT64_ARRAY
+            let maxDelims = if (maxSplits > 0) { maxSplits - 1 } else { size }
+            var count: Int64 = 0
+            var cursor: Int64 = 0
+            while (count < maxDelims && cursor <= size - strLen) {
+                let pos = indexOfSubstr(this.myData, orgBase, size, str.myData, patBase, strLen, cursor)
+                if (pos < 0) {
+                    break
+                }
+                if (count < 32) {
+                    stackBuf[count] = pos
+                } else {
+                    let spillIdx = count - 32
+                    if (spillIdx >= heapBuf.size) {
+                        let nextCap = if (heapBuf.size == 0) { 64 } else { heapBuf.size << 1 }
+                        let grown = Array<Int64>(nextCap, repeat: 0)
+                        if (heapBuf.size > 0) {
+                            heapBuf.copyTo(grown, 0, 0, heapBuf.size)
+                        }
+                        heapBuf = grown
+                    }
+                    heapBuf[spillIdx] = pos
+                }
+                count++
+                cursor = pos + strLen
+            }
+            if (count == 0) {
+                return [this]
+            }
+            let resLen = count + 1
+            let resArr = Array<String>(resLen, repeat: String.empty)
+            var itemStart: Int64 = 0
+            let cached = if (count < 32) { count } else { 32 }
+            for (j in 0..cached) {
+                let pos = stackBuf[j]
+                resArr[j] = String(this.myData, UInt32(itemStart) + start, UInt32(pos - itemStart))
+                itemStart = pos + strLen
+            }
+            for (j in 32..count) {
+                let pos = heapBuf[j - 32]
+                resArr[j] = String(this.myData, UInt32(itemStart) + start, UInt32(pos - itemStart))
+                itemStart = pos + strLen
+            }
+            resArr[count] = String(this.myData, UInt32(itemStart) + start, length - UInt32(itemStart))
+            return resArr
         }
 
-        var res: CPointer<Int64> = CPointer<Int64>()
-        var indexes: CPointer<Int64> = CPointer<Int64>()
-        var total: Int64 = 0
-        unsafe {
-            let org: CPointer<UInt8> = acquireRawData(this.myData) + Int64(this.start)
-            let pat: CPointer<UInt8> = acquireRawData(str.myData) + Int64(str.start)
-            res = CJ_CORE_CountAndIndexString(org, pat, size, strLen)
-            if (res.isNull()) {
-                releaseRawData(this.myData, org - Int64(this.start))
-                releaseRawData(str.myData, pat - Int64(str.start))
-                throw OutOfMemoryError("Failed malloc in C code!")
-            }
-            total = res.read(0)
-            indexes = res + 1
-            releaseRawData(this.myData, org - Int64(this.start))
-            releaseRawData(str.myData, pat - Int64(str.start))
-        }
-        if (total == 0) {
-            unsafe { LibC.free(res) }
+        // removeEmpty == true
+        if (strLen > size) {
             return [this]
         }
-        try {
-            return splitAsStringArray(indexes, total, strLen, maxSplits, removeEmpty)
-        } finally {
-            unsafe { LibC.free(res) }
+        var starts = VArray<Int64, $32>(repeat: 0)
+        var ends = VArray<Int64, $32>(repeat: 0)
+        var heapStarts = EMPTY_INT64_ARRAY
+        var heapEnds = EMPTY_INT64_ARRAY
+        let stopAfter = if (maxSplits > 0 && maxSplits < Int64.Max) { maxSplits + 1 } else { Int64.Max }
+        var segCount: Int64 = 0
+        var cursor: Int64 = 0
+        while (cursor <= size && segCount < stopAfter) {
+            while (cursor <= size - strLen &&
+                compareBytes(this.myData, orgBase + cursor, str.myData, patBase, strLen) == 0) {
+                cursor += strLen
+            }
+            if (cursor >= size) {
+                break
+            }
+            if (maxSplits == 1) {
+                return [this]
+            }
+            let segStart = cursor
+            let pos = indexOfSubstr(this.myData, orgBase, size, str.myData, patBase, strLen, cursor)
+            let segEnd = if (pos < 0) { size } else { pos }
+            if (segCount < 32) {
+                starts[segCount] = segStart
+                ends[segCount] = segEnd
+            } else {
+                let spillIdx = segCount - 32
+                if (spillIdx >= heapStarts.size) {
+                    let nextCap = if (heapStarts.size == 0) { 64 } else { heapStarts.size << 1 }
+                    let grownStarts = Array<Int64>(nextCap, repeat: 0)
+                    let grownEnds = Array<Int64>(nextCap, repeat: 0)
+                    if (heapStarts.size > 0) {
+                        heapStarts.copyTo(grownStarts, 0, 0, heapStarts.size)
+                        heapEnds.copyTo(grownEnds, 0, 0, heapEnds.size)
+                    }
+                    heapStarts = grownStarts
+                    heapEnds = grownEnds
+                }
+                heapStarts[spillIdx] = segStart
+                heapEnds[spillIdx] = segEnd
+            }
+            segCount++
+            cursor = if (pos < 0) { size } else { pos + strLen }
         }
+        if (segCount == 0) {
+            return EMPTY_STRING_ARRAY
+        }
+        if (maxSplits == 1) {
+            return [this]
+        }
+        let truncated = maxSplits > 0 && segCount > maxSplits
+        let resLen = if (truncated) { maxSplits } else { segCount }
+        let resArr = Array<String>(resLen, repeat: String.empty)
+        let cached = if (resLen < 32) { resLen } else { 32 }
+        for (j in 0..cached) {
+            let segStart = starts[j]
+            let segEnd = if (j == resLen - 1 && truncated) { size } else { ends[j] }
+            resArr[j] = String(this.myData, UInt32(segStart) + start, UInt32(segEnd - segStart))
+        }
+        for (j in 32..resLen) {
+            let segStart = heapStarts[j - 32]
+            let segEnd = if (j == resLen - 1 && truncated) { size } else { heapEnds[j - 32] }
+            resArr[j] = String(this.myData, UInt32(segStart) + start, UInt32(segEnd - segStart))
+        }
+        return resArr
     }
 
     @Frozen
@@ -3392,87 +3399,6 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     }
 
     @Frozen
-    private func getRealSplitLenWithRemoveEmpty(indexes: CPointer<Int64>, total: Int64, separatorLen: Int64) {
-        var itemTotal: Int64 = 0
-        var itemStart: Int64 = 0
-        var i: Int64 = 0
-        while (i < total) {
-            var index = unsafe { indexes.read(i) }
-            i++
-            if (itemStart == index) {
-                itemStart = index + separatorLen
-                continue
-            }
-            itemStart = index + separatorLen
-            itemTotal++
-        }
-        if (itemStart != size) {
-            itemTotal++
-        }
-        return itemTotal
-    }
-
-    @Frozen
-    @OverflowWrapping
-    private func splitAsStringArray(
-        indexes: CPointer<Int64>,
-        total: Int64,
-        separatorLen: Int64,
-        maxSplits: Int64,
-        removeEmpty: Bool
-    ): Array<String> {
-        var itemTotal: Int64 = if (removeEmpty) {
-            getRealSplitLenWithRemoveEmpty(indexes, total, separatorLen)
-        } else {
-            total + 1
-        }
-        var resLen: Int64 = if (0 < maxSplits && maxSplits < itemTotal) {
-            maxSplits
-        } else {
-            itemTotal
-        }
-        if (resLen == 0) {
-            return Array<String>()
-        }
-        if (maxSplits == 1) {
-            return [this]
-        }
-        let resArr: Array<String> = Array<String>(resLen, repeat: String.empty)
-        var (i, j, itemStart, index, resStr) = (0, 0, 0, 0, String.empty)
-        while (j < resLen - 1) {
-            index = unsafe { indexes.read(i) }
-            i++
-            if (removeEmpty && itemStart == index) {
-                itemStart = index + separatorLen
-                continue
-            }
-            resStr = String(this.myData, UInt32(itemStart) + start, UInt32(index) - UInt32(itemStart))
-            resArr[j] = resStr
-            j++
-            itemStart = index + separatorLen
-        }
-        // Special Processing Last String
-        if (removeEmpty && i < total) {
-            while (i < total) {
-                index = unsafe { indexes.read(i) }
-                i++
-                if (itemStart == index) {
-                    itemStart = index + separatorLen
-                    continue
-                }
-                break
-            }
-            if (itemStart > index || (maxSplits > 0 && resLen != itemTotal)) {
-                index = size
-            }
-            resArr[j] = String(this.myData, UInt32(itemStart) + start, UInt32(index) - UInt32(itemStart))
-            return resArr
-        }
-        resArr[j] = String(this.myData, UInt32(itemStart) + start, length - UInt32(itemStart))
-        return resArr
-    }
-
-    @Frozen
     public static unsafe func withRawData(rawData: Array<UInt8>): String {
         return String(rawData)
     }
@@ -3514,6 +3440,434 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         }
         return true
     }
+}
+
+@When[backend == "cjnative"]
+const PRIME_RK64: UInt64 = 0x9E37_79B1_85EB_CA87u64
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func rkPow64(len: Int64): UInt64 {
+    var pow: UInt64 = 1u64
+    var sq: UInt64 = PRIME_RK64
+    var n: UInt64 = UInt64(len)
+    while (n > 0u64) {
+        if ((n & 1u64) != 0u64) {
+            pow *= sq
+        }
+        sq *= sq
+        n >>= 1
+    }
+    return pow
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func scanByteInRange(arr: RawArray<UInt8>, base: Int64, end: Int64, target: UInt8): Int64 {
+    var pos = base
+    if (IS_SIMD_SUPPORTED) {
+        while (pos + 128 <= end) {
+            let r0 = vectorIndexByte32(arr, pos, target)
+            if (r0 != 32) {
+                return pos + r0
+            }
+            let r1 = vectorIndexByte32(arr, pos + 32, target)
+            if (r1 != 32) {
+                return pos + 32 + r1
+            }
+            let r2 = vectorIndexByte32(arr, pos + 64, target)
+            if (r2 != 32) {
+                return pos + 64 + r2
+            }
+            let r3 = vectorIndexByte32(arr, pos + 96, target)
+            if (r3 != 32) {
+                return pos + 96 + r3
+            }
+            pos += 128
+        }
+        while (pos + VECTOR_OFFSET_32 <= end) {
+            let r = vectorIndexByte32(arr, pos, target)
+            if (r != 32) {
+                return pos + r
+            }
+            pos += VECTOR_OFFSET_32
+        }
+    } else if (end - pos >= 8) {
+        let splat: UInt64 = UInt64(target) * 0x0101_0101_0101_0101u64
+        while (pos + 8 <= end) {
+            if (swarZeroByteFlags(swarRead8(arr, pos) ^ splat) != 0u64) {
+                break
+            }
+            pos += 8
+        }
+    }
+    while (pos < end) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == target) {
+            return pos
+        }
+        pos++
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func firstSubstrDiff(a: RawArray<UInt8>, x: Int64, b: RawArray<UInt8>, y: Int64, count: Int64): Int64 {
+    var i: Int64 = 0
+    if (IS_SIMD_SUPPORTED) {
+        while (i + VECTOR_OFFSET_32 <= count) {
+            let d = vectorCompare32(a, x + i, b, y + i)
+            if (d != 32) {
+                return i + d
+            }
+            i += VECTOR_OFFSET_32
+        }
+    } else {
+        while (i + 8 <= count) {
+            if (swarRead8(a, x + i) != swarRead8(b, y + i)) {
+                break
+            }
+            i += 8
+        }
+    }
+    while (i < count) {
+        if (arrayGetUnchecked<UInt8>(a, x + i) != arrayGetUnchecked<UInt8>(b, y + i)) {
+            return i
+        }
+        i++
+    }
+    return count
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func rkIndexOfSubstr(
+    orgRaw: RawArray<UInt8>, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8>, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (startIndex < 0 || patLen <= 0 || startIndex + patLen > orgLen) {
+        return -1
+    }
+    var hashP: UInt64 = 0u64
+    var hashO: UInt64 = 0u64
+    for (j in 0..patLen) {
+        hashP = hashP * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(patRaw, patBase + j))
+        hashO = hashO * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + startIndex + j))
+    }
+    if (hashO == hashP && String.compareBytes(orgRaw, orgBase + startIndex, patRaw, patBase, patLen) == 0) {
+        return startIndex
+    }
+    let pow = rkPow64(patLen)
+    var i = startIndex + patLen
+    while (i < orgLen) {
+        let enterB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + i))
+        let leaveB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + i - patLen))
+        hashO = hashO * PRIME_RK64 + enterB - pow * leaveB
+        i++
+        let pos = i - patLen
+        if (hashO == hashP && String.compareBytes(orgRaw, orgBase + pos, patRaw, patBase, patLen) == 0) {
+            return pos
+        }
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func rkLastIndexOfSubstr(
+    orgRaw: RawArray<UInt8>, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8>, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (startIndex < 0 || patLen <= 0 || startIndex + patLen > orgLen) {
+        return -1
+    }
+    var hashP: UInt64 = 0u64
+    var j = patLen - 1
+    while (j >= 0) {
+        hashP = hashP * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(patRaw, patBase + j))
+        j--
+    }
+    var hashO: UInt64 = 0u64
+    j = orgLen - 1
+    let initStop = orgLen - patLen
+    while (j >= initStop) {
+        hashO = hashO * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + j))
+        j--
+    }
+    if (hashO == hashP && String.compareBytes(orgRaw, orgBase + initStop, patRaw, patBase, patLen) == 0) {
+        return initStop
+    }
+    let pow = rkPow64(patLen)
+    var pos = initStop - 1
+    while (pos >= startIndex) {
+        let enterB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + pos))
+        let leaveB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + pos + patLen))
+        hashO = hashO * PRIME_RK64 + enterB - pow * leaveB
+        if (hashO == hashP && String.compareBytes(orgRaw, orgBase + pos, patRaw, patBase, patLen) == 0) {
+            return pos
+        }
+        pos--
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func indexOfSubstr(
+    orgRaw: RawArray<UInt8>, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8>, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
+        return -1
+    }
+    let orgEnd = orgBase + orgLen
+    if (patLen == 1) {
+        let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
+        let hit = scanByteInRange(orgRaw, orgBase + startIndex, orgEnd, b)
+        return if (hit < 0) { -1 } else { hit - orgBase }
+    }
+    let limit = orgLen - patLen
+    var probeOff = patLen - 1
+    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + probeOff)
+    var guardOff: Int64 = 0
+    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
+    var guardMisses: Int64 = 0
+    var fullMisses: Int64 = 0
+    var i = startIndex
+    while (i <= limit) {
+        let hitAbs = scanByteInRange(orgRaw, orgBase + i + probeOff, orgEnd, probeByte)
+        if (hitAbs < 0) {
+            return -1
+        }
+        let cand = (hitAbs - orgBase) - probeOff
+        if (cand > limit) {
+            return -1
+        }
+        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + guardOff) == guardByte) {
+            if (patLen == 2) {
+                return cand
+            }
+            let diff = firstSubstrDiff(orgRaw, orgBase + cand, patRaw, patBase, patLen)
+            if (diff == patLen) {
+                return cand
+            }
+            fullMisses++
+            if (fullMisses >= 16) {
+                return rkIndexOfSubstr(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, cand + 1)
+            }
+            guardOff = probeOff
+            guardByte = probeByte
+            probeOff = diff
+            probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
+            guardMisses = 0
+        } else {
+            guardMisses++
+            if (guardMisses == 8) {
+                let tmpOff = probeOff
+                probeOff = guardOff
+                guardOff = tmpOff
+                let tmpByte = probeByte
+                probeByte = guardByte
+                guardByte = tmpByte
+                guardMisses = 0
+            }
+        }
+        i = cand + 1
+    }
+    return -1
+}
+
+@When[backend == "cjnative"]
+@OverflowWrapping
+func lastIndexOfSubstr(
+    orgRaw: RawArray<UInt8>, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8>, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
+        return -1
+    }
+    let limit = orgLen - patLen
+    if (patLen == 1) {
+        let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
+        var i = orgLen - 1
+        while (i >= startIndex) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                return i
+            }
+            i--
+        }
+        return -1
+    }
+    var probeOff: Int64 = 0
+    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
+    var guardOff = patLen - 1
+    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase + guardOff)
+    var guardMisses: Int64 = 0
+    var fullMisses: Int64 = 0
+    var i = limit
+    while (i >= startIndex) {
+        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + probeOff) == probeByte) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i + guardOff) == guardByte) {
+                if (patLen == 2) {
+                    return i
+                }
+                let diff = firstSubstrDiff(orgRaw, orgBase + i, patRaw, patBase, patLen)
+                if (diff == patLen) {
+                    return i
+                }
+                fullMisses++
+                if (fullMisses >= 16) {
+                    if (i <= startIndex) {
+                        return -1
+                    }
+                    return rkLastIndexOfSubstr(orgRaw, orgBase, i + patLen - 1, patRaw, patBase, patLen, startIndex)
+                }
+                guardOff = probeOff
+                guardByte = probeByte
+                probeOff = diff
+                probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
+                guardMisses = 0
+            } else {
+                guardMisses++
+                if (guardMisses == 8) {
+                    let tmpOff = probeOff
+                    probeOff = guardOff
+                    guardOff = tmpOff
+                    let tmpByte = probeByte
+                    probeByte = guardByte
+                    guardByte = tmpByte
+                    guardMisses = 0
+                }
+            }
+        }
+        i--
+    }
+    return -1
+}
+
+@When[backend == "cjnative" && local_mode_api == "on"]
+@OverflowWrapping
+func rkIndexOfSubstrLocal(
+    orgRaw: RawArray<UInt8> @local?, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8> @local?, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (startIndex < 0 || patLen <= 0 || startIndex + patLen > orgLen) {
+        return -1
+    }
+    var hashP: UInt64 = 0u64
+    var hashO: UInt64 = 0u64
+    for (j in 0..patLen) {
+        hashP = hashP * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(patRaw, patBase + j))
+        hashO = hashO * PRIME_RK64 + UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + startIndex + j))
+    }
+    if (hashO == hashP && String.compareBytes(orgRaw, orgBase + startIndex, patRaw, patBase, patLen) == 0) {
+        return startIndex
+    }
+    let pow = rkPow64(patLen)
+    var i = startIndex + patLen
+    while (i < orgLen) {
+        let enterB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + i))
+        let leaveB = UInt64(arrayGetUnchecked<UInt8>(orgRaw, orgBase + i - patLen))
+        hashO = hashO * PRIME_RK64 + enterB - pow * leaveB
+        i++
+        let pos = i - patLen
+        if (hashO == hashP && String.compareBytes(orgRaw, orgBase + pos, patRaw, patBase, patLen) == 0) {
+            return pos
+        }
+    }
+    return -1
+}
+
+@When[backend == "cjnative" && local_mode_api == "on"]
+@OverflowWrapping
+func indexOfSubstrLocal(
+    orgRaw: RawArray<UInt8> @local?, orgBase: Int64, orgLen: Int64,
+    patRaw: RawArray<UInt8> @local?, patBase: Int64, patLen: Int64, startIndex: Int64
+): Int64 {
+    if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
+        return -1
+    }
+    if (patLen == 1) {
+        let b = arrayGetUnchecked<UInt8>(patRaw, patBase)
+        var i = startIndex
+        while (i < orgLen) {
+            if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + i) == b) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+    let limit = orgLen - patLen
+    var probeOff = patLen - 1
+    var probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + probeOff)
+    var guardOff: Int64 = 0
+    var guardByte = arrayGetUnchecked<UInt8>(patRaw, patBase)
+    var guardMisses: Int64 = 0
+    var fullMisses: Int64 = 0
+    var i = startIndex
+    while (i <= limit) {
+        var cand = i
+        while (cand <= limit && arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + probeOff) != probeByte) {
+            cand++
+        }
+        if (cand > limit) {
+            return -1
+        }
+        if (arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + guardOff) == guardByte) {
+            if (patLen == 2) {
+                return cand
+            }
+            var diff: Int64 = 0
+            var matchedBlocks = true
+            if (IS_SIMD_SUPPORTED) {
+                while (diff + VECTOR_OFFSET_32 <= patLen) {
+                    let d = vectorCompare32(orgRaw, orgBase + cand + diff, patRaw, patBase + diff)
+                    if (d != 32) {
+                        diff += d
+                        matchedBlocks = false
+                        break
+                    }
+                    diff += VECTOR_OFFSET_32
+                }
+            }
+            if (matchedBlocks) {
+                while (diff < patLen &&
+                    arrayGetUnchecked<UInt8>(orgRaw, orgBase + cand + diff) ==
+                    arrayGetUnchecked<UInt8>(patRaw, patBase + diff)) {
+                    diff++
+                }
+            }
+            if (diff == patLen) {
+                return cand
+            }
+            fullMisses++
+            if (fullMisses >= 16) {
+                return rkIndexOfSubstrLocal(orgRaw, orgBase, orgLen, patRaw, patBase, patLen, cand + 1)
+            }
+            guardOff = probeOff
+            guardByte = probeByte
+            probeOff = diff
+            probeByte = arrayGetUnchecked<UInt8>(patRaw, patBase + diff)
+            guardMisses = 0
+        } else {
+            guardMisses++
+            if (guardMisses == 8) {
+                let tmpOff = probeOff
+                probeOff = guardOff
+                guardOff = tmpOff
+                let tmpByte = probeByte
+                probeByte = guardByte
+                guardByte = tmpByte
+                guardMisses = 0
+            }
+        }
+        i = cand + 1
+    }
+    return -1
 }
 
 @When[backend == "cjnative"]
