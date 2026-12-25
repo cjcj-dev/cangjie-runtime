@@ -8,6 +8,7 @@
 #ifndef COMMON_ALIAS_SYNC
 #define COMMON_ALIAS_SYNC
 
+#if !defined(CJCJ_SELFHOST_SYNC) // cjcj-runtime rt_sync/sync_live.cj provides these
 MRT_EXPORT void CJ_MCC_FutureInit(void* ptr) __attribute__((alias("MCC_FutureInit")));
 MRT_EXPORT bool CJ_MCC_FutureIsComplete(const void* ptr) __attribute__((alias("MCC_FutureIsComplete")));
 MRT_EXPORT void CJ_MCC_FutureNotifyAll(void* ptr) __attribute__((alias("MCC_FutureNotifyAll")));
@@ -23,6 +24,7 @@ MRT_EXPORT void CJ_MCC_MultiConditionMonitorNotify(const void* ptr, void* waitQu
     __attribute__((alias("MCC_MultiConditionMonitorNotify")));
 MRT_EXPORT void CJ_MCC_MultiConditionMonitorNotifyAll(const void* ptr, void* waitQueuePtr)
     __attribute__((alias("MCC_MultiConditionMonitorNotifyAll")));
+#endif // !CJCJ_SELFHOST_SYNC
 MRT_EXPORT bool CJ_MCC_IsThreadObjectInited() __attribute__((alias("MCC_IsThreadObjectInited")));
 MRT_EXPORT void* CJ_MCC_GetCurrentCJThreadObject() __attribute__((alias("MRT_GetCurrentCJThreadObject")));
 MRT_EXPORT void CJ_MCC_SetCurrentCJThreadObject(void* ptr) __attribute__((alias("MCC_SetCurrentCJThreadObject")));

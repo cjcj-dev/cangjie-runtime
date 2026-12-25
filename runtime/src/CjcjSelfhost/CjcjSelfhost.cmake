@@ -275,6 +275,48 @@ set(CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS
     "_CN6rt_obj23rtStackMapDecodeLineNumHPhrrb"
     "_CN6rt_obj11scanEhTableHPhrrPRNY_11TypeInfoRawE")
 
+# C symbol -> `sync_live.cj` entry. These replace the bodies that Sync.cpp,
+# CommonAlias.h and CjTimer.cpp compile out under CJCJ_SELFHOST_SYNC. The six
+# parking entries keep their `CalleeSavedRegistersStub` (it saves the callee-saved
+# registers that stack maps describe); only the function each stub calls changes.
+set(CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS
+    "MCC_FutureInit:_CN7rt_sync18syncLiveFutureInitHm"
+    "CJ_MCC_FutureInit:_CN7rt_sync18syncLiveFutureInitHm"
+    "MCC_FutureIsComplete:_CN7rt_sync24syncLiveFutureIsCompleteHm"
+    "CJ_MCC_FutureIsComplete:_CN7rt_sync24syncLiveFutureIsCompleteHm"
+    "MRT_FutureWait:_CN7rt_sync18syncLiveFutureWaitHml"
+    "MCC_FutureNotifyAll:_CN7rt_sync23syncLiveFutureNotifyAllHm"
+    "CJ_MCC_FutureNotifyAll:_CN7rt_sync23syncLiveFutureNotifyAllHm"
+    "MCC_MutexInit:_CN7rt_sync17syncLiveMutexInitHm"
+    "CJ_MCC_MutexInit:_CN7rt_sync17syncLiveMutexInitHm"
+    "MCC_MutexLock:_CN7rt_sync17syncLiveMutexLockHm"
+    "MCC_MutexLockSlowPath:_CN7rt_sync25syncLiveMutexLockSlowPathHm"
+    "MCC_MutexTryLock:_CN7rt_sync20syncLiveMutexTryLockHm"
+    "CJ_MCC_MutexTryLock:_CN7rt_sync20syncLiveMutexTryLockHm"
+    "MCC_MutexCheckStatus:_CN7rt_sync24syncLiveMutexCheckStatusHm"
+    "CJ_MCC_MutexCheckStatus:_CN7rt_sync24syncLiveMutexCheckStatusHm"
+    "MCC_MutexUnlock:_CN7rt_sync19syncLiveMutexUnlockHm"
+    "CJ_MCC_MutexUnlock:_CN7rt_sync19syncLiveMutexUnlockHm"
+    "MCC_WaitQueueInit:_CN7rt_sync21syncLiveWaitQueueInitHm"
+    "CJ_MCC_WaitQueueInit:_CN7rt_sync21syncLiveWaitQueueInitHm"
+    "MCC_WaitQueueForMonitorInit:_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm"
+    "CJ_MCC_WaitQueueForMonitorInit:_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm"
+    "MCC_MonitorWait:_CN7rt_sync19syncLiveMonitorWaitHml"
+    "MCC_MonitorNotify:_CN7rt_sync21syncLiveMonitorNotifyHm"
+    "CJ_MCC_MonitorNotify:_CN7rt_sync21syncLiveMonitorNotifyHm"
+    "MCC_MonitorNotifyAll:_CN7rt_sync24syncLiveMonitorNotifyAllHm"
+    "CJ_MCC_MonitorNotifyAll:_CN7rt_sync24syncLiveMonitorNotifyAllHm"
+    "MCC_MultiConditionMonitorWait:_CN7rt_sync24syncLiveMultiMonitorWaitHmml"
+    "MCC_MultiConditionMonitorNotify:_CN7rt_sync26syncLiveMultiMonitorNotifyHmm"
+    "CJ_MCC_MultiConditionMonitorNotify:_CN7rt_sync26syncLiveMultiMonitorNotifyHmm"
+    "MCC_MultiConditionMonitorNotifyAll:_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm"
+    "CJ_MCC_MultiConditionMonitorNotifyAll:_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm"
+    "MRT_Sleep:_CN7rt_sync13syncLiveSleepHl"
+    "CJCJ_SyncFutureNodeIsComplete:_CN7rt_sync28syncLiveFutureNodeIsCompleteHm"
+    "CJCJ_SyncMutexFullyUnlock:_CN7rt_sync24syncLiveMutexFullyUnlockHm"
+    "CJCJ_SyncSetSaferegionHooks:_CN7rt_sync22syncSetSaferegionHooksHFCmmmEY2_m"
+    "CJCJ_SyncSetRefResolveHook:_CN7rt_sync21syncSetRefResolveHookHFCmmmEm")
+
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
     "_CN9rt_loader21loaderUnregisterImageHm"
@@ -562,6 +604,14 @@ function(cjcj_selfhost_configure)
         list(APPEND _ld_flags "--defsym" "${_legacy}=${_cj_sym}")
         string(APPEND _keep_lines "${_legacy}\n")
     endforeach()
+    foreach(_entry IN LISTS CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS)
+        string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
+        string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
+        list(APPEND _ld_flags -u "${_cj_sym}" --defsym "${_c_sym}=${_cj_sym}")
+        string(APPEND _keep_lines "${_cj_sym}\n${_c_sym}\n")
+    endforeach()
+    list(APPEND _ld_flags -u cj_sync_set_hooks)
+    string(APPEND _keep_lines "cj_sync_set_hooks\n")
     foreach(_sym IN LISTS CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS CJCJ_SELFHOST_RT_SYNC_EXPORTS
                           CJCJ_SELFHOST_RT_LOADER_EXPORTS CJCJ_SELFHOST_RT_EH_EXPORTS
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
@@ -797,6 +847,7 @@ cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
     add_compile_definitions(CJCJ_SELFHOST_LOADER_EH_LEAF=1)
+    add_compile_definitions(CJCJ_SELFHOST_SYNC=1)
 endif()
 
 # Attach the pure-Cangjie objects to a runtime library target.

@@ -16,6 +16,7 @@ namespace MapleRuntime {
 #ifdef __cplusplus
 extern "C" {
 #endif
+#if !defined(CJCJ_SELFHOST_SYNC) // cjcj-runtime rt_sync/sync_live.cj provides these
 void MRT_Sleep(int64_t ns)
 {
     if (ns <= 0) {
@@ -24,6 +25,19 @@ void MRT_Sleep(int64_t ns)
     }
     TimerSleep(ns);
 }
+#else
+// Scheduler services for syncLiveSleep.
+uint64_t CJCJ_SyncHookSleep(uint64_t ns, uint64_t, uint64_t)
+{
+    TimerSleep(static_cast<int64_t>(ns));
+    return 0;
+}
+uint64_t CJCJ_SyncHookResched(uint64_t, uint64_t, uint64_t)
+{
+    CJThreadTryResched();
+    return 0;
+}
+#endif // !CJCJ_SELFHOST_SYNC
 #ifdef __cplusplus
 };
 #endif

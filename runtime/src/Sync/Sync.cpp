@@ -310,6 +310,7 @@ static void ReturnWaitSet(NativeWaitSet* node)
     DestroyWaitSet(pooled);
 }
 
+#if !defined(CJCJ_SELFHOST_SYNC) // cjcj-runtime rt_sync/sync_live.cj provides these
 static void LockFutureQueue(CJFuture* future)
 {
     int state = future->isWaitQueueInit.load(std::memory_order_relaxed);
@@ -338,6 +339,7 @@ static void ReleaseFutureQueue(NativeWaitSet* node)
     }
     if (last) { ReturnWaitSet(node); }
 }
+#endif // !CJCJ_SELFHOST_SYNC
 
 static NativeMutexWait* GetMutexWait(CJMutex* mutex)
 {
@@ -362,6 +364,22 @@ extern "C" {
 
 static constexpr int64_t INVALID_THREAD_ID = -1LL;
 
+static inline int64_t CurrentMutexThreadId()
+{
+#if defined(__linux__) && defined(__x86_64__)
+    // Match the compiler's lock fast path. A newly attached native
+    // thread may still need CJThreadId to allocate its first ID.
+    auto* thread = ThreadLocal::GetThreadLocalData()->cjthread;
+    if (LIKELY(thread != nullptr)) {
+        int64_t id;
+        __builtin_memcpy(&id, thread + CangjieRuntimeLayout::ThreadIdX86Offset, sizeof(id));
+        if (LIKELY(id != INVALID_THREAD_ID)) { return id; }
+    }
+#endif
+    return MRT_GetCurrentThreadID();
+}
+
+#if !defined(CJCJ_SELFHOST_SYNC) // cjcj-runtime rt_sync/sync_live.cj provides these
 void MCC_FutureInit(void* ptr)
 {
     CJFuture* future = reinterpret_cast<CJFuture*>(ptr);
@@ -499,21 +517,6 @@ static void DoSpin()
     for (int i = 0; i < spinNum; ++i) {
         YIELD_PROCESSOR;
     }
-}
-
-static inline int64_t CurrentMutexThreadId()
-{
-#if defined(__linux__) && defined(__x86_64__)
-    // Match the compiler's lock fast path. A newly attached native
-    // thread may still need CJThreadId to allocate its first ID.
-    auto* thread = ThreadLocal::GetThreadLocalData()->cjthread;
-    if (LIKELY(thread != nullptr)) {
-        int64_t id;
-        __builtin_memcpy(&id, thread + CangjieRuntimeLayout::ThreadIdX86Offset, sizeof(id));
-        if (LIKELY(id != INVALID_THREAD_ID)) { return id; }
-    }
-#endif
-    return MRT_GetCurrentThreadID();
 }
 
 static bool MCC_MutexLockSlowPathImpl(CJMutex* mutex, uint64_t count)
@@ -984,6 +987,165 @@ void MCC_MultiConditionMonitorNotifyAll(const void* ptr __attribute__((unused)),
 {
     MRT_ResumeAll(&CastToT<CJWaitQueue*>(waitQueuePtr)->waitNative->wq, nullptr, nullptr);
 }
+#else  // CJCJ_SELFHOST_SYNC
+#if defined(CANGJIE_TSAN_SUPPORT)
+#error "rt_sync has no TSan annotations; build with CJCJ_SELFHOST_RUNTIME=OFF"
+#endif
+
+// The lock, wait and notify algorithms live in cjcj-runtime
+// packages/rt_sync/src/sync_live.cj. This file keeps only the scheduler and GC
+// services they call, plus native node storage. A park goes through
+// Mutator::PreparedToPark/PreparedToRun, so a parked cjthread never delays a
+// GC pause. Hooks that park return the re-resolved address.
+bool CJCJ_SyncFutureNodeIsComplete(void* node);
+bool CJCJ_SyncMutexFullyUnlock(void* mutex);
+void cj_sync_set_hooks(const void* table);
+uint64_t CJCJ_SyncHookSleep(uint64_t ns, uint64_t, uint64_t);
+uint64_t CJCJ_SyncHookResched(uint64_t, uint64_t, uint64_t);
+bool MRT_EnterSaferegion(bool updateUnwindContext);
+bool MRT_LeaveSaferegion();
+using SyncPairHook = uint64_t (*)(uint64_t, uint64_t);
+bool CJCJ_SyncSetSaferegionHooks(SyncPairHook enter, SyncPairHook leave, uint64_t ctx);
+bool CJCJ_SyncSetRefResolveHook(SyncPairHook resolve, uint64_t ctx);
+
+using SyncHook = uint64_t (*)(uint64_t, uint64_t, uint64_t);
+
+static NativeWaitSet* HookWaitSet(uint64_t node) { return reinterpret_cast<NativeWaitSet*>(node); }
+static NativeMutexWait* HookMutexWait(uint64_t node) { return reinterpret_cast<NativeMutexWait*>(node); }
+static uint64_t HookValue(const void* ptr) { return reinterpret_cast<uint64_t>(ptr); }
+
+static uint64_t HookThreadId(uint64_t, uint64_t, uint64_t) { return static_cast<uint64_t>(CurrentMutexThreadId()); }
+static uint64_t HookCanSpin(uint64_t, uint64_t, uint64_t) { return ProcessorCanSpin() ? 1 : 0; }
+static uint64_t HookGetMutexWait(uint64_t mutex, uint64_t, uint64_t)
+{
+    return HookValue(GetMutexWait(reinterpret_cast<CJMutex*>(mutex)));
+}
+static uint64_t HookSemAcquire(uint64_t node, uint64_t pushToHead, uint64_t)
+{
+    NativeMutexWait* wait = HookMutexWait(node);
+    wait->busy.fetch_add(1);
+    MRT_SemAcquire(&wait->sema, pushToHead != 0);
+    BaseObject* mutex = wait->object.resolve();
+    wait->busy.fetch_sub(1);
+    return HookValue(mutex);
+}
+static uint64_t HookSemRelease(uint64_t node, uint64_t, uint64_t)
+{
+    MRT_SemRelease(&HookMutexWait(node)->sema);
+    return 0;
+}
+static uint64_t HookWaitSetOwner(uint64_t node, uint64_t, uint64_t)
+{
+    return HookValue(HookWaitSet(node)->object.resolve());
+}
+static uint64_t HookMicros(uint64_t, uint64_t, uint64_t) { return TimeUtil::MicroSeconds(); }
+static uint64_t HookWaitSetBusyAdd(uint64_t node, uint64_t delta, uint64_t)
+{
+    return static_cast<uint64_t>(HookWaitSet(node)->busy.fetch_add(static_cast<int>(delta)));
+}
+static uint64_t HookBorrowWaitSet(uint64_t owner, uint64_t, uint64_t)
+{
+    return HookValue(BorrowWaitSet(from_native_ref(reinterpret_cast<void*>(owner))));
+}
+static uint64_t HookAllocWaitSet(uint64_t owner, uint64_t, uint64_t)
+{
+    return HookValue(AllocWaitSet(from_native_ref(reinterpret_cast<void*>(owner))));
+}
+static uint64_t HookReturnWaitSet(uint64_t node, uint64_t, uint64_t)
+{
+    ReturnWaitSet(HookWaitSet(node));
+    return 0;
+}
+static uint64_t HookFuturePark(uint64_t node, uint64_t timeout, uint64_t)
+{
+    NativeWaitSet* wait = HookWaitSet(node);
+    return MRT_SuspendWithTimeout(&wait->wq, CJCJ_SyncFutureNodeIsComplete, wait, static_cast<int64_t>(timeout));
+}
+static uint64_t HookMonitorPark(uint64_t node, uint64_t timeout, uint64_t mutex)
+{
+    return MRT_SuspendWithTimeout(&HookWaitSet(node)->wq, CJCJ_SyncMutexFullyUnlock, reinterpret_cast<void*>(mutex),
+                                  static_cast<int64_t>(timeout));
+}
+static uint64_t HookWakeOne(uint64_t node, uint64_t, uint64_t)
+{
+    MRT_ResumeOne(&HookWaitSet(node)->wq, nullptr, nullptr);
+    return 0;
+}
+static uint64_t HookWakeAll(uint64_t node, uint64_t callbackObj, uint64_t)
+{
+    MRT_ResumeAll(&HookWaitSet(node)->wq, nullptr, reinterpret_cast<void*>(callbackObj));
+    return 0;
+}
+static uint64_t HookWaiters(uint64_t node, uint64_t, uint64_t) { return WaitqueueGetWaitNum(&HookWaitSet(node)->wq); }
+static uint64_t HookLoadRef(uint64_t slot, uint64_t, uint64_t)
+{
+    using Field = decltype(CJMonitor::mutexPtr);
+    BaseObject* obj = HeapAccess<>::oop_load(reinterpret_cast<Field*>(slot));
+    return HookValue(obj);
+}
+
+// Keeps a mutex reachable and findable across a park. The token is its wait
+// node, or a native frame root (low bit set) when it never had a waiter.
+static constexpr uint64_t PIN_FRAME_ROOT = 1;
+static uint64_t HookPinMutex(uint64_t ptr, uint64_t, uint64_t)
+{
+    auto* mutex = reinterpret_cast<CJMutex*>(ptr);
+    NativeMutexWait* wait = mutex->waitNative.load(std::memory_order_acquire);
+    if (wait != nullptr) {
+        wait->busy.fetch_add(1);
+        return HookValue(wait);
+    }
+    return HookValue(Mutator::GetMutator()->AddNativeFrameRoot(from_native_ref(mutex))) | PIN_FRAME_ROOT;
+}
+static uint64_t HookPinnedMutex(uint64_t pin, uint64_t, uint64_t)
+{
+    if ((pin & PIN_FRAME_ROOT) == 0) {
+        return HookValue(HookMutexWait(pin)->object.resolve());
+    }
+    BaseObject* obj = to_object(safe(reinterpret_cast<ObjectRef*>(pin & ~PIN_FRAME_ROOT)->LoadPlain()));
+    return HookValue(obj);
+}
+static uint64_t HookUnpinMutex(uint64_t pin, uint64_t, uint64_t)
+{
+    if ((pin & PIN_FRAME_ROOT) == 0) {
+        HookMutexWait(pin)->busy.fetch_sub(1);
+    } else {
+        Mutator::GetMutator()->PopNativeFrameRoot(reinterpret_cast<ObjectRef*>(pin & ~PIN_FRAME_ROOT));
+    }
+    return 0;
+}
+static uint64_t HookReport(uint64_t what, uint64_t, uint64_t)
+{
+    CHECK_DETAIL(what != 2, "Failed to initialize monitor wait queue");
+    LOG(RTLOG_ERROR, what == 0 ? "Sync error: inconsistent mutex state!\n" : "FutureWait queue initialization failed");
+    return 0;
+}
+
+// Same order as the HOOK_* constants in sync_live.cj.
+static const SyncHook g_syncHooks[] = {
+    HookThreadId,       HookCanSpin,       HookGetMutexWait,  HookSemAcquire,      HookSemRelease,  HookWaitSetOwner,
+    HookMicros,         HookWaitSetBusyAdd, HookBorrowWaitSet, HookAllocWaitSet,   HookReturnWaitSet, HookFuturePark,
+    HookMonitorPark,    HookWakeOne,       HookWakeAll,       HookWaiters,         HookLoadRef,     HookPinMutex,
+    HookPinnedMutex,    HookUnpinMutex,    CJCJ_SyncHookSleep, CJCJ_SyncHookResched, HookReport,
+};
+static_assert(sizeof(g_syncHooks) / sizeof(g_syncHooks[0]) == 23, "keep in step with sync_live.cj");
+
+// Hooks for the OS-thread futex primitives in sync_primitives.cj.
+static uint64_t HookEnterSaferegion(uint64_t, uint64_t) { return MRT_EnterSaferegion(true) ? 1 : 0; }
+static uint64_t HookLeaveSaferegion(uint64_t entered, uint64_t)
+{
+    return entered != 0 && MRT_LeaveSaferegion() ? 1 : 0;
+}
+static uint64_t HookResolveRefField(uint64_t slot, uint64_t) { return HookLoadRef(slot, 0, 0); }
+
+// Runs while the library loads, before any managed thread exists.
+__attribute__((constructor)) static void InstallSyncHooks()
+{
+    cj_sync_set_hooks(g_syncHooks);
+    CHECK(CJCJ_SyncSetSaferegionHooks(HookEnterSaferegion, HookLeaveSaferegion, 0));
+    CHECK(CJCJ_SyncSetRefResolveHook(HookResolveRefField, 0));
+}
+#endif // CJCJ_SELFHOST_SYNC
 
 bool MCC_IsThreadObjectInited()
 {
