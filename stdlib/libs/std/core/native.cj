@@ -15,21 +15,6 @@ foreign func CJ_CORE_PrintUTF8(c: CPointer<UInt8>, len: Int64, newLine: Bool, fl
 @FastNative
 foreign func CJ_CORE_ErrorPrintUTF8(c: CPointer<UInt8>, len: Int64, newLine: Bool, flush: Bool): Int64
 
-@FastNative
-foreign func CJ_CORE_PrintBool(b: Bool, newLine: Bool, flush: Bool): Unit
-
-@FastNative
-foreign func CJ_CORE_PrintChar(c: UInt32, newLine: Bool, flush: Bool): Unit
-
-@FastNative
-foreign func CJ_CORE_PrintFloat(f: Float64, newLine: Bool, flush: Bool): Unit
-
-@FastNative
-foreign func CJ_CORE_PrintSigned(i: Int64, newLine: Bool, flush: Bool): Unit
-
-@FastNative
-foreign func CJ_CORE_PrintUnsigned(i: UInt64, newLine: Bool, flush: Bool): Unit
-
 foreign func CJ_CONSOLE_Readline(): CPointer<StructureString>
 
 @FastNative
@@ -53,9 +38,6 @@ unsafe func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<U
 
 @FastNative
 foreign func strlen(str: CPointer<UInt8>): UIntNative
-
-@FastNative
-foreign func CJ_CORE_Float64ToCPointer(num: Float64): CPointer<UInt8>
 
 @FastNative
 foreign func CJ_BUFFER_Float64ToCPointer(num: Float64, buf: CPointer<UInt8>, destMax: Int64): Int64

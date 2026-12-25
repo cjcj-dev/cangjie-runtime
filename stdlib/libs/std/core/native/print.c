@@ -190,3 +190,17 @@ extern void CJ_CORE_PrintOomHint(void)
     static const char * const OOM_HINT = "An exception has occurred:\n    Out of memory\n";
     (void)fwrite(OOM_HINT, sizeof(uint8_t), strlen(OOM_HINT), stderr);
 }
+
+#if defined(__ELF__)
+/* Preserve DSO ABI trampolines for precompiled binaries that inlined older @Frozen std.core print/println overloads. */
+extern void CJ_CORE_CompatPrintBool(bool b, bool newLine, bool flush)
+    __asm__("std.core:CJ_CORE_PrintBool") __attribute__((alias("CJ_CORE_PrintBool")));
+extern void CJ_CORE_CompatPrintChar(uint32_t c, bool newLine, bool flush)
+    __asm__("std.core:CJ_CORE_PrintChar") __attribute__((alias("CJ_CORE_PrintChar")));
+extern void CJ_CORE_CompatPrintFloat(double f, bool newLine, bool flush)
+    __asm__("std.core:CJ_CORE_PrintFloat") __attribute__((alias("CJ_CORE_PrintFloat")));
+extern void CJ_CORE_CompatPrintSigned(int64_t i, bool newLine, bool flush)
+    __asm__("std.core:CJ_CORE_PrintSigned") __attribute__((alias("CJ_CORE_PrintSigned")));
+extern void CJ_CORE_CompatPrintUnsigned(uint64_t u, bool newLine, bool flush)
+    __asm__("std.core:CJ_CORE_PrintUnsigned") __attribute__((alias("CJ_CORE_PrintUnsigned")));
+#endif
