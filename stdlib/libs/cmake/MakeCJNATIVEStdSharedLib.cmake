@@ -142,13 +142,17 @@ function(make_cangjie_lib target_name)
             # OHOS: gnu -> only .gnu.hash
             list(APPEND flags_to_compile "${LINKER_OPTION_PREFIX}--hash-style=gnu")
         endif()
-        foreach(libpath ${CANGJIE_TARGET_LIB})
-            list(APPEND flags_to_compile "-L${libpath}")
-        endforeach()
+        # Freshly built stdlib shared libraries must be searched before any
+        # bootstrap/seed SDK directories passed via CANGJIE_TARGET_LIB or
+        # CANGJIE_HOME so downstream stdlib DLLs/DSOs link against the current
+        # build rather than stale seed libraries.
         if(MINGW)
             list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/bin")
         endif()
         list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/lib/${output_std_cj_lib_dir}")
+        foreach(libpath ${CANGJIE_TARGET_LIB})
+            list(APPEND flags_to_compile "-L${libpath}")
+        endforeach()
         list(APPEND flags_to_compile "-L$ENV{CANGJIE_HOME}/runtime/lib/${output_cj_lib_dir}")
         list(APPEND flags_to_compile "-L$ENV{CANGJIE_HOME}/lib/${output_cj_lib_dir}")
         if(NOT DARWIN AND NOT MINGW)
