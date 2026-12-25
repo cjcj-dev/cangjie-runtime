@@ -28,16 +28,17 @@ if(CJW_WASIP3 AND (CJW_THREADS OR CJW_WASIP2))
   message(FATAL_ERROR "CJW_WASIP3 excludes CJW_THREADS and CJW_WASIP2")
 endif()
 if(CJW_SELFHOST_HEAP)
-  # cjc compiles selfhost/*.cj at build time against the target's std modules. CJW_CANGJIE_HOME
-  # defaults to $CANGJIE_HOME and CJW_CJC to its bin/cjc.
-  set(CJW_CANGJIE_HOME "$ENV{CANGJIE_HOME}" CACHE PATH "SDK with modules for the Wasm target")
+  # cjc compiles selfhost/*.cj at build time. CJW_CANGJIE_HOME defaults to $CANGJIE_HOME and
+  # CJW_CJC to its bin/cjc. With a v0.0.8+ cjc that supports --freestanding, rt_wasm compiles
+  # with zero std.core.cjo dependency (so build-runtime can run before build-stdlib in CI).
+  set(CJW_CANGJIE_HOME "$ENV{CANGJIE_HOME}" CACHE PATH "SDK containing cjc (and std modules if not freestanding)")
   set(CJW_CJC "" CACHE FILEPATH "cjc that compiles the self-hosted heap")
   if(NOT CJW_CJC AND CJW_CANGJIE_HOME AND EXISTS "${CJW_CANGJIE_HOME}/bin/cjc")
     set(CJW_CJC "${CJW_CANGJIE_HOME}/bin/cjc" CACHE FILEPATH "cjc that compiles the self-hosted heap" FORCE)
   endif()
   if(NOT CJW_CANGJIE_HOME OR NOT EXISTS "${CJW_CJC}")
     message(FATAL_ERROR "The default self-hosted heap needs a cjc: set CJW_CANGJIE_HOME (or CANGJIE_HOME) to "
-      "an SDK with std modules for the Wasm target, or pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
+      "an SDK with cjc, or pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
   endif()
 endif()
 if(CJW_WASIP2)
@@ -75,6 +76,16 @@ if(CJW_SELFHOST_HEAP)
     list(APPEND cjc_library_path "$ENV{LD_LIBRARY_PATH}")
   endif()
   string(REPLACE ";" ":" cjc_library_path "${cjc_library_path}")
+  # Detect v0.0.8+ --freestanding support so rt_wasm builds with zero std.core.cjo dependency.
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "LD_LIBRARY_PATH=${cjc_library_path}" "${CJW_CJC}" --help
+    OUTPUT_VARIABLE cjc_help_out
+    ERROR_VARIABLE cjc_help_out
+    RESULT_VARIABLE cjc_help_rc)
+  set(cjw_selfhost_freestanding OFF)
+  if(cjc_help_rc EQUAL 0 AND cjc_help_out MATCHES "--freestanding")
+    set(cjw_selfhost_freestanding ON)
+  endif()
   set(heap_source selfhost/CjWasmSelfhostShim.c)
   set(selfhost_cj)
   foreach(name IN ITEMS wasm_heap wasm_roots wasm_gc)
@@ -99,15 +110,25 @@ foreach(host IN LISTS hosts)
   if(CJW_SELFHOST_HEAP)
     # One directory per host: cjc also writes rt_wasm.cjo beside the object.
     set(selfhost_dir "${CMAKE_CURRENT_BINARY_DIR}/selfhost-${host}")
-    if(NOT IS_DIRECTORY "${CJW_CANGJIE_HOME}/modules/wasm32_${host}_cjnative/std")
-      message(FATAL_ERROR "${CJW_CANGJIE_HOME} has no std modules for wasm32-${host}; the default self-hosted "
-        "heap is compiled against them. Pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
+    set(selfhost_cjc_flags)
+    if(cjw_selfhost_freestanding)
+      list(APPEND selfhost_cjc_flags --freestanding)
+      # cjc still validates that modules/wasm32_<host>_cjnative exists even in freestanding mode.
+      set(selfhost_home "${selfhost_dir}/sdk")
+      file(MAKE_DIRECTORY "${selfhost_home}/modules/wasm32_${host}_cjnative" "${selfhost_home}/third_party")
+      file(CREATE_LINK "${CJW_CANGJIE_HOME}/third_party/llvm" "${selfhost_home}/third_party/llvm" SYMBOLIC)
+    else()
+      set(selfhost_home "${CJW_CANGJIE_HOME}")
+      if(NOT IS_DIRECTORY "${CJW_CANGJIE_HOME}/modules/wasm32_${host}_cjnative/std")
+        message(FATAL_ERROR "${CJW_CANGJIE_HOME} has no std modules for wasm32-${host}; the default self-hosted "
+          "heap is compiled against them. Pass -DCJW_SELFHOST_HEAP=OFF to link CjWasmHeap.c")
+      endif()
     endif()
     file(MAKE_DIRECTORY "${selfhost_dir}")
     add_custom_command(OUTPUT "${selfhost_dir}/rt_wasm.o"
-      COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_HOME=${CJW_CANGJIE_HOME}"
+      COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_HOME=${selfhost_home}"
         "LD_LIBRARY_PATH=${cjc_library_path}"
-        "${CJW_CJC}" --target=wasm32-${host} --output-type=staticlib -O2
+        "${CJW_CJC}" ${selfhost_cjc_flags} --target=wasm32-${host} --output-type=staticlib -O2
         ${selfhost_cj} -o "${selfhost_dir}/librt_wasm.a"
       COMMAND "${CMAKE_AR}" x librt_wasm.a rt_wasm.o
       DEPENDS ${selfhost_cj} "${CJW_CJC}"
@@ -115,6 +136,9 @@ foreach(host IN LISTS hosts)
     set_source_files_properties("${selfhost_dir}/rt_wasm.o" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     target_sources(${target} PRIVATE "${selfhost_dir}/rt_wasm.o")
     target_compile_definitions(${target} PRIVATE CJW_SELFHOST_HEAP=1)
+    if(cjw_selfhost_freestanding)
+      target_compile_definitions(${target} PRIVATE CJW_SELFHOST_FREESTANDING=1)
+    endif()
   endif()
   if(host STREQUAL "js")
     set_target_properties(${target} PROPERTIES OUTPUT_NAME cangjie-runtime

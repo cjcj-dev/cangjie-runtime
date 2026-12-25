@@ -100,7 +100,9 @@ static void PrintStatsAtExit(void)
 // its globals, then initializes std.core, which enters cjw_initialize_image again. From
 // that point the heap is final. Earlier set-ups serve only rt_wasm's own string
 // literals; those have no outgoing references and behave as static data.
+#ifndef CJW_SELFHOST_FREESTANDING
 void InitHeapPackage(void) __asm__("_CGP7rt_wasmiiHv");
+#endif
 static enum { HEAP_UNPREPARED, HEAP_PREPARING, HEAP_LIVE } g_heapPhase;
 
 // The heap package calls this whenever it sets the heap up.
@@ -208,6 +210,16 @@ void cjw_selfhost_gc_hook(int32_t phase)
 
 int cjw_selfhost_prepare(void)
 {
+#ifdef CJW_SELFHOST_FREESTANDING
+    // Freestanding rt_wasm initializes its globals statically without a std.core package init.
+    if (g_heapPhase == HEAP_UNPREPARED) {
+        g_heapPhase = HEAP_PREPARING;
+        (void)cjw_heap_is_object(NULL);
+        g_heapPhase = HEAP_LIVE;
+        InitDiagnostics();
+    }
+    return 0;
+#else
     if (g_heapPhase == HEAP_UNPREPARED) {
         g_heapPhase = HEAP_PREPARING;
         InitHeapPackage();
@@ -219,6 +231,7 @@ int cjw_selfhost_prepare(void)
     g_heapPhase = HEAP_LIVE;
     InitDiagnostics();
     return 1;
+#endif
 }
 
 // which: 0 collect at every allocation, 1 poison freed cells, 2 growth percentage, 3 redzone mode.

@@ -64,7 +64,7 @@ static void RegisterImageTables(const CjwMetadataHeader* h)
 static void InitializeImage(void* data)
 {
     const CjwMetadataHeader* h = ((ImageInit*)data)->header;
-#ifdef CJW_SELFHOST_HEAP
+#if defined(CJW_SELFHOST_HEAP) && !defined(CJW_SELFHOST_FREESTANDING)
     // cjw_initialize_image registered the main image while preparing the heap.
     if (h != &__CJMetadataStart)
 #endif
