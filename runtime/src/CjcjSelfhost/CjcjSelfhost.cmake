@@ -5,22 +5,26 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 # CJCJ_SELFHOST_RUNTIME: compile all 11 pure-Cangjie native cjcj-runtime
-# packages with `cjc --freestanding -O2`, emit their `.cjo` metadata, and link
-# their direct Pure-Cangjie ABI exports (`_CN6rt_obj*`, `_CN7rt_sync*`,
-# `_CN9rt_loader*`, `_CN5rt_eh*`, `_CN6rt_zgc*`, `_CN12rt_zgc_cycle*`,
-# `_CN8rt_sched*`, `_CN6rt_api*`) + 1-byte `ret` freestanding package lifecycle
-# stubs (`_CGP<len><pkg>{ii,il,if}Hv`) directly into libcangjie-runtime.{so,a}
+# packages with `cjc --freestanding --target=<triple> -O2`, emit their `.cjo`
+# metadata, and link their direct Pure-Cangjie ABI exports (`_CN6rt_obj*`,
+# `_CN7rt_sync*`, `_CN9rt_loader*`, `_CN5rt_eh*`, `_CN6rt_zgc*`,
+# `_CN12rt_zgc_cycle*`, `_CN8rt_sched*`, `_CN6rt_api*`) + minimal freestanding
+# package lifecycle return stubs (`_CGP<len><pkg>{ii,il,if}Hv`: 1-byte `retq`
+# on x86_64, 4-byte `ret` on AArch64) directly into libcangjie-runtime.{so,a}
 # (with zero `@C` wrappers).
 #
-#   ON  (default on native Linux x86_64):
+#   ON  (auto-default on native Linux x86_64 & Linux aarch64 when a
+#        `--freestanding`-capable `cjc` and Pure-Cangjie-ABI `cjcj-runtime`
+#        checkout are present):
 #       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` (14 rtObj*
 #         + 11 leaf helpers) + `modules/rt_obj.cjo`.
 #       - When CJCJ_SELFHOST_EXTENDED_PACKAGES is AUTO (default) or ON and
 #         CJCJ_SELFHOST_CJC supports cross-package `--freestanding` `rt_mem`
 #         (v0.0.8+ with FreestandingCore fix `2652075404`), folds in ALL 11
-#         native pure-Cangjie packages (`rt_asm`, `rt_sys`, `rt_mem`, `rt_obj`,
-#         `rt_loader`, `rt_zgc`, `rt_sched`, `rt_zgc_cycle`, `rt_sync`,
-#         `rt_eh`, `rt_api`) and stages all 11 `.cjo` modules.
+#         native pure-Cangjie packages (`rt_asm` with `x86_64.S`/`aarch64.S`,
+#         `rt_sys`, `rt_mem`, `rt_obj`, `rt_loader`, `rt_zgc`, `rt_sched`,
+#         `rt_zgc_cycle`, `rt_sync`, `rt_eh`, `rt_api`) and stages all 11 `.cjo`
+#         modules.
 #       - Compiles out the replaced C++ TypeInfo leaf definitions in
 #         CompilerCalls.cpp and CommonAlias.h under `CJCJ_SELFHOST_TYPEINFO_LEAF=1`.
 #         (Legacy C++ ZGC/CJThread/Mutex/Monitor entrypoints remain intact with
@@ -29,32 +33,243 @@
 #         ELF `--defsym` aliases (`CJ_MCC_*` / `MCC_*` -> `_CN6rt_obj*`) so
 #         unmigrated C++ callers and prebuilt binaries resolve to the exact
 #         same pure-Cangjie machine code address with 0 wrapper instructions.
-#   OFF: byte-for-byte the C++ runtime (A/B control arm).
+#   OFF (default on macOS, Windows, iOS, Android, OHOS, cross-builds, or CI
+#        Stage-0 runtime builds where `cjc --freestanding` or `cjcj-runtime`
+#        is not yet staged):
+#       - Byte-for-byte the C++ runtime (A/B control arm).
 #
 # Inputs (cache variables; each falls back to the environment variable of the
 # same name so build.py and CI can select them without editing this file):
+#   CJCJ_SELFHOST_RUNTIME           ON|OFF|AUTO (auto-detected when unset)
 #   CJCJ_SELFHOST_CJC               cjc that accepts --freestanding (v0.0.8+)
-#   CJCJ_SELFHOST_CJC_LIBRARY_PATH  LD_LIBRARY_PATH for running that cjc
+#   CJCJ_SELFHOST_CANGJIE_HOME      CANGJIE_HOME for running that host cjc
+#   CJCJ_SELFHOST_CJC_LIBRARY_PATH  LD_LIBRARY_PATH for running that host cjc
 #   CJCJ_RUNTIME_DIR                cjcj-runtime checkout (packages/rt_obj, ...)
+#   CJCJ_SELFHOST_TARGET_ARCH       optional override (x86_64|aarch64)
+#   CJCJ_SELFHOST_LD                optional partial-link `ld`/`ld.lld` override
+#   CJCJ_SELFHOST_OBJCOPY           optional `objcopy`/`llvm-objcopy` override
 #   CJCJ_SELFHOST_EXTENDED_PACKAGES AUTO|ON|OFF (default AUTO)
 #
-# Fail-closed: when ON, a missing cjc, a cjc without --freestanding, or a
-# missing cjcj-runtime package is a configure error, never a silent OFF.
+# Fail-closed: when explicitly `-DCJCJ_SELFHOST_RUNTIME=ON` (or
+# `CJCJ_SELFHOST_RUNTIME=ON` in the environment), an unsupported non-Linux
+# target, a missing `cjc`, a `cjc` without `--freestanding`, or a missing/stale
+# `cjcj-runtime` checkout is ALWAYS a configure `FATAL_ERROR`, never a silent OFF.
 
-set(_cjcj_selfhost_default OFF)
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"
-    AND NOT CMAKE_CROSSCOMPILING
-    AND (NOT DEFINED OHOS_FLAG OR OHOS_FLAG MATCHES 0)
-    AND (NOT DEFINED ANDROID_FLAG OR ANDROID_FLAG MATCHES 0)
-    AND (NOT DEFINED WINDOWS_FLAG OR WINDOWS_FLAG MATCHES 0)
-    AND (NOT DEFINED MACOS_FLAG OR MACOS_FLAG MATCHES 0))
-    set(_cjcj_selfhost_default ON)
+set(_CJCJ_SELFHOST_DIR "${CMAKE_CURRENT_LIST_DIR}")
+get_filename_component(_CJCJ_RUNTIME_CMAKE_ROOT "${_CJCJ_SELFHOST_DIR}/../.." ABSOLUTE)
+
+macro(_cjcj_normalize_arch raw_arch out_var)
+    string(TOLOWER "${raw_arch}" _cjcj_arch_lc)
+    if (_cjcj_arch_lc MATCHES "^(x86_64|amd64)$")
+        set(${out_var} "x86_64")
+    elseif (_cjcj_arch_lc MATCHES "^(aarch64|arm64)$")
+        set(${out_var} "aarch64")
+    else()
+        set(${out_var} "")
+    endif()
+endmacro()
+
+function(_cjcj_detect_target out_supported out_host_arch out_target_arch out_triple out_asm_rel out_reason)
+    _cjcj_normalize_arch("${CMAKE_HOST_SYSTEM_PROCESSOR}" _host_arch)
+
+    set(_raw_target_arch "")
+    if (DEFINED CJCJ_SELFHOST_TARGET_ARCH AND NOT "${CJCJ_SELFHOST_TARGET_ARCH}" STREQUAL "")
+        set(_raw_target_arch "${CJCJ_SELFHOST_TARGET_ARCH}")
+    elseif (DEFINED ENV{CJCJ_SELFHOST_TARGET_ARCH} AND NOT "$ENV{CJCJ_SELFHOST_TARGET_ARCH}" STREQUAL "")
+        set(_raw_target_arch "$ENV{CJCJ_SELFHOST_TARGET_ARCH}")
+    elseif (DEFINED CMAKE_C_COMPILER_TARGET AND "${CMAKE_C_COMPILER_TARGET}" MATCHES "^(aarch64|arm64)([-_]|$)")
+        set(_raw_target_arch "aarch64")
+    elseif (DEFINED CMAKE_C_COMPILER_TARGET AND "${CMAKE_C_COMPILER_TARGET}" MATCHES "^(x86_64|amd64)([-_]|$)")
+        set(_raw_target_arch "x86_64")
+    else()
+        set(_raw_target_arch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    _cjcj_normalize_arch("${_raw_target_arch}" _target_arch)
+
+    set(_supported OFF)
+    set(_triple "")
+    set(_asm_rel "")
+    set(_reason "")
+
+    if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        OR APPLE OR WIN32
+        OR (DEFINED MACOS_FLAG AND NOT "${MACOS_FLAG}" STREQUAL "" AND NOT "${MACOS_FLAG}" STREQUAL "0")
+        OR (DEFINED WINDOWS_FLAG AND NOT "${WINDOWS_FLAG}" STREQUAL "" AND NOT "${WINDOWS_FLAG}" STREQUAL "0")
+        OR (DEFINED OHOS_FLAG AND NOT "${OHOS_FLAG}" STREQUAL "" AND NOT "${OHOS_FLAG}" STREQUAL "0")
+        OR (DEFINED ANDROID_FLAG AND NOT "${ANDROID_FLAG}" STREQUAL "" AND NOT "${ANDROID_FLAG}" STREQUAL "0")
+        OR (DEFINED IOS_FLAG AND NOT "${IOS_FLAG}" STREQUAL "" AND NOT "${IOS_FLAG}" STREQUAL "0")
+        OR (DEFINED IOS_SIMULATOR_FLAG AND NOT "${IOS_SIMULATOR_FLAG}" STREQUAL "" AND NOT "${IOS_SIMULATOR_FLAG}" STREQUAL "0")
+        OR MRT_GC_UNIT_OHOS_HOST)
+        set(_reason "target '${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}' is not native Linux GNU ELF (MACOS_FLAG='${MACOS_FLAG}' WINDOWS_FLAG='${WINDOWS_FLAG}' OHOS_FLAG='${OHOS_FLAG}' ANDROID_FLAG='${ANDROID_FLAG}' IOS_FLAG='${IOS_FLAG}')")
+    elseif (NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" OR "${_host_arch}" STREQUAL "")
+        set(_reason "host '${CMAKE_HOST_SYSTEM_NAME}/${CMAKE_HOST_SYSTEM_PROCESSOR}' cannot execute Linux host cjc")
+    elseif ("${_target_arch}" STREQUAL "x86_64")
+        set(_supported ON)
+        set(_triple "x86_64-unknown-linux-gnu")
+        set(_asm_rel "packages/rt_asm/src/x86_64.S")
+    elseif ("${_target_arch}" STREQUAL "aarch64")
+        set(_supported ON)
+        set(_triple "aarch64-unknown-linux-gnu")
+        set(_asm_rel "packages/rt_asm/src/aarch64.S")
+    else()
+        set(_reason "target architecture '${_raw_target_arch}' (CMAKE_SYSTEM_PROCESSOR='${CMAKE_SYSTEM_PROCESSOR}') is not x86_64 or aarch64")
+    endif()
+
+    set(${out_supported} "${_supported}" PARENT_SCOPE)
+    set(${out_host_arch} "${_host_arch}" PARENT_SCOPE)
+    set(${out_target_arch} "${_target_arch}" PARENT_SCOPE)
+    set(${out_triple} "${_triple}" PARENT_SCOPE)
+    set(${out_asm_rel} "${_asm_rel}" PARENT_SCOPE)
+    set(${out_reason} "${_reason}" PARENT_SCOPE)
+endfunction()
+
+function(_cjcj_resolve_inputs host_arch out_cjc out_cjhome out_cjc_ld out_rt_dir)
+    set(_cjc_val "${CJCJ_SELFHOST_CJC}")
+    if (NOT _cjc_val)
+        if (DEFINED ENV{CJCJ_SELFHOST_CJC} AND NOT "$ENV{CJCJ_SELFHOST_CJC}" STREQUAL "")
+            set(_cjc_val "$ENV{CJCJ_SELFHOST_CJC}")
+        elseif (DEFINED ENV{CANGJIE_HOME} AND EXISTS "$ENV{CANGJIE_HOME}/bin/cjc")
+            set(_cjc_val "$ENV{CANGJIE_HOME}/bin/cjc")
+        else()
+            find_program(_cjc_found NAMES cjc NO_CACHE)
+            if (_cjc_found)
+                set(_cjc_val "${_cjc_found}")
+            endif()
+        endif()
+    endif()
+
+    set(_cjhome_val "${CJCJ_SELFHOST_CANGJIE_HOME}")
+    if (NOT _cjhome_val)
+        if (DEFINED ENV{CJCJ_SELFHOST_CANGJIE_HOME} AND NOT "$ENV{CJCJ_SELFHOST_CANGJIE_HOME}" STREQUAL "")
+            set(_cjhome_val "$ENV{CJCJ_SELFHOST_CANGJIE_HOME}")
+        elseif (DEFINED ENV{CANGJIE_HOME} AND NOT "$ENV{CANGJIE_HOME}" STREQUAL "")
+            set(_cjhome_val "$ENV{CANGJIE_HOME}")
+        elseif (_cjc_val)
+            get_filename_component(_cjc_bin "${_cjc_val}" DIRECTORY)
+            get_filename_component(_cjhome_val "${_cjc_bin}/.." ABSOLUTE)
+        endif()
+    endif()
+
+    set(_cjc_ld_val "${CJCJ_SELFHOST_CJC_LIBRARY_PATH}")
+    if (NOT _cjc_ld_val)
+        if (DEFINED ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH} AND NOT "$ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH}" STREQUAL "")
+            set(_cjc_ld_val "$ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH}")
+        elseif (_cjhome_val AND NOT "${host_arch}" STREQUAL "")
+            set(_host_tuple "linux_${host_arch}_cjnative")
+            set(_cjc_ld_val "${_cjhome_val}/runtime/lib/${_host_tuple}:${_cjhome_val}/lib/${_host_tuple}:${_cjhome_val}/third_party/llvm/lib")
+            if (DEFINED ENV{LD_LIBRARY_PATH} AND NOT "$ENV{LD_LIBRARY_PATH}" STREQUAL "")
+                string(APPEND _cjc_ld_val ":$ENV{LD_LIBRARY_PATH}")
+            endif()
+        endif()
+    endif()
+
+    set(_rt_dir_val "${CJCJ_RUNTIME_DIR}")
+    if (NOT _rt_dir_val)
+        if (DEFINED ENV{CJCJ_RUNTIME_DIR} AND NOT "$ENV{CJCJ_RUNTIME_DIR}" STREQUAL "")
+            set(_rt_dir_val "$ENV{CJCJ_RUNTIME_DIR}")
+        else()
+            set(_rt_candidates
+                "${_CJCJ_SELFHOST_DIR}/cjcj-runtime"
+                "${_CJCJ_RUNTIME_CMAKE_ROOT}/../third_party/cjcj-runtime"
+                "${_CJCJ_RUNTIME_CMAKE_ROOT}/../cjcj-runtime"
+                "${_CJCJ_RUNTIME_CMAKE_ROOT}/../../cjcj-runtime")
+            set(_fallback_with_file "")
+            foreach(_cand_raw IN LISTS _rt_candidates)
+                get_filename_component(_cand "${_cand_raw}" ABSOLUTE)
+                if (EXISTS "${_cand}/packages/rt_obj/object_header.cj")
+                    if ("${_fallback_with_file}" STREQUAL "")
+                        set(_fallback_with_file "${_cand}")
+                    endif()
+                    file(STRINGS "${_cand}/packages/rt_obj/object_header.cj" _abi_hit
+                         REGEX "func[ \t]+rtObjGetObjClass" LIMIT_COUNT 1)
+                    if (_abi_hit)
+                        set(_rt_dir_val "${_cand}")
+                        break()
+                    endif()
+                endif()
+            endforeach()
+            if (NOT _rt_dir_val)
+                if (NOT "${_fallback_with_file}" STREQUAL "")
+                    set(_rt_dir_val "${_fallback_with_file}")
+                else()
+                    get_filename_component(_rt_dir_val "${_CJCJ_RUNTIME_CMAKE_ROOT}/../../cjcj-runtime" ABSOLUTE)
+                endif()
+            endif()
+        endif()
+    endif()
+
+    set(${out_cjc} "${_cjc_val}" PARENT_SCOPE)
+    set(${out_cjhome} "${_cjhome_val}" PARENT_SCOPE)
+    set(${out_cjc_ld} "${_cjc_ld_val}" PARENT_SCOPE)
+    set(${out_rt_dir} "${_rt_dir_val}" PARENT_SCOPE)
+endfunction()
+
+# Determine whether the caller explicitly passed CJCJ_SELFHOST_RUNTIME (CLI/cache/env)
+# or left it to platform/CI auto-detection.
+set(_cjcj_requested_mode "")
+get_property(_cjcj_cache_type CACHE CJCJ_SELFHOST_RUNTIME PROPERTY TYPE)
+get_property(_cjcj_cache_help CACHE CJCJ_SELFHOST_RUNTIME PROPERTY HELPSTRING)
+if (DEFINED CJCJ_SELFHOST_RUNTIME AND NOT _cjcj_cache_type)
+    set(_cjcj_requested_mode "${CJCJ_SELFHOST_RUNTIME}")
+elseif (_cjcj_cache_type AND (_cjcj_cache_help STREQUAL "No help, variable specified on the command line."
+                              OR NOT _CJCJ_SELFHOST_AUTO_DEFAULTED))
+    set(_cjcj_requested_mode "$CACHE{CJCJ_SELFHOST_RUNTIME}")
+elseif (DEFINED ENV{CJCJ_SELFHOST_RUNTIME} AND NOT "$ENV{CJCJ_SELFHOST_RUNTIME}" STREQUAL "")
+    set(_cjcj_requested_mode "$ENV{CJCJ_SELFHOST_RUNTIME}")
 endif()
-if (DEFINED ENV{CJCJ_SELFHOST_RUNTIME} AND NOT "$ENV{CJCJ_SELFHOST_RUNTIME}" STREQUAL "")
-    set(_cjcj_selfhost_default "$ENV{CJCJ_SELFHOST_RUNTIME}")
+
+string(TOUPPER "${_cjcj_requested_mode}" _cjcj_requested_upper)
+_cjcj_detect_target(_cjcj_target_ok _cjcj_host_arch _cjcj_target_arch _cjcj_target_triple _cjcj_rt_asm_rel _cjcj_target_reason)
+
+set(_cjcj_auto_off_reason "")
+if ("${_cjcj_requested_upper}" STREQUAL "" OR "${_cjcj_requested_upper}" STREQUAL "AUTO")
+    set(_CJCJ_SELFHOST_AUTO_DEFAULTED ON CACHE INTERNAL "CJCJ_SELFHOST_RUNTIME was resolved automatically")
+    set(_cjcj_resolved_bool OFF)
+    if (NOT _cjcj_target_ok)
+        set(_cjcj_auto_off_reason "${_cjcj_target_reason}")
+    elseif (CMAKE_CROSSCOMPILING OR NOT "${_cjcj_host_arch}" STREQUAL "${_cjcj_target_arch}")
+        set(_cjcj_auto_off_reason "cross-compiling (${_cjcj_host_arch} -> ${_cjcj_target_arch})")
+    else()
+        _cjcj_resolve_inputs("${_cjcj_host_arch}" _probe_cjc _probe_cjhome _probe_cjc_ld _probe_rt_dir)
+        if (NOT EXISTS "${_probe_rt_dir}/packages/rt_obj/object_header.cj")
+            set(_cjcj_auto_off_reason "cjcj-runtime checkout not found at '${_probe_rt_dir}'")
+        else()
+            file(STRINGS "${_probe_rt_dir}/packages/rt_obj/object_header.cj" _probe_abi_hit
+                 REGEX "func[ \t]+rtObjGetObjClass" LIMIT_COUNT 1)
+            if (NOT _probe_abi_hit)
+                set(_cjcj_auto_off_reason "cjcj-runtime at '${_probe_rt_dir}' lacks Pure-Cangjie ABI rtObjGetObjClass (needs >= 12dd43ca3a)")
+            elseif (NOT _probe_cjc OR NOT EXISTS "${_probe_cjc}")
+                set(_cjcj_auto_off_reason "host cjc not found (set CJCJ_SELFHOST_CJC or CANGJIE_HOME)")
+            else()
+                execute_process(
+                    COMMAND ${CMAKE_COMMAND} -E env
+                        "LD_LIBRARY_PATH=${_probe_cjc_ld}"
+                        "CANGJIE_HOME=${_probe_cjhome}"
+                        "${_probe_cjc}" --help
+                    OUTPUT_VARIABLE _probe_help
+                    ERROR_QUIET
+                    RESULT_VARIABLE _probe_rc)
+                if (_probe_rc EQUAL 0 AND _probe_help MATCHES "--freestanding")
+                    set(_cjcj_resolved_bool ON)
+                else()
+                    set(_cjcj_auto_off_reason "cjc '${_probe_cjc}' does not run or lacks --freestanding (rc=${_probe_rc})")
+                endif()
+            endif()
+        endif()
+    endif()
+    set(CJCJ_SELFHOST_RUNTIME "${_cjcj_resolved_bool}" CACHE BOOL
+        "Link pure-Cangjie cjcj-runtime ABI exports into libcangjie-runtime" FORCE)
+else()
+    set(_CJCJ_SELFHOST_AUTO_DEFAULTED OFF CACHE INTERNAL "CJCJ_SELFHOST_RUNTIME was explicitly set by caller")
+    if (_cjcj_requested_mode)
+        set(_cjcj_explicit_bool ON)
+    else()
+        set(_cjcj_explicit_bool OFF)
+    endif()
+    set(CJCJ_SELFHOST_RUNTIME "${_cjcj_explicit_bool}" CACHE BOOL
+        "Link pure-Cangjie cjcj-runtime ABI exports into libcangjie-runtime" FORCE)
 endif()
-option(CJCJ_SELFHOST_RUNTIME "Link pure-Cangjie cjcj-runtime ABI exports into libcangjie-runtime"
-       ${_cjcj_selfhost_default})
+
 option(CJCJ_SELFHOST_LEGACY_C_ALIASES
        "Emit zero-byte ELF --defsym aliases (CJ_MCC_*/MCC_* -> _CN6rt_obj*) for unmigrated C++/prebuilt callers"
        ON)
@@ -326,52 +541,31 @@ set(CJCJ_SELFHOST_EXTENDED_STUBS
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
-        message(STATUS "CJCJ_SELFHOST_RUNTIME=OFF: C++ runtime only (control arm)")
+        if (NOT "${_cjcj_auto_off_reason}" STREQUAL "")
+            message(STATUS "CJCJ_SELFHOST_RUNTIME=OFF (auto: ${_cjcj_auto_off_reason}; "
+                "pass -DCJCJ_SELFHOST_RUNTIME=ON -DCJCJ_RUNTIME_DIR=<dir> -DCJCJ_SELFHOST_CJC=<cjc> "
+                "to require pure-Cangjie selfhost fail-closed)")
+        else()
+            message(STATUS "CJCJ_SELFHOST_RUNTIME=OFF: C++ runtime only (control arm)")
+        endif()
         return()
     endif()
 
-    if (NOT CJCJ_SELFHOST_CJC)
-        if (DEFINED ENV{CJCJ_SELFHOST_CJC} AND NOT "$ENV{CJCJ_SELFHOST_CJC}" STREQUAL "")
-            set(_cjc_cand "$ENV{CJCJ_SELFHOST_CJC}")
-        elseif (DEFINED ENV{CANGJIE_HOME} AND EXISTS "$ENV{CANGJIE_HOME}/bin/cjc")
-            set(_cjc_cand "$ENV{CANGJIE_HOME}/bin/cjc")
-        else()
-            find_program(_cjc_cand NAMES cjc)
-        endif()
-        if (_cjc_cand)
-            set(CJCJ_SELFHOST_CJC "${_cjc_cand}" CACHE FILEPATH "cjc with --freestanding" FORCE)
-        endif()
-    endif()
-    if (NOT CJCJ_SELFHOST_CANGJIE_HOME)
-        if (DEFINED ENV{CJCJ_SELFHOST_CANGJIE_HOME} AND NOT "$ENV{CJCJ_SELFHOST_CANGJIE_HOME}" STREQUAL "")
-            set(_cjhome "$ENV{CJCJ_SELFHOST_CANGJIE_HOME}")
-        elseif (DEFINED ENV{CANGJIE_HOME} AND NOT "$ENV{CANGJIE_HOME}" STREQUAL "")
-            set(_cjhome "$ENV{CANGJIE_HOME}")
-        elseif (CJCJ_SELFHOST_CJC)
-            get_filename_component(_cjc_bin "${CJCJ_SELFHOST_CJC}" DIRECTORY)
-            get_filename_component(_cjhome "${_cjc_bin}/.." ABSOLUTE)
-        endif()
-        set(CJCJ_SELFHOST_CANGJIE_HOME "${_cjhome}" CACHE PATH "CANGJIE_HOME for CJCJ_SELFHOST_CJC" FORCE)
-    endif()
-    if (NOT CJCJ_SELFHOST_CJC_LIBRARY_PATH)
-        if (DEFINED ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH} AND NOT "$ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH}" STREQUAL "")
-            set(_cjc_ld "$ENV{CJCJ_SELFHOST_CJC_LIBRARY_PATH}")
-        elseif (CJCJ_SELFHOST_CANGJIE_HOME)
-            set(_cjc_ld "${CJCJ_SELFHOST_CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative:${CJCJ_SELFHOST_CANGJIE_HOME}/third_party/llvm/lib")
-        endif()
-        set(CJCJ_SELFHOST_CJC_LIBRARY_PATH "${_cjc_ld}" CACHE STRING
-            "LD_LIBRARY_PATH for CJCJ_SELFHOST_CJC" FORCE)
-    endif()
-    if (NOT CJCJ_RUNTIME_DIR)
-        if (DEFINED ENV{CJCJ_RUNTIME_DIR})
-            set(_dir "$ENV{CJCJ_RUNTIME_DIR}")
-        else()
-            get_filename_component(_dir "${CMAKE_SOURCE_DIR}/../../cjcj-runtime" ABSOLUTE)
-        endif()
-        set(CJCJ_RUNTIME_DIR "${_dir}" CACHE PATH "cjcj-runtime checkout" FORCE)
+    set(_hint "pass -DCJCJ_SELFHOST_RUNTIME=OFF (or CJCJ_SELFHOST_RUNTIME=OFF) for the C++-only runtime")
+    if (NOT _cjcj_target_ok)
+        message(FATAL_ERROR "CJCJ_SELFHOST_RUNTIME=ON requires a Linux x86_64 or aarch64 ELF target: "
+            "${_cjcj_target_reason}. ${_hint}")
     endif()
 
-    set(_hint "pass -DCJCJ_SELFHOST_RUNTIME=OFF (or CJCJ_SELFHOST_RUNTIME=OFF) for the C++-only runtime")
+    _cjcj_resolve_inputs("${_cjcj_host_arch}" _resolved_cjc _resolved_cjhome _resolved_cjc_ld _resolved_rt_dir)
+    if (_resolved_cjc)
+        set(CJCJ_SELFHOST_CJC "${_resolved_cjc}" CACHE FILEPATH "cjc with --freestanding" FORCE)
+    endif()
+    set(CJCJ_SELFHOST_CANGJIE_HOME "${_resolved_cjhome}" CACHE PATH "CANGJIE_HOME for CJCJ_SELFHOST_CJC" FORCE)
+    set(CJCJ_SELFHOST_CJC_LIBRARY_PATH "${_resolved_cjc_ld}" CACHE STRING
+        "LD_LIBRARY_PATH for CJCJ_SELFHOST_CJC" FORCE)
+    set(CJCJ_RUNTIME_DIR "${_resolved_rt_dir}" CACHE PATH "cjcj-runtime checkout" FORCE)
+
     if (NOT CJCJ_SELFHOST_CJC OR NOT EXISTS "${CJCJ_SELFHOST_CJC}")
         message(FATAL_ERROR "CJCJ_SELFHOST_RUNTIME=ON needs CJCJ_SELFHOST_CJC (a cjc with --freestanding); "
             "got '${CJCJ_SELFHOST_CJC}'. ${_hint}")
@@ -388,21 +582,36 @@ function(cjcj_selfhost_configure)
     if (NOT EXISTS "${_rt_obj_src}")
         message(FATAL_ERROR "CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' has no packages/rt_obj/object_header.cj. ${_hint}")
     endif()
+    file(STRINGS "${_rt_obj_src}" _rt_obj_abi_hit REGEX "func[ \t]+rtObjGetObjClass" LIMIT_COUNT 1)
+    if (NOT _rt_obj_abi_hit)
+        message(FATAL_ERROR "CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' has packages/rt_obj/object_header.cj "
+            "without Pure-Cangjie ABI exports (rtObjGetObjClass; requires cjcj-runtime >= 12dd43ca3a). ${_hint}")
+    endif()
 
     set(_out "${CMAKE_BINARY_DIR}/cjcj_selfhost")
     set(_mod_out "${_out}/modules")
     set(_stage_mod_out "${CMAKE_BINARY_DIR}/runtime-staging/modules")
-    set(_bridge_src "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/cjcj_abi_bridge.S")
-    set(_cjc ${CMAKE_COMMAND} -E env ${_env} "${CJCJ_SELFHOST_CJC}" --freestanding -O2)
+    set(_bridge_src "${_CJCJ_SELFHOST_DIR}/cjcj_abi_bridge.S")
+    set(_cjc ${CMAKE_COMMAND} -E env ${_env} "${CJCJ_SELFHOST_CJC}"
+        --freestanding "--target=${_cjcj_target_triple}" -O2)
     file(MAKE_DIRECTORY "${_out}" "${_mod_out}" "${_stage_mod_out}")
 
-    # Probe cross-package `--freestanding -O2` support for `rt_mem` + `rt_sync` +
-    # `rt_loader` + `rt_eh` (requires FreestandingCore export-map fix `2652075404`).
+    set(_cjcj_asm_flags)
+    if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+        if (CMAKE_C_COMPILER_TARGET)
+            list(APPEND _cjcj_asm_flags "--target=${CMAKE_C_COMPILER_TARGET}")
+        else()
+            list(APPEND _cjcj_asm_flags "--target=${_cjcj_target_triple}")
+        endif()
+    endif()
+
+    # Probe cross-package `--freestanding --target=<triple> -O2` support for
+    # `rt_mem` + `rt_sync` + `rt_loader` + `rt_eh` (requires FreestandingCore fix `2652075404`).
     set(_enable_extended OFF)
     string(TOUPPER "${CJCJ_SELFHOST_EXTENDED_PACKAGES}" _ext_mode)
     if (NOT _ext_mode STREQUAL "OFF")
         set(_has_ext_srcs ON)
-        foreach(_rel "packages/rt_asm/src/x86_64.S" "packages/rt_sys/src/syscall_linux.cj"
+        foreach(_rel "${_cjcj_rt_asm_rel}" "packages/rt_sys/src/syscall_linux.cj"
                      "packages/rt_mem/src/raw_ptr.cj" "packages/rt_loader/src/image_registry.cj"
                      "packages/rt_zgc/src/z_address.cj" "packages/rt_sched/work_deque.cj"
                      "packages/rt_zgc_cycle/src/z_driver.cj" "packages/rt_sync/src/sync_primitives.cj"
@@ -432,12 +641,14 @@ function(cjcj_selfhost_configure)
                 set(_enable_extended ON)
             elseif (_ext_mode STREQUAL "ON")
                 message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_SELFHOST_CJC='${CJCJ_SELFHOST_CJC}' "
-                    "failed cross-package --freestanding CPointer probe (needs FreestandingCore fix 2652075404): ${_pb_err}")
+                    "failed cross-package --freestanding CPointer probe for ${_cjcj_target_triple} "
+                    "(needs FreestandingCore fix 2652075404): ${_pb_err}")
             else()
                 message(STATUS "CJCJ_SELFHOST_EXTENDED_PACKAGES=AUTO: cjc lacks cross-package --freestanding rt_mem support; exporting rt_obj only")
             endif()
         elseif (_ext_mode STREQUAL "ON")
-            message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' lacks all 11 native cjcj-runtime package sources")
+            message(FATAL_ERROR "CJCJ_SELFHOST_EXTENDED_PACKAGES=ON requested, but CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' "
+                "lacks ${_cjcj_rt_asm_rel} or all 11 native cjcj-runtime package sources")
         endif()
     endif()
 
@@ -480,21 +691,58 @@ function(cjcj_selfhost_configure)
     endif()
 
     file(WRITE "${_keep_file}" "${_keep_lines}")
-    find_program(_cjcj_ld NAMES ld REQUIRED)
-    find_program(_cjcj_objcopy NAMES objcopy llvm-objcopy REQUIRED)
 
-    # Assemble freestanding package lifecycle stubs + internal x86_64 atomic load helpers.
+    set(_llvm_bin_hints)
+    if (CJCJ_SELFHOST_CANGJIE_HOME AND EXISTS "${CJCJ_SELFHOST_CANGJIE_HOME}/third_party/llvm/bin")
+        list(APPEND _llvm_bin_hints "${CJCJ_SELFHOST_CANGJIE_HOME}/third_party/llvm/bin")
+    endif()
+
+    set(_cjcj_ld "${CJCJ_SELFHOST_LD}")
+    if (NOT _cjcj_ld AND DEFINED ENV{CJCJ_SELFHOST_LD} AND NOT "$ENV{CJCJ_SELFHOST_LD}" STREQUAL "")
+        set(_cjcj_ld "$ENV{CJCJ_SELFHOST_LD}")
+    endif()
+    if (NOT _cjcj_ld)
+        if ("${_cjcj_host_arch}" STREQUAL "${_cjcj_target_arch}")
+            find_program(_cjcj_ld_${_cjcj_target_arch}
+                NAMES ld ld.lld "${_cjcj_target_arch}-linux-gnu-ld"
+                HINTS ${_llvm_bin_hints} REQUIRED)
+        else()
+            find_program(_cjcj_ld_${_cjcj_target_arch}
+                NAMES "${_cjcj_target_arch}-linux-gnu-ld" ld.lld
+                HINTS ${_llvm_bin_hints} REQUIRED)
+        endif()
+        set(_cjcj_ld "${_cjcj_ld_${_cjcj_target_arch}}")
+    endif()
+
+    set(_cjcj_objcopy "${CJCJ_SELFHOST_OBJCOPY}")
+    if (NOT _cjcj_objcopy AND DEFINED ENV{CJCJ_SELFHOST_OBJCOPY} AND NOT "$ENV{CJCJ_SELFHOST_OBJCOPY}" STREQUAL "")
+        set(_cjcj_objcopy "$ENV{CJCJ_SELFHOST_OBJCOPY}")
+    endif()
+    if (NOT _cjcj_objcopy)
+        if ("${_cjcj_host_arch}" STREQUAL "${_cjcj_target_arch}")
+            find_program(_cjcj_objcopy_${_cjcj_target_arch}
+                NAMES objcopy llvm-objcopy "${_cjcj_target_arch}-linux-gnu-objcopy"
+                HINTS ${_llvm_bin_hints} REQUIRED)
+        else()
+            find_program(_cjcj_objcopy_${_cjcj_target_arch}
+                NAMES "${_cjcj_target_arch}-linux-gnu-objcopy" llvm-objcopy
+                HINTS ${_llvm_bin_hints} REQUIRED)
+        endif()
+        set(_cjcj_objcopy "${_cjcj_objcopy_${_cjcj_target_arch}}")
+    endif()
+
+    # Assemble freestanding package lifecycle stubs + internal hardware atomic helpers.
     add_custom_command(
         OUTPUT "${_out}/cjcj_abi_bridge.o"
-        COMMAND "${CMAKE_C_COMPILER}" -c "${_bridge_src}" -o "${_out}/cjcj_abi_bridge.o"
+        COMMAND "${CMAKE_C_COMPILER}" ${_cjcj_asm_flags} -c "${_bridge_src}" -o "${_out}/cjcj_abi_bridge.o"
         WORKING_DIRECTORY "${_out}"
         DEPENDS "${_bridge_src}"
-        COMMENT "Assembling freestanding package lifecycle stubs (cjcj_abi_bridge.S)"
+        COMMENT "Assembling freestanding package lifecycle stubs (${_cjcj_target_arch}: cjcj_abi_bridge.S)"
         VERBATIM)
 
     if (_enable_extended)
         # Full 11-package native pure-Cangjie ABI fold-in:
-        #   rt_asm (+ x86_64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader
+        #   rt_asm (+ x86_64.S / aarch64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader
         #   -> rt_zgc -> rt_sched -> rt_zgc_cycle -> rt_sync -> rt_eh -> rt_api
         file(GLOB _rt_asm_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/*.cj")
         file(GLOB _rt_sys_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sys/src/*.cj")
@@ -521,14 +769,15 @@ function(cjcj_selfhost_configure)
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/work_deque.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/handshake.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/cjthread.cj")
-        set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/x86_64.S")
+        set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/${_cjcj_rt_asm_rel}")
+        set(_rt_asm_o "${_out}/rt_asm_${_cjcj_target_arch}.o")
 
         add_custom_command(
-            OUTPUT "${_out}/rt_asm_x86_64.o"
-            COMMAND "${CMAKE_C_COMPILER}" -c "${_rt_asm_s}" -o "${_out}/rt_asm_x86_64.o"
+            OUTPUT "${_rt_asm_o}"
+            COMMAND "${CMAKE_C_COMPILER}" ${_cjcj_asm_flags} -c "${_rt_asm_s}" -o "${_rt_asm_o}"
             WORKING_DIRECTORY "${_out}"
             DEPENDS "${_rt_asm_s}"
-            COMMENT "Assembling cjcj-runtime rt_asm/src/x86_64.S"
+            COMMENT "Assembling cjcj-runtime ${_cjcj_rt_asm_rel}"
             VERBATIM)
 
         add_custom_command(
@@ -537,7 +786,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_asm.cjo" "${_mod_out}/rt_asm.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_asm_srcs}
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_asm" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_asm" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_sys.a" "${_out}/rt_sys.cjo" "${_mod_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
@@ -545,7 +794,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sys.cjo" "${_mod_out}/rt_sys.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sys_srcs} "${_out}/rt_asm.cjo"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_sys" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_sys" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_mem.a" "${_out}/rt_mem.cjo" "${_mod_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
@@ -553,7 +802,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_mem.cjo" "${_mod_out}/rt_mem.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_mem.cjo" "${_stage_mod_out}/rt_mem.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_mem_srcs} "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_mem" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_mem" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_obj.a" "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
@@ -561,7 +810,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_obj_srcs}
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_loader.a" "${_out}/rt_loader.cjo" "${_mod_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
@@ -569,7 +818,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_loader.cjo" "${_mod_out}/rt_loader.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_loader.cjo" "${_stage_mod_out}/rt_loader.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_loader_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_loader" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_loader" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_zgc.a" "${_out}/rt_zgc.cjo" "${_mod_out}/rt_zgc.cjo" "${_stage_mod_out}/rt_zgc.cjo"
@@ -601,7 +850,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sync_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_sync" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_sync" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_eh.a" "${_out}/rt_eh.cjo" "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
@@ -609,7 +858,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_eh.cjo" "${_mod_out}/rt_eh.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_eh_srcs} "${_out}/rt_loader.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_eh" VERBATIM)
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_eh" VERBATIM)
 
         add_custom_command(
             OUTPUT "${_out}/librt_api.a" "${_out}/rt_api.cjo" "${_mod_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo"
@@ -641,7 +890,7 @@ function(cjcj_selfhost_configure)
                 "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
                 "${_out}/librt_sys.a" "${_out}/librt_asm.a"
                 --end-group
-                "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o"
+                "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o"
                 -o "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
                 "${_out}/cjcj_selfhost_merged.o"
@@ -650,32 +899,32 @@ function(cjcj_selfhost_configure)
                     "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
                     "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
                     "${_out}/librt_sys.a" "${_out}/librt_asm.a"
-                    "${_out}/rt_asm_x86_64.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
-            COMMENT "Linking 11-package pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
+                    "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
+            COMMENT "Linking 11-package pure-Cangjie ABI runtime object (${_cjcj_target_arch}: cjcj_selfhost_merged.o)"
             VERBATIM)
     else()
         # rt_obj-only fallback for pre-2652075404 cjc binaries.
         add_custom_command(
-            OUTPUT "${_out}/rt_obj.o" "${_out}/rt_obj.cjo"
+            OUTPUT "${_out}/librt_obj.a" "${_out}/rt_obj.cjo"
                    "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
             COMMAND ${_cjc} "${_rt_obj_src}" --output-type=staticlib -o "${_out}/librt_obj.a"
-            COMMAND "${CMAKE_AR}" x "${_out}/librt_obj.a" rt_obj.o
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_mod_out}/rt_obj.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo"
             WORKING_DIRECTORY "${_out}"
             DEPENDS "${_rt_obj_src}"
-            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)"
+            COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_obj (pure-Cangjie ABI + rt_obj.cjo)"
             VERBATIM)
         set(_all_cjos "${_mod_out}/rt_obj.cjo" "${_stage_mod_out}/rt_obj.cjo")
         add_custom_command(
             OUTPUT "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_ld}" -r --gc-sections ${_ld_flags}
-                "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" -o "${_out}/cjcj_selfhost_merged.o"
+                --start-group "${_out}/librt_obj.a" --end-group
+                "${_out}/cjcj_abi_bridge.o" -o "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
                 "${_out}/cjcj_selfhost_merged.o"
             WORKING_DIRECTORY "${_out}"
-            DEPENDS "${_out}/rt_obj.o" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
-            COMMENT "Linking pure-Cangjie ABI runtime object (cjcj_selfhost_merged.o)"
+            DEPENDS "${_out}/librt_obj.a" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
+            COMMENT "Linking pure-Cangjie ABI runtime object (${_cjcj_target_arch}: cjcj_selfhost_merged.o)"
             VERBATIM)
     endif()
 
@@ -685,8 +934,10 @@ function(cjcj_selfhost_configure)
     set(CJCJ_SELFHOST_OBJECTS ${_objs} PARENT_SCOPE)
     set(CJCJ_SELFHOST_MODULES_DIR "${_mod_out}" PARENT_SCOPE)
     set(CJCJ_SELFHOST_EXTENDED_ACTIVE "${_enable_extended}" PARENT_SCOPE)
-    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, extended_11pkg=${_enable_extended}, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
-                   "cjc=${CJCJ_SELFHOST_CJC} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
+    set(CJCJ_SELFHOST_TARGET_ARCH_RESOLVED "${_cjcj_target_arch}" PARENT_SCOPE)
+    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, arch=${_cjcj_target_arch}, triple=${_cjcj_target_triple}, "
+                   "extended_11pkg=${_enable_extended}, legacy_aliases=${CJCJ_SELFHOST_LEGACY_C_ALIASES}): "
+                   "cjc=${CJCJ_SELFHOST_CJC} ld=${_cjcj_ld} objcopy=${_cjcj_objcopy} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 
 cjcj_selfhost_configure()
