@@ -17,9 +17,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$WORK"
 [[ -z $(ls -A "$WORK") ]] || fail "$WORK is not empty"
 
-build() { # <dir> <cmake options...>
-  local dir=$1; shift
-  { cmake -G Ninja -S "$SRC" -B "$WORK/$dir" -DCMAKE_C_COMPILER="$LLVM/clang" -DCMAKE_AR="$LLVM/llvm-ar" \
+build() { # <source dir> <dir> <cmake options...>
+  local src=$1 dir=$2; shift 2
+  { cmake -G Ninja -S "$src" -B "$WORK/$dir" -DCMAKE_C_COMPILER="$LLVM/clang" -DCMAKE_AR="$LLVM/llvm-ar" \
       -DCMAKE_RANLIB="$LLVM/llvm-ranlib" -DWASI_SYSROOT="$P2_SDK/third_party/wasi-sysroot" -DCJW_WASIP2=ON "$@" \
     && ninja -j "$JOBS" -C "$WORK/$dir"; } >"$WORK/$dir.log" 2>&1 || { tail -40 "$WORK/$dir.log"; fail "build $dir"; }
 }
@@ -46,8 +46,9 @@ C_HEAP_MARK='GC integrity failure'
 SELFHOST_MARK='self-hosted heap failure'
 
 echo "[1/4] build the runtime with CJW_SELFHOST_HEAP=OFF (control) and default ON"
-build off -DCJW_SELFHOST_HEAP=OFF
-build on -DCJW_CJC="$P2_SDK/bin/cjc" -DCJW_CANGJIE_HOME="$P2_SDK"
+build "$SRC" off -DCJW_SELFHOST_HEAP=OFF
+ON_OPTIONS=(-DCJW_CJC="$P2_SDK/bin/cjc" -DCJW_CANGJIE_HOME="$P2_SDK")
+build "$SRC" on "${ON_OPTIONS[@]}"
 OFF=$WORK/off/libcangjie-runtime.a; ON=$WORK/on/libcangjie-runtime.a
 
 echo "[2/4] archive symbols"
@@ -60,6 +61,13 @@ for symbol in cjw_heap_alloc cjw_alloc cjw_gc_collect cjw_finalizers_drain cjw_s
   [[ $(owner "$ON" "$symbol") == rt_wasm.o ]] || fail "$symbol is not defined by rt_wasm.o"
   [[ $(owner "$OFF" "$symbol") == CjWasmHeap.c.o ]] || fail "$symbol is not defined by CjWasmHeap.c.o with the option OFF"
 done
+# A cjc with --freestanding compiles the allocation entry points without C forwarders.
+if grep -q -- --freestanding <<<"$("$P2_SDK/bin/cjc" --help 2>&1)"; then
+  for symbol in $(exports "$OFF" | grep -E '^CJ_MCC_(New(Pinned|WeakRef)?Object|New(Obj)?Array.*|OnFinalizerCreated)$'); do
+    [[ $(owner "$ON" "$symbol") == rt_wasm.o ]] || fail "$symbol is not defined by rt_wasm.o"
+  done
+  ! exports "$ON" | grep '^cjw_mcc_' || fail "ON archive contains allocation forwarders"
+fi
 echo "  ON: $(exports "$ON" | grep -c .) runtime symbols, none missing; the heap is rt_wasm.o"
 
 echo "[3/4] live run"
@@ -85,8 +93,8 @@ echo "  on.wasm carries the self-hosted heap and no CjWasmHeap.c string"
 echo "[4/4] each broken collector must fail the live run"
 mutate() { # <name> <file> <exact line> <replacement>
   local dir=$WORK/mut-$1 rc=0
-  mkdir -p "$dir"; cp "$SRC"/selfhost/*.cj "$dir/"
-  python3 - "$dir/$2" "$3" "$4" <<'PY' || fail "mutation $1 does not apply"
+  mkdir -p "$dir"; cp -r "$SRC" "$dir/src"
+  python3 - "$dir/src/selfhost/$2" "$3" "$4" <<'PY' || fail "mutation $1 does not apply"
 import sys
 path, old, new = sys.argv[1:]
 lines = open(path).read().split('\n')
@@ -95,15 +103,13 @@ assert len(hits) >= 1, old
 for i in hits: lines[i] = new
 open(path, 'w').write('\n'.join(lines))
 PY
-  (cd "$dir" && CANGJIE_HOME=$P2_SDK "$P2_SDK/bin/cjc" --target=wasm32-wasip2 --output-type=staticlib -O2 \
-      wasm_heap.cj wasm_roots.cj wasm_gc.cj -o librt_wasm.a && "$LLVM/llvm-ar" x librt_wasm.a rt_wasm.o \
-    && cp "$ON" runtime.a && "$LLVM/llvm-ar" r runtime.a rt_wasm.o) >"$dir/build.log" 2>&1 || { tail -20 "$dir/build.log"; fail "build mutation $1"; }
-  link_program "$dir/runtime.a" "view-mut-$1" "$WORK/mut-$1.wasm"
+  build "$dir/src" "mut-$1/build" "${ON_OPTIONS[@]}"
+  link_program "$dir/build/libcangjie-runtime.a" "view-mut-$1" "$WORK/mut-$1.wasm"
   run "$WORK/mut-$1.wasm" "$dir/out" --env CJ_WASM_GC_POISON=1 || rc=$?
   [[ $rc != 0 ]] || fail "mutation $1 survived"
   echo "  $1: exit $rc; $(grep -am1 -E '^FAIL|heap failure|memory fault|wasm trap' "$dir/out" | cut -c1-110)"
 }
-mutate no-roots wasm_roots.cj 'cjw_selfhost_trace_roots()' ''
+mutate no-roots wasm_roots.cj 'traceRuntimeRoots()' ''
 mutate no-weak-clear wasm_gc.cj 'clearWeakRefs()' ''
 mutate no-finalizers wasm_gc.cj 'selectFinalizable()' ''
 mutate null-alloc wasm_heap.cj 'return cjw_heap_alloc(size)' 'return 0u32'

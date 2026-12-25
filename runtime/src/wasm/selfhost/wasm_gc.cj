@@ -616,7 +616,7 @@ func selectFinalizable(): Unit {
 @OverflowWrapping
 public func cjw_finalizers_drain(): Unit {
     if (g_npending == 0u32 || g_inGc != 0u8 || g_draining != 0u8) { return }
-    if (unsafe { cjw_selfhost_drain_blocked() } != 0i32) { return }
+    if (unsafe { cjw_in_exclusive_scope() }) { return }
     if (g_pendingHead >= g_npending) {
         g_pendingHead = 0u32
         g_npending = 0u32
@@ -639,7 +639,7 @@ public func cjw_finalizers_drain(): Unit {
             cjw_selfhost_invoke_finalizer(obj, method)
             g_drainingObj = 0u32
             // A finalizer can leave a new exclusive fiber suspended; keep the rest queued.
-            if (g_pendingHead < g_npending && cjw_selfhost_drain_blocked() != 0i32) {
+            if (g_pendingHead < g_npending && cjw_in_exclusive_scope()) {
                 g_draining = 0u8
                 return
             }
@@ -877,6 +877,29 @@ public func cjw_gc_collect(): UInt32 {
     unsafe { cjw_finalizers_drain() }
     return UInt32(freed)
 }
+
+@C
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_collect(): Unit {
+    unsafe { let _ = cjw_gc_collect() }
+}
+
+@C
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_arena_bytes(): UInt32 {
+    return UInt32(g_stats_liveBytes)
+}
+
+// The self-hosted heap has no per-thread buffers to return.
+@C
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_tlab_return(_: UInt32): Unit {}
 
 @C
 @NoHeapAlloc

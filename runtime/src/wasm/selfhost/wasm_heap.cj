@@ -33,11 +33,17 @@ foreign func cjw_selfhost_memory_grow(pages: UInt32): UInt32
 foreign func cjw_selfhost_memory_size(): UInt32
 foreign func cjw_selfhost_env(which: UInt32): UInt32
 foreign func cjw_selfhost_now_us(): UInt64
-foreign func cjw_selfhost_trace_roots(): Unit
-foreign func cjw_selfhost_drain_blocked(): Int32
 foreign func cjw_selfhost_invoke_finalizer(obj: UInt32, method: UInt32): Unit
 foreign func cjw_selfhost_gc_hook(phase: Int32): Unit
 foreign func cjw_selfhost_alloc_redzone(size: UInt32): UInt32
+
+// Implemented by CjWasmThreads.c, CjWasmJspi.c and CjWasmHandles.c.
+foreign func cjw_in_exclusive_scope(): Bool
+foreign func cjw_context(): CPointer<Unit>
+foreign func cjw_trace_contexts(chain: CFunc<(UInt32) -> Unit>, root: CFunc<(UInt32, UInt32) -> Unit>): Unit
+foreign func cjw_trace_suspended(chain: CFunc<(UInt32) -> Unit>, root: CFunc<(UInt32, UInt32) -> Unit>): Unit
+foreign func cjw_trace_handles(root: CFunc<(UInt32, UInt32) -> Unit>): Unit
+
 public const CJW_WASM_PAGE: UInt32 = 65536u32
 public const CJW_BLOCK_SHIFT: UInt32 = 12u32
 public const CJW_BLOCK_BYTES: UInt32 = 4096u32        // 1 << 12
@@ -1156,10 +1162,8 @@ public func cjw_heap_object_bytes(p: UInt32): UInt32 {
 }
 
 // ---- Compiler Allocation Entry Points (CjWasmRuntime.c:34-86) -----------------
-// NOTE: Prefixed `cjw_mcc_*` so this PoC compiles & executes on the x86_64 host without colliding
-// with cjc's host-runtime `CJ_MCC_NewObject`/`CJ_MCC_NewArray*` declarations (which return
-// `ptr addrspace(1)` during package-init lowering and trigger CallBase::setCalledFunction assertion).
-// On a freestanding wasm32 target build, these export as `CJ_MCC_NewObject` / `CJ_MCC_NewArray*` 1:1.
+// Allocation entry points that compiled code calls by name. --freestanding cjc accepts these
+// definitions; CMakeLists.txt renames them to cjw_mcc_* for a cjc without that option.
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
@@ -1209,7 +1213,7 @@ func newArrayOf(arrayInfo: UInt32, nElems: Int64, elemBytes: UInt32): UInt32 {
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewObject(typeInfo: UInt32, size: UInt32): UInt32 {
+public func CJ_MCC_NewObject(typeInfo: UInt32, size: UInt32): UInt32 {
     let allocSize = if (size < CJW_OBJECT_HEADER_SIZE) { CJW_OBJECT_HEADER_SIZE } else { size }
     let obj = unsafe { cjw_alloc(allocSize, CJW_GRANULE) }
     if (obj == 0u32) { return 0u32 }
@@ -1221,23 +1225,23 @@ public func cjw_mcc_NewObject(typeInfo: UInt32, size: UInt32): UInt32 {
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewPinnedObject(typeInfo: UInt32, size: UInt32): UInt32 {
-    unsafe { return cjw_mcc_NewObject(typeInfo, size) }
+public func CJ_MCC_NewPinnedObject(typeInfo: UInt32, size: UInt32): UInt32 {
+    unsafe { return CJ_MCC_NewObject(typeInfo, size) }
 }
 
 @C
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewWeakRefObject(typeInfo: UInt32, size: UInt32): UInt32 {
-    unsafe { return cjw_mcc_NewObject(typeInfo, size) }
+public func CJ_MCC_NewWeakRefObject(typeInfo: UInt32, size: UInt32): UInt32 {
+    unsafe { return CJ_MCC_NewObject(typeInfo, size) }
 }
 
 @C
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_OnFinalizerCreated(obj: UInt32): UInt32 {
+public func CJ_MCC_OnFinalizerCreated(obj: UInt32): UInt32 {
     unsafe { cjw_finalizer_register(obj) }
     return obj
 }
@@ -1246,7 +1250,7 @@ public func cjw_mcc_OnFinalizerCreated(obj: UInt32): UInt32 {
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArray8(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewArray8(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, 1u32)
 }
@@ -1255,7 +1259,7 @@ public func cjw_mcc_NewArray8(arrayInfo: UInt32, nElems: Int64, unused: Int64): 
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArray16(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewArray16(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, 2u32)
 }
@@ -1264,7 +1268,7 @@ public func cjw_mcc_NewArray16(arrayInfo: UInt32, nElems: Int64, unused: Int64):
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArray32(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewArray32(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, 4u32)
 }
@@ -1273,7 +1277,7 @@ public func cjw_mcc_NewArray32(arrayInfo: UInt32, nElems: Int64, unused: Int64):
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArray64(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewArray64(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, 8u32)
 }
@@ -1282,7 +1286,7 @@ public func cjw_mcc_NewArray64(arrayInfo: UInt32, nElems: Int64, unused: Int64):
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewObjArray(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewObjArray(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, 4u32)
 }
@@ -1291,7 +1295,7 @@ public func cjw_mcc_NewObjArray(arrayInfo: UInt32, nElems: Int64, unused: Int64)
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArray(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
+public func CJ_MCC_NewArray(arrayInfo: UInt32, nElems: Int64, unused: Int64): UInt32 {
     let _ = unused
     return newArrayOf(arrayInfo, nElems, arrayElemBytes(arrayInfo))
 }
@@ -1300,7 +1304,7 @@ public func cjw_mcc_NewArray(arrayInfo: UInt32, nElems: Int64, unused: Int64): U
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func cjw_mcc_NewArrayGeneric(arrayInfo: UInt32, nElems: Int64): UInt32 {
+public func CJ_MCC_NewArrayGeneric(arrayInfo: UInt32, nElems: Int64): UInt32 {
     return newArrayOf(arrayInfo, nElems, arrayElemBytes(arrayInfo))
 }
 

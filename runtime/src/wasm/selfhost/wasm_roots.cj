@@ -254,16 +254,28 @@ public func markChain(top: UInt32): Unit {
     }
 }
 
+// Shadow stacks, in-flight exceptions, suspended fibers and handles belong to the C runtime,
+// which calls back cjw_selfhost_mark_chain / cjw_selfhost_mark_root.
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func traceRuntimeRoots(): Unit {
+    unsafe {
+        let _ = cjw_context() // links the current context before the walk
+        cjw_trace_contexts(cjw_selfhost_mark_chain, cjw_selfhost_mark_root)
+        cjw_trace_suspended(cjw_selfhost_mark_chain, cjw_selfhost_mark_root)
+        cjw_trace_handles(cjw_selfhost_mark_root)
+    }
+}
+
 // Walks all root sources: active shadow stack, JSPI suspended stacks, host handles,
 // static root tables, runtime-internal roots, and pending finalizer queue (CjWasmHeap.c:1062-1080).
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
 public func markAllRoots(): Unit {
+    traceRuntimeRoots()
     unsafe {
-        // Shadow stacks, in-flight exceptions, suspended fibers and handles belong to the C
-        // runtime; it calls back cjw_selfhost_mark_chain / cjw_selfhost_mark_root.
-        cjw_selfhost_trace_roots()
         // Static root tables
         var t: UInt32 = 0u32
         while (t < g_ntables) {

@@ -1,8 +1,8 @@
 // Host seam of the self-hosted heap (CJW_SELFHOST_HEAP=ON), linked instead of
 // CjWasmHeap.c. Allocation, marking, WeakRef clearing, the finalizer queue and
 // sweeping are Cangjie (wasm_{heap,gc,roots}.cj). This file holds only what that
-// package cannot express: the CJ_MCC_* names cjc lowers specially, memory.grow,
-// environment and stderr access, root callbacks and catching finalizer throws.
+// package cannot express: memory.grow, environment, clock and stderr access, the C collection
+// hook and catching finalizer throws.
 #define _POSIX_C_SOURCE 200809L   // clock_gettime under -std=c11
 #include "../CjWasmCleanup.h"
 #include "../CjWasmHeap.h"
@@ -26,21 +26,6 @@ _Static_assert(__builtin_offsetof(CjwGcStats, collections) == 40, "CjwGcStatsAbi
 _Static_assert(__builtin_offsetof(CjwGcStats, derivedGCTibs) == 48, "CjwGcStatsAbi: derivedGCTibs at 48");
 _Static_assert(sizeof(CjwHeapVerifyStats) == 20, "CjwHeapVerifyStatsAbi is 20 bytes");
 
-// Exported by wasm_heap.cj / wasm_roots.cj.
-void cjw_selfhost_mark_chain(CjwRootFrame* top);
-void cjw_selfhost_mark_root(void* value, const void* slot);
-void* cjw_mcc_NewObject(const void* typeInfo, uint32_t size);
-void* cjw_mcc_NewPinnedObject(const void* typeInfo, uint32_t size);
-void* cjw_mcc_NewWeakRefObject(const void* typeInfo, uint32_t size);
-void* cjw_mcc_OnFinalizerCreated(void* obj);
-void* cjw_mcc_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewArray16(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewArray32(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewArray64(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewObjArray(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewArray(const void* arrayInfo, int64_t nElems, int64_t unused);
-void* cjw_mcc_NewArrayGeneric(const void* arrayInfo, int64_t nElems);
-
 // Imported by the Cangjie sources.
 void cjw_selfhost_fail(uint32_t errCode, int32_t exitCode);
 void cjw_selfhost_heap_ready(void);
@@ -48,8 +33,6 @@ uint32_t cjw_selfhost_memory_grow(uint32_t pages);
 uint32_t cjw_selfhost_memory_size(void);
 uint32_t cjw_selfhost_env(uint32_t which);
 uint64_t cjw_selfhost_now_us(void);
-void cjw_selfhost_trace_roots(void);
-int32_t cjw_selfhost_drain_blocked(void);
 void cjw_selfhost_invoke_finalizer(void* obj, void* method);
 void cjw_selfhost_gc_hook(int32_t phase);
 void* cjw_selfhost_alloc_redzone(uint32_t size);
@@ -262,16 +245,6 @@ uint64_t cjw_selfhost_now_us(void)
     return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
 }
 
-void cjw_selfhost_trace_roots(void)
-{
-    (void)cjw_context();   // links the current context before the walk
-    cjw_trace_contexts(cjw_selfhost_mark_chain, cjw_selfhost_mark_root);
-    cjw_trace_suspended(cjw_selfhost_mark_chain, cjw_selfhost_mark_root);
-    cjw_trace_handles(cjw_selfhost_mark_root);
-}
-
-int32_t cjw_selfhost_drain_blocked(void) { return cjw_in_exclusive_scope(); }
-
 typedef struct { void* obj; void (*finalize)(void*, const void*); } FinalizeCall;
 
 static void InvokeFinalize(void* data)
@@ -308,25 +281,22 @@ void cjw_gc_set_hook(CjwGcHook hook, void* arg)
     g_gcHookArg = arg;
 }
 
-void cjw_tlab_return(CjwExecContext* context) { (void)context; }   // no per-thread buffers
-void cjw_collect(void) { (void)cjw_gc_collect(); }
-
-size_t cjw_arena_bytes(void)
-{
-    CjwGcStats stats;
-    cjw_gc_get_stats(&stats);
-    return stats.liveBytes;
-}
-
-// cjc lowers these names itself, so a Cangjie package cannot define them.
-void* CJ_MCC_NewObject(const void* ti, uint32_t size) { return cjw_mcc_NewObject(ti, size); }
-void* CJ_MCC_NewPinnedObject(const void* ti, uint32_t size) { return cjw_mcc_NewPinnedObject(ti, size); }
-void* CJ_MCC_NewWeakRefObject(const void* ti, uint32_t size) { return cjw_mcc_NewWeakRefObject(ti, size); }
-void* CJ_MCC_OnFinalizerCreated(void* obj) { return cjw_mcc_OnFinalizerCreated(obj); }
-void* CJ_MCC_NewArray8(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewArray8(ti, n, unused); }
-void* CJ_MCC_NewArray16(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewArray16(ti, n, unused); }
-void* CJ_MCC_NewArray32(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewArray32(ti, n, unused); }
-void* CJ_MCC_NewArray64(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewArray64(ti, n, unused); }
-void* CJ_MCC_NewObjArray(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewObjArray(ti, n, unused); }
-void* CJ_MCC_NewArray(const void* ti, int64_t n, int64_t unused) { return cjw_mcc_NewArray(ti, n, unused); }
-void* CJ_MCC_NewArrayGeneric(const void* ti, int64_t n) { return cjw_mcc_NewArrayGeneric(ti, n); }
+#ifndef CJW_SELFHOST_FREESTANDING
+// Without --freestanding cjc declares these names itself and rejects a package that defines them.
+#define FORWARD(name, params, ...) \
+    void* cjw_mcc_##name params; \
+    void* CJ_MCC_##name params { return cjw_mcc_##name(__VA_ARGS__); }
+#define FORWARD_OBJECT(name) FORWARD(name, (const void* ti, uint32_t size), ti, size)
+#define FORWARD_ARRAY(name) FORWARD(name, (const void* ti, int64_t n, int64_t unused), ti, n, unused)
+FORWARD_OBJECT(NewObject)
+FORWARD_OBJECT(NewPinnedObject)
+FORWARD_OBJECT(NewWeakRefObject)
+FORWARD(OnFinalizerCreated, (void* obj), obj)
+FORWARD_ARRAY(NewArray8)
+FORWARD_ARRAY(NewArray16)
+FORWARD_ARRAY(NewArray32)
+FORWARD_ARRAY(NewArray64)
+FORWARD_ARRAY(NewObjArray)
+FORWARD_ARRAY(NewArray)
+FORWARD(NewArrayGeneric, (const void* ti, int64_t n), ti, n)
+#endif

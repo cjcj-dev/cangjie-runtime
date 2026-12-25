@@ -91,6 +91,17 @@ if(CJW_SELFHOST_HEAP)
   foreach(name IN ITEMS wasm_heap wasm_roots wasm_gc)
     list(APPEND selfhost_cj "${CMAKE_CURRENT_SOURCE_DIR}/selfhost/${name}.cj")
   endforeach()
+  if(NOT cjw_selfhost_freestanding)
+    # Without --freestanding cjc rejects a package that defines CJ_MCC_*. Compile a copy of
+    # wasm_heap.cj that defines cjw_mcc_* instead; CjWasmSelfhostShim.c forwards to it.
+    list(POP_FRONT selfhost_cj heap_cj)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${heap_cj}")
+    file(READ "${heap_cj}" heap_text)
+    string(REPLACE "CJ_MCC_" "cjw_mcc_" heap_text "${heap_text}")
+    set(heap_cj "${CMAKE_CURRENT_BINARY_DIR}/wasm_heap.cj")
+    file(WRITE "${heap_cj}" "${heap_text}")
+    list(PREPEND selfhost_cj "${heap_cj}")
+  endif()
 endif()
 set(CJW_SOURCES CjWasmRuntime.c ${heap_source} CjstartWasm.c CjWasmReactor.c
     CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp ${asm_sources})
