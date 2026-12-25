@@ -122,6 +122,7 @@ RT_SYNC_LIVE_PAIRS=(
     CJ_MCC_WaitQueueInit:_CN7rt_sync21syncLiveWaitQueueInitHm
     MCC_WaitQueueForMonitorInit:_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm
     CJ_MCC_WaitQueueForMonitorInit:_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm
+    MonitorWait:_CN7rt_sync19syncLiveMonitorParkHmml
     MCC_MonitorWait:_CN7rt_sync19syncLiveMonitorWaitHml
     MCC_MonitorNotify:_CN7rt_sync21syncLiveMonitorNotifyHm
     CJ_MCC_MonitorNotify:_CN7rt_sync21syncLiveMonitorNotifyHm
@@ -141,6 +142,7 @@ RT_SYNC_LIVE_EXPORTS=(
     _CN7rt_sync17syncLiveMutexLockHm
     _CN7rt_sync18syncLiveFutureInitHm
     _CN7rt_sync18syncLiveFutureWaitHml
+    _CN7rt_sync19syncLiveMonitorParkHmml
     _CN7rt_sync19syncLiveMonitorWaitHml
     _CN7rt_sync19syncLiveMutexUnlockHm
     _CN7rt_sync20syncLiveMutexTryLockHm
