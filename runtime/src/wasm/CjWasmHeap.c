@@ -79,13 +79,19 @@ static uint64_t kClassCellMask[CJW_NCLASSES][CJW_BITMAP_WORDS];
 static uint16_t g_classCells[CJW_NCLASSES];
 
 static CjwChunk* g_chunks;
-static CjwChunk* g_pageDir[1u << 16];
+static CjwChunk** g_pageDir;
+static uint32_t g_basePage;
+static uint32_t g_pageDirLen;
+static uint32_t g_pageDirCap;
 static uintptr_t g_heapMinAddr;
+static uintptr_t g_staticTiLimit;
 static uint64_t g_heapMaxAddr; // exclusive, possibly 2^32
 static uint64_t g_gcMemEnd;
 static CjwBlock* g_partialBlocks[CJW_NCLASSES];
 #ifndef __wasm_atomics__
 static CjwAllocCursor g_cursors[CJW_NCLASSES];
+static size_t g_fastBudget;
+static size_t g_fastRemain;
 #endif
 
 static int g_poison;
@@ -108,8 +114,10 @@ static CjwGcHook g_hook = NULL;
 static void* g_hookArg = NULL;
 
 typedef struct { void** const* entries; size_t count; } CjwRootTable;
-static CjwRootTable* g_tables = NULL;
-static size_t g_ntables = 0, g_capTables = 0;
+enum { CJW_INLINE_ROOT_TABLES = 2u };
+static CjwRootTable g_inlineTables[CJW_INLINE_ROOT_TABLES];
+static CjwRootTable* g_tables = g_inlineTables;
+static size_t g_ntables = 0, g_capTables = CJW_INLINE_ROOT_TABLES;
 static void*** g_internal = NULL;
 static size_t g_ninternal = 0, g_capInternal = 0;
 
@@ -126,6 +134,15 @@ static size_t g_nWeakRefs = 0, g_capWeakRefs = 0;
 // ---------------------------------------------------------------------------
 // Failure reporting
 // Diagnostics also run on allocation failure: write directly to fd 2 without allocating.
+#if defined(__clang__)
+#define CJW_COLD __attribute__((cold, noinline, minsize))
+#define CJW_MINSIZE __attribute__((noinline, minsize))
+#else
+#define CJW_COLD __attribute__((cold, noinline))
+#define CJW_MINSIZE __attribute__((noinline))
+#endif
+
+CJW_COLD
 static void DiagWrite(const char* s, size_t len)
 {
     while (len != 0) {
@@ -137,6 +154,7 @@ static void DiagWrite(const char* s, size_t len)
     }
 }
 
+CJW_COLD
 static void DiagNumber(uint64_t value, unsigned base, unsigned width, int prefix)
 {
     char buf[24]; // 20 decimal digits (or 16 hex digits) and an optional prefix
@@ -151,6 +169,7 @@ static void DiagNumber(uint64_t value, unsigned base, unsigned width, int prefix
 }
 
 // Only the conversions used in the two Wasm runtime translation units.
+CJW_COLD
 static void DiagMessage(const char* fmt, va_list args)
 {
     while (*fmt) {
@@ -196,7 +215,7 @@ static void DiagMessage(const char* fmt, va_list args)
     }
 }
 
-__attribute__((format(printf, 1, 2), visibility("hidden")))
+__attribute__((cold, noinline, minsize, format(printf, 1, 2), visibility("hidden")))
 void cjw_diag(const char* fmt, ...)
 {
     va_list ap;
@@ -205,7 +224,7 @@ void cjw_diag(const char* fmt, ...)
     va_end(ap);
 }
 
-__attribute__((format(printf, 1, 2)))
+__attribute__((cold, noinline, minsize, format(printf, 1, 2)))
 static _Noreturn void GcIntegrity(const char* fmt, ...)
 {
     va_list ap;
@@ -219,9 +238,13 @@ static _Noreturn void GcIntegrity(const char* fmt, ...)
     exit(CJW_RC_GC_INTEGRITY);
 }
 
+static inline void FlushFastBytes(void);
+
+CJW_COLD
 static _Noreturn void OutOfMemory(size_t size)
 {
     CJW_HEAP_GUARD();
+    FlushFastBytes();
     cjw_diag("cangjie wasm32 runtime: out of memory allocating %zu bytes (arena %zu bytes)\n", size,
             g_stats.heapBytes);
     exit(CJW_RC_UNSUPPORTED);
@@ -262,22 +285,32 @@ static inline int TestBit(const uint64_t* bits, size_t i)
 static inline size_t GranuleOf(const CjwChunk* c, uintptr_t a) { return (a - c->base) >> CJW_GRANULE_SHIFT; }
 static inline uint32_t BlockOf(const CjwChunk* c, uintptr_t a) { return (a - c->base) >> CJW_BLOCK_SHIFT; }
 static inline uintptr_t BlockAddr(const CjwChunk* c, uint32_t b) { return c->base + (b << CJW_BLOCK_SHIFT); }
-static inline CjwChunk* FindChunk(uintptr_t a) { return g_pageDir[a >> 16]; }
+static inline CjwChunk* FindChunk(uintptr_t a)
+{
+    uint32_t page = (uint32_t)(a >> 16);
+    if (page < g_basePage) { return NULL; }
+    uint32_t idx = page - g_basePage;
+    return idx < g_pageDirLen ? g_pageDir[idx] : NULL;
+}
 
 // Exact lengths, indexed by run - 1. Four 5-bit levels cover all 2^20
 // wasm32 blocks. Unlike logarithmic bins, even the first candidate fits.
-// Only the list heads up to the largest chunk need backing storage.
+// Both the list heads and the lower bitmap levels grow on demand up to the
+// largest chunk so small modules reserve zero static BSS pages.
 #define NBUCKETS 32u
 static CjwBlock** g_freeRuns;
+static uint32_t g_freeRunsCap;
 static uint32_t g_runCapacity;
 static uint32_t g_freeRunNonEmpty;
-static uint32_t g_runBits[32768], g_groups[1024], g_superGroups[NBUCKETS];
-static uint32_t* const kRunLevels[] = { g_runBits, g_groups, g_superGroups, &g_freeRunNonEmpty };
+static uint32_t *g_runBits, *g_groups;
+static uint32_t g_runWords0, g_runWords1;
+static uint32_t g_superGroups[NBUCKETS];
 
 static void SetRunPresent(uint32_t index, bool present)
 {
+    uint32_t* const levels[4] = { g_runBits, g_groups, g_superGroups, &g_freeRunNonEmpty };
     for (unsigned level = 0; level < 4; ++level) {
-        uint32_t* word = &kRunLevels[level][index >> 5];
+        uint32_t* word = &levels[level][index >> 5];
         uint32_t bit = 1u << (index & 31);
         uint32_t old = *word;
         *word = present ? old | bit : old & ~bit;
@@ -326,11 +359,14 @@ static void ReleaseRun(CjwBlock* head, uint32_t n)
 static CjwBlock* TakeRun(uint32_t n)
 {
     if (!g_freeRunNonEmpty || n > g_runCapacity) { return NULL; }
+    uint32_t* const levels[4] = { g_runBits, g_groups, g_superGroups, &g_freeRunNonEmpty };
+    const uint32_t levelWords[4] = { g_runWords0, g_runWords1, NBUCKETS, 1u };
     uint32_t index = n - 1;
     unsigned level = 0;
     for (;;) {
         uint32_t group = index >> 5;
-        uint32_t mask = kRunLevels[level][group] & (UINT32_MAX << (index & 31));
+        if (group >= levelWords[level]) { return NULL; }
+        uint32_t mask = levels[level][group] & (UINT32_MAX << (index & 31));
         if (mask) {
             index = group * 32 + (uint32_t)__builtin_ctz(mask);
             break;
@@ -338,11 +374,11 @@ static CjwBlock* TakeRun(uint32_t n)
         // Ascend to find the next nonempty group, without wrapping at
         // the right edge of the directory.
         ++level;
+        if (level == 4) { return NULL; }
         index = group + 1;
-        if (level == 4 || index == (1u << (20 - 5 * level))) { return NULL; }
     }
     while (level) {
-        index = index * 32 + (uint32_t)__builtin_ctz(kRunLevels[--level][index]);
+        index = index * 32 + (uint32_t)__builtin_ctz(levels[--level][index]);
     }
     CjwBlock* head = g_freeRuns[index];
     UnlinkRun(head);
@@ -350,6 +386,7 @@ static CjwBlock* TakeRun(uint32_t n)
     return head;
 }
 
+CJW_MINSIZE
 static void InitClasses(void)
 {
     for (uint32_t cls = 0; cls < CJW_NCLASSES; ++cls) {
@@ -362,7 +399,32 @@ static void InitClasses(void)
     }
 }
 
+CJW_MINSIZE
+static bool GrowZeroedArray(void** ptr, uint32_t* cap, uint32_t need, size_t elemBytes)
+{
+    if (need <= *cap) { return true; }
+    uint8_t* next = (uint8_t*)realloc(*ptr, (size_t)need * elemBytes);
+    if (!next) { return false; }
+    memset(next + (size_t)(*cap) * elemBytes, 0, (size_t)(need - *cap) * elemBytes);
+    *ptr = next;
+    *cap = need;
+    return true;
+}
+
+CJW_MINSIZE
+static bool EnsurePageDir(uint32_t need)
+{
+    if (need <= g_pageDirCap) { return true; }
+    uint32_t cap = g_pageDirCap ? g_pageDirCap * 2u : 256u;
+    if (cap < need + 16u) { cap = need + 16u; }
+    if (cap > 65536u) { cap = 65536u; }
+    if (need > cap) { return false; }
+    return GrowZeroedArray((void**)&g_pageDir, &g_pageDirCap, cap, sizeof(*g_pageDir)) ||
+           (cap > need && GrowZeroedArray((void**)&g_pageDir, &g_pageDirCap, need, sizeof(*g_pageDir)));
+}
+
 // Returns NULL when either the metadata or the pages cannot be allocated. The caller decides whether that is fatal.
+CJW_MINSIZE
 static CjwChunk* NewChunk(uint32_t minBlocks)
 {
     uint32_t bytes = minBlocks << CJW_BLOCK_SHIFT;
@@ -370,15 +432,36 @@ static CjwChunk* NewChunk(uint32_t minBlocks)
     uint32_t pages = (bytes + CJW_WASM_PAGE - 1) / CJW_WASM_PAGE;
     uint32_t n = pages * (CJW_WASM_PAGE / CJW_BLOCK_BYTES);
     if (n > g_runCapacity) {
-        void* runs = realloc(g_freeRuns, n * sizeof(*g_freeRuns));
-        if (!runs) { return NULL; }
-        g_freeRuns = runs;
-        memset(g_freeRuns + g_runCapacity, 0, (n - g_runCapacity) * sizeof(*g_freeRuns));
+        uint32_t w0 = (n + 31u) >> 5;
+        uint32_t w1 = (w0 + 31u) >> 5;
+        if (!GrowZeroedArray((void**)&g_freeRuns, &g_freeRunsCap, n, sizeof(*g_freeRuns)) ||
+            !GrowZeroedArray((void**)&g_runBits, &g_runWords0, w0, sizeof(*g_runBits)) ||
+            !GrowZeroedArray((void**)&g_groups, &g_runWords1, w1, sizeof(*g_groups))) {
+            return NULL;
+        }
         g_runCapacity = n;
     }
     CjwChunk* c = calloc(1, sizeof(*c) + n * sizeof(CjwBlock));
     uint64_t* bits = calloc(2 * n * CJW_BITMAP_WORDS, sizeof(*bits));
-    size_t old = c && bits ? __builtin_wasm_memory_grow(0, pages) : (size_t)-1;
+    if (!c || !bits) {
+        free(c);
+        free(bits);
+        return NULL;
+    }
+    // Reserve page directory slots before memory.grow so an OOM at --max-memory
+    // never strands newly grown Wasm pages without directory space.
+    for (;;) {
+        uint32_t curMemPages = (uint32_t)__builtin_wasm_memory_size(0);
+        uint32_t basePage = g_chunks ? g_basePage : curMemPages;
+        uint32_t need = (curMemPages - basePage) + pages;
+        if (need <= g_pageDirCap) { break; }
+        if (!EnsurePageDir(need)) {
+            free(c);
+            free(bits);
+            return NULL;
+        }
+    }
+    size_t old = __builtin_wasm_memory_grow(0, pages);
     if (old == (size_t)-1) {
         free(c);
         free(bits);
@@ -390,12 +473,22 @@ static CjwChunk* NewChunk(uint32_t minBlocks)
     c->markBits = bits + n * CJW_BITMAP_WORDS;
     if (!g_chunks) {
         InitClasses();
+        g_basePage = (uint32_t)old;
         g_heapMinAddr = c->base;
     }
     if (c->base < g_heapMaxAddr) { GcIntegrity("memory.grow overlapped a heap chunk"); }
     g_heapMaxAddr = (uint64_t)(old + pages) * CJW_WASM_PAGE;
-    // Only register pages returned to us. libc may grow memory between chunks.
-    for (uint32_t i = 0; i < pages; ++i) { g_pageDir[old + i] = c; }
+    // Only register pages returned to us. libc or another thread running outside
+    // CJW_HEAP_GUARD() may grow linear memory between chunks (including between
+    // __builtin_wasm_memory_size and memory.grow above under CJW_THREADS=1).
+    uint32_t relOld = (uint32_t)old - g_basePage;
+    uint32_t endIdx = relOld + pages;
+    if (__builtin_expect(endIdx > g_pageDirCap, 0)) { (void)EnsurePageDir(endIdx); }
+    if (__builtin_expect(endIdx > g_pageDirCap, 0)) {
+        GcIntegrity("page directory exhausted after concurrent memory.grow (%u pages)", endIdx);
+    }
+    for (uint32_t i = 0; i < pages; ++i) { g_pageDir[relOld + i] = c; }
+    g_pageDirLen = endIdx;
     for (uint32_t i = 0; i < n; ++i) {
         c->blocks[i].chunk = c;
         c->blocks[i].flags = BK_FLAG_FRESH;
@@ -415,11 +508,13 @@ static inline uint32_t SizeClass(size_t unit)
     return unit <= CJW_SMALL_MAX ? kGranuleToClass[(unit + CJW_GRANULE - 1) >> CJW_GRANULE_SHIFT] : CJW_NCLASSES;
 }
 
+#ifdef __wasm_atomics__
 static void LinkPartial(CjwBlock* blk)
 {
     blk->next = g_partialBlocks[blk->cls];
     g_partialBlocks[blk->cls] = blk;
 }
+#endif
 
 static CjwBlock* CarveBlock(uint32_t cls)
 {
@@ -438,6 +533,38 @@ static void FlushBytes(CjwExecContext* ctx)
     g_stats.liveBytes += ctx->pendingBytes;
     g_stats.allocatedBytesTotal += ctx->pendingBytes;
     ctx->pendingBytes = 0;
+}
+static inline void FlushFastBytes(void) {}
+static inline void RefreshFastBudget(void) {}
+#else
+static _Atomic bool g_diagnosticsReady;
+static int g_redzone;
+static inline void FlushFastBytes(void)
+{
+    size_t delta = g_fastBudget - g_fastRemain;
+    if (delta) {
+        g_sinceGc += delta;
+        g_stats.liveBytes += delta;
+        g_stats.allocatedBytesTotal += delta;
+        g_fastBudget = g_fastRemain;
+    }
+}
+CJW_MINSIZE
+static void RefreshFastBudget(void)
+{
+    FlushFastBytes();
+    if (!g_diagnosticsReady || g_redzone || g_inGc || g_gcEvery ||
+        (!g_draining && g_pendingHead < g_npending)) {
+        g_fastBudget = g_fastRemain = 0;
+        return;
+    }
+    if (!g_collecting || !g_autoThreshold) {
+        g_fastBudget = g_fastRemain = SIZE_MAX;
+        return;
+    }
+    size_t since = g_sinceGc;
+    size_t thresh = g_autoThreshold;
+    g_fastBudget = g_fastRemain = since < thresh ? thresh - since : 0;
 }
 #endif
 
@@ -460,24 +587,34 @@ void cjw_tlab_return(CjwExecContext* ctx)
 static inline void* AllocFromCursor(CjwAllocCursor* cursor, uint32_t cls)
 {
     uint64_t freeBits = cursor->freeCache;
-    if (!freeBits) {
+    if (__builtin_expect(!freeBits, 0)) {
         if (!cursor->block) { return NULL; }
-        do {
-            if (++cursor->word == CJW_BITMAP_WORDS) {
+        for (;;) {
+            uint32_t w = ++cursor->word;
+            if (w == CJW_BITMAP_WORDS) {
                 cursor->block = NULL;
                 return NULL;
             }
-            freeBits = kClassCellMask[cls][cursor->word] & ~LoadWord(cursor->bits + cursor->word);
-        } while (!freeBits);
+            uint64_t* wp = cursor->bits + w;
+            uint64_t mask = kClassCellMask[cls][w];
+            freeBits = mask & ~LoadWord(wp);
+            if (freeBits) {
+                cursor->wordPtr = wp;
+                cursor->wordMask = mask;
+                cursor->wordBase = cursor->base + ((uintptr_t)w << (6 + CJW_GRANULE_SHIFT));
+                break;
+            }
+        }
     }
     uint32_t bit = (uint32_t)__builtin_ctzll(freeBits);
-    cursor->freeCache = freeBits & (freeBits - 1);
+    uint64_t nextFree = freeBits & (freeBits - 1);
+    cursor->freeCache = nextFree;
     // Exclusive ownership permits a store, even though heap queries may
     // concurrently read the word. Only cell starts can have allocation bits.
-    StoreWord(cursor->bits + cursor->word, kClassCellMask[cls][cursor->word] ^ cursor->freeCache);
+    StoreWord(cursor->wordPtr, cursor->wordMask ^ nextFree);
     cursor->block->used++;
-    void* p = (void*)(cursor->base + (cursor->word * 64 + bit) * CJW_GRANULE);
-    if (!cursor->fresh) { memset(p, 0, kClassBytes[cls]); }
+    void* p = (void*)(cursor->wordBase + ((uintptr_t)bit << CJW_GRANULE_SHIFT));
+    if (__builtin_expect(!cursor->fresh, 0)) { memset(p, 0, kClassBytes[cls]); }
     return p;
 }
 
@@ -491,13 +628,26 @@ static void* TryAllocSmall(CjwAllocCursor* cursor, uint32_t cls)
     if (!blk) { return NULL; }
     CjwChunk* c = blk->chunk;
     uint32_t b = (uint32_t)(blk - c->blocks);
-    cursor->block = blk;
-    cursor->base = BlockAddr(c, b);
-    cursor->bits = c->allocBits + b * CJW_BITMAP_WORDS;
-    cursor->word = 0;
-    cursor->freeCache = kClassCellMask[cls][0] & ~LoadWord(cursor->bits);
-    cursor->fresh = (blk->flags & BK_FLAG_FRESH) != 0;
+    uintptr_t base = BlockAddr(c, b);
+    bool fresh = (blk->flags & BK_FLAG_FRESH) != 0;
     blk->flags = 0; // a returned or swept block can contain dirty cells
+    if (!fresh && blk->used == 0) {
+        // Bulk-zero completely empty recycled 4 KiB blocks once via memory.fill
+        // instead of issuing up to 256 variable-length memset calls per block.
+        memset((void*)base, 0, CJW_BLOCK_BYTES);
+        fresh = true;
+    }
+    uint64_t* bits = c->allocBits + (size_t)b * CJW_BITMAP_WORDS;
+    uint64_t mask0 = kClassCellMask[cls][0];
+    cursor->block = blk;
+    cursor->bits = bits;
+    cursor->base = base;
+    cursor->word = 0;
+    cursor->wordPtr = bits;
+    cursor->wordMask = mask0;
+    cursor->wordBase = base;
+    cursor->freeCache = mask0 & ~LoadWord(bits);
+    cursor->fresh = fresh;
     return AllocFromCursor(cursor, cls);
 }
 
@@ -529,12 +679,15 @@ static inline bool ShouldCollect(size_t size)
 
 static size_t Collect(void);
 
+CJW_MINSIZE
 static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
 {
     CJW_HEAP_GUARD();
     if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("managed allocation of %zu bytes during a collection", size); }
 #ifdef __wasm_atomics__
     FlushBytes(cjw_context());
+#else
+    FlushFastBytes();
 #endif
     bool collected = false;
     if (ShouldCollect(size)) {
@@ -568,11 +721,26 @@ static void* AllocSlow(size_t size, uint32_t cls, CjwAllocCursor* cursor)
     g_sinceGc += got;
     g_stats.liveBytes += got;
     g_stats.allocatedBytesTotal += got;
+    RefreshFastBudget();
     return p;
 }
 
 void* cjw_heap_alloc(size_t size)
 {
+#ifndef __wasm_atomics__
+    if (__builtin_expect(size < CJW_SMALL_MAX, 1)) {
+        uint32_t cls = kGranuleToClass[(size + CJW_GRANULE) >> CJW_GRANULE_SHIFT];
+        size_t got = kClassBytes[cls];
+        if (__builtin_expect(got <= g_fastRemain, 1)) {
+            void* p = AllocFromCursor(&g_cursors[cls], cls);
+            if (__builtin_expect(p != NULL, 1)) {
+                g_fastRemain -= got;
+                return p;
+            }
+        }
+        return AllocSlow(size ? size : CJW_GRANULE, cls, &g_cursors[cls]);
+    }
+#endif
     if (!size) { size = CJW_GRANULE; }
     if (size > ((size_t)1 << 31)) { OutOfMemory(size); }
     // I-SLACK keeps a one-past address inside its own allocation unit.
@@ -583,25 +751,19 @@ void* cjw_heap_alloc(size_t size)
     CjwAllocCursor* cursor = &ctx->tlab[cls];
     if (!ctx->activeDepth) { return AllocSlow(size, cls, cursor); }
     cjw_safepoint();
-#else
-    CjwAllocCursor* cursor = &g_cursors[cls];
-#endif
     if (!atomic_load_explicit(&g_inGc, memory_order_acquire) && !ShouldCollect(size)) {
         void* p = AllocFromCursor(cursor, cls);
         if (p) {
             size_t got = kClassBytes[cls];
-#ifdef __wasm_atomics__
             ctx->pendingBytes += got;
             atomic_fetch_add_explicit(&g_sinceGc, got, memory_order_relaxed);
-#else
-            g_sinceGc += got;
-            g_stats.liveBytes += got;
-            g_stats.allocatedBytesTotal += got;
-#endif
             return p;
         }
     }
     return AllocSlow(size, cls, cursor);
+#else
+    return AllocSlow(size, cls, &g_cursors[cls]);
+#endif
 }
 
 static size_t ObjectBytesIn(const CjwChunk* c, uintptr_t a)
@@ -637,6 +799,7 @@ size_t cjw_heap_object_bytes(const void* p)
 
 // ---------------------------------------------------------------------------
 // Roots
+CJW_MINSIZE
 void cjw_static_root_table_register(void** const* entries, size_t count)
 {
     CJW_HEAP_GUARD();
@@ -652,8 +815,15 @@ void cjw_static_root_table_register(void** const* entries, size_t count)
         if (g_tables[t].entries == entries && g_tables[t].count == count) { return; }
     }
     if (g_ntables == g_capTables) {
-        g_capTables = g_capTables ? g_capTables * 2 : 16;
-        g_tables = (CjwRootTable*)XRealloc(g_tables, g_capTables * sizeof(CjwRootTable));
+        size_t nextCap = g_capTables < 16u ? 16u : g_capTables * 2u;
+        if (g_tables == g_inlineTables) {
+            CjwRootTable* next = (CjwRootTable*)XRealloc(NULL, nextCap * sizeof(CjwRootTable));
+            memcpy(next, g_inlineTables, sizeof(g_inlineTables));
+            g_tables = next;
+        } else {
+            g_tables = (CjwRootTable*)XRealloc(g_tables, nextCap * sizeof(CjwRootTable));
+        }
+        g_capTables = nextCap;
     }
     g_tables[g_ntables].entries = entries;
     g_tables[g_ntables].count = count;
@@ -684,7 +854,8 @@ void cjw_remove_root(void** slot)
 
 // ---------------------------------------------------------------------------
 // Mark
-static void CheckType(const void* ref, const uint8_t* ti)
+CJW_COLD
+static void CheckTypeSlow(const void* ref, const uint8_t* ti)
 {
     if (!ti) { GcIntegrity("managed object %p has no TypeInfo", ref); }
     if ((uint64_t)(uintptr_t)ti + CJW_TI_SUPER_OFFSET + sizeof(void*) > g_gcMemEnd) {
@@ -695,73 +866,90 @@ static void CheckType(const void* ref, const uint8_t* ti)
     }
 }
 
+static inline void CheckType(const void* ref, const uint8_t* ti)
+{
+    // Compiler-emitted static TypeInfos reside in static data below g_heapMinAddr
+    // (guaranteed non-NULL, inside linear memory, and outside all heap chunks).
+    if (__builtin_expect(ti != NULL && (uintptr_t)ti <= g_staticTiLimit, 1)) { return; }
+    CheckTypeSlow(ref, ti);
+}
+
 // Called once per object, before either skipping a leaf or tracing it.
 // The verifier also checks headers, but visits leaf payloads for its probes.
-static bool CheckHeaderAndIsLeaf(void* ref, const uint8_t* ti)
+static inline bool CheckHeaderAndIsLeaf(void* ref, const uint8_t* ti)
 {
     CheckType(ref, ti);
     int8_t kind = cjw_ti_kind(ti);
-    if (kind == CJW_KIND_GENERIC_TI || kind == CJW_KIND_GENERIC_CUSTOM) {
+    if (__builtin_expect(kind == CJW_KIND_GENERIC_TI || kind == CJW_KIND_GENERIC_CUSTOM, 0)) {
         GcIntegrity("managed object %p has a non-instantiable TypeInfo kind %d", ref, kind);
     }
     if (kind == CJW_KIND_RAWARRAY) {
         const uint8_t* comp = cjw_ti_super(ti);
-        if (!comp) { GcIntegrity("RawArray %p has a TypeInfo without a component TypeInfo", ref); }
+        if (__builtin_expect(!comp, 0)) { GcIntegrity("RawArray %p has a TypeInfo without a component TypeInfo", ref); }
         CheckType(ref, comp);
         int64_t len = *(const int64_t*)((uint8_t*)ref + CJW_ARRAY_LENGTH_OFFSET);
-        if (len < 0) { GcIntegrity("RawArray %p has negative length %lld", ref, (long long)len); }
+        if (__builtin_expect(len < 0, 0)) { GcIntegrity("RawArray %p has negative length %lld", ref, (long long)len); }
         int8_t ck = cjw_ti_kind(comp);
         return !cjw_kind_is_ref(ck) && ck != CJW_KIND_VARRAY && !(cjw_ti_flag(comp) & CJW_FLAG_HAS_REF_FIELD_BIT);
     }
-    if (kind == CJW_KIND_WEAKREF) { return false; }
+    if (__builtin_expect(kind == CJW_KIND_WEAKREF, 0)) { return false; }
     return !(cjw_ti_flag(ti) & CJW_FLAG_HAS_REF_FIELD_BIT);
 }
 
 // Both precise references and conservative words have checked the start bit.
 static void MarkRefInChunk(CjwChunk* c, uintptr_t a, size_t g)
 {
-    if (g_verify) {
+    if (__builtin_expect(g_verify, 0)) {
         g_vstats.heapRefs++;
         return;
     }
     uint64_t bit = UINT64_C(1) << (g & 63);
     uint64_t* word = &c->markBits[g >> 6];
-    if (*word & bit) { return; }
-    *word |= bit;
+    uint64_t cur = *word;
+    if (cur & bit) { return; }
+    *word = cur | bit;
     CjwBlock* blk = &c->blocks[BlockOf(c, a)];
     ++blk->markCount;
-    size_t bytes = ObjectBytesIn(c, a);
+    size_t bytes = blk->kind == BK_SMALL ? kClassBytes[blk->cls]
+                 : (blk->kind == BK_LARGE_HEAD ? ((size_t)blk->run << CJW_BLOCK_SHIFT) : 0);
     g_stats.lastMarkedObjects++;
     g_stats.lastMarkedBytes += bytes;
     void* ref = (void*)a;
     const uint8_t* ti = cjw_obj_ti(ref);
     if (CheckHeaderAndIsLeaf(ref, ti)) { return; }
-    if (g_markSp == g_markCap) {
+    if (__builtin_expect(g_markSp == g_markCap, 0)) {
         g_markCap = g_markCap ? g_markCap * 2 : 1024;
         g_markStack = XRealloc(g_markStack, g_markCap * sizeof(*g_markStack));
     }
     g_markStack[g_markSp++] = (CjwMarkEntry){ ref, bytes };
 }
 
-static void MarkRef(void* ref, const char* what, const void* where)
+__attribute__((noinline))
+static void MarkNonNullRef(void* ref, const char* what, const void* where)
 {
-    if (ref == NULL) { return; }
     uintptr_t a = (uintptr_t)ref;
     CjwChunk* c = FindChunk(a);
     if (c == NULL) {
-        if (g_verify) { g_vstats.nonHeapRefs++; } else { g_stats.nonHeapRefsSeen++; }
+        if (__builtin_expect(g_verify, 0)) { g_vstats.nonHeapRefs++; }
+        else { g_stats.nonHeapRefsSeen++; }
         return;
     }
     size_t g = GranuleOf(c, a);
-    if ((a & (CJW_GRANULE - 1)) != 0 || !TestBit(c->allocBits, g)) {
+    if (__builtin_expect((a & (CJW_GRANULE - 1)) != 0 || !TestBit(c->allocBits, g), 0)) {
         GcIntegrity("%s at %p holds %p, which points into the managed heap but not at the start of a live object",
                     what, where, ref);
     }
     MarkRefInChunk(c, a, g);
 }
 
+static inline void MarkRef(void* ref, const char* what, const void* where)
+{
+    if (ref != NULL) { MarkNonNullRef(ref, what, where); }
+}
+
 // A reference-carrying object the M1 collector cannot trace: fatal when collecting,
 // counted by the verifier.
+CJW_COLD
 static void Untraceable(const char* what, const uint8_t* ti)
 {
     if (g_verify) {
@@ -785,6 +973,7 @@ static int SetDerivedSlot(uint8_t* bits, uint32_t slot, uint32_t size)
     return 1;
 }
 
+CJW_MINSIZE
 static const CjwGCTib* EnsureGCTib(const uint8_t* ti, int depth)
 {
     const CjwGCTib* have = cjw_ti_gctib(ti);
@@ -851,6 +1040,7 @@ static int TibMarks(const CjwGCTib* gctib, size_t slot)
 }
 
 // Verifier only: unmarked words of [base, base+limit) that hold a live object start.
+CJW_COLD
 static void ProbeUnmarked(const CjwGCTib* gctib, const uint8_t* base, size_t limit)
 {
     for (size_t slot = 0; (slot + 1u) * CJW_GCTIB_SLOT_BYTES <= limit; ++slot) {
@@ -863,6 +1053,7 @@ static void ProbeUnmarked(const CjwGCTib* gctib, const uint8_t* base, size_t lim
 // Verifier level 3: print each distinct traced TypeInfo with its GC tib bytes once.
 static const uint8_t* g_dumped[256];
 static uint32_t g_ndumped = 0;
+CJW_COLD
 static void DumpTib(const uint8_t* ti, const CjwGCTib* gctib)
 {
     for (uint32_t i = 0; i < g_ndumped; ++i) { if (g_dumped[i] == ti) { return; } }
@@ -897,7 +1088,20 @@ static void VisitGCTibEx(const CjwGCTib* gctib, uint8_t* base, size_t limit, con
 
 static void VisitGCTib(const CjwGCTib* gctib, uint8_t* base, size_t limit, const void* owner)
 {
-    VisitGCTibEx(gctib, base, limit, owner, false);
+    for (uint32_t i = 0; i < gctib->nBytes; ++i) {
+        uint32_t bits = gctib->bits[i];
+        while (bits != 0) {
+            uint32_t j = (uint32_t)__builtin_ctz(bits);
+            bits &= bits - 1u;
+            size_t off = ((size_t)i * 8u + j) * CJW_GCTIB_SLOT_BYTES;
+            if (__builtin_expect(off + CJW_GCTIB_SLOT_BYTES > limit, 0)) {
+                GcIntegrity("GC tib of object %p marks a reference at +%zu beyond its %zu-byte traced region", owner,
+                            off, limit);
+            }
+            void* child = *(void**)(base + off);
+            if (child != NULL) { MarkNonNullRef(child, "reference field", base + off); }
+        }
+    }
 }
 
 static void TraceArray(uint8_t* obj, const uint8_t* ti, size_t objBytes)
@@ -908,15 +1112,19 @@ static void TraceArray(uint8_t* obj, const uint8_t* ti, size_t objBytes)
     uint8_t* content = obj + CJW_ARRAY_HEADER_SIZE;
     size_t room = objBytes - CJW_ARRAY_HEADER_SIZE;
     if (cjw_kind_is_ref(ck)) {
-        if (ck == CJW_KIND_GENERIC_TI || ck == CJW_KIND_GENERIC_CUSTOM) {
+        if (__builtin_expect(ck == CJW_KIND_GENERIC_TI || ck == CJW_KIND_GENERIC_CUSTOM, 0)) {
             Untraceable("tracing a RawArray whose component is an unresolved generic TypeInfo", ti);
             return;
         }
-        if ((uint64_t)len > room / sizeof(void*)) {
+        if (__builtin_expect((uint64_t)len > room / sizeof(void*), 0)) {
             GcIntegrity("RawArray %p of %lld references exceeds its %zu-byte cell", (void*)obj, (long long)len, objBytes);
         }
         void** slots = (void**)content;
-        for (int64_t i = 0; i < len; ++i) { MarkRef(slots[i], "array element", &slots[i]); }
+        size_t n = (size_t)len;
+        for (size_t i = 0; i < n; ++i) {
+            void* elem = slots[i];
+            if (elem != NULL) { MarkNonNullRef(elem, "array element", &slots[i]); }
+        }
         return;
     }
     if (cjw_kind_is_struct(ck)) {
@@ -1083,12 +1291,30 @@ static void DrainMarkStack(void)
 {
     while (g_markSp > 0) {
         CjwMarkEntry entry = g_markStack[--g_markSp];
-        TraceObject(entry.ref, entry.bytes);
+        uint8_t* obj = (uint8_t*)entry.ref;
+        size_t objBytes = entry.bytes;
+        const uint8_t* ti = cjw_obj_ti(obj);
+        int8_t kind = cjw_ti_kind(ti);
+        if (__builtin_expect(kind != CJW_KIND_RAWARRAY && kind != CJW_KIND_WEAKREF && kind != CJW_KIND_VARRAY, 1)) {
+            const CjwGCTib* gctib = cjw_ti_gctib(ti);
+            if (__builtin_expect(gctib == NULL, 0)) {
+                gctib = EnsureGCTib(ti, 0);
+                if (gctib == NULL) {
+                    Untraceable("tracing an object whose TypeInfo has reference fields but no GC tib (and no derivable runtime "
+                                "field layout)", ti);
+                    continue;
+                }
+            }
+            VisitGCTib(gctib, obj + CJW_OBJECT_HEADER_SIZE, objBytes - CJW_OBJECT_HEADER_SIZE, obj);
+            continue;
+        }
+        TraceObject(obj, objBytes);
     }
 }
 
 // ---------------------------------------------------------------------------
 // Payload access during sweep is confined to the diagnostic poison mode.
+CJW_COLD
 static void PoisonDeadCells(const CjwChunk* c, uint32_t b)
 {
     uint32_t cell = kClassBytes[c->blocks[b].cls];
@@ -1109,41 +1335,80 @@ static size_t Sweep(void)
     memset(g_cursors, 0, sizeof(g_cursors));
 #endif
     memset(g_partialBlocks, 0, sizeof(g_partialBlocks));
+    CjwBlock* partialTail[CJW_NCLASSES] = {0};
     for (CjwChunk* c = g_chunks; c; c = c->next) {
+        uint64_t* oldAlloc = c->allocBits;
         uint32_t released = 0;
+        uint32_t dirtyStart = 0;
+        uint32_t dirtyCount = 0;
         for (uint32_t b = 0; b < c->nblocks; ++b) {
             CjwBlock* blk = &c->blocks[b];
             if (blk->kind == BK_SMALL) {
-                if (g_poison && blk->used != blk->markCount) { PoisonDeadCells(c, b); }
-                blk->used = blk->markCount;
+                if (__builtin_expect(g_poison, 0) && blk->used != blk->markCount) { PoisonDeadCells(c, b); }
+                if (!dirtyCount) { dirtyStart = b; }
+                ++dirtyCount;
+                uint16_t live = blk->markCount;
+                blk->used = live;
                 blk->markCount = 0;
-                if (!blk->used) {
+                if (!live) {
                     blk->kind = BK_FREE;
                     ++released;
                     continue;
                 }
-                if (blk->used < g_classCells[blk->cls]) { LinkPartial(blk); }
-            } else if (blk->kind == BK_LARGE_HEAD) {
+                if (live < g_classCells[blk->cls]) {
+                    uint8_t cls = blk->cls;
+                    blk->next = NULL;
+                    if (partialTail[cls]) { partialTail[cls]->next = blk; }
+                    else { g_partialBlocks[cls] = blk; }
+                    partialTail[cls] = blk;
+                }
+                if (released) {
+                    ReleaseRun(blk - released, released);
+                    released = 0;
+                }
+                continue;
+            }
+            if (dirtyCount) {
+                memset(oldAlloc + (size_t)dirtyStart * CJW_BITMAP_WORDS, 0,
+                       (size_t)dirtyCount * CJW_BITMAP_WORDS * sizeof(*oldAlloc));
+                dirtyCount = 0;
+            }
+            if (blk->kind == BK_LARGE_HEAD) {
+                uint32_t n = blk->run;
+                oldAlloc[(size_t)b * CJW_BITMAP_WORDS] = 0;
                 if (!blk->markCount) {
-                    uint32_t n = blk->run;
-                    if (g_poison) { memset((void*)BlockAddr(c, b), CJW_POISON, n * CJW_BLOCK_BYTES); }
+                    if (__builtin_expect(g_poison, 0)) {
+                        memset((void*)BlockAddr(c, b), CJW_POISON, (size_t)n * CJW_BLOCK_BYTES);
+                    }
                     for (uint32_t i = 0; i < n; ++i) { blk[i].kind = BK_FREE; }
                     released += n;
-                    b += n - 1;
-                    continue;
+                } else {
+                    blk->markCount = 0;
+                    if (released) {
+                        ReleaseRun(blk - released, released);
+                        released = 0;
+                    }
                 }
-                blk->markCount = 0;
-            }
-            if (released) {
-                ReleaseRun(blk - released, released);
-                released = 0;
+                b += n - 1;
+            } else if (blk->kind == BK_FREE) {
+                // Pre-existing free runs are maximally coalesced; read run length before ReleaseRun merges into it.
+                uint32_t n = blk->run;
+                if (released) {
+                    ReleaseRun(blk - released, released);
+                    released = 0;
+                }
+                b += n - 1;
+            } else {
+                GcIntegrity("unexpected block kind %u during sweep", (unsigned)blk->kind);
             }
         }
+        if (dirtyCount) {
+            memset(oldAlloc + (size_t)dirtyStart * CJW_BITMAP_WORDS, 0,
+                   (size_t)dirtyCount * CJW_BITMAP_WORDS * sizeof(*oldAlloc));
+        }
         if (released) { ReleaseRun(c->blocks + c->nblocks - released, released); }
-        uint64_t* old = c->allocBits;
         c->allocBits = c->markBits;
-        c->markBits = old;
-        memset(old, 0, c->nblocks * CJW_BITMAP_WORDS * sizeof(*old));
+        c->markBits = oldAlloc;
     }
     return g_stats.liveBytes - g_stats.lastMarkedBytes;
 }
@@ -1168,6 +1433,7 @@ static bool EnvEnabled(const char* name)
     return s && s[0] == '1';
 }
 
+CJW_MINSIZE
 void cjw_gc_enable(void)
 {
     CJW_HEAP_GUARD();
@@ -1187,6 +1453,7 @@ void cjw_gc_enable(void)
         if (!g_fixedThreshold && !g_gogc) { g_autoThreshold = 0; }
     }
     g_collecting = 1;
+    RefreshFastBudget();
 }
 
 int cjw_gc_enabled(void)
@@ -1197,8 +1464,10 @@ int cjw_gc_enabled(void)
 void cjw_gc_set_auto_threshold(size_t bytes)
 {
     CJW_HEAP_GUARD();
+    FlushFastBytes();
     g_fixedThreshold = 1;
     g_autoThreshold = bytes;
+    RefreshFastBudget();
 }
 void cjw_gc_set_hook(CjwGcHook hook, void* arg)
 {
@@ -1249,24 +1518,35 @@ void* cjw_finalizer_of(const void* obj)
 void cjw_finalizer_register(void* obj)
 {
     if (obj == NULL || cjw_finalizer_of(obj) == NULL) { return; }
-    CJW_HEAP_GUARD();
-    for (size_t i = 0; i < g_nfinalizers; ++i) {
-        if (g_finalizers[i] == obj) { return; }
+    // cjw_heap_lock() polls cjw_safepoint() under contention; keep obj rooted on
+    // this thread's shadow stack until it is published in g_finalizers.
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* obj; } frame =
+        { __cj_root_top, NULL, 1, obj };
+    __cj_root_top = (CjwRootFrame*)&frame;
+    {
+        CJW_HEAP_GUARD();
+        for (size_t i = 0; i < g_nfinalizers; ++i) {
+            if (g_finalizers[i] == obj) {
+                __cj_root_top = frame.prev;
+                return;
+            }
+        }
+        if (g_nfinalizers == g_capFinalizers) {
+            size_t cap = g_capFinalizers ? g_capFinalizers * 2 : 64;
+            g_finalizers = (void**)XRealloc(g_finalizers, cap * sizeof(void*));
+            g_capFinalizers = cap;
+        }
+        // Reserve the queue entry now: a collection must not allocate.
+        size_t need = atomic_load_explicit(&g_npending, memory_order_relaxed) + g_nfinalizers + 1;
+        if (need > g_capPending) {
+            size_t cap = g_capPending ? g_capPending * 2 : 64;
+            while (cap < need) { cap *= 2; }
+            g_pendingFinalizers = (void**)XRealloc(g_pendingFinalizers, cap * sizeof(void*));
+            g_capPending = cap;
+        }
+        g_finalizers[g_nfinalizers++] = obj;
     }
-    if (g_nfinalizers == g_capFinalizers) {
-        size_t cap = g_capFinalizers ? g_capFinalizers * 2 : 64;
-        g_finalizers = (void**)XRealloc(g_finalizers, cap * sizeof(void*));
-        g_capFinalizers = cap;
-    }
-    // Reserve the queue entry now: a collection must not allocate.
-    size_t need = atomic_load_explicit(&g_npending, memory_order_relaxed) + g_nfinalizers + 1;
-    if (need > g_capPending) {
-        size_t cap = g_capPending ? g_capPending * 2 : 64;
-        while (cap < need) { cap *= 2; }
-        g_pendingFinalizers = (void**)XRealloc(g_pendingFinalizers, cap * sizeof(void*));
-        g_capPending = cap;
-    }
-    g_finalizers[g_nfinalizers++] = obj;
+    __cj_root_top = frame.prev;
 }
 
 static void SelectFinalizable(void)
@@ -1329,6 +1609,7 @@ void cjw_finalizers_drain(void)
         }
         g_draining = 1;
         frame.obj = g_pendingFinalizers[g_pendingHead++];
+        RefreshFastBudget();
     }
     for (;;) {
         FinalizeCall call = { frame.obj, (void (*)(void*, const void*))cjw_finalizer_of(frame.obj) };
@@ -1354,6 +1635,7 @@ void cjw_finalizers_drain(void)
                     atomic_store_explicit(&g_npending, 0, memory_order_release);
                 }
                 g_draining = 0;
+                RefreshFastBudget();
                 done = true;
             }
         }
@@ -1373,13 +1655,20 @@ size_t cjw_gc_collect(void)
 static size_t Collect(void)
 {
     CJW_HEAP_GUARD();
+    FlushFastBytes();
     if (!g_collecting) { return 0; }   // before CJ_MRT_CjRuntimeStart: nothing collects (I-BOOT)
     if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("re-entrant collection"); }
     cjw_world_stop();
     atomic_store_explicit(&g_inGc, 1, memory_order_release);
+#ifndef __wasm_atomics__
+    g_fastBudget = g_fastRemain = 0;
+#endif
     struct timespec gcStart, gcEnd;
     int hasStart = clock_gettime(CLOCK_MONOTONIC, &gcStart) == 0;
     g_gcMemEnd = (uint64_t)__builtin_wasm_memory_size(0) * CJW_WASM_PAGE;
+    g_staticTiLimit = g_chunks && g_heapMinAddr >= CJW_TI_SUPER_OFFSET + sizeof(void*)
+                    ? g_heapMinAddr - (CJW_TI_SUPER_OFFSET + sizeof(void*))
+                    : 0;
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_BEGIN, &g_stats, g_hookArg); }
     g_stats.lastMarkedObjects = 0;
     g_stats.lastMarkedBytes = 0;
@@ -1410,6 +1699,7 @@ static size_t Collect(void)
     RedzonesAfterCollect();   // drop records of reclaimed objects before their cells can be reused
     if (g_hook != NULL) { g_hook(CJW_GC_PHASE_END, &g_stats, g_hookArg); }
     atomic_store_explicit(&g_inGc, 0, memory_order_release);
+    RefreshFastBudget();
     cjw_world_resume();
     return freed;
 }
@@ -1422,6 +1712,8 @@ void cjw_gc_get_stats(CjwGcStats* out)
 #ifdef __wasm_atomics__
     bool inGc = atomic_load_explicit(&g_inGc, memory_order_acquire) != 0;
     if (!inGc) { cjw_world_stop(); }
+#else
+    FlushFastBytes();
 #endif
     *out = g_stats;
 #ifdef __wasm_atomics__
@@ -1429,13 +1721,21 @@ void cjw_gc_get_stats(CjwGcStats* out)
 #endif
 }
 
+CJW_COLD
 void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
 {
     CJW_HEAP_GUARD();
+    FlushFastBytes();
     if (atomic_load_explicit(&g_inGc, memory_order_acquire)) { GcIntegrity("heap verification during a collection"); }
     cjw_world_stop();
     atomic_store_explicit(&g_inGc, 1, memory_order_release);
+#ifndef __wasm_atomics__
+    g_fastBudget = g_fastRemain = 0;
+#endif
     g_gcMemEnd = (uint64_t)__builtin_wasm_memory_size(0) * CJW_WASM_PAGE;
+    g_staticTiLimit = g_chunks && g_heapMinAddr >= CJW_TI_SUPER_OFFSET + sizeof(void*)
+                    ? g_heapMinAddr - (CJW_TI_SUPER_OFFSET + sizeof(void*))
+                    : 0;
     g_verify = 1;
     memset(&g_vstats, 0, sizeof(g_vstats));
     for (CjwChunk* c = g_chunks; c; c = c->next) {
@@ -1458,6 +1758,7 @@ void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
     }
     g_verify = 0;
     atomic_store_explicit(&g_inGc, 0, memory_order_release);
+    RefreshFastBudget();
     cjw_world_resume();
     *out = g_vstats;
 }
@@ -1465,7 +1766,10 @@ void cjw_gc_verify_heap(CjwHeapVerifyStats* out)
 // ---------------------------------------------------------------------------
 // M0 collector boundary (CjWasmRuntime.h): every managed allocation of the
 // runtime entry points goes through cjw_alloc.
+#ifdef __wasm_atomics__
 static _Atomic bool g_diagnosticsReady;
+#endif
+CJW_COLD
 static void PrintStatsAtExit(void)
 {
     CjwGcStats stats;
@@ -1476,6 +1780,7 @@ static void PrintStatsAtExit(void)
             stats.collections, stats.chunks, g_collecting);
 }
 
+CJW_COLD
 static void VerifyAtExit(void)
 {
     CJW_HEAP_GUARD();
@@ -1494,10 +1799,13 @@ static void VerifyAtExit(void)
 #define CJW_RZ_BYTES 16u
 #define CJW_RZ_FILL 0xC5
 typedef struct { uint8_t* p; uint32_t size; uint32_t cell; } CjwRedzone;
+#ifdef __wasm_atomics__
 static int g_redzone = 0;
+#endif
 static CjwRedzone* g_rz = NULL;
 static size_t g_nrz = 0, g_caprz = 0;
 
+CJW_COLD
 static void CheckRedzones(void)
 {
     size_t keep = 0;
@@ -1528,6 +1836,7 @@ static void RedzonesAfterCollect(void)
     if (g_redzone) { CheckRedzones(); }   // reclaimed objects fail cjw_heap_is_object and are dropped here
 }
 
+CJW_COLD
 static void InitDiagnostics(void)
 {
     CJW_HEAP_GUARD();
@@ -1545,9 +1854,11 @@ static void InitDiagnostics(void)
         atexit(VerifyAtExit);
     }
     g_diagnosticsReady = true;
+    RefreshFastBudget();
 }
 
-void* cjw_alloc(size_t size, size_t align)
+CJW_MINSIZE
+static void* AllocWithBoundarySlow(size_t size, size_t align)
 {
     if (align > CJW_GRANULE) { cjw_unsupported("managed allocation aligned above 8 bytes", CJW_RC_UNSUPPORTED); }
     if (!g_diagnosticsReady) { InitDiagnostics(); }
@@ -1566,6 +1877,89 @@ void* cjw_alloc(size_t size, size_t align)
     }
     g_rz[g_nrz++] = (CjwRedzone){ p, (uint32_t)size, cell };
     return p;
+}
+
+static inline void* AllocManagedFast(size_t size)
+{
+#ifndef __wasm_atomics__
+    if (__builtin_expect(size < CJW_SMALL_MAX, 1)) {
+        uint32_t cls = kGranuleToClass[(size + CJW_GRANULE) >> CJW_GRANULE_SHIFT];
+        size_t got = kClassBytes[cls];
+        if (__builtin_expect(got <= g_fastRemain, 1)) {
+            CjwAllocCursor* cursor = &g_cursors[cls];
+            uint64_t freeBits = cursor->freeCache;
+            if (__builtin_expect(freeBits != 0, 1)) {
+                uint32_t bit = (uint32_t)__builtin_ctzll(freeBits);
+                uint64_t nextFree = freeBits & (freeBits - 1);
+                cursor->freeCache = nextFree;
+                *cursor->wordPtr = cursor->wordMask ^ nextFree;
+                cursor->block->used++;
+                void* p = (void*)(cursor->wordBase + ((uintptr_t)bit << CJW_GRANULE_SHIFT));
+                if (__builtin_expect(!cursor->fresh, 0)) { memset(p, 0, got); }
+                g_fastRemain -= got;
+                return p;
+            }
+        }
+    }
+#endif
+    return AllocWithBoundarySlow(size, CJW_GRANULE);
+}
+
+void* cjw_alloc(size_t size, size_t align)
+{
+#ifndef __wasm_atomics__
+    if (__builtin_expect(align <= CJW_GRANULE && size < CJW_SMALL_MAX, 1)) {
+        size_t got = kClassBytes[kGranuleToClass[(size + CJW_GRANULE) >> CJW_GRANULE_SHIFT]];
+        if (__builtin_expect(got <= g_fastRemain, 1)) {
+            return cjw_heap_alloc(size);
+        }
+    }
+#endif
+    return AllocWithBoundarySlow(size, align);
+}
+
+// ---------------------------------------------------------------------------
+// Allocation entry points used by compiled code (co-located with the cursor
+// allocator; NewArrayOf is shared across the seven array entry points to avoid
+// duplicating the inline cursor loop seven times in .wasm CODE).
+__attribute__((noinline))
+static void* NewArrayOf(const void* arrayInfo, int64_t nElems, size_t elemBytes)
+{
+    if (__builtin_expect(nElems < 0, 0)) { cjw_unsupported("negative array length", CJW_RC_UNSUPPORTED); }
+    if (__builtin_expect(elemBytes != 0 && (uint64_t)nElems > (SIZE_MAX - CJW_ARRAY_HEADER_SIZE) / elemBytes, 0)) {
+        cjw_diag("cangjie wasm32 runtime: array of %lld elements does not fit wasm32 memory\n", (long long)nElems);
+        exit(CJW_RC_UNSUPPORTED);
+    }
+    uint8_t* obj = (uint8_t*)AllocManagedFast(CJW_ARRAY_HEADER_SIZE + (size_t)nElems * elemBytes);
+    *(const void**)obj = arrayInfo;
+    *(int64_t*)(obj + CJW_ARRAY_LENGTH_OFFSET) = nElems;
+    return obj;
+}
+
+void* CJ_MCC_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 1); }
+void* CJ_MCC_NewArray16(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 2); }
+void* CJ_MCC_NewArray32(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 4); }
+void* CJ_MCC_NewArray64(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 8); }
+void* CJ_MCC_NewObjArray(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, sizeof(void*)); }
+void* CJ_MCC_NewArray(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, cjw_array_elem_bytes(arrayInfo)); }
+void* CJ_MCC_NewArrayGeneric(const void* arrayInfo, int64_t nElems) { return NewArrayOf(arrayInfo, nElems, cjw_array_elem_bytes(arrayInfo)); }
+
+// size already includes the object header (MCC_NewObject DCHECK).
+__attribute__((noinline))
+void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size)
+{
+    uint8_t* obj = (uint8_t*)AllocManagedFast(size < CJW_OBJECT_HEADER_SIZE ? CJW_OBJECT_HEADER_SIZE : size);
+    *(const void**)obj = typeInfo;
+    return obj;
+}
+// The arena never moves objects, so pinning is the default.
+void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
+void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
+// Register an object with ~init() so the collector schedules its finalizer when unreachable.
+void* CJ_MCC_OnFinalizerCreated(void* obj)
+{
+    cjw_finalizer_register(obj);
+    return obj;
 }
 
 void cjw_collect(void) { (void)cjw_gc_collect(); }

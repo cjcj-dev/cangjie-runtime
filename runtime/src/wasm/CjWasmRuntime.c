@@ -16,7 +16,16 @@
 __attribute__((format(printf, 1, 2), visibility("hidden")))
 void cjw_diag(const char* fmt, ...);
 
+#if defined(__clang__)
+#define CJW_COLD __attribute__((cold, noinline, minsize))
+#define CJW_MINSIZE __attribute__((noinline, minsize))
+#else
+#define CJW_COLD __attribute__((cold, noinline))
+#define CJW_MINSIZE __attribute__((noinline))
+#endif
+
 // Unsupported features
+CJW_COLD
 _Noreturn void cjw_unsupported(const char* feature, int code)
 {
     cjw_diag("cangjie wasm32 runtime: %s is not supported on the wasm32-wasi target yet\n", feature);
@@ -27,63 +36,12 @@ _Noreturn void cjw_unsupported(const char* feature, int code)
 }
 
 // ---------------------------------------------------------------------------
-// Arena (collector boundary): cjw_alloc / cjw_collect / cjw_arena_bytes live in CjWasmHeap.c.
-
-// ---------------------------------------------------------------------------
-// Allocation entry points used by compiled code
-static void* NewArrayOf(const void* arrayInfo, int64_t nElems, size_t elemBytes)
-{
-    if (nElems < 0) { cjw_unsupported("negative array length", CJW_RC_UNSUPPORTED); }
-    if (elemBytes != 0 && (uint64_t)nElems > (SIZE_MAX - CJW_ARRAY_HEADER_SIZE) / elemBytes) {
-        cjw_diag("cangjie wasm32 runtime: array of %lld elements does not fit wasm32 memory\n", (long long)nElems);
-        exit(CJW_RC_UNSUPPORTED);
-    }
-    uint8_t* obj = (uint8_t*)cjw_alloc(CJW_ARRAY_HEADER_SIZE + (size_t)nElems * elemBytes, 8);
-    *(const void**)obj = arrayInfo;
-    *(int64_t*)(obj + CJW_ARRAY_LENGTH_OFFSET) = nElems;
-    return obj;
-}
+// Arena (collector boundary): cjw_alloc / cjw_collect / cjw_arena_bytes and
+// managed object/array allocation entry points live in CjWasmHeap.c so fast
+// cursor allocation inlines directly into CJ_MCC_NewObject / CJ_MCC_NewArray*.
 
 static int8_t TiKind(const void* ti) { return *(const int8_t*)((const uint8_t*)ti + CJW_TI_KIND_OFFSET); }
 static uint32_t TiSize(const void* ti) { return *(const uint32_t*)((const uint8_t*)ti + CJW_TI_SIZE_OFFSET); }
-static const void* TiSuper(const void* ti) { return *(const void* const*)((const uint8_t*)ti + CJW_TI_SUPER_OFFSET); }
-
-// Element width of a RawArray TypeInfo, as MArray::GetElementSize / MArray::NewArray: the reference
-// size for reference components (all negative kinds), otherwise the component TypeInfo's own size
-// (TypeInfo::GetComponentSize of the component). Runtime-instantiated RawArray<T> TypeInfos carry the
-// pointer size as their instance size (TypeInfoManager), so the array TypeInfo size is not the width.
-static size_t ArrayElemBytes(const void* arrayInfo)
-{
-    const void* component = TiSuper(arrayInfo);
-    if (component == NULL) { cjw_unsupported("array TypeInfo without a component TypeInfo", CJW_RC_TYPEQUERY); }
-    if (TiKind(component) < 0) { return sizeof(void*); }
-    return TiSize(component);
-}
-
-void* CJ_MCC_NewArray8(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 1); }
-void* CJ_MCC_NewArray16(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 2); }
-void* CJ_MCC_NewArray32(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 4); }
-void* CJ_MCC_NewArray64(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, 8); }
-void* CJ_MCC_NewObjArray(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, sizeof(void*)); }
-void* CJ_MCC_NewArray(const void* arrayInfo, int64_t nElems, int64_t unused) { (void)unused; return NewArrayOf(arrayInfo, nElems, ArrayElemBytes(arrayInfo)); }
-void* CJ_MCC_NewArrayGeneric(const void* arrayInfo, int64_t nElems) { return NewArrayOf(arrayInfo, nElems, ArrayElemBytes(arrayInfo)); }
-
-// size already includes the object header (MCC_NewObject DCHECK).
-void* CJ_MCC_NewObject(const void* typeInfo, uint32_t size)
-{
-    uint8_t* obj = (uint8_t*)cjw_alloc(size < CJW_OBJECT_HEADER_SIZE ? CJW_OBJECT_HEADER_SIZE : size, 8);
-    *(const void**)obj = typeInfo;
-    return obj;
-}
-// The arena never moves objects, so pinning is the default.
-void* CJ_MCC_NewPinnedObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
-void* CJ_MCC_NewWeakRefObject(const void* typeInfo, uint32_t size) { return CJ_MCC_NewObject(typeInfo, size); }
-// Register an object with ~init() so the collector schedules its finalizer when unreachable.
-void* CJ_MCC_OnFinalizerCreated(void* obj)
-{
-    cjw_finalizer_register(obj);
-    return obj;
-}
 
 // ---------------------------------------------------------------------------
 // The non-moving collector needs no relocation barrier. Atomic reference
@@ -139,7 +97,7 @@ static void CheckPayloadSize(const void* obj, size_t size)
     size_t limit = TiSize(ti);
     if (TiKind(ti) == CJW_KIND_RAWARRAY) {
         int64_t count = *(const int64_t*)((const uint8_t*)obj + CJW_ARRAY_LENGTH_OFFSET);
-        size_t width = ArrayElemBytes(ti);
+        size_t width = cjw_array_elem_bytes(ti);
         if (count < 0 || (width && (uint64_t)count > (SIZE_MAX - CJW_ARRAY_HEADER_SIZE) / width)) {
             cjw_unsupported("invalid array payload length", CJW_RC_UNSUPPORTED);
         }
@@ -316,13 +274,30 @@ static uint32_t TypeSize(const CjwTI* ti)
     return ti->size; // primitives, CString, CPointer, CFunc
 }
 
-// Cache of runtime instantiations, keyed by (template, args).
-typedef struct { const CjwTT* tt; uint32_t argc; CjwTI** args; CjwTI* ti; } CjwInst;
+// Cache of runtime instantiations, keyed by (template, args). A compact bucket chain
+// gives O(1) exact-pointer hits; misses fall back to structural SameType matching.
+typedef struct { const CjwTT* tt; uint32_t argc; CjwTI** args; CjwTI* ti; uint32_t exactHash; uint32_t next1; } CjwInst;
 static CjwInst* g_insts = NULL;
 static uint32_t g_instCount = 0, g_instCap = 0;
+enum { CJW_INST_BUCKETS = 64u };
+static uint32_t g_instBuckets[CJW_INST_BUCKETS]; // 1-based head index into g_insts
 
-static CjwTI* FindInst(const CjwTT* tt, uint32_t argc, CjwTI** args)
+static uint32_t HashInstExact(const CjwTT* tt, uint32_t argc, CjwTI* const* args)
 {
+    uint32_t h = (uint32_t)(uintptr_t)tt * 2654435761u ^ argc;
+    for (uint32_t i = 0; i < argc; ++i) { h = (h ^ (uint32_t)(uintptr_t)args[i]) * 2246822519u; }
+    return h ^ (h >> 16);
+}
+
+static CjwTI* FindInst(const CjwTT* tt, uint32_t argc, CjwTI** args, uint32_t hash)
+{
+    for (uint32_t cur = g_instBuckets[hash & (CJW_INST_BUCKETS - 1u)]; cur != 0; cur = g_insts[cur - 1u].next1) {
+        const CjwInst* e = &g_insts[cur - 1u];
+        if (e->exactHash != hash || e->tt != tt || e->argc != argc) { continue; }
+        uint32_t j = 0;
+        while (j < argc && e->args[j] == args[j]) { ++j; }
+        if (j == argc) { return e->ti; }
+    }
     for (uint32_t i = 0; i < g_instCount; ++i) {
         CjwInst* e = &g_insts[i];
         if (e->tt != tt || e->argc != argc) { continue; }
@@ -350,12 +325,14 @@ static char* InstName(const CjwTT* tt, uint32_t argc, CjwTI** args)
 // (runtime/src/TypeInfoManager.cpp:870-1300). Not ported: GC tib (no collector),
 // interface MTable (AddMTable: interface dispatch traps in GetMTableAndOuterTI) and
 // reflection/enum debug info (reflection is disabled for wasm32).
+CJW_MINSIZE
 void* CJ_MCC_GetOrCreateTypeInfo(const void* typeTemplate, uint32_t argSize, void** typeArgs)
 {
     CJW_HEAP_GUARD();
     const CjwTT* tt = (const CjwTT*)typeTemplate;
     CjwTI** args = (CjwTI**)typeArgs;
-    CjwTI* found = FindInst(tt, argSize, args);
+    uint32_t exactHash = HashInstExact(tt, argSize, args);
+    CjwTI* found = FindInst(tt, argSize, args, exactHash);
     if (found != NULL) { return found; } // also the in-progress TypeInfo for a recursive request
     if (tt->kind == K_VARRAY) { cjw_unsupported("instantiating a VArray TypeInfo", CJW_RC_TYPEQUERY); }
 
@@ -377,7 +354,9 @@ void* CJ_MCC_GetOrCreateTypeInfo(const void* typeTemplate, uint32_t argSize, voi
         g_insts = (CjwInst*)realloc(g_insts, g_instCap * sizeof(CjwInst));
         if (g_insts == NULL) { cjw_unsupported("memory for the TypeInfo cache", CJW_RC_UNSUPPORTED); }
     }
-    g_insts[g_instCount++] = (CjwInst){ tt, argSize, argCopy, ti };
+    uint32_t bucket = exactHash & (CJW_INST_BUCKETS - 1u);
+    g_insts[g_instCount++] = (CjwInst){ tt, argSize, argCopy, ti, exactHash, g_instBuckets[bucket] };
+    g_instBuckets[bucket] = g_instCount;
 
     uint32_t fieldNum = tt->fieldsNum, typeArgNum = tt->typeArgsNum;
     if (tt->kind == K_CFUNC) {
@@ -577,10 +556,14 @@ static int EdProvides(const CjwExtData* ed, uint32_t argc, CjwTI** args, const C
 // extension defs through the loader. On wasm32 each compiled module hands its "InnerTypeExtensions" arrays
 // (@ExternalExtensionDefs / @NonExternalExtensionDefs) to CJ_MCC_WasmRegisterExtensionDefs from a
 // constructor (cj-wasm-roots), so the registry holds every linked package's defs before main runs.
-// Entries removed by GlobalDCE are null and skipped.
-#define CJW_EXTDEF_TABLES_MAX 4096u
-static struct { CjwExtData** defs; uint32_t count; } g_extDefTables[CJW_EXTDEF_TABLES_MAX];
-static uint32_t g_extDefTableNum;
+// Entries removed by GlobalDCE are null and skipped. Keep a small inline buffer so single-image
+// modules neither reserve 32 KiB of static BSS nor call malloc at startup.
+typedef struct { CjwExtData** defs; uint32_t count; } CjwExtDefTable;
+enum { CJW_INLINE_EXTDEF_TABLES = 4u };
+static CjwExtDefTable g_inlineExtDefs[CJW_INLINE_EXTDEF_TABLES];
+static CjwExtDefTable* g_extDefTables = g_inlineExtDefs;
+static uint32_t g_extDefTableNum = 0;
+static uint32_t g_extDefTableCap = CJW_INLINE_EXTDEF_TABLES;
 
 void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count)
 {
@@ -589,8 +572,20 @@ void CJ_MCC_WasmRegisterExtensionDefs(void* defs, uint32_t count)
     for (uint32_t i = 0; i < g_extDefTableNum; ++i) {
         if (g_extDefTables[i].defs == defs && g_extDefTables[i].count == count) { return; }
     }
-    if (g_extDefTableNum >= CJW_EXTDEF_TABLES_MAX) {
-        cjw_unsupported("more extension def tables than the wasm32 registry holds", CJW_RC_TYPEQUERY);
+    if (g_extDefTableNum == g_extDefTableCap) {
+        uint32_t nextCap = g_extDefTableCap < 32u ? 32u : g_extDefTableCap * 2u;
+        CjwExtDefTable* next;
+        if (g_extDefTables == g_inlineExtDefs) {
+            next = (CjwExtDefTable*)malloc((size_t)nextCap * sizeof(*next));
+            if (next != NULL) { memcpy(next, g_inlineExtDefs, sizeof(g_inlineExtDefs)); }
+        } else {
+            next = (CjwExtDefTable*)realloc(g_extDefTables, (size_t)nextCap * sizeof(*next));
+        }
+        if (next == NULL) {
+            cjw_unsupported("memory for the wasm32 extension def registry", CJW_RC_UNSUPPORTED);
+        }
+        g_extDefTables = next;
+        g_extDefTableCap = nextCap;
     }
     g_extDefTables[g_extDefTableNum].defs = (CjwExtData**)defs;
     g_extDefTables[g_extDefTableNum].count = count;
@@ -653,6 +648,7 @@ static CjwExtData* FindExtData(const CjwTI* ti, const CjwTI* itf)
 static int ImplementsInterface(const CjwTI* t, const CjwTI* itf) { return FindExtData(t, itf) != NULL; }
 
 // Port of TypeInfo::TryUpdateExtensionData / UpdateOwnedExtensionData (ObjectModel/MClass.cpp:686-799).
+CJW_MINSIZE
 static void TryUpdateExtData(const CjwTI* ti, const CjwTI* itf, CjwExtData* ed)
 {
     if ((ed->flag & CJW_ED_FT_UPDATED) == CJW_ED_FT_UPDATED || ti == itf) { return; }
@@ -747,37 +743,40 @@ void CJ_MCC_UpdateVMT(void* ti, void* itf, void* extensionData)
     TryUpdateExtData((const CjwTI*)ti, (const CjwTI*)itf, (CjwExtData*)extensionData);
 }
 
+CJW_COLD
+static _Noreturn void MissingMTable(const CjwTI* t, const CjwTI* i)
+{
+    uint32_t chain = 0;
+    cjw_diag("cangjie wasm32 runtime: CJ_MCC_GetMTable(%s kind=%d typeArgs=%u ownExt=%d, %s kind=%d typeArgs=%u)\n",
+        t->name ? t->name : "?", t->kind, t->typeArgNum, ExtDataList(t, &chain) != NULL,
+        i->name ? i->name : "?", i->kind, i->typeArgNum);
+    uint32_t defs = 0, targeting = 0;
+    for (uint32_t tb = 0; tb < g_extDefTableNum; ++tb) {
+        for (uint32_t k = 0; k < g_extDefTables[tb].count; ++k) {
+            const CjwExtData* d = g_extDefTables[tb].defs[k];
+            if (d == NULL) { continue; }
+            ++defs;
+            if (EdTargetsType(d, t)) {
+                ++targeting;
+                const CjwTI* di = d->isInterfaceTypeInfo ? (const CjwTI*)d->interface : NULL;
+                cjw_diag("  registry def targeting %s: interface %s (computed=%d where=%d)\n",
+                    t->name ? t->name : "?", di != NULL && di->name ? di->name : "?",
+                    !d->isInterfaceTypeInfo, d->whereCondFn != NULL);
+            }
+        }
+    }
+    cjw_diag("  extension registry: %u tables, %u defs, %u targeting the type\n", g_extDefTableNum, defs,
+        targeting);
+    cjw_unsupported("interface method table lookup: no extension data (CJ_MCC_GetMTable)", CJW_RC_TYPEQUERY);
+}
+
 void* CJ_MCC_GetMTable(const void* ti, const void* itf)
 {
     CJW_HEAP_GUARD();
     const CjwTI* t = (const CjwTI*)ti;
     if (t->kind == K_TEMP_ENUM && t->super != NULL) { t = t->super; }
     CjwExtData* ed = FindExtData(t, (const CjwTI*)itf);
-    if (ed == NULL) {
-        const CjwTI* i = (const CjwTI*)itf;
-        uint32_t chain = 0;
-        cjw_diag("cangjie wasm32 runtime: CJ_MCC_GetMTable(%s kind=%d typeArgs=%u ownExt=%d, %s kind=%d typeArgs=%u)\n",
-            t->name ? t->name : "?", t->kind, t->typeArgNum, ExtDataList(t, &chain) != NULL,
-            i->name ? i->name : "?", i->kind, i->typeArgNum);
-        uint32_t defs = 0, targeting = 0;
-        for (uint32_t tb = 0; tb < g_extDefTableNum; ++tb) {
-            for (uint32_t k = 0; k < g_extDefTables[tb].count; ++k) {
-                const CjwExtData* d = g_extDefTables[tb].defs[k];
-                if (d == NULL) { continue; }
-                ++defs;
-                if (EdTargetsType(d, t)) {
-                    ++targeting;
-                    const CjwTI* di = d->isInterfaceTypeInfo ? (const CjwTI*)d->interface : NULL;
-                    cjw_diag("  registry def targeting %s: interface %s (computed=%d where=%d)\n",
-                        t->name ? t->name : "?", di != NULL && di->name ? di->name : "?",
-                        !d->isInterfaceTypeInfo, d->whereCondFn != NULL);
-                }
-            }
-        }
-        cjw_diag("  extension registry: %u tables, %u defs, %u targeting the type\n", g_extDefTableNum, defs,
-            targeting);
-        cjw_unsupported("interface method table lookup: no extension data (CJ_MCC_GetMTable)", CJW_RC_TYPEQUERY);
-    }
+    if (__builtin_expect(ed == NULL, 0)) { MissingMTable(t, (const CjwTI*)itf); }
     TryUpdateExtData(t, (const CjwTI*)itf, ed);
     return ed->funcTable;
 }
@@ -1006,7 +1005,7 @@ void* CJ_MCC_FillInStackTrace(void* arrayTypeInfo, void* exception)
 {
     (void)exception;
     if (arrayTypeInfo == NULL) { cjw_unsupported("stack traces without an array TypeInfo", CJW_RC_UNSUPPORTED); }
-    return NewArrayOf(arrayTypeInfo, 0, 0);
+    return CJ_MCC_NewArray8(arrayTypeInfo, 0, 0);
 }
 void CJ_MCC_DecodeStackTrace(void* out, int64_t pc, int64_t fa, int64_t id, void* ti)
 {
@@ -1105,24 +1104,61 @@ void CJ_MCC_StackCheck(void) { cjw_safepoint(); }
 // ---------------------------------------------------------------------------
 // Package initialization. Results mirror the native
 // PackageInitResult: Execute=0, Ready=1, Failed=2, Reentrant=3.
+// Slots live in a small inline table plus non-moving slab pages (ownerToken and
+// &slot->state remain address-stable across nested initializers and waiting
+// workers), intrusively chained into a 64-bucket hash table for O(1) lookup.
 enum { CJW_ST_RUNNING = 1, CJW_ST_DONE = 2, CJW_ST_FAILED = 3 };
-typedef struct CjwInitSlot { const void* pkg; const void* unit; uint32_t phase; _Atomic uint32_t state;
+typedef struct CjwInitSlot {
+    const void* pkg;
+    const void* unit;
+    uint32_t phase;
+    _Atomic uint32_t state;
     CjwExecContext* owner;
+    struct CjwInitSlot* hashNext;
 } CjwInitSlot;
-#define CJW_MAX_INIT_SLOTS 4096
-static CjwInitSlot g_initSlots[CJW_MAX_INIT_SLOTS];
+enum { CJW_INLINE_INIT_SLOTS = 8u, CJW_INIT_SLAB_SLOTS = 64u, CJW_INIT_BUCKETS = 64u };
+typedef struct CjwInitSlab {
+    struct CjwInitSlab* next;
+    CjwInitSlot slots[CJW_INIT_SLAB_SLOTS];
+} CjwInitSlab;
+static CjwInitSlot g_inlineInitSlots[CJW_INLINE_INIT_SLOTS];
+static CjwInitSlab* g_initSlabs = NULL;
+static uint32_t g_initSlabUsed = CJW_INIT_SLAB_SLOTS;
 static uint32_t g_initSlotCount = 0;
+static CjwInitSlot* g_initBuckets[CJW_INIT_BUCKETS];
+
+__attribute__((noinline))
+static CjwInitSlot* AllocInitSlabSlot(void)
+{
+    if (g_initSlabUsed == CJW_INIT_SLAB_SLOTS) {
+        CjwInitSlab* slab = (CjwInitSlab*)calloc(1, sizeof(*slab));
+        if (slab == NULL) { cjw_unsupported("memory for package init slots", CJW_RC_PKGINIT); }
+        slab->next = g_initSlabs;
+        g_initSlabs = slab;
+        g_initSlabUsed = 0;
+    }
+    return &g_initSlabs->slots[g_initSlabUsed++];
+}
 
 static CjwInitSlot* FindInitSlot(const void* pkg, const void* unit, uint32_t phase, int create)
 {
-    for (uint32_t i = 0; i < g_initSlotCount; ++i) {
-        CjwInitSlot* s = &g_initSlots[i];
+    uint32_t h = ((uint32_t)(uintptr_t)pkg * 2654435761u) ^ ((uint32_t)(uintptr_t)unit * 2246822519u) ^ phase;
+    uint32_t b = (h ^ (h >> 16)) & (CJW_INIT_BUCKETS - 1u);
+    for (CjwInitSlot* s = g_initBuckets[b]; s != NULL; s = s->hashNext) {
         if (s->pkg == pkg && s->unit == unit && s->phase == phase) { return s; }
     }
     if (!create) { return NULL; }
-    if (g_initSlotCount == CJW_MAX_INIT_SLOTS) { cjw_unsupported("more than 4096 package init units", CJW_RC_PKGINIT); }
-    CjwInitSlot* s = &g_initSlots[g_initSlotCount++];
-    s->pkg = pkg; s->unit = unit; s->phase = phase; s->state = 0;
+    CjwInitSlot* s = g_initSlotCount < CJW_INLINE_INIT_SLOTS
+                   ? &g_inlineInitSlots[g_initSlotCount]
+                   : AllocInitSlabSlot();
+    ++g_initSlotCount;
+    s->pkg = pkg;
+    s->unit = unit;
+    s->phase = phase;
+    s->state = 0;
+    s->owner = NULL;
+    s->hashNext = g_initBuckets[b];
+    g_initBuckets[b] = s;
     return s;
 }
 
@@ -1170,6 +1206,7 @@ static void FinishPackageInit(CjwInitSlot* slot, uint32_t state)
 }
 void CJ_MCC_PackageInitComplete(void* token) { FinishPackageInit(token, CJW_ST_DONE); }
 void CJ_MCC_PackageInitFail(void* token, uint32_t code) { (void)code; FinishPackageInit(token, CJW_ST_FAILED); }
+CJW_COLD
 _Noreturn void CJ_MCC_PackageInitAbort(const void* pkg, const void* unit, uint32_t phase, uint32_t result)
 {
     (void)pkg; (void)unit;
@@ -1235,8 +1272,8 @@ void CJ_MRT_CjRuntimeStart(int (*entry)(void))
 {
     cjw_initialize_image(0);
     int rc = entry();
-    fflush(stdout);
-    fflush(stderr);
+    // wasi-libc exit() invokes weak __stdio_exit(), flushing all open FILE* streams
+    // whenever stdio is linked without pulling stdio/preopens into pure modules.
     exit(rc);
 }
 

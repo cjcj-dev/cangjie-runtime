@@ -47,13 +47,19 @@ static void InitializeImage(void* data)
 {
     const CjwMetadataHeader* h = ((ImageInit*)data)->header;
     CjwTableBounds roots = h->tables[CJW_GCROOTS];
-    cjw_static_root_table_register((void** const*)roots.begin, (roots.end - roots.begin) / sizeof(void*));
+    if (roots.end > roots.begin) {
+        cjw_static_root_table_register((void** const*)roots.begin, (roots.end - roots.begin) / sizeof(void*));
+    }
     for (unsigned i = CJW_INNER_EXTENSIONS; i <= CJW_OUTER_EXTENSIONS; ++i) {
         CjwTableBounds b = h->tables[i];
-        CJ_MCC_WasmRegisterExtensionDefs((void*)b.begin, (b.end - b.begin) / sizeof(void*));
+        if (b.end > b.begin) {
+            CJ_MCC_WasmRegisterExtensionDefs((void*)b.begin, (b.end - b.begin) / sizeof(void*));
+        }
     }
     CjwTableBounds sgi = h->tables[CJW_STATIC_GI];
-    cjw_init_static_generic_tis((void* const*)sgi.begin, (sgi.end - sgi.begin) / sizeof(void*));
+    if (sgi.end > sgi.begin) {
+        cjw_init_static_generic_tis((void* const*)sgi.begin, (sgi.end - sgi.begin) / sizeof(void*));
+    }
     CjwTableBounds init = h->tables[CJW_GLOBAL_INIT];
     for (uintptr_t p = init.begin; p < init.end; p += sizeof(void*)) {
         (*(void (**)(void))p)();

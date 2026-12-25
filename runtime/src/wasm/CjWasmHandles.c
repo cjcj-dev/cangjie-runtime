@@ -1,16 +1,20 @@
 #include "CjWasmSync.h"
 #include <stdlib.h>
+#include <string.h>
 
 // Never move slots. Retire a slot when its last representable generation is
 // released so a host retaining an old handle cannot alias a later object.
-enum { INDEX_BITS = 20, SLAB_SIZE = 256, MAX_SLOTS = 1u << INDEX_BITS, MAX_GEN = 4095 };
+// Grow the outer slab directory on demand so modules that use no interop
+// handles pay zero static BSS pages.
+enum { INDEX_BITS = 20, SLAB_SIZE = 256, MAX_SLOTS = 1u << INDEX_BITS, MAX_SLABS = MAX_SLOTS / SLAB_SIZE, MAX_GEN = 4095 };
 typedef struct {
     void* object;
     uint64_t kind;
     uint32_t next;
     uint16_t gen;
 } Slot;
-static Slot* slabs[MAX_SLOTS / SLAB_SIZE];
+static Slot** slabs;
+static uint32_t slabCap;
 static uint32_t used;
 static bool disposed;
 static uint32_t freeHead = MAX_SLOTS;
@@ -48,8 +52,18 @@ static uint32_t AcquireSlot(void* object, uint64_t kind)
         if (used == MAX_SLOTS) { return MAX_SLOTS; }
         index = used;
         if (!(index % SLAB_SIZE)) {
-            slabs[index / SLAB_SIZE] = calloc(SLAB_SIZE, sizeof(Slot));
-            if (!slabs[index / SLAB_SIZE]) { return MAX_SLOTS; }
+            uint32_t slabIdx = index / SLAB_SIZE;
+            if (slabIdx >= slabCap) {
+                uint32_t nextCap = slabCap ? slabCap * 2u : 16u;
+                if (nextCap > MAX_SLABS) { nextCap = MAX_SLABS; }
+                Slot** nextSlabs = realloc(slabs, (size_t)nextCap * sizeof(*nextSlabs));
+                if (!nextSlabs) { return MAX_SLOTS; }
+                memset(nextSlabs + slabCap, 0, (size_t)(nextCap - slabCap) * sizeof(*nextSlabs));
+                slabs = nextSlabs;
+                slabCap = nextCap;
+            }
+            slabs[slabIdx] = calloc(SLAB_SIZE, sizeof(Slot));
+            if (!slabs[slabIdx]) { return MAX_SLOTS; }
         }
         At(index)->gen = 1;
         ++used;
@@ -104,9 +118,18 @@ void cjw_handle_release(uint32_t handle, uint32_t kind)
 
 uint64_t CJ_MCC_CreateExportHandle(void* obj)
 {
-    CJW_HEAP_GUARD();
-    uint32_t index = AcquireSlot(obj, EXPORT_KIND);
-    return index == MAX_SLOTS ? UINT64_MAX : ((uint64_t)At(index)->gen << 32) | index;
+    struct { CjwRootFrame* prev; const CjwFrameRanges* ranges; uint32_t nslots; void* obj; } frame =
+        { __cj_root_top, NULL, 1, obj };
+    __cj_root_top = (CjwRootFrame*)&frame;
+    uint32_t index;
+    uint64_t result;
+    {
+        CJW_HEAP_GUARD();
+        index = AcquireSlot(obj, EXPORT_KIND);
+        result = index == MAX_SLOTS ? UINT64_MAX : ((uint64_t)At(index)->gen << 32) | index;
+    }
+    __cj_root_top = frame.prev;
+    return result;
 }
 
 void* CJ_MCC_GetExportedRef(uint64_t handle)

@@ -58,4 +58,14 @@ static inline int cjw_kind_is_struct(int8_t kind)
 {
     return kind == CJW_KIND_STRUCT || kind == CJW_KIND_TUPLE || kind == CJW_KIND_ENUM;
 }
+// Element width of a RawArray TypeInfo (MArray::GetElementSize): pointer width for reference
+// components (negative kinds), otherwise the component TypeInfo's own instance size.
+static inline size_t cjw_array_elem_bytes(const void* arrayInfo)
+{
+    const uint8_t* component = cjw_ti_super((const uint8_t*)arrayInfo);
+    if (__builtin_expect(component == NULL, 0)) {
+        cjw_unsupported("array TypeInfo without a component TypeInfo", CJW_RC_TYPEQUERY);
+    }
+    return cjw_ti_kind(component) < 0 ? sizeof(void*) : cjw_ti_size(component);
+}
 #endif

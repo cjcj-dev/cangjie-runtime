@@ -31,7 +31,7 @@ set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
     CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp ${asm_sources})
 # Use the configured cross Clang driver for the freestanding EH boundary.
 set_source_files_properties(CjWasmCleanup.cpp PROPERTIES LANGUAGE C
-  COMPILE_OPTIONS "-x;c++;-std=c++17;-fexceptions;-fwasm-exceptions")
+  COMPILE_OPTIONS "-x;c++;-std=c++17;-fexceptions;-fwasm-exceptions;-ffunction-sections;-fdata-sections")
 set_source_files_properties(${asm_sources} PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;assembler;-Wno-unused-command-line-argument")
 foreach(host IN LISTS hosts)
   set(target cangjie-runtime)
@@ -44,7 +44,8 @@ foreach(host IN LISTS hosts)
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/js")
   endif()
   target_compile_options(${target} PRIVATE --target=${triple} --sysroot=${WASI_SYSROOT}
-    -O2 -std=c11 -Wall -Wextra -Werror -fno-exceptions -mexception-handling ${eh_options})
+    -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+    -fno-exceptions -mexception-handling ${eh_options})
   if(CJW_THREADS)
     # Clang driver spelling of the LLVM features -mattr=+atomics,+bulk-memory.
     target_compile_options(${target} PRIVATE -matomics -mbulk-memory -pthread)

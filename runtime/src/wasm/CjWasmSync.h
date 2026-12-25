@@ -14,6 +14,9 @@ typedef struct {
     uint64_t* bits;
     uintptr_t base;
     uint32_t word;
+    uint64_t* wordPtr;
+    uint64_t wordMask;
+    uintptr_t wordBase;
     uint64_t freeCache;
     bool fresh;
 } CjwAllocCursor;
