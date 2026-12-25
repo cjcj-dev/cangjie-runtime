@@ -13,6 +13,18 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(CJW_THREADS "Build a shared-memory runtime with Wasm atomics" OFF)
 option(CJW_WASIP2 "Build the single-threaded WASI Preview 2 runtime" OFF)
 option(CJW_WASIP3 "Build the single-threaded WASI Preview 3 Component Model Async runtime" OFF)
+option(CJW_SELFHOST_HEAP "Replace CjWasmHeap.c with the pure-Cangjie heap in selfhost/" OFF)
+if(CJW_SELFHOST_HEAP)
+  # cjc runs at build time; its shared libraries must be on the loader path (envsetup.sh).
+  set(CJW_CJC "" CACHE FILEPATH "cjc that compiles the self-hosted heap")
+  set(CJW_CANGJIE_HOME "" CACHE PATH "SDK with modules for the Wasm target")
+  if(CJW_THREADS)
+    message(FATAL_ERROR "CJW_SELFHOST_HEAP does not support CJW_THREADS")
+  endif()
+  if(NOT CJW_CJC OR NOT CJW_CANGJIE_HOME)
+    message(FATAL_ERROR "CJW_SELFHOST_HEAP requires CJW_CJC and CJW_CANGJIE_HOME")
+  endif()
+endif()
 if(CJW_WASIP3 AND (CJW_THREADS OR CJW_WASIP2))
   message(FATAL_ERROR "CJW_WASIP3 excludes CJW_THREADS and CJW_WASIP2")
 endif()
@@ -42,7 +54,15 @@ else()
   set(asm_sources CjWasmCatch.s CjWasmJspiAsm.s)
   set(eh_options -mllvm -wasm-enable-eh)
 endif()
-set(CJW_SOURCES CjWasmRuntime.c CjWasmHeap.c CjstartWasm.c CjWasmReactor.c
+set(heap_source CjWasmHeap.c)
+if(CJW_SELFHOST_HEAP)
+  set(heap_source selfhost/CjWasmSelfhostShim.c)
+  set(selfhost_cj)
+  foreach(name IN ITEMS wasm_heap wasm_roots wasm_gc)
+    list(APPEND selfhost_cj "${CMAKE_CURRENT_SOURCE_DIR}/selfhost/${name}.cj")
+  endforeach()
+endif()
+set(CJW_SOURCES CjWasmRuntime.c ${heap_source} CjstartWasm.c CjWasmReactor.c
     CjWasmThreads.c CjWasmHandles.c CjWasmJspi.c CjWasmCleanup.cpp ${asm_sources})
 if(CJW_WASIP3)
   list(APPEND CJW_SOURCES CjWasmWasip3.c CjWasmWasip3Channels.c)
@@ -57,6 +77,21 @@ foreach(host IN LISTS hosts)
     set(target cangjie-runtime-js)
   endif()
   add_library(${target} STATIC ${CJW_SOURCES})
+  if(CJW_SELFHOST_HEAP)
+    # One directory per host: cjc also writes rt_wasm.cjo beside the object.
+    set(selfhost_dir "${CMAKE_CURRENT_BINARY_DIR}/selfhost-${host}")
+    file(MAKE_DIRECTORY "${selfhost_dir}")
+    add_custom_command(OUTPUT "${selfhost_dir}/rt_wasm.o"
+      COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_HOME=${CJW_CANGJIE_HOME}"
+        "${CJW_CJC}" --target=wasm32-${host} --output-type=staticlib -O2
+        ${selfhost_cj} -o "${selfhost_dir}/librt_wasm.a"
+      COMMAND "${CMAKE_AR}" x librt_wasm.a rt_wasm.o
+      DEPENDS ${selfhost_cj} "${CJW_CJC}"
+      WORKING_DIRECTORY "${selfhost_dir}" VERBATIM)
+    set_source_files_properties("${selfhost_dir}/rt_wasm.o" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(${target} PRIVATE "${selfhost_dir}/rt_wasm.o")
+    target_compile_definitions(${target} PRIVATE CJW_SELFHOST_HEAP=1)
+  endif()
   if(host STREQUAL "js")
     set_target_properties(${target} PROPERTIES OUTPUT_NAME cangjie-runtime
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/js")

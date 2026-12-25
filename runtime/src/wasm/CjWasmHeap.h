@@ -166,6 +166,13 @@ const void* cjw_ti_ensure_gctib(const void* typeInfo);
 
 // Hook called at the begin/end of every collection (stats are current).
 enum { CJW_GC_PHASE_BEGIN = 0, CJW_GC_PHASE_END = 1 };
+#ifdef CJW_SELFHOST_HEAP
+// Runs the heap package's own initializer before the first image is initialized. That
+// initializer enters cjw_initialize_image again; nonzero tells the nested call to register
+// the main image's tables and leave its initializers to the outer call.
+int cjw_selfhost_prepare(void);
+#endif
+
 typedef void (*CjwGcHook)(int phase, const CjwGcStats* stats, void* arg);
 void cjw_gc_set_hook(CjwGcHook hook, void* arg);
 

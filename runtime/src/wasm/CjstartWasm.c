@@ -43,9 +43,8 @@ static bool ValidHeader(const CjwMetadataHeader* h)
     return true;
 }
 
-static void InitializeImage(void* data)
+static void RegisterImageTables(const CjwMetadataHeader* h)
 {
-    const CjwMetadataHeader* h = ((ImageInit*)data)->header;
     CjwTableBounds roots = h->tables[CJW_GCROOTS];
     if (roots.end > roots.begin) {
         cjw_static_root_table_register((void** const*)roots.begin, (roots.end - roots.begin) / sizeof(void*));
@@ -59,6 +58,18 @@ static void InitializeImage(void* data)
     CjwTableBounds sgi = h->tables[CJW_STATIC_GI];
     if (sgi.end > sgi.begin) {
         cjw_init_static_generic_tis((void* const*)sgi.begin, (sgi.end - sgi.begin) / sizeof(void*));
+    }
+}
+
+static void InitializeImage(void* data)
+{
+    const CjwMetadataHeader* h = ((ImageInit*)data)->header;
+#ifdef CJW_SELFHOST_HEAP
+    // cjw_initialize_image registered the main image while preparing the heap.
+    if (h != &__CJMetadataStart)
+#endif
+    {
+        RegisterImageTables(h);
     }
     CjwTableBounds init = h->tables[CJW_GLOBAL_INIT];
     for (uintptr_t p = init.begin; p < init.end; p += sizeof(void*)) {
@@ -87,6 +98,12 @@ void cjw_initialize_image(uint32_t address)
         cjw_reactor_fail_initialization();
         __builtin_trap();
     }
+#ifdef CJW_SELFHOST_HEAP
+    if (cjw_selfhost_prepare()) {
+        RegisterImageTables(&__CJMetadataStart);
+        return;
+    }
+#endif
     // The package registry serializes competing callers and remembers failures.
     // Its heap lock is released before any initializer or trap below.
     switch (CJ_MCC_PackageInitBegin(image.header, &imageUnit, 0, &image.token)) {
