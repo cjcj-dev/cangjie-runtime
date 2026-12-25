@@ -457,6 +457,7 @@ MAIN_SOURCES=(
   "$SRC/test_find_function_by_pc.cpp"
   "$SRC/test_stack_object_typeinfo_membership.cpp"
   "$SRC/test_securec.cpp"
+  "$SRC/test_zgc_latency_opt.cpp"
 )
 
 PUBLICATION_COMPILE_FLAGS=(
