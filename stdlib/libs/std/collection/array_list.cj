@@ -833,7 +833,7 @@ public class ArrayList<T> <: List<T> {
             return
         }
         if (start < 0 || end < 0 || end > this.mySize) {
-            throw IndexOutOfBoundsException(invalidRemoveRangeMessage(start, end, this.size))
+            throw IndexOutOfBoundsException("Invalid range: start '${start}', end '${end}', size '${this.size}'.")
         }
 
         let moveLen = this.mySize - end
@@ -1735,9 +1735,9 @@ public class ArrayList<T> <: List<T> {
         }
 
         if (start > size) {
-            throw IndexOutOfBoundsException(rangeStartGreaterThanSizeMessage(start, size))
+            throw IndexOutOfBoundsException("Range start '${start}' is greater than size '${size}'.")
         } else if (range.start < 0) {
-            throw IndexOutOfBoundsException(rangeStartNegativeMessage(start))
+            throw IndexOutOfBoundsException("Range start '${start}' is less than 0.")
         }
 
         let end: Int64
@@ -1745,12 +1745,12 @@ public class ArrayList<T> <: List<T> {
         if (range.hasEnd) {
             if (range.isClosed) {
                 if (range.end >= size) {
-                    throw IndexOutOfBoundsException(closedRangeEndOutOfBoundsMessage(range.end, size))
+                    throw IndexOutOfBoundsException("Closed range end '${range.end}' is greater than or equal to size '${size}'.")
                 }
                 end = range.end + 1
             } else {
                 if (range.end > size) {
-                    throw IndexOutOfBoundsException(openRangeEndGreaterThanSizeMessage(range.end, size))
+                    throw IndexOutOfBoundsException("Open range end '${range.end}' is greater than size '${size}'.")
                 }
                 end = range.end
             }
@@ -1759,7 +1759,7 @@ public class ArrayList<T> <: List<T> {
         }
 
         if (start > end) {
-            throw IndexOutOfBoundsException(rangeStartGreaterThanEndMessage(start, end))
+            throw IndexOutOfBoundsException("Range start '${start}' is greater than end '${end}'.")
         }
 
         return arr[start..end]
@@ -1842,7 +1842,7 @@ public class ArrayList<T> <: List<T> {
     @OverflowWrapping
     public operator func [](index: Int64, value!: T): Unit {
         if (UInt64(index) >= UInt64(mySize)) {
-            throw IndexOutOfBoundsException(invalidInsertIndexMessage(index, mySize))
+            throw IndexOutOfBoundsException("Invalid index '${index}': expected 0 to '${mySize}'.")
         }
         unsafe { myData.setUnchecked(index, value) }
     }
@@ -1930,7 +1930,7 @@ public class ArrayList<T> <: List<T> {
     @OverflowWrapping
     private func checkRange(index: Int64): Unit {
         if (UInt64(index) >= UInt64(mySize)) {
-            throw IndexOutOfBoundsException(invalidIndexMessage(index, mySize))
+            throw IndexOutOfBoundsException("Invalid index '${index}': size is '${mySize}'.")
         }
     }
 
@@ -1962,7 +1962,7 @@ public class ArrayList<T> <: List<T> {
     @OverflowWrapping
     private func checkRangeInsert(index: Int64): Unit {
         if (UInt64(index) > UInt64(mySize)) {
-            throw IndexOutOfBoundsException(invalidInsertIndexMessage(index, mySize))
+            throw IndexOutOfBoundsException("Invalid index '${index}': expected 0 to '${mySize}'.")
         }
     }
 
@@ -3690,36 +3690,4 @@ func invalidTakeCountMessage(count: Int64): String {
 @When[env != "ohos"]
 func invalidSkipCountMessage(count: Int64): String {
     "Invalid skip count '${count}': expected a non-negative value."
-}
-
-private func invalidRemoveRangeMessage(start: Int64, end: Int64, size: Int64): String {
-    "Invalid range: start '${start}', end '${end}', size '${size}'."
-}
-
-private func rangeStartGreaterThanSizeMessage(start: Int64, size: Int64): String {
-    "Range start '${start}' is greater than size '${size}'."
-}
-
-private func rangeStartNegativeMessage(start: Int64): String {
-    "Range start '${start}' is less than 0."
-}
-
-private func closedRangeEndOutOfBoundsMessage(end: Int64, size: Int64): String {
-    "Closed range end '${end}' is greater than or equal to size '${size}'."
-}
-
-private func openRangeEndGreaterThanSizeMessage(end: Int64, size: Int64): String {
-    "Open range end '${end}' is greater than size '${size}'."
-}
-
-private func rangeStartGreaterThanEndMessage(start: Int64, end: Int64): String {
-    "Range start '${start}' is greater than end '${end}'."
-}
-
-private func invalidInsertIndexMessage(index: Int64, size: Int64): String {
-    "Invalid index '${index}': expected 0 to '${size}'."
-}
-
-private func invalidIndexMessage(index: Int64, size: Int64): String {
-    "Invalid index '${index}': size is '${size}'."
 }
