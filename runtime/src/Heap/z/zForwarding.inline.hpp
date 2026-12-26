@@ -50,9 +50,21 @@ namespace MapleRuntime {
 
 }
 
+#if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
+// Bound to rt_zgc's z_forwarding.cj (CjcjSelfhost.cmake, CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS).
+extern "C" uint64_t CJCJ_ZForwardingNEntries(uint64_t objectCountUpperBound);
+extern "C" uint64_t CJCJ_ZForwardingFind(const void* entries, uint64_t capacity, uint64_t fromIndex,
+                                         uint64_t* cursor);
+extern "C" uint64_t CJCJ_ZForwardingInsert(void* entries, uint64_t capacity, uint64_t fromIndex, uint64_t toOffset,
+                                           uint64_t* cursor);
+#endif
+
 namespace MapleRuntime {
 inline size_t ZForwarding::nentries(size_t objectCountUpperBound)
     {
+#if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
+        return static_cast<size_t>(CJCJ_ZForwardingNEntries(objectCountUpperBound));
+#else
         // zForwarding.inline.hpp:44-50: power-of-two capacity, at most half full.
         // size_t arithmetic also covers counts above the old uint32_t doubling limit.
         const size_t required = objectCountUpperBound == 0 ? 2 : objectCountUpperBound * 2;
@@ -61,6 +73,7 @@ inline size_t ZForwarding::nentries(size_t objectCountUpperBound)
             capacity <<= 1;
         }
         return capacity;
+#endif
     }
 }
 
@@ -124,6 +137,12 @@ inline ForwardingEntry ZForwarding::next(ForwardingCursor* cursor) const
 namespace MapleRuntime {
 inline ForwardingEntry ZForwarding::find_index(uintptr_t fromIndex, ForwardingCursor* cursor) const
     {
+#if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
+        uint64_t position = 0;
+        const uint64_t raw = CJCJ_ZForwardingFind(entries(), _entries.length(), fromIndex, &position);
+        *cursor = static_cast<size_t>(position);
+        return ForwardingEntry::FromRaw(raw);
+#else
         ForwardingEntry entry = first(fromIndex, cursor);
         while (entry.populated()) {
             if (entry.from_index() == fromIndex) {
@@ -132,6 +151,7 @@ inline ForwardingEntry ZForwarding::find_index(uintptr_t fromIndex, ForwardingCu
             entry = next(cursor);
         }
         return entry;
+#endif
     }
 }
 
@@ -181,6 +201,14 @@ inline void ZForwarding::prefetch_entry(zaddress from, bool for_write) const
 namespace MapleRuntime {
 inline zoffset ZForwarding::insert_index(uintptr_t fromIndex, zoffset toOffset, ForwardingCursor* cursor)
     {
+#if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
+        uint64_t position = *cursor;
+        const uint64_t winner =
+            CJCJ_ZForwardingInsert(entries(), _entries.length(), fromIndex, untype(toOffset), &position);
+        CHECK_DETAIL(winner != UINT64_MAX, "forwarding table is full");
+        *cursor = static_cast<size_t>(position);
+        return to_zoffset(static_cast<size_t>(winner));
+#else
         ForwardingEntry entryToInstall(fromIndex, untype(toOffset));
         std::atomic_thread_fence(std::memory_order_release);
         for (;;) {
@@ -197,6 +225,7 @@ inline zoffset ZForwarding::insert_index(uintptr_t fromIndex, zoffset toOffset, 
                 entry = next(cursor);
             }
         }
+#endif
     }
 }
 

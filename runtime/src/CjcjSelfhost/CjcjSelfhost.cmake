@@ -746,6 +746,13 @@ set(CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS
     "CJ_CurrentNanotimeGet:_CN8rt_sched27schedLiveCurrentNanotimeGetHv"
     "CJ_CurrentCPUTicks:_CN8rt_sched24schedLiveCurrentCPUTicksHv")
 
+# ZForwarding's table (zForwarding.inline.hpp) under CJCJ_SELFHOST_ZGC_FORWARDING. The rest of
+# Heap/ and Mutator/ stays C++.
+set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
+    "CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm"
+    "CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmmPm"
+    "CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm")
+
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
     "_CN9rt_loader21loaderUnregisterImageHm"
@@ -1271,6 +1278,9 @@ function(cjcj_selfhost_configure)
     if (CJCJ_SELFHOST_EH_FRAME)
         list(APPEND _live_bindings ${CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS})
     endif()
+    if (CJCJ_SELFHOST_ZGC_FORWARDING)
+        list(APPEND _live_bindings ${CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS})
+    endif()
     foreach(_entry IN LISTS _live_bindings)
         string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
         string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
@@ -1573,6 +1583,8 @@ if (CJCJ_SELFHOST_EH AND NOT RUNTIME_BACKWARD_PTRAUTH_CFI MATCHES 1 AND NOT HWAS
     set(CJCJ_SELFHOST_EH_FRAME ON)
 endif()
 
+option(CJCJ_SELFHOST_ZGC_FORWARDING "Serve the ZGC forwarding table from pure-Cangjie rt_zgc" ON)
+
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
@@ -1600,6 +1612,9 @@ if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
     endif()
     if (CJCJ_SELFHOST_LOADER)
         add_compile_definitions(CJCJ_SELFHOST_LOADER=1)
+    endif()
+    if (CJCJ_SELFHOST_ZGC_FORWARDING)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_FORWARDING=1)
     endif()
 endif()
 

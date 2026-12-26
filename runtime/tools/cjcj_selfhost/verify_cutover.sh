@@ -157,6 +157,12 @@ RT_SYNC_LIVE_PAIRS=(
     MRT_ThreadResumeAndWait:_CN7rt_sync27syncLiveThreadResumeAndWaitHm
     MRT_ThreadReady:_CN7rt_sync19syncLiveThreadReadyHm
 )
+# ZForwarding table entries served by `rt_zgc/src/z_forwarding.cj` (C symbol:Cangjie symbol).
+RT_ZGC_LIVE_PAIRS=(
+    CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm
+    CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmmPm
+    CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm
+)
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
     _CN7rt_sync13syncLiveSleepHl
@@ -839,6 +845,24 @@ test "${objmodel_on_calls}" -eq "${#RT_LOADER_OBJMODEL_LEAVES[@]}"
 test "${objmodel_off_calls}" -eq 0
 test "${objmodel_on_files}" == "FieldInfo.cpp.o MClass.cpp.o MObject.cpp.o MethodInfo.cpp.o "
 test "${objmodel_off_files}" == "FieldInfo.cpp.o MClass.cpp.o MFunc.cpp.o MObject.cpp.o MethodInfo.cpp.o PackageInfo.cpp.o "
+
+echo "=== [1a-zgc] Live ZForwarding table: Heap objects vs rt_zgc ==="
+zgc_refs() {
+    find "$1" -path '*CMakeFiles*' -name '*.cpp.o' -path '*/Heap/*' -exec nm -u {} + 2>/dev/null |
+        awk '$1=="U" && $2 ~ /^CJCJ_ZForwarding/ {print $2}' | sort -u
+}
+zgc_on_refs=$(zgc_refs "${ON_BUILD}" | wc -l)
+zgc_off_refs=$(zgc_refs "${OFF_BUILD}" | wc -l)
+zgc_alias=0
+for pair in "${RT_ZGC_LIVE_PAIRS[@]}"; do
+    a_c=$(awk -v s="${pair%%:*}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_cj=$(awk -v s="${pair#*:}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_c}" ]] && zgc_alias=$((zgc_alias+1)) || true
+done
+echo "  C++ imports: ON=${zgc_on_refs} OFF=${zgc_off_refs}; at rt_zgc addresses=${zgc_alias}/${#RT_ZGC_LIVE_PAIRS[@]}"
+test "${zgc_on_refs}" -eq "${#RT_ZGC_LIVE_PAIRS[@]}"
+test "${zgc_off_refs}" -eq 0
+test "${zgc_alias}" -eq "${#RT_ZGC_LIVE_PAIRS[@]}"
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
