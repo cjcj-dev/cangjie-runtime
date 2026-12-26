@@ -1271,7 +1271,8 @@ set(CJCJ_SELFHOST_EXTENDED_STUBS
     "_CGP5rt_ehiiHv" "_CGP5rt_ehilHv" "_CGP5rt_ehifHv"
     "_CGP6rt_apiiiHv" "_CGP6rt_apiilHv" "_CGP6rt_apiifHv")
 list(APPEND CJCJ_SELFHOST_EXTENDED_STUBS
-    "_CGP7rt_diagiiHv" "_CGP7rt_diagilHv" "_CGP7rt_diagifHv" "_CGP7rt_diagir2Hv")
+    "_CGP7rt_diagiiHv" "_CGP7rt_diagilHv" "_CGP7rt_diagifHv" "_CGP7rt_diagir2Hv"
+    "_CGP_cjcj_cpu_gate")
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
@@ -1507,6 +1508,8 @@ function(cjcj_selfhost_configure)
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/signal_live.cj")
         set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/${_cjcj_rt_asm_rel}")
         set(_rt_asm_o "${_out}/rt_asm_${_cjcj_target_arch}.o")
+        set(_rt_cpu_gate_s "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/cpu_gate_${_cjcj_target_arch}.S")
+        set(_rt_cpu_gate_o "${_out}/rt_asm_cpu_gate_${_cjcj_target_arch}.o")
 
         add_custom_command(
             OUTPUT "${_rt_asm_o}"
@@ -1514,6 +1517,14 @@ function(cjcj_selfhost_configure)
             WORKING_DIRECTORY "${_out}"
             DEPENDS "${_rt_asm_s}"
             COMMENT "Assembling cjcj-runtime ${_cjcj_rt_asm_rel}"
+            VERBATIM)
+
+        add_custom_command(
+            OUTPUT "${_rt_cpu_gate_o}"
+            COMMAND "${CMAKE_C_COMPILER}" ${_cjcj_asm_flags} -c "${_rt_cpu_gate_s}" -o "${_rt_cpu_gate_o}"
+            WORKING_DIRECTORY "${_out}"
+            DEPENDS "${_rt_cpu_gate_s}"
+            COMMENT "Assembling cjcj-runtime packages/rt_asm/src/cpu_gate_${_cjcj_target_arch}.S"
             VERBATIM)
 
         add_custom_command(
@@ -1635,7 +1646,7 @@ function(cjcj_selfhost_configure)
                 "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
                 "${_out}/librt_sys.a" "${_out}/librt_asm.a" "${_out}/librt_diag.a"
                 --end-group
-                "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o"
+                "${_rt_asm_o}" "${_rt_cpu_gate_o}" "${_out}/cjcj_abi_bridge.o"
                 -o "${_out}/cjcj_selfhost_merged.o"
             COMMAND "${_cjcj_objcopy}" --strip-unneeded "--keep-global-symbols=${_keep_file}"
                 "${_out}/cjcj_selfhost_merged.o"
@@ -1644,7 +1655,7 @@ function(cjcj_selfhost_configure)
                     "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
                     "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
                     "${_out}/librt_sys.a" "${_out}/librt_asm.a" "${_out}/librt_diag.a"
-                    "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
+                    "${_rt_asm_o}" "${_rt_cpu_gate_o}" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
             COMMENT "Linking 12-package pure-Cangjie ABI runtime object (${_cjcj_target_arch}: cjcj_selfhost_merged.o)"
             VERBATIM)
 
