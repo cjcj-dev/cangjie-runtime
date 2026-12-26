@@ -15,6 +15,12 @@ CjSemanticVersion::CjSemanticVersion()
 {
     CString runtimeVersion(GetRuntimeSDKVersion());
     runtimeSemanticVersionInfo = SemanticVersionInfo(runtimeVersion);
+#ifdef CJCJ_SELFHOST_LOADER
+    // `semverIsUnstable` in `rt_loader/src/extension_meta.cj` reads these members by offset.
+    static_assert(offsetof(SemanticVersionInfo, major) == 0 && offsetof(SemanticVersionInfo, minor) == 8 &&
+        offsetof(SemanticVersionInfo, patch) == 16, "SemanticVersionInfo offsets");
+    static_assert(offsetof(CjSemanticVersion, stableSemanticVersionInfo) == 72, "stableSemanticVersionInfo offset");
+#endif
     CString stableVersion(g_stableVersion);
     stableSemanticVersionInfo = SemanticVersionInfo(stableVersion);
 }
@@ -113,6 +119,7 @@ SemanticVersionInfo::SemanticVersionInfo(CString& version)
     patch = CString::ParsePosNumFromEnv(tokens[static_cast<size_t>(VersionType::PATCH)]);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 bool CjSemanticVersion::IsUnstableVersion(SemanticVersionInfo& version)
 {
     if (version.major > stableSemanticVersionInfo.major) {
@@ -127,4 +134,5 @@ bool CjSemanticVersion::IsUnstableVersion(SemanticVersionInfo& version)
     }
     return true;
 }
+#endif
 } // namespace MapleRuntime

@@ -340,6 +340,23 @@ set(CJCJ_SELFHOST_RT_OBJECT_MODEL_PURE_EXPORTS
     _CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm
     _CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm)
 
+# CJCJ_SELFHOST_LOADER also covers `rt_loader/src/extension_meta.cj`: enum shape predicates, extension
+# type-argument selection, loader table walking, version stability and generic instantiation names.
+set(CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS
+    "_ZN12MapleRuntime8TypeInfo19IsOptionLikeRefEnumEv:_CN9rt_loader25omTypeIsOptionLikeRefEnumHm"
+    "_ZN12MapleRuntime8TypeInfo15IsZeroSizedEnumEv:_CN9rt_loader21omTypeIsZeroSizedEnumHm"
+    "_ZN12MapleRuntime8TypeInfo16SetEnumDebugInfoEPNS_13EnumDebugInfoE:_CN9rt_loader22omTypeSetEnumDebugInfoHmm"
+    "_ZN12MapleRuntime17CjSemanticVersion17IsUnstableVersionERNS_19SemanticVersionInfoE:_CN9rt_loader16semverIsUnstableHmm")
+
+# `extension_meta.cj` functions the remaining C++ code calls by their Cangjie name.
+set(CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES
+    _CN9rt_loader14extGenericArgsHmm
+    _CN9rt_loader18extSameRootPackageHmm
+    _CN9rt_loader15pkgIsSubPackageHmm
+    _CN9rt_loader14extRelativeRefHm
+    _CN9rt_loader11typeExtNextHm
+    _CN9rt_loader11tiNameBuildHmjmm)
+
 # CJCJ_SELFHOST_LOADER_ELF: provide the generic `TypeInfo` interning fast map, the `TypeInfo` residence
 # ranges and the `CJFile` metadata section parsing from pure-Cangjie `rt_loader`
 # (`type_info_fast_map.cj`, `cj_file_header.cj`) and compile out the C++ bodies. Only meaningful with
@@ -1167,7 +1184,11 @@ function(cjcj_selfhost_configure)
 
     set(_object_model_bindings)
     if (CJCJ_SELFHOST_LOADER)
-        set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS})
+        set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS} ${CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS})
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES)
+            list(APPEND _ld_flags -u "${_sym}")
+            string(APPEND _keep_lines "${_sym}\n")
+        endforeach()
     endif()
     set(_loader_elf_bindings)
     if (CJCJ_SELFHOST_LOADER_ELF)

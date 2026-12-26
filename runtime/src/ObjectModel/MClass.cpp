@@ -44,12 +44,35 @@
 #endif
 #endif
 
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" {
+uint32_t _CN9rt_loader14extGenericArgsHmm(uint64_t typeInfo, uint64_t outArgs);
+uint32_t _CN9rt_loader18extSameRootPackageHmm(uint64_t lhsName, uint64_t rhsName);
+uint64_t _CN9rt_loader11tiNameBuildHmjmm(uint64_t typeTemplate, uint32_t argSize, uint64_t args, uint64_t out);
+}
+#endif
+
 namespace MapleRuntime {
 #ifdef CJCJ_SELFHOST_LOADER
 extern "C" U32 _CN9rt_loader23loaderTypeInfoIsSubTypeHmm(U64, U64);
 extern "C" U64 _CN9rt_loader23loaderTypeInfoGetMTableHmm(U64, U64);
 extern "C" U64 _CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm(U64, U64, U64);
 extern "C" U64 _CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm(U64, U64, U64, U64);
+// `rt_loader/src/extension_meta.cj` uses these kinds and offsets by value.
+static_assert(static_cast<U8>(TypeKind::TYPE_KIND_BOOL) == 2 && static_cast<U8>(TypeKind::TYPE_KIND_CPOINTER) == 18 &&
+    static_cast<U8>(TypeKind::TYPE_KIND_CFUNC) == 19 && static_cast<U8>(TypeKind::TYPE_KIND_VARRAY) == 20 &&
+    static_cast<U8>(TypeKind::TYPE_KIND_RAWARRAY) == 130, "TypeKind values");
+static_assert(MODIFIER_ENUM_KIND0 == 0x2000 && MODIFIER_ENUM_KIND2 == 0x8000, "enum kind modifiers");
+static_assert(sizeof(TypeInfo) == 96 && sizeof(EnumCtorInfo) == 16, "TypeInfo and EnumCtorInfo sizes");
+
+namespace {
+// Arguments the extensions of `type` are resolved with.
+U16 ExtensionTypeArgs(TypeInfo* type, TypeInfo**& typeArgs)
+{
+    return static_cast<U16>(_CN9rt_loader14extGenericArgsHmm(
+        reinterpret_cast<uint64_t>(type), reinterpret_cast<uint64_t>(&typeArgs)));
+}
+} // namespace
 #endif
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
 // Test-only rendezvous.  The production build does not compile this hook;
@@ -95,6 +118,13 @@ TypeInfo* ExtensionData::GetInterfaceTypeInfo(U32 argsNum, TypeInfo** args) cons
 
 CString TypeTemplate::GetTypeInfoName(U32 argSize, TypeInfo *args[])
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    const auto tt = reinterpret_cast<uint64_t>(this);
+    const auto argv = reinterpret_cast<uint64_t>(args);
+    CString typeInfoName(_CN9rt_loader11tiNameBuildHmjmm(tt, argSize, argv, 0), ' ');
+    (void)_CN9rt_loader11tiNameBuildHmjmm(tt, argSize, argv, reinterpret_cast<uint64_t>(typeInfoName.Str()));
+    return typeInfoName;
+#else
     U32 startIter;
     CString argsName;
     CString suffix;
@@ -124,6 +154,7 @@ CString TypeTemplate::GetTypeInfoName(U32 argSize, TypeInfo *args[])
     }
     argsName.Append(suffix);
     return argsName;
+#endif
 }
 
 void* TypeTemplate::ExecuteGenericFunc(void* genericFunc, U32 argSize, TypeInfo* args[])
@@ -206,10 +237,12 @@ void TypeInfo::SetMTableDesc(MTableDesc* desc)
     __atomic_store_n(&validInheritNum, inherit, __ATOMIC_RELEASE);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void TypeInfo::SetEnumDebugInfo(EnumDebugInfo* enumDebugInfo)
 {
     this->enumDebugInfo = enumDebugInfo;
 }
+#endif
 
 ATTR_NO_INLINE U32 TypeInfo::InitializeUUIDInReadScope()
 {
@@ -616,6 +649,10 @@ void TypeInfo::TryInitMTableNoLock(U32 tiUUID)
 namespace {
 inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    return _CN9rt_loader18extSameRootPackageHmm(
+        reinterpret_cast<uint64_t>(itf1->GetName()), reinterpret_cast<uint64_t>(itf2->GetName())) != 0;
+#else
     auto name1 = itf1->GetName();
     auto name2 = itf2->GetName();
     U32 pos = 0U;
@@ -633,6 +670,7 @@ inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
         }
     }
     return false;
+#endif
 }
 } // namespace
 
@@ -857,6 +895,10 @@ static bool ResolveExtensionData(
     TypeInfo* ti, TypeInfo* resolveTi, ExtensionData* extensionData, bool needCheckStop = false,
     const std::function<void(TypeInfo*)> getInterface = nullptr)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    TypeInfo** typeArgs = nullptr;
+    const U16 typeArgNum = ExtensionTypeArgs(resolveTi, typeArgs);
+#else
     U16 typeArgNum = resolveTi->GetTypeArgNum();
     TypeInfo** typeArgs = nullptr;
     TypeInfo* componentTypeInfo = resolveTi->GetComponentTypeInfo();
@@ -866,6 +908,7 @@ static bool ResolveExtensionData(
     } else {
         typeArgs = resolveTi->GetTypeArgs();
     }
+#endif
     U32 thisID = resolveTi->GetUUID();
     if (needCheckStop) {
         if (extensionData == nullptr) {
@@ -1056,6 +1099,10 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
     };
     std::vector<Match> matches;
     TypeInfoLookupCache::ConstructionScope construction;
+#ifdef CJCJ_SELFHOST_LOADER
+    TypeInfo** typeArgs = nullptr;
+    const U16 typeArgNum = ExtensionTypeArgs(this, typeArgs);
+#else
     U16 typeArgNum = GetTypeArgNum();
     TypeInfo** typeArgs = nullptr;
     TypeInfo* componentTypeInfo = GetComponentTypeInfo();
@@ -1067,6 +1114,7 @@ void TypeInfo::TraverseOuterExtensionDefs(const std::function<void(TypeInfo*)> g
     } else {
         typeArgs = GetTypeArgs();
     }
+#endif
     LoaderManager::GetInstance()->GetLoader()->VisitExtensionData(this,
         [typeArgNum, typeArgs, &matches, &getInterface](ExtensionData* extensionData) {
             uintptr_t matched = false;
@@ -1903,6 +1951,7 @@ bool TypeInfo::IsEnumCtor() const
 }
 #endif
 
+#ifndef CJCJ_SELFHOST_LOADER
 bool TypeInfo::IsOptionLikeRefEnum()
 {
     if (!IsEnum() && !IsTempEnum()) {
@@ -1943,6 +1992,7 @@ bool TypeInfo::IsZeroSizedEnum()
     }
     return false;
 }
+#endif
 
 bool TypeInfo::IsOptionLikeUnassociatedCtor()
 {

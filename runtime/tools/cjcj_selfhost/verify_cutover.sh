@@ -722,6 +722,41 @@ test "${elf_alias}" -eq "${#RT_LOADER_ELF_PAIRS[@]}"
 test "${elf_on_rec}" -eq 0
 test "${elf_off_rec}" -eq 1
 
+echo "=== [1a-loader-full] Live extension, enum, version and type-name metadata cutover ==="
+full_table() {
+    sed -n "/^set($1\$/,/)\$/p" "${SCRIPT_DIR}/../../src/CjcjSelfhost/CjcjSelfhost.cmake" | sed -n 's/^ *"\{0,1\}\(_[A-Za-z0-9_:]*\).*/\1/p'
+}
+mapfile -t RT_LOADER_FULL_PAIRS < <(full_table CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS)
+mapfile -t RT_LOADER_FULL_LEAVES < <(full_table CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES)
+full_syms() {
+    find "$1/src/Loader" "$1/src/ObjectModel" -name '*.cpp.o' -exec nm "$2" {} + | awk 'NF {print $NF}' | sort -u
+}
+full_syms "${ON_BUILD}" --defined-only > "${WORK_DIR}/on_full.syms"
+full_syms "${OFF_BUILD}" --defined-only > "${WORK_DIR}/off_full.syms"
+full_syms "${ON_BUILD}" --undefined-only > "${WORK_DIR}/on_full.undef"
+full_syms "${OFF_BUILD}" --undefined-only > "${WORK_DIR}/off_full.undef"
+full_on_cpp=0; full_off_cpp=0; full_alias=0; full_on_calls=0; full_off_calls=0
+for pair in "${RT_LOADER_FULL_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair##*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_full.syms"  && full_on_cpp=$((full_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_full.syms" && full_off_cpp=$((full_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && full_alias=$((full_alias+1)) || true
+done
+for leaf in "${RT_LOADER_FULL_LEAVES[@]}"; do
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/on_full.undef"  && full_on_calls=$((full_on_calls+1)) || true
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/off_full.undef" && full_off_calls=$((full_off_calls+1)) || true
+done
+echo "  C++ definitions: ON=${full_on_cpp} OFF=${full_off_cpp}; ON names at rt_loader addresses=${full_alias}/${#RT_LOADER_FULL_PAIRS[@]}; leaves referenced by C++ objects ON=${full_on_calls}/${#RT_LOADER_FULL_LEAVES[@]} OFF=${full_off_calls}"
+test "${#RT_LOADER_FULL_PAIRS[@]}" -eq 4
+test "${#RT_LOADER_FULL_LEAVES[@]}" -eq 6
+test "${full_on_cpp}" -eq 0
+test "${full_off_cpp}" -eq "${#RT_LOADER_FULL_PAIRS[@]}"
+test "${full_alias}" -eq "${#RT_LOADER_FULL_PAIRS[@]}"
+test "${full_on_calls}" -eq "${#RT_LOADER_FULL_LEAVES[@]}"
+test "${full_off_calls}" -eq 0
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'

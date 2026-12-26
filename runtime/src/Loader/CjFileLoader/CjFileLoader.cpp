@@ -26,7 +26,18 @@
 #include "ObjectManager.inline.h"
 #include "TypeInfoManager.h"
 #include "UnwindStack/GcStackInfo.h"
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" {
+uint32_t _CN9rt_loader15pkgIsSubPackageHmm(uint64_t parentName, uint64_t childName);
+uint64_t _CN9rt_loader14extRelativeRefHm(uint64_t slotAddr);
+uint64_t _CN9rt_loader11typeExtNextHm(uint64_t recordAddr);
+}
+#endif
+
 namespace MapleRuntime {
+#ifdef CJCJ_SELFHOST_LOADER
+static_assert(offsetof(TypeExt, size) == 12, "TypeExt::size offset"); // `typeExtNext`
+#endif
 
 void CJFileLoader::Fini()
 {
@@ -175,10 +186,18 @@ void CJFileLoader::GetSubPackages(PackageInfo* packageInfo, std::vector<PackageI
 {
     ElfUnloadQuiescence::ReadScope reader;
     std::lock_guard<std::recursive_mutex> catalogLock(catalogMutex);
+#ifdef CJCJ_SELFHOST_LOADER
+    const auto parentName = reinterpret_cast<uint64_t>(packageInfo->GetPackageName());
+#else
     CString prefix = CString(packageInfo->GetPackageName()) + ".";
+#endif
     for (auto &pkgInfoPair : packageInfos) {
         PackageInfo* pkgInfo = pkgInfoPair.second;
+#ifdef CJCJ_SELFHOST_LOADER
+        if (_CN9rt_loader15pkgIsSubPackageHmm(parentName, reinterpret_cast<uint64_t>(pkgInfo->GetPackageName())) != 0) {
+#else
         if (CString(pkgInfo->GetPackageName()).StartWith(prefix)) {
+#endif
             subPackages.emplace_back(pkgInfo);
         }
     }
@@ -248,9 +267,13 @@ void CJFileLoader::RegisterTypeExt(BaseFile* baseFile)
     Uptr typeExtEnd = typeExtBase + baseFile->GetTypeExtTotalSize();
     while (typeExtBase < typeExtEnd) {
         TypeExt* typeExt = reinterpret_cast<TypeExt*>(typeExtBase);
+#ifdef CJCJ_SELFHOST_LOADER
+        typeExtBase = _CN9rt_loader11typeExtNextHm(typeExtBase);
+#else
         constexpr uint32_t typeExtAlign = 16u;
         uint32_t sizeAlign = MRT_ALIGN(typeExt->size, typeExtAlign);
         typeExtBase += sizeAlign;
+#endif
         typeExts.emplace(reinterpret_cast<void*>(typeExt->ti), typeExt);
     }
 }
@@ -282,11 +305,15 @@ void CJFileLoader::RegisterTypeInfoCreatedByFE(BaseFile* baseFile)
     Uptr staticGIEnd = staticGIBase + baseFile->GetStaticGISize();
     std::vector<TypeInfo*> selectedStaticGIs;
     while (staticGIBase < staticGIEnd) {
+#ifdef CJCJ_SELFHOST_LOADER
+        TypeInfo* ti = reinterpret_cast<TypeInfo*>(_CN9rt_loader14extRelativeRefHm(staticGIBase));
+#else
         I32 offset = *reinterpret_cast<I32*>(staticGIBase);
 #if defined(__APPLE__)
         TypeInfo* ti = reinterpret_cast<TypeInfo*>(staticGIBase - offset);
 #else
         TypeInfo* ti = reinterpret_cast<TypeInfo*>(staticGIBase + offset);
+#endif
 #endif
         staticGIBase += sizeof(I32);
         selectedStaticGIs.push_back(ti);
@@ -306,11 +333,15 @@ void CJFileLoader::RegisterOuterTypeExtensions(BaseFile* baseFile)
     Uptr extensionDataRefBase = baseFile->GetOuterTypeExtensionsBase();
     Uptr extensionDataRefEnd = extensionDataRefBase + baseFile->GetOuterTypeExtensionsSize();
     while (extensionDataRefBase < extensionDataRefEnd) {
+#ifdef CJCJ_SELFHOST_LOADER
+        ExtensionData* extensionData = reinterpret_cast<ExtensionData*>(_CN9rt_loader14extRelativeRefHm(extensionDataRefBase));
+#else
         I32 offset = *reinterpret_cast<I32*>(extensionDataRefBase);
 #ifdef __APPLE__
         ExtensionData* extensionData = reinterpret_cast<ExtensionData*>(extensionDataRefBase - offset);
 #else
         ExtensionData* extensionData = reinterpret_cast<ExtensionData*>(extensionDataRefBase + offset);
+#endif
 #endif
         extensionDataRefBase += sizeof(I32);
         // for the extension of which target is a TypeInfo, since it cannot be used
