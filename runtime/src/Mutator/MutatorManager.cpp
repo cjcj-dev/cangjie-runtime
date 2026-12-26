@@ -44,6 +44,27 @@
 #include "Loader/PackageInit.h"
 
 namespace MapleRuntime {
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+static std::atomic<uint64_t> cjcjMutatorRequestAllCalls{0};
+static std::atomic<uint64_t> cjcjMutatorCompactRunningCalls{0};
+
+extern "C" MRT_EXPORT void MRT_TestResetZgcMutatorLeafCalls()
+{
+    cjcjMutatorRequestAllCalls.store(0, std::memory_order_relaxed);
+    cjcjMutatorCompactRunningCalls.store(0, std::memory_order_relaxed);
+}
+
+extern "C" MRT_EXPORT uint64_t MRT_TestZgcMutatorRequestAllCalls()
+{
+    return cjcjMutatorRequestAllCalls.load(std::memory_order_relaxed);
+}
+
+extern "C" MRT_EXPORT uint64_t MRT_TestZgcMutatorCompactRunningCalls()
+{
+    return cjcjMutatorCompactRunningCalls.load(std::memory_order_relaxed);
+}
+#endif
+
 // Mutator-list write-lock watchdog timeout (seconds). Read once from env
 // cjMutatorLockTimeout, falling back to WAIT_LOCK_TIMEOUT, so heavy CPU-oversubscribed
 // builds can raise it without a rebuild. A reader holding the list lock can be starved
@@ -773,6 +794,9 @@ bool MutatorManager::SuspendAndWaitForMutators()
     Mutator** active = overflowBuf.empty() ? inlineBuf : overflowBuf.data();
     SetSuspensionMutatorCount(static_cast<uint32_t>(count));
 #if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    #if defined(MRT_TESTABLE_INTERNALS)
+    cjcjMutatorRequestAllCalls.fetch_add(1, std::memory_order_relaxed);
+    #endif
     CJCJ_ZMutatorRequestAll(active, count, Mutator::SuspensionFlagOffset(),
                             Mutator::SuspensionType::SUSPENSION_FOR_SYNC);
 #else
@@ -783,6 +807,9 @@ bool MutatorManager::SuspendAndWaitForMutators()
     ArmAllThreadPolls();
 
 #if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    #if defined(MRT_TESTABLE_INTERNALS)
+    cjcjMutatorCompactRunningCalls.fetch_add(1, std::memory_order_relaxed);
+    #endif
     const size_t remaining = CJCJ_ZMutatorCompactRunning(active, count, Mutator::SaferegionStateOffset(),
                                                          Mutator::SaferegionState::SAFE_REGION_FALSE);
 #else
@@ -821,6 +848,9 @@ void MutatorManager::WaitUntilMutatorsStopped(Mutator** unstopped, size_t remain
 
     while (true) {
 #if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        #if defined(MRT_TESTABLE_INTERNALS)
+        cjcjMutatorCompactRunningCalls.fetch_add(1, std::memory_order_relaxed);
+        #endif
         const size_t nextRemaining = CJCJ_ZMutatorCompactRunning(unstopped, remaining, Mutator::SaferegionStateOffset(),
                                                                  Mutator::SaferegionState::SAFE_REGION_FALSE);
 #else

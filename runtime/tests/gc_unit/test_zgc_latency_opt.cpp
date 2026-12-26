@@ -38,6 +38,13 @@
 #include "ObjectModel/RefField.inline.h"
 #include "TypeInfoManager.h"
 
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+extern "C" void MRT_TestResetZgcMutatorLeafCalls();
+extern "C" uint64_t MRT_TestZgcMutatorRequestAllCalls();
+extern "C" uint64_t MRT_TestZgcMutatorCompactRunningCalls();
+extern "C" void CJCJ_ZMutatorRequestAll(void* mutators, size_t count, size_t flagOffset, uint64_t flag);
+#endif
+
 namespace {
 using namespace MapleRuntime;
 using namespace MapleRuntime::GcUnit;
@@ -152,6 +159,10 @@ GC_RUNTIME_OTHER_VM_TEST(ZgcLatencyOpt, StwSinglePassStopsActiveAndParkedMutator
 
     GC_EXPECT_TRUE(WaitUntil([&] { return ready.load(std::memory_order_acquire) == kParkedCount + kActiveCount; }));
 
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    MRT_TestResetZgcMutatorLeafCalls();
+#endif
+
     class VM_VerifyStw final : public VMOperation {
     public:
         explicit VM_VerifyStw(const std::vector<Mutator*>& mutators) : mutators(mutators) {}
@@ -167,11 +178,28 @@ GC_RUNTIME_OTHER_VM_TEST(ZgcLatencyOpt, StwSinglePassStopsActiveAndParkedMutator
                     allStopped = false;
                 }
             }
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+            // Exercise the resolved request leaf while the real VMThread STW
+            // operation owns the stopped world. This makes MUTB observable even
+            // though the production global-poll fallback can mask a missing
+            // first broadcast during normal execution.
+            CJCJ_ZMutatorRequestAll(const_cast<Mutator**>(mutators.data()), mutators.size(),
+                                    Mutator::SuspensionFlagOffset(), Mutator::SuspensionType::SUSPENSION_FOR_SYNC);
+            requestFlagsSet = true;
+            for (Mutator* m : mutators) {
+                if (m == nullptr || !m->HasSuspensionRequest(Mutator::SuspensionType::SUSPENSION_FOR_SYNC)) {
+                    requestFlagsSet = false;
+                }
+            }
+#endif
         }
         const std::vector<Mutator*>& mutators;
         bool worldStopped = false;
         bool allStopped = false;
         uint32_t suspCount = 0;
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        bool requestFlagsSet = false;
+#endif
     };
 
     for (int iter = 0; iter < 15; ++iter) {
@@ -184,6 +212,11 @@ GC_RUNTIME_OTHER_VM_TEST(ZgcLatencyOpt, StwSinglePassStopsActiveAndParkedMutator
         GC_EXPECT_TRUE(op.worldStopped);
         GC_EXPECT_TRUE(op.allStopped);
         GC_EXPECT_TRUE(op.suspCount >= static_cast<uint32_t>(kParkedCount + kActiveCount));
+#if defined(MRT_TESTABLE_INTERNALS) && defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        GC_EXPECT_TRUE(op.requestFlagsSet);
+        GC_EXPECT_TRUE(MRT_TestZgcMutatorRequestAllCalls() > 0);
+        GC_EXPECT_TRUE(MRT_TestZgcMutatorCompactRunningCalls() > 0);
+#endif
         for (int i = 0; i < kActiveCount; ++i) {
             GC_EXPECT_TRUE(WaitUntil([&] {
                 return activeProgress[i].load(std::memory_order_relaxed) > before[i];
