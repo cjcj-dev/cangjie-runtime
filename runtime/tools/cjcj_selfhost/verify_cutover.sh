@@ -661,6 +661,7 @@ MUTSIG_CPP_HELPERS=(
 )
 MUTSIG_OBJS=(Signal/CMakeFiles/*/SignalStack.cpp.o Signal/CMakeFiles/*/SignalUtils.cpp.o
     Mutator/CMakeFiles/*/Mutator.cpp.o Mutator/CMakeFiles/*/MutatorManager.cpp.o)
+shopt -s nullglob
 nm --defined-only "${ON_SO}" | awk 'NF==3 {print $3}' | sort > "${WORK_DIR}/on.symtab"
 nm --defined-only "${OFF_SO}" | awk 'NF==3 {print $3}' | sort > "${WORK_DIR}/off.symtab"
 mutsig_on=0; mutsig_off=0
@@ -673,8 +674,14 @@ for arm in on off; do
     build="${ON_BUILD}"; [[ "${arm}" == off ]] && build="${OFF_BUILD}"
     : > "${WORK_DIR}/${arm}.mutsig.imports"; : > "${WORK_DIR}/${arm}.mutsig.defs"
     for pattern in "${MUTSIG_OBJS[@]}"; do
+        # SignalStack.cpp is intentionally absent from the ON cutover.
         # shellcheck disable=SC2086
-        obj=$(ls ${build}/src/${pattern})
+        objs=( ${build}/src/${pattern} )
+        if [[ "${#objs[@]}" -eq 0 ]]; then
+            [[ "${arm}" == on ]] && continue
+            exit 1
+        fi
+        obj="${objs[0]}"
         nm -u "${obj}" | awk '$2 ~ /^_CN6rt_api/ {print $2}' > "${WORK_DIR}/obj.imports"
         cat "${WORK_DIR}/obj.imports" >> "${WORK_DIR}/${arm}.mutsig.imports"
         nm -C --defined-only "${obj}" >> "${WORK_DIR}/${arm}.mutsig.defs"
