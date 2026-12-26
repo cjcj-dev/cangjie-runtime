@@ -19,6 +19,8 @@
 
 #ifdef CJCJ_SELFHOST_LOADER
 extern "C" uint32_t _CN9rt_loader19miArrayViewInBoundsHmmm(uint64_t start, uint64_t length, uint64_t arrayLength);
+extern "C" uint32_t _CN9rt_loader19miKnownEnumReceiverHmj(uint64_t typeInfo, uint32_t unknownSize);
+extern "C" uint32_t _CN9rt_loader21miPassesValueReceiverHmj(uint64_t typeInfo, uint32_t unknownSize);
 #endif
 
 namespace MapleRuntime {
@@ -543,8 +545,12 @@ static bool HasUnknownReceiverSize(TypeInfo* type, U8 reflectVersion)
 // methods take the managed object, so their type-dependent layout can be read through the header.
 static bool HasKnownEnumReceiverLayout(TypeInfo* type, U8 reflectVersion)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    return _CN9rt_loader19miKnownEnumReceiverHmj(reinterpret_cast<Uptr>(type), HasUnknownReceiverSize(type, reflectVersion)) != 0;
+#else
     return (type->IsEnum() || type->IsTempEnum()) && !HasUnknownReceiverSize(type, reflectVersion) &&
         (!type->IsGenericTypeInfo() || type->IsEnumKind0());
+#endif
 }
 
 // The receiver branches of ApplyCJMethod.
@@ -552,11 +558,15 @@ bool MethodInfo::PassesValueReceiver(U8 reflectVersion)
 {
     // When a struct is passed as 'this' parameter and its size is unknown at compile time,
     // passed 'this' is a struct object itself
+#ifdef CJCJ_SELFHOST_LOADER
+    return _CN9rt_loader21miPassesValueReceiverHmj(reinterpret_cast<Uptr>(declaringTi), HasUnknownReceiverSize(declaringTi, reflectVersion)) != 0;
+#else
     if (declaringTi->IsStruct()) {
         return !HasUnknownReceiverSize(declaringTi, reflectVersion);
     }
     return HasKnownEnumReceiverLayout(declaringTi, reflectVersion) && !declaringTi->IsZeroSizedEnum() &&
         !declaringTi->IsEnumKind0() && !declaringTi->IsOptionLikeRefEnum() && !declaringTi->IsEnumKind1();
+#endif
 }
 
 bool MethodInfo::ConstructsValueReceiver(U8 reflectVersion)

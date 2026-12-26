@@ -802,7 +802,7 @@ test "${layout_off_calls}" -eq 0
 test "${layout_on_gci}" -eq 0
 test "${layout_off_gci}" -ge 3
 
-echo "=== [1a-loader-objmodel] Live FieldInfo / MethodInfo layout cutover ==="
+echo "=== [1a-loader-objmodel] Live FieldInfo / MethodInfo / MObject cutover ==="
 mapfile -t RT_LOADER_OBJMODEL_PAIRS < <(full_table CJCJ_SELFHOST_RT_LOADER_OBJMODEL_BINDINGS)
 mapfile -t RT_LOADER_OBJMODEL_LEAVES < <(full_table CJCJ_SELFHOST_RT_LOADER_OBJMODEL_LEAVES)
 objmodel_syms() { find "$1/src/ObjectModel" -name '*.cpp.o' -exec nm "$2" {} + | awk 'NF {print $NF}' | sort -u; }
@@ -831,7 +831,7 @@ echo "  leaves referenced by C++ objects: ON=${objmodel_on_calls}/${#RT_LOADER_O
 echo "  ObjectModel objects ON : ${objmodel_on_files}"
 echo "  ObjectModel objects OFF: ${objmodel_off_files}"
 test "${#RT_LOADER_OBJMODEL_PAIRS[@]}" -eq 2
-test "${#RT_LOADER_OBJMODEL_LEAVES[@]}" -eq 6
+test "${#RT_LOADER_OBJMODEL_LEAVES[@]}" -eq 10
 test "${objmodel_on_cpp}" -eq 0
 test "${objmodel_off_cpp}" -eq "${#RT_LOADER_OBJMODEL_PAIRS[@]}"
 test "${objmodel_alias}" -eq "${#RT_LOADER_OBJMODEL_PAIRS[@]}"

@@ -392,8 +392,8 @@ set(CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES
     _CN9rt_loader20cjFileGlobalInitCopyHmm
     _CN9rt_loader17cjFileMergeConfigHjjjj)
 
-# CJCJ_SELFHOST_LOADER also covers `rt_loader/src/field_info.cj`: field kinds, offsets and box sizes of `FieldInfo.cpp` and
-# the value record layout of `MethodInfo.cpp`. `MFunc.cpp` and `PackageInfo.cpp` are not compiled at all.
+# CJCJ_SELFHOST_LOADER also covers `rt_loader/src/field_info.cj`: field kinds, offsets and box sizes of `FieldInfo.cpp`, value
+# record and receiver layout of `MethodInfo.cpp` and object header publication of `MObject.cpp`. `MFunc.cpp` and `PackageInfo.cpp` are not compiled at all.
 set(CJCJ_SELFHOST_RT_LOADER_OBJMODEL_BINDINGS
     "_ZN12MapleRuntime10MethodInfo15ValueRecordSizeEPNS_8TypeInfoE:_CN9rt_loader17miValueRecordSizeHm"
     "_ZN12MapleRuntime17ScopedAllocBuffer20ValueRecordFootprintEm:_CN9rt_loader22miValueRecordFootprintHm")
@@ -405,7 +405,11 @@ set(CJCJ_SELFHOST_RT_LOADER_OBJMODEL_LEAVES
     _CN9rt_loader11fiValueKindHm
     _CN9rt_loader9fiBoxSizeHm
     _CN9rt_loader15fiArgFieldIndexHmm
-    _CN9rt_loader19miArrayViewInBoundsHmmm)
+    _CN9rt_loader19miArrayViewInBoundsHmmm
+    _CN9rt_loader19miKnownEnumReceiverHmj
+    _CN9rt_loader21miPassesValueReceiverHmj
+    _CN9rt_loader14omTypeIsObjectHm
+    _CN9rt_loader12omObjectInitHmm)
 
 # CJCJ_SELFHOST_LOADER_ELF: provide the generic `TypeInfo` interning fast map, the `TypeInfo` residence
 # ranges and the `CJFile` metadata section parsing from pure-Cangjie `rt_loader`
