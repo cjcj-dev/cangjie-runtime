@@ -8,9 +8,18 @@
 #ifndef MRT_MFUNC_DESC_INLINE_H
 #define MRT_MFUNC_DESC_INLINE_H
 
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+#include <cstdlib>
+#include "Base/Log.h"
+#endif
 #include "Common/StackType.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "MFuncdesc.h"
+
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+extern "C" int64_t _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+    uint64_t desc, uint32_t strRelOff, uint8_t* out, int64_t cap);
+#endif
 
 namespace MapleRuntime {
 inline Uptr* MFuncDesc::GetStackMap() const { return stackMap.GetDataRef(); }
@@ -45,6 +54,33 @@ inline Uptr* MFuncDesc::GetEHTable() const
     return ehTable.GetDataRef();
 #endif
 }
+
+#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+inline CString MFuncDesc::GetStringFromDict(U32 offset) const
+{
+    char stackBuf[1024];
+    const uint64_t descAddr = reinterpret_cast<uint64_t>(this);
+    const int64_t len = _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+        descAddr, offset, reinterpret_cast<uint8_t*>(stackBuf), static_cast<int64_t>(sizeof(stackBuf)));
+    if (len <= 0) {
+        return CString();
+    }
+    if (len < static_cast<int64_t>(sizeof(stackBuf))) {
+        return CString(stackBuf);
+    }
+    const size_t heapCap = static_cast<size_t>(len) + 1;
+    char* heapBuf = static_cast<char*>(malloc(heapCap));
+    if (heapBuf == nullptr) {
+        LOG(RTLOG_FATAL, "string decode: malloc failed! (size: %zu)", heapCap);
+        return CString();
+    }
+    (void)_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl(
+        descAddr, offset, reinterpret_cast<uint8_t*>(heapBuf), static_cast<int64_t>(heapCap));
+    CString result(heapBuf);
+    free(heapBuf);
+    return result;
+}
+#endif
 
 inline CString MFuncDesc::GetFuncName() const { return GetStringFromDict(name); }
 

@@ -17,6 +17,10 @@
 #include "Mutator/Mutator.h"
 #include "schedule.h"
 
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" uint32_t _CN9rt_loader19miArrayViewInBoundsHmmm(uint64_t start, uint64_t length, uint64_t arrayLength);
+#endif
+
 namespace MapleRuntime {
 CJRawArray* CJArray::GetRawArray()
 {
@@ -30,7 +34,11 @@ CJRawArray* CJArray::GetRawArray()
 static bool IsValidArrayView(const CJArray* view, const CJRawArray* rawArray)
 {
     // Subtract after checking start so a forged start + length cannot wrap around.
+#ifdef CJCJ_SELFHOST_LOADER
+    return rawArray != nullptr && _CN9rt_loader19miArrayViewInBoundsHmmm(view->start, view->length, rawArray->len) != 0;
+#else
     return rawArray != nullptr && view->start <= rawArray->len && view->length <= rawArray->len - view->start;
+#endif
 }
 
 static bool IsKnownLayoutStruct(TypeInfo* type)
@@ -98,12 +106,14 @@ void ScopedAllocBuffer::RefreshNativeStructs()
 // so the record lives in its native frame and HoldValueRecord names each of
 // its references with a native frame root; a heap box payload (coloured
 // words) or malloc'd memory (never expanded) is not such a record.
+#ifndef CJCJ_SELFHOST_LOADER
 size_t ScopedAllocBuffer::ValueRecordFootprint(size_t size)
 {
     constexpr size_t alignment = alignof(std::max_align_t);
     if (size > SIZE_MAX - (alignment - 1)) { return SIZE_MAX; }
     return MRT_ALIGN(size, alignment);
 }
+#endif
 
 void ScopedAllocBuffer::AttachValueRecords(void* storage, size_t size)
 {
@@ -509,6 +519,7 @@ TypeInfo* MethodInfo::GetActualTypeFromGenericType(GenericTypeInfo* genericTi, v
     return nullptr;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 MSize MethodInfo::ValueRecordSize(TypeInfo* argType)
 {
     switch (argType->GetType()) {
@@ -520,6 +531,7 @@ MSize MethodInfo::ValueRecordSize(TypeInfo* argType)
             return 0;
     }
 }
+#endif
 
 static bool HasUnknownReceiverSize(TypeInfo* type, U8 reflectVersion)
 {

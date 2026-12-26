@@ -5,8 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 
-// Provided by pure-Cangjie `rt_loader` when CJCJ_SELFHOST_LOADER is on.
-#ifndef CJCJ_SELFHOST_LOADER
+// Not compiled when CJCJ_SELFHOST_LOADER is on: pure-Cangjie `rt_loader` provides these functions.
 #include "PackageInfo.h" // module internal header
 #include "MClass.inline.h"
 
@@ -73,4 +72,3 @@ StaticFieldInfo* PackageInfo::GetGlobalFieldInfo(U32 index)
     return reinterpret_cast<DataRefOffset64<StaticFieldInfo>*>(baseAddr)->GetDataRef();
 }
 } // namespace MapleRuntime
-#endif // CJCJ_SELFHOST_LOADER

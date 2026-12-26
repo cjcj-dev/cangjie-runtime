@@ -15,7 +15,50 @@
 #include "ExceptionManager.inline.h"
 #include "ObjectModel/MObject.inline.h"
 #include "ObjectManager.inline.h"
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" {
+uint64_t _CN9rt_loader13fiFieldOffsetHmm(uint64_t fieldInfo, uint64_t typeInfo);
+uint64_t _CN9rt_loader11fiFieldTypeHmm(uint64_t fieldInfo, uint64_t typeInfo);
+uint32_t _CN9rt_loader11fiValueKindHm(uint64_t typeInfo);
+uint32_t _CN9rt_loader9fiBoxSizeHm(uint64_t typeInfo);
+uint64_t _CN9rt_loader15fiArgFieldIndexHmm(uint64_t typeInfo, uint64_t index);
+}
+#endif
+
 namespace MapleRuntime {
+namespace {
+// How a value is stored in a field; `rt_loader/src/field_info.cj` uses the same values.
+enum class FieldKind : U32 { REF = 0, STRUCT_LIKE = 1, PRIMITIVE = 2, VARRAY = 3, UNSUPPORTED = 4 };
+
+FieldKind GetFieldKind(TypeInfo* type)
+{
+#ifdef CJCJ_SELFHOST_LOADER
+    return static_cast<FieldKind>(_CN9rt_loader11fiValueKindHm(reinterpret_cast<Uptr>(type)));
+#else
+    if (type->IsRef()) {
+        return FieldKind::REF;
+    }
+    if (type->IsStruct() || type->IsTuple() || type->IsEnum()) {
+        return FieldKind::STRUCT_LIKE;
+    }
+    if (type->IsPrimitiveType()) {
+        return FieldKind::PRIMITIVE;
+    }
+    return type->IsVArray() ? FieldKind::VARRAY : FieldKind::UNSUPPORTED;
+#endif
+}
+
+// Size of the heap object that boxes a value of `type`.
+MSize GetBoxSize(TypeInfo* type)
+{
+#ifdef CJCJ_SELFHOST_LOADER
+    return _CN9rt_loader9fiBoxSizeHm(reinterpret_cast<Uptr>(type));
+#else
+    return MRT_ALIGN(type->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+#endif
+}
+} // namespace
+
 // CompilerCalls.h also defines TU-local aliases; declare the shared accessor here.
 extern "C" void MCC_WriteRefField(ObjectPtr ref, ObjectPtr obj, RefField<false>* field);
 
@@ -37,21 +80,35 @@ const char* InstanceFieldInfo::GetName(TypeInfo* declaringTypeInfo) const
 
 inline U32 InstanceFieldInfo::GetOffset(TypeInfo* declaringTypeInfo) const
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    const uint64_t offset = _CN9rt_loader13fiFieldOffsetHmm(reinterpret_cast<Uptr>(this), reinterpret_cast<Uptr>(declaringTypeInfo));
+    CHECK(offset != UINT64_MAX);
+    return static_cast<U32>(offset);
+#else
     CHECK(fieldIdx < declaringTypeInfo->GetFieldNum());
     return declaringTypeInfo->GetFieldOffset(fieldIdx);
+#endif
 }
 
 TypeInfo* InstanceFieldInfo::GetFieldType(TypeInfo* declaringTypeInfo)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    static_assert(offsetof(InstanceFieldInfo, fieldIdx) == 4, "InstanceFieldInfo::fieldIdx offset");
+    const uint64_t type = _CN9rt_loader11fiFieldTypeHmm(reinterpret_cast<Uptr>(this), reinterpret_cast<Uptr>(declaringTypeInfo));
+    CHECK(type != 0);
+    return reinterpret_cast<TypeInfo*>(type);
+#else
     CHECK(fieldIdx < declaringTypeInfo->GetFieldNum());
     return declaringTypeInfo->GetFieldType(fieldIdx);
+#endif
 }
 
 void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
 {
     CHECK(fieldIdx < declaringTi->GetFieldNum());
     TypeInfo* fieldTi = GetFieldType(declaringTi);
-    if (fieldTi->IsRef()) {
+    const FieldKind kind = GetFieldKind(fieldTi);
+    if (kind == FieldKind::REF) {
         return HeapAccess<>::oop_load(&(instanceObj->GetRefField(GetOffset(declaringTi) + TYPEINFO_PTR_SIZE)));
     }
 
@@ -66,8 +123,8 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
         return reinterpret_cast<Uptr>(instanceObj) + fieldOffset;
     };
 
-    if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
-        MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    if (kind == FieldKind::STRUCT_LIKE) {
+        MSize size = GetBoxSize(fieldTi);
         MSize fieldSize = fieldTi->GetInstanceSize();
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (obj == nullptr) {
@@ -88,8 +145,8 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
         ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, fieldSize, obj, reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE));
         free(tmp);
         return obj;
-    } else if (fieldTi->IsPrimitiveType()) {
-        MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    } else if (kind == FieldKind::PRIMITIVE) {
+        MSize size = GetBoxSize(fieldTi);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (obj == nullptr) {
             return nullptr;
@@ -105,10 +162,10 @@ void* InstanceFieldInfo::GetValue(TypeInfo* declaringTi, ObjRef instanceObj)
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
         }
         return obj;
-    } else if (fieldTi->IsVArray()) {
+    } else if (kind == FieldKind::VARRAY) {
         // VArray may embed managed refs; HasRefField is the authority (G-C3).
         MSize vArraySize = fieldTi->GetInstanceSize();
-        MSize size = MRT_ALIGN(vArraySize + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+        MSize size = GetBoxSize(fieldTi);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (obj == nullptr) {
             return nullptr;
@@ -136,11 +193,12 @@ void InstanceFieldInfo::SetValue(TypeInfo* declaringTypeInfo, ObjRef instanceObj
 {
     TypeInfo* fieldTi = GetFieldType(declaringTypeInfo);
     Uptr fieldAddr = reinterpret_cast<Uptr>(instanceObj) + TYPEINFO_PTR_SIZE + GetOffset(declaringTypeInfo);
-    if (fieldTi->IsRef()) {
+    const FieldKind kind = GetFieldKind(fieldTi);
+    if (kind == FieldKind::REF) {
         // ZGC jni.cpp:1928 uses unknown-strength access for reflective fields.
         MCC_WriteRefField(newValue, instanceObj,
             &instanceObj->GetRefField(TYPEINFO_PTR_SIZE + GetOffset(declaringTypeInfo)));
-    } else if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
+    } else if (kind == FieldKind::STRUCT_LIKE) {
         MSize fieldSize = fieldTi->GetInstanceSize();
         if (fieldSize == 0) {
             return;
@@ -155,13 +213,13 @@ void InstanceFieldInfo::SetValue(TypeInfo* declaringTypeInfo, ObjRef instanceObj
         HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(tmp), fieldSize),
         ValuePayload(reinterpret_cast<std::byte*>(fieldAddr), fieldSize, instanceObj, reinterpret_cast<std::byte*>(fieldAddr)));
         free(tmp);
-    } else if (fieldTi->IsPrimitiveType()) {
+    } else if (kind == FieldKind::PRIMITIVE) {
         MSize size = fieldTi->GetInstanceSize();
         if (memcpy_s(reinterpret_cast<void*>(fieldAddr), size,
                      reinterpret_cast<void*>(reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE), size) != EOK) {
             LOG(RTLOG_ERROR, "SetValue memcpy_s fail");
         }
-    } else if (fieldTi->IsVArray()) {
+    } else if (kind == FieldKind::VARRAY) {
         // VArray may embed managed refs; direct memcpy skips remset (G-C2).
         MSize vArraySize = fieldTi->GetInstanceSize();
         if (vArraySize == 0) {
@@ -214,10 +272,11 @@ void* InstanceFieldInfo::GetAnnotations(TypeInfo* arrayTi)
 void* StaticFieldInfo::GetValue()
 {
     TypeInfo* fieldTi = GetFieldType();
-    if (fieldTi->IsRef()) {
+    const FieldKind kind = GetFieldKind(fieldTi);
+    if (kind == FieldKind::REF) {
         return NativeAccess<>::oop_load(&(NativeSlotAt(addr)));
-    } else if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
-        MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    } else if (kind == FieldKind::STRUCT_LIKE) {
+        MSize size = GetBoxSize(fieldTi);
         MSize fieldSize = fieldTi->GetInstanceSize();
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (fieldSize == 0) {
@@ -226,8 +285,8 @@ void* StaticFieldInfo::GetValue()
         NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(addr), fieldSize, fieldTi->GetGCTib(), ValuePayload::Kind::Native),
         ValuePayload(reinterpret_cast<std::byte*>(obj) + TYPEINFO_PTR_SIZE, fieldSize));
         return obj;
-    } else if (fieldTi->IsPrimitiveType()) {
-        MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    } else if (kind == FieldKind::PRIMITIVE) {
+        MSize size = GetBoxSize(fieldTi);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (memcpy_s(reinterpret_cast<void*>(reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE),
                      fieldTi->GetInstanceSize(),
@@ -236,10 +295,10 @@ void* StaticFieldInfo::GetValue()
             LOG(RTLOG_ERROR, "GetValue memcpy_s fail");
         }
         return obj;
-    } else if (fieldTi->IsVArray()) {
+    } else if (kind == FieldKind::VARRAY) {
         // VArray may embed managed refs; HasRefField is the authority (G-C3).
         MSize vArraySize = fieldTi->GetInstanceSize();
-        MSize size = MRT_ALIGN(TYPEINFO_PTR_SIZE + vArraySize, TYPEINFO_PTR_SIZE);
+        MSize size = GetBoxSize(fieldTi);
         MObject* obj = ObjectManager::NewObject(fieldTi, size);
         if (vArraySize == 0) {
             return obj;
@@ -262,22 +321,23 @@ void* StaticFieldInfo::GetValue()
 void StaticFieldInfo::SetValue(ObjRef newValue)
 {
     TypeInfo* fieldTi = GetFieldType();
-    if (fieldTi->IsRef()) {
+    const FieldKind kind = GetFieldKind(fieldTi);
+    if (kind == FieldKind::REF) {
         NativeAccess<>::oop_store(&(NativeSlotAt(addr)), newValue);
-    } else if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
+    } else if (kind == FieldKind::STRUCT_LIKE) {
         MSize fieldSize = fieldTi->GetInstanceSize();
         if (fieldSize == 0) {
             return;
         }
         NativeAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(newValue) + TYPEINFO_PTR_SIZE, fieldSize),
         ValuePayload(reinterpret_cast<std::byte*>(addr), fieldSize, fieldTypeInfo->GetGCTib(), ValuePayload::Kind::Native));
-    } else if (fieldTi->IsPrimitiveType()) {
+    } else if (kind == FieldKind::PRIMITIVE) {
         MSize size = fieldTi->GetInstanceSize();
         if (memcpy_s(reinterpret_cast<void*>(addr), size,
                      reinterpret_cast<void*>(reinterpret_cast<Uptr>(newValue) + TYPEINFO_PTR_SIZE), size) != EOK) {
             LOG(RTLOG_ERROR, "SetValue memcpy_s fail");
         }
-    } else if (fieldTi->IsVArray()) {
+    } else if (kind == FieldKind::VARRAY) {
         // Native reference slots need old-value processing and store-good
         // publication, just like the other static aggregate payloads.
         MSize vArraySize = fieldTi->GetInstanceSize();
@@ -405,15 +465,15 @@ void SetFieldFromArgs(ObjRef obj, TypeInfo* ti, void* args)
     Handle arrayHandle(Mutator::GetMutator(), rawArray);
 
     for (U64 idx = 0; idx < argCnt; ++idx) {
-        TypeInfo* argType = ti->GetFieldType(idx);
-        U32 offset = ti->GetFieldOffset(idx);
-
         // For enum and temp enum, skip the first element (the tag).
         // For option-like-ref enum, the first element in the fields is a placeholder, so need skip too.
-        if ((ti->IsEnum() || ti->IsTempEnum()) && !ti->IsZeroSizedEnum()) {
-            argType = ti->GetFieldType(idx + 1);
-            offset = ti->GetFieldOffset(idx + 1);
-        }
+#ifdef CJCJ_SELFHOST_LOADER
+        const U64 fieldIdx = _CN9rt_loader15fiArgFieldIndexHmm(reinterpret_cast<Uptr>(ti), idx);
+#else
+        const U64 fieldIdx = ((ti->IsEnum() || ti->IsTempEnum()) && !ti->IsZeroSizedEnum()) ? idx + 1 : idx;
+#endif
+        TypeInfo* argType = ti->GetFieldType(fieldIdx);
+        U32 offset = ti->GetFieldOffset(fieldIdx);
 
         obj = static_cast<MObject*>(objectHandle());
         rawArray = static_cast<MObject*>(arrayHandle());
@@ -422,13 +482,14 @@ void SetFieldFromArgs(ObjRef obj, TypeInfo* ti, void* args)
         Uptr argAddr = reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE + offset;
 
         bool success = true;
-        if (argType->IsRef()) {
+        const FieldKind kind = GetFieldKind(argType);
+        if (kind == FieldKind::REF) {
             obj->StoreRef(offset + TYPEINFO_PTR_SIZE, argObj);
-        } else if (argType->IsStruct() || argType->IsTuple() || argType->IsEnum()) {
+        } else if (kind == FieldKind::STRUCT_LIKE) {
             success = SetStructField(obj, argAddr, argType, argObj);
-        } else if (argType->IsPrimitiveType()) {
+        } else if (kind == FieldKind::PRIMITIVE) {
             success = SetPrimitiveField(obj, argAddr, argType, argObj);
-        } else if (argType->IsVArray()) {
+        } else if (kind == FieldKind::VARRAY) {
             // HasRefField branch handled inside SetVArrayField (G-C2).
             success = SetVArrayField(obj, argAddr, argType, argObj);
         } else {
@@ -499,13 +560,14 @@ void SetElementFromObject(ArrayRef array, ObjRef obj, TypeInfo* ti, U16 fieldNum
 BaseObject* FieldToAny(ObjRef obj, TypeInfo* fieldTi, U32 offset)
 {
     Uptr fieldAddr = reinterpret_cast<Uptr>(obj) + TYPEINFO_PTR_SIZE + offset;
-    if (fieldTi->IsRef()) {
+    const FieldKind kind = GetFieldKind(fieldTi);
+    if (kind == FieldKind::REF) {
         return HeapAccess<>::oop_load(&(obj->GetRefField(offset + TYPEINFO_PTR_SIZE)));
-    } else if (fieldTi->IsStruct() || fieldTi->IsTuple() || fieldTi->IsEnum()) {
+    } else if (kind == FieldKind::STRUCT_LIKE) {
         return StructLikeToAny(obj, fieldTi, fieldAddr);
-    } else if (fieldTi->IsPrimitiveType()) {
+    } else if (kind == FieldKind::PRIMITIVE) {
         return PrimitiveToAny(fieldTi, fieldAddr);
-    } else if (fieldTi->IsVArray()) {
+    } else if (kind == FieldKind::VARRAY) {
         return VArrayToAny(fieldTi, fieldAddr);
     } else {
         LOG(RTLOG_FATAL, "FieldInitializer: %s type not supported", fieldTi->GetName());
@@ -547,7 +609,7 @@ BaseObject* PrimitiveToAny(TypeInfo* fieldTi, Uptr fieldAddr)
     HandleMark handleMark(*Mutator::GetMutator());
     ScopedAllocBuffer valueRoots;
     void* valueSnapshot = valueRoots.CopyNativeStruct(fieldTi, fieldAddr);
-    MSize size = MRT_ALIGN(fieldTi->GetInstanceSize() + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    MSize size = GetBoxSize(fieldTi);
     BaseObject* fieldObj = ObjectManager::NewObject(fieldTi, size, AllocType::MOVEABLE_OBJECT);
     valueRoots.RefreshNativeStructs();
     if (fieldTi->GetInstanceSize() == 0) {
@@ -571,7 +633,7 @@ BaseObject* VArrayToAny(TypeInfo* fieldTi, Uptr fieldAddr)
     // An allocation is not guaranteed young;
     // ref-bearing VArray must go through WriteStruct (G-C3).
     MSize vArraySize = fieldTi->GetInstanceSize();
-    MSize size = MRT_ALIGN(vArraySize + TYPEINFO_PTR_SIZE, TYPEINFO_PTR_SIZE);
+    MSize size = GetBoxSize(fieldTi);
     BaseObject* fieldObj = ObjectManager::NewObject(fieldTi, size, AllocType::MOVEABLE_OBJECT);
     valueRoots.RefreshNativeStructs();
     if (vArraySize == 0) {

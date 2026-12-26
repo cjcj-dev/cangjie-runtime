@@ -437,9 +437,13 @@ if [[ -f "${ON_EH_O}" ]]; then
 fi
 off_eh_cpp_dec=$(nm --defined-only -g "${OFF_EH_O}" | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
 on_eh_imports_cj=$(nm -u "${ON_EXCEPTION_O}" | /usr/bin/grep -c '_CN5rt_eh10ehScanLsdaHPhmmmPmPm' || true)
-on_mf_cpp_dec=$(nm --defined-only -g "${ON_MF_O}"  | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
+test ! -e "${ON_MF_O}"
+on_mf_cpp_dec=$(find "${ON_BUILD}/src" -name '*.cpp.o' -exec nm --defined-only {} + 2>/dev/null |
+    /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecodeSingleStr|FastULEBDecode' || true)
 off_mf_cpp_dec=$(nm --defined-only -g "${OFF_MF_O}" | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
-on_mf_imports_cj=$(nm -u "${ON_MF_O}" | /usr/bin/grep -c '_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl' || true)
+# `MFuncDesc::GetStringFromDict` is inline in ON: count the objects that call the Cangjie decoder.
+on_mf_imports_cj=$(find "${ON_BUILD}/src" -name '*.cpp.o' -exec nm -Au {} + 2>/dev/null |
+    /usr/bin/grep -c '_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl' || true)
 on_cjfile_imports_cj=$(nm -u "${ON_CJFILE_O}" | /usr/bin/grep -c '_CN9rt_loader' || true)
 on_smh_imports_cj=$(nm -u "${ON_FI_O}" | /usr/bin/grep -c '_CN5rt_eh18ehDecodeLineNumberHPhrrb' || true)
 on_eh_missing=$([[ ! -f "${ON_EH_O}" ]] && echo 1 || echo 0)
@@ -684,8 +688,9 @@ for pair in "${RT_OBJECT_MODEL_PAIRS[@]}"; do
     a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
     [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && om_alias=$((om_alias+1)) || true
 done
-om_pkg_info=$(nm --defined-only "${ON_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/PackageInfo.cpp.o" | wc -l)
-echo "  C++ definitions: ON=${om_on_cpp} OFF=${om_off_cpp}; ON names at rt_loader addresses=${om_alias}/${#RT_OBJECT_MODEL_PAIRS[@]}; ON PackageInfo.cpp.o symbols=${om_pkg_info}"
+om_pkg_info=$(find "${ON_BUILD}/src/ObjectModel" -name 'PackageInfo.cpp.o' | wc -l)
+test -e "${OFF_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/PackageInfo.cpp.o"
+echo "  C++ definitions: ON=${om_on_cpp} OFF=${om_off_cpp}; ON names at rt_loader addresses=${om_alias}/${#RT_OBJECT_MODEL_PAIRS[@]}; ON PackageInfo.cpp.o files=${om_pkg_info}"
 test "${#RT_OBJECT_MODEL_PAIRS[@]}" -ge 45
 test "${om_on_cpp}" -eq 0
 test "${om_off_cpp}" -eq "${#RT_OBJECT_MODEL_PAIRS[@]}"
@@ -796,6 +801,44 @@ test "${layout_on_calls}" -eq "${#RT_LOADER_LAYOUT_LEAVES[@]}"
 test "${layout_off_calls}" -eq 0
 test "${layout_on_gci}" -eq 0
 test "${layout_off_gci}" -ge 3
+
+echo "=== [1a-loader-objmodel] Live FieldInfo / MethodInfo layout cutover ==="
+mapfile -t RT_LOADER_OBJMODEL_PAIRS < <(full_table CJCJ_SELFHOST_RT_LOADER_OBJMODEL_BINDINGS)
+mapfile -t RT_LOADER_OBJMODEL_LEAVES < <(full_table CJCJ_SELFHOST_RT_LOADER_OBJMODEL_LEAVES)
+objmodel_syms() { find "$1/src/ObjectModel" -name '*.cpp.o' -exec nm "$2" {} + | awk 'NF {print $NF}' | sort -u; }
+for side in on off; do
+    side_build="${ON_BUILD}"; [[ "${side}" == off ]] && side_build="${OFF_BUILD}"
+    objmodel_syms "${side_build}" --defined-only > "${WORK_DIR}/${side}_objmodel.syms"
+    objmodel_syms "${side_build}" --undefined-only > "${WORK_DIR}/${side}_objmodel.undef"
+done
+objmodel_on_cpp=0; objmodel_off_cpp=0; objmodel_alias=0; objmodel_on_calls=0; objmodel_off_calls=0
+for pair in "${RT_LOADER_OBJMODEL_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair##*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_objmodel.syms"  && objmodel_on_cpp=$((objmodel_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_objmodel.syms" && objmodel_off_cpp=$((objmodel_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && objmodel_alias=$((objmodel_alias+1)) || true
+done
+for leaf in "${RT_LOADER_OBJMODEL_LEAVES[@]}"; do
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/on_objmodel.undef"  && objmodel_on_calls=$((objmodel_on_calls+1)) || true
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/off_objmodel.undef" && objmodel_off_calls=$((objmodel_off_calls+1)) || true
+done
+objmodel_on_files=$(find "${ON_BUILD}/src/ObjectModel" -name '*.cpp.o' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
+objmodel_off_files=$(find "${OFF_BUILD}/src/ObjectModel" -name '*.cpp.o' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
+echo "  C++ definitions: ON=${objmodel_on_cpp} OFF=${objmodel_off_cpp}; ON names at rt_loader addresses=${objmodel_alias}/${#RT_LOADER_OBJMODEL_PAIRS[@]}"
+echo "  leaves referenced by C++ objects: ON=${objmodel_on_calls}/${#RT_LOADER_OBJMODEL_LEAVES[@]} OFF=${objmodel_off_calls}"
+echo "  ObjectModel objects ON : ${objmodel_on_files}"
+echo "  ObjectModel objects OFF: ${objmodel_off_files}"
+test "${#RT_LOADER_OBJMODEL_PAIRS[@]}" -eq 2
+test "${#RT_LOADER_OBJMODEL_LEAVES[@]}" -eq 6
+test "${objmodel_on_cpp}" -eq 0
+test "${objmodel_off_cpp}" -eq "${#RT_LOADER_OBJMODEL_PAIRS[@]}"
+test "${objmodel_alias}" -eq "${#RT_LOADER_OBJMODEL_PAIRS[@]}"
+test "${objmodel_on_calls}" -eq "${#RT_LOADER_OBJMODEL_LEAVES[@]}"
+test "${objmodel_off_calls}" -eq 0
+test "${objmodel_on_files}" == "FieldInfo.cpp.o MClass.cpp.o MObject.cpp.o MethodInfo.cpp.o "
+test "${objmodel_off_files}" == "FieldInfo.cpp.o MClass.cpp.o MFunc.cpp.o MObject.cpp.o MethodInfo.cpp.o PackageInfo.cpp.o "
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'

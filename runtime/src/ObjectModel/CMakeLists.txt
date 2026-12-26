@@ -12,4 +12,12 @@ set(SRC_LIST
     "FieldInfo.cpp"
     "MethodInfo.cpp"
 )
+if (CJCJ_SELFHOST_RUNTIME)
+    # `rt_loader/src/func_desc.cj`; `MFuncDesc::GetStringFromDict` is inline.
+    list(REMOVE_ITEM SRC_LIST "MFunc.cpp")
+    if (CJCJ_SELFHOST_LOADER)
+        # `rt_loader/src/object_model.cj`
+        list(REMOVE_ITEM SRC_LIST "PackageInfo.cpp")
+    endif()
+endif()
 add_library(ObjectModel STATIC ${SRC_LIST})

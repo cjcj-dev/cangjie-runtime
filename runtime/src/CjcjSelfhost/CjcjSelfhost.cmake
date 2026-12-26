@@ -392,6 +392,21 @@ set(CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES
     _CN9rt_loader20cjFileGlobalInitCopyHmm
     _CN9rt_loader17cjFileMergeConfigHjjjj)
 
+# CJCJ_SELFHOST_LOADER also covers `rt_loader/src/field_info.cj`: field kinds, offsets and box sizes of `FieldInfo.cpp` and
+# the value record layout of `MethodInfo.cpp`. `MFunc.cpp` and `PackageInfo.cpp` are not compiled at all.
+set(CJCJ_SELFHOST_RT_LOADER_OBJMODEL_BINDINGS
+    "_ZN12MapleRuntime10MethodInfo15ValueRecordSizeEPNS_8TypeInfoE:_CN9rt_loader17miValueRecordSizeHm"
+    "_ZN12MapleRuntime17ScopedAllocBuffer20ValueRecordFootprintEm:_CN9rt_loader22miValueRecordFootprintHm")
+
+# `field_info.cj` functions the remaining C++ code calls by their Cangjie name.
+set(CJCJ_SELFHOST_RT_LOADER_OBJMODEL_LEAVES
+    _CN9rt_loader13fiFieldOffsetHmm
+    _CN9rt_loader11fiFieldTypeHmm
+    _CN9rt_loader11fiValueKindHm
+    _CN9rt_loader9fiBoxSizeHm
+    _CN9rt_loader15fiArgFieldIndexHmm
+    _CN9rt_loader19miArrayViewInBoundsHmmm)
+
 # CJCJ_SELFHOST_LOADER_ELF: provide the generic `TypeInfo` interning fast map, the `TypeInfo` residence
 # ranges and the `CJFile` metadata section parsing from pure-Cangjie `rt_loader`
 # (`type_info_fast_map.cj`, `cj_file_header.cj`) and compile out the C++ bodies. Only meaningful with
@@ -1220,8 +1235,9 @@ function(cjcj_selfhost_configure)
     set(_object_model_bindings)
     if (CJCJ_SELFHOST_LOADER)
         set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS} ${CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS}
-            ${CJCJ_SELFHOST_RT_LOADER_LAYOUT_BINDINGS})
-        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES)
+            ${CJCJ_SELFHOST_RT_LOADER_LAYOUT_BINDINGS} ${CJCJ_SELFHOST_RT_LOADER_OBJMODEL_BINDINGS})
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES
+                CJCJ_SELFHOST_RT_LOADER_OBJMODEL_LEAVES)
             list(APPEND _ld_flags -u "${_sym}")
             string(APPEND _keep_lines "${_sym}\n")
         endforeach()
