@@ -25,6 +25,7 @@
 #include "LoaderManager.h"
 #include "Mutator/ThreadLocal.h"
 #include "Mutator/CarrierLock.h"
+#include "CjcjSelfhost/MutatorSigBridge.h"
 #include "Mutator/Handshake.h"
 #include "schedule.h"
 #ifdef _WIN64
@@ -149,13 +150,21 @@ public:
     __attribute__((always_inline)) inline void SetInSaferegion(SaferegionState state)
     {
         // assure sequential execution of setting insaferegion state and checking suspended state.
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api18rtMutSetSaferegionHmj(CjFieldAddr(&inSaferegion), state);
+#else
         inSaferegion.store(state, std::memory_order_seq_cst);
+#endif
     }
 
     // Returns true if this mutator is in saferegion, otherwise false.
     __attribute__((always_inline)) inline bool InSaferegion() const
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        return _CN6rt_api17rtMutInSaferegionHm(CjFieldAddr(&inSaferegion));
+#else
         return inSaferegion.load(std::memory_order_seq_cst) != SAFE_REGION_FALSE;
+#endif
     }
 
     inline void IncObserver() { observerCnt.fetch_add(1); }
@@ -197,11 +206,18 @@ public:
     bool WatermarkNeedsSafepoint(const ThreadLocalData* tls) const
     {
         const auto& watermark = GetStackWatermark();
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        const bool started = watermark.processing_started();
+        const uint64_t boundary = started && tls != nullptr ? watermark.watermark() : 0;
+        const uint64_t poll = tls != nullptr ? tls->GetPollWord() : 0;
+        return _CN6rt_api23rtMutWatermarkNeedsPollHbmmm(started, boundary, poll, ThreadLocalData::PollBit);
+#else
         if (!watermark.processing_started()) { return true; }
         const uintptr_t boundary = watermark.watermark();
         if (boundary == 0 || tls == nullptr) { return false; }
         const uintptr_t poll = tls->GetPollWord();
         return (poll & ThreadLocalData::PollBit) == 0 && poll > boundary;
+#endif
     }
 
     // Force current mutator leave saferegion, internal use only.
@@ -249,11 +265,15 @@ public:
     __attribute__((always_inline)) inline void PublishLeaveSaferegion(HandshakeState* boundHandshake = nullptr)
     {
         auto& handshake = boundHandshake != nullptr ? *boundHandshake : Handshake::Current();
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api17rtMutPublishLeaveHmm(handshake.InSafeAddr(), CjFieldAddr(&inSaferegion));
+#else
         handshake.publish_unsafe();
         inSaferegion.store(SAFE_REGION_FALSE, std::memory_order_release);
         // Both state stores precede the SC fence. The paired SC queue/observer
         // checks exclude remote execution under either state indicator.
         std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
         handshake.wait_for_handshaker();
         if (UNLIKELY(HasObserver())) {
             MutatorLock();
@@ -316,24 +336,36 @@ public:
 
     __attribute__((always_inline)) inline void SetSuspensionFlag(SuspensionType flag)
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api15rtMutSuspendSetHmj(CjFieldAddr(&suspensionFlag), flag);
+#else
         suspensionFlag.fetch_or(flag, std::memory_order_seq_cst);
+#endif
     }
 
     __attribute__((always_inline)) inline void ClearSuspensionFlag(SuspensionType flag)
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api17rtMutSuspendClearHmj(CjFieldAddr(&suspensionFlag), flag);
+#else
         suspensionFlag.fetch_and(~flag, std::memory_order_seq_cst);
+#endif
     }
 
     // Pair the request and safe-state observations in one SC order: a requester
     // that observed the old safe state cannot also be missed after safe=false.
     __attribute__((always_inline)) inline uint32_t GetSuspensionFlag() const
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        return _CN6rt_api16rtMutSuspendLoadHm(CjFieldAddr(&suspensionFlag));
+#else
         return suspensionFlag.load(std::memory_order_seq_cst);
+#endif
     }
 
     __attribute__((always_inline)) inline bool HasSuspensionRequest(SuspensionType flag) const
     {
-        return (suspensionFlag.load(std::memory_order_seq_cst) & flag) != 0;
+        return (GetSuspensionFlag() & flag) != 0;
     }
 
     // should be merged to SuspensionType.
@@ -348,7 +380,7 @@ public:
     // Check whether current mutator needs to be suspended for GC or other request
     __attribute__((always_inline)) inline bool HasAnySuspensionRequest() const
     {
-        return (suspensionFlag.load(std::memory_order_seq_cst) != 0) || HasPreemptRequest();
+        return (GetSuspensionFlag() != 0) || HasPreemptRequest();
     }
 
     void SetSafepointActive(bool value)
@@ -363,12 +395,20 @@ public:
 
     void SetEnumYoung(bool young)
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api17rtMutEnumYoungSetHmb(CjFieldAddr(&enumYoung), young);
+#else
         enumYoung.store(young ? 1 : 0, std::memory_order_release);
+#endif
     }
 
     bool EnumYoung() const
     {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        return _CN6rt_api17rtMutEnumYoungGetHm(CjFieldAddr(&enumYoung));
+#else
         return enumYoung.load(std::memory_order_acquire) != 0;
+#endif
     }
 
     AllocBuffer* tlab() { return &allocBuffer; }
@@ -651,6 +691,16 @@ public:
 #endif
 private:
     HandshakeState handshakeState{this};
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    // Values and field sizes assumed by rt_signal_mutator.cj.
+    static_assert(SAFE_REGION_TRUE == 0x17161514 && SAFE_REGION_FALSE == 0x03020100, "SaferegionState");
+    static_assert(SUSPENSION_FOR_SYNC == 2 && SUSPENSION_FOR_EXIT == 4, "SuspensionType");
+    static_assert(static_cast<int>(ParkPreparation::OUTER_SAFE) == 1 &&
+        static_cast<int>(ParkPreparation::ENTERED_SAFE) == 2 &&
+        static_cast<int>(ParkPreparation::PUBLISHED_TOP) == 3, "ParkPreparation");
+    static_assert(sizeof(inSaferegion) == 4 && sizeof(suspensionFlag) == 4 && sizeof(enumYoung) == 4,
+        "mutator state words are 32-bit");
+#endif
     CarrierLock lifecycleLock;
     std::atomic<uint64_t> incarnation{0};
     void RetireAllocationState();

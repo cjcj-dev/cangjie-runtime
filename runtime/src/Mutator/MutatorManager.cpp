@@ -385,6 +385,7 @@ void MutatorManager::AcquireMutatorManagementRLockForMutator(Mutator& mutator)
     }
 }
 
+#ifndef CJCJ_SELFHOST_MUTATOR_SIG // inline over cjcj-runtime rt_api in MutatorManager.h
 MutatorManager::ReaderSlot& MutatorManager::CarrierReaderSlot(ThreadLocalData* tls)
 {
     // Mix the address bits above page alignment so similarly placed TLS blocks
@@ -401,6 +402,7 @@ bool MutatorManager::ManagementReadersActive() const
     }
     return false;
 }
+#endif // !CJCJ_SELFHOST_MUTATOR_SIG
 
 bool MutatorManager::TryAcquireMutatorManagementWLock()
 {

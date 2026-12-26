@@ -10,11 +10,35 @@
 #include <sys/ucontext.h>
 
 #include "securec.h"
+#include "CjcjSelfhost/MutatorSigBridge.h"
 
 namespace MapleRuntime {
 // si_code names for machine-readable crash signatures. Always compiled in (not MRT_DEBUG).
 // SI_KERNEL(128) is the non-canonical / kernel-fault case that release builds previously
 // collapsed into SEGV_UNKNOWN; MAPERR/ACCERR remain the common SEGV codes.
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+// Indexed by rt_api rtSigCodeNameId; keep the order in step with rt_signal_mutator.cj.
+static const char* const kSignalCodeNames[] = {
+    "SI_USER", "SI_KERNEL", "SI_QUEUE", "SI_TIMER",
+    "SI_MESGQ", "SI_ASYNCIO", "SI_SIGIO", "SI_TKILL",
+    "SEGV_MAPERR", "SEGV_ACCERR", "SEGV_BNDERR", "SEGV_PKUERR",
+    "SEGV_UNKNOWN", "BUS_ADRALN", "BUS_ADRERR", "BUS_OBJERR",
+    "BUS_MCEERR_AR", "BUS_MCEERR_AO", "BUS_UNKNOWN", "ILL_ILLOPC",
+    "ILL_ILLOPN", "ILL_ILLADR", "ILL_ILLTRP", "ILL_PRVOPC",
+    "ILL_PRVREG", "ILL_COPROC", "ILL_BADSTK", "ILL_UNKNOWN",
+    "FPE_INTDIV", "FPE_INTOVF", "FPE_FLTDIV", "FPE_FLTOVF",
+    "FPE_FLTUND", "FPE_FLTRES", "FPE_FLTINV", "FPE_FLTSUB",
+    "FPE_UNKNOWN", "ABRT_UNKNOWN", "UNKNOWN",
+};
+static_assert(sizeof(kSignalCodeNames) / sizeof(kSignalCodeNames[0]) == 39, "one name per rtSigCodeNameId result");
+static_assert(SI_USER == 0 && SI_KERNEL == 128 && SI_QUEUE == -1 && SI_TKILL == -6 && SEGV_PKUERR == 4 &&
+    BUS_MCEERR_AO == 5 && ILL_BADSTK == 8 && FPE_FLTSUB == 8, "Linux si_code values");
+
+const char* SignalCodeName(int sig, int code)
+{
+    return kSignalCodeNames[_CN6rt_api15rtSigCodeNameIdHii(sig, code)];
+}
+#else
 const char* SignalCodeName(int sig, int code)
 {
     // SI_USER / SI_KERNEL apply across signals. SI_KERNEL, SI_SIGIO and SI_TKILL
@@ -140,6 +164,7 @@ const char* SignalCodeName(int sig, int code)
             return "UNKNOWN";
     }
 }
+#endif
 
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
 FixedCString PrintSignalInfo(const siginfo_t& info)

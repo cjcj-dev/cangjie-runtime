@@ -338,11 +338,17 @@ void Mutator::PreparedToPark(void* pc, void* fa)
     if (parkPreparation != ParkPreparation::NONE) {
         return;
     }
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    parkPreparation = static_cast<ParkPreparation>(
+        _CN6rt_api13rtMutParkNextHbb(InSaferegion(), uwContext.HasStubAnchor()));
+    if (parkPreparation == ParkPreparation::PUBLISHED_TOP) {
+#else
     if (InSaferegion()) {
         parkPreparation = ParkPreparation::OUTER_SAFE;
     } else if (uwContext.HasStubAnchor()) {
         parkPreparation = ParkPreparation::ENTERED_SAFE;
     } else {
+#endif
         parkedSavedTop = uwContext.frameInfo;
 #ifdef _WIN64
         WinModuleManager& modules = Runtime::Current().GetWinModuleManager();
@@ -397,11 +403,21 @@ void Mutator::HandleSuspensionRequest()
     for (;;) {
         SetInSaferegion(SAFE_REGION_TRUE);
         MarkFlushOnEnterSaferegion();
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        // RT_MUT_ACT_*: 1 sync, 2 preempt, 3 exit.
+        const int32_t action = _CN6rt_api18rtMutSuspendActionHjb(GetSuspensionFlag(), HasPreemptRequest());
+        if (action == 1) {
+            SuspendForSync();
+        } else if (action == 2) {
+            SuspendForPreempt();
+        } else if (action == 3) {
+#else
         if (HasSuspensionRequest(SUSPENSION_FOR_SYNC)) {
             SuspendForSync();
         } else if (HasPreemptRequest()) {
             SuspendForPreempt();
         } else if (HasSuspensionRequest(SUSPENSION_FOR_EXIT)) {
+#endif
             while (true) {
                 sleep(INT_MAX);
             }
@@ -417,8 +433,12 @@ void Mutator::HandleSuspensionRequest()
             SetSuspensionFlag(SUSPENSION_FOR_SYNC);
         }
         // Leave saferegion if current mutator has no suspend request, otherwise try again
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        if (LIKELY(_CN6rt_api18rtMutSuspendActionHjb(GetSuspensionFlag(), HasPreemptRequest()) == 0 && !HasObserver())) {
+#else
         if (LIKELY(!HasSuspensionRequest(SUSPENSION_FOR_SYNC) &&
                    !HasSuspensionRequest(SUSPENSION_FOR_EXIT) && !HasPreemptRequest() && !HasObserver())) {
+#endif
             return;
         }
     }

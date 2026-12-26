@@ -7,6 +7,7 @@
 
 #include "SignalStack.h"
 #include "SignalManager.h"
+#include "CjcjSelfhost/MutatorSigBridge.h"
 #include "Cangjie.h"
 
 #include <dlfcn.h>
@@ -52,6 +53,15 @@ static semaphore_t g_signalSemaphore;
 #else
 static sem_t g_signalSemaphore;
 #endif
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+// Numbers, flags and layouts assumed by rt_signal_mutator.cj.
+static_assert(SIGILL == 4 && SIGTRAP == 5 && SIGABRT == 6 && SIGBUS == 7 && SIGFPE == 8 && SIGSEGV == 11 &&
+    SIGPIPE == 13 && SIGXFSZ == 25, "Linux signal numbers");
+static_assert(SA_SIGINFO == 4 && SA_NODEFER == 0x40000000 && static_cast<uint32_t>(SA_RESETHAND) == 0x80000000U,
+    "Linux sigaction flags");
+static_assert(sizeof(std::atomic<int>) == 4 && sizeof(sigset_t) == 128 && sizeof(bool) == 1 && _NSIG == 65,
+    "signal table layouts");
+#endif
 static CJThreadHandle g_signalDispatcher = nullptr;
 // Set by DispatchSignals on the exit signal, before UserFuncExecutor publishes
 // the future. The joiner may observe it only after that cjthread yields, which
@@ -63,7 +73,11 @@ static void NotifySignal(int signal)
 {
     // Lock-free increment plus sem_post. Both stay async-signal-safe.
     // signals_posix.cpp:359-365.
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    _CN6rt_api15rtSigPendingAddHmi(CjFieldAddr(g_pendingSignals), signal);
+#else
     g_pendingSignals[signal].fetch_add(1, std::memory_order_release);
+#endif
 #ifdef __APPLE__
     semaphore_signal(g_signalSemaphore);
 #else
@@ -71,6 +85,9 @@ static void NotifySignal(int signal)
 #endif
 }
 
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+static inline int TakePendingSignal() { return _CN6rt_api16rtSigPendingTakeHmi(CjFieldAddr(g_pendingSignals), _NSIG); }
+#else
 static int TakePendingSignal()
 {
     for (int signal = 0; signal <= _NSIG; ++signal) {
@@ -82,6 +99,7 @@ static int TakePendingSignal()
     }
     return -1;
 }
+#endif
 
 // Block until a post is consumed. The carrier is not held across the wait.
 // os.cpp:419-426: the wait itself is safepoint-safe. There is no realtime
@@ -164,12 +182,20 @@ void SignalStack::AddHandler(SignalAction* sa)
 void SignalStack::RemoveHandler(bool (*fn)(int, siginfo_t*, void*))
 {
     std::lock_guard<std::mutex> lock(g_handlerMutex);
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    if (handlerStack.empty()) { return; }
+    static_assert(sizeof(handlerStack.data()->saSignalAction) == 8, "handler entries start with a 64-bit pointer");
+    const int64_t index = _CN6rt_api16rtSigHandlerFindHmmmm(CjFieldAddr(&handlerStack.data()->saSignalAction),
+        handlerStack.size(), sizeof(SignalAction), reinterpret_cast<uint64_t>(fn));
+    if (index >= 0) { handlerStack.erase(handlerStack.begin() + index); }
+#else
     for (std::vector<SignalAction>::iterator it = handlerStack.begin(); it != handlerStack.end(); it++) {
         if ((*it).saSignalAction == fn) {
             handlerStack.erase(it);
             break;
         }
     }
+#endif
 }
 
 // HotSpot signals_posix.cpp:404-447. Native chained handlers run on the
@@ -177,17 +203,28 @@ void SignalStack::RemoveHandler(bool (*fn)(int, siginfo_t*, void*))
 static bool CallChainedHandler(int signal, siginfo_t* info, void* context)
 {
     auto& action = SignalStack::GetStacks()[signal].sigAction;
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    // RT_SIG_CHAIN_* bits: 0 none, 1 ignored, 2 call, 4 siginfo, 8 reset the action first.
+    sigset_t mask = action.sa_mask;
+    const int32_t plan = _CN6rt_api14rtSigChainPlanHmjim(reinterpret_cast<uint64_t>(action.sa_handler),
+        static_cast<uint32_t>(action.sa_flags), signal, CjFieldAddr(&mask));
+    if (plan < 2) { return plan == 1; }
+    const bool wantsInfo = (plan & 4) != 0;
+    const bool resetFirst = (plan & 8) != 0;
+#else
     if (action.sa_handler == SIG_DFL) { return false; }
     if (action.sa_handler == SIG_IGN) { return true; }
+    sigset_t mask = action.sa_mask;
+    if (!(action.sa_flags & SA_NODEFER)) { sigaddset(&mask, signal); }
+    const bool wantsInfo = (action.sa_flags & SA_SIGINFO) != 0;
+    const bool resetFirst = (action.sa_flags & SA_RESETHAND) != 0;
+#endif
     const auto handler = action.sa_handler;
     const auto sigactionHandler = action.sa_sigaction;
-    const int flags = action.sa_flags;
-    sigset_t mask = action.sa_mask;
-    if (!(flags & SA_NODEFER)) { sigaddset(&mask, signal); }
-    if (flags & SA_RESETHAND) { action.sa_handler = SIG_DFL; }
+    if (resetFirst) { action.sa_handler = SIG_DFL; }
     sigset_t previous;
     g_linkedSignalProcmask(SIG_SETMASK, &mask, &previous);
-    if (flags & SA_SIGINFO) { sigactionHandler(signal, info, context); }
+    if (wantsInfo) { sigactionHandler(signal, info, context); }
     else { handler(signal); }
     g_linkedSignalProcmask(SIG_SETMASK, &previous, nullptr);
     return true;
@@ -200,6 +237,19 @@ void SignalStack::Handler(int signal, siginfo_t* siginfo, void* context)
     const int savedErrno = errno;
     // HotSpot signals_posix.cpp:609-613: only these categories chain first.
     bool handled = false;
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    // RT_SIG_ROUTE_*: 0 chain first, 1 platform step, 2 managed dispatcher.
+    const int32_t route = _CN6rt_api10rtSigRouteHi(signal);
+    if (route == 1) {
+        handled = SignalManager::HandlePlatformSignal(signal, siginfo, context);
+    } else if (route == 0) {
+        CallChainedHandler(signal, siginfo, context);
+        handled = true;
+    } else {
+        NotifySignal(signal);
+        handled = true;
+    }
+#else
     if (signal == SIGPIPE || signal == SIGXFSZ) {
         CallChainedHandler(signal, siginfo, context);
         handled = true;
@@ -222,6 +272,7 @@ void SignalStack::Handler(int signal, siginfo_t* siginfo, void* context)
                 break;
         }
     }
+#endif
     if (!handled) {
         handled = CallChainedHandler(signal, siginfo, context);
     }
@@ -420,6 +471,7 @@ extern "C" MRT_EXPORT sighandler_t signal(int signal, sighandler_t handler)
     return reinterpret_cast<sighandler_t>(sa.sa_handler);
 }
 
+#ifndef CJCJ_SELFHOST_MUTATOR_SIG // cjcj-runtime rt_api rtSigMaskDropMarked
 void AdjustSignalMask(sigset_t* set)
 {
     for (int i = 1; i < _NSIG; ++i) {
@@ -428,6 +480,7 @@ void AdjustSignalMask(sigset_t* set)
         }
     }
 }
+#endif // !CJCJ_SELFHOST_MUTATOR_SIG
 
 int SigProcMask(int how, const sigset_t* newSet, sigset_t* oldSet,
                 int (*linked)(int, const sigset_t*, sigset_t*))
@@ -439,7 +492,12 @@ int SigProcMask(int how, const sigset_t* newSet, sigset_t* oldSet,
     sigset_t tmpset = *newSet;
 
     if (how == SIG_BLOCK || how == SIG_SETMASK) {
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+        _CN6rt_api19rtSigMaskDropMarkedHmmmi(CjFieldAddr(&tmpset), CjFieldAddr(SignalStack::MarkTable()),
+            sizeof(SignalStack), _NSIG);
+#else
         AdjustSignalMask(&tmpset);
+#endif
     }
 
     return linked(how, &tmpset, oldSet);

@@ -87,6 +87,10 @@ public:
             leave_safe_slow();
         }
     }
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    static_assert(sizeof(std::atomic<int>) == 4, "inSafe_ is a 32-bit word in rt_signal_mutator.cj");
+    uint64_t InSafeAddr() const { return reinterpret_cast<uint64_t>(&inSafe_); }
+#endif
     bool observed_safe() const { return inSafe_.load(std::memory_order_seq_cst) != 0; }
 
 private:

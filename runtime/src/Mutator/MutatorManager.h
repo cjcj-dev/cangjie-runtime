@@ -252,10 +252,27 @@ public:
     ReaderSlot readerSlots[ReaderSlots];
     std::atomic<size_t> overflowReaders{0};
     alignas(64) std::atomic<bool> managementWriterGate{false};
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    static_assert((ReaderSlots & (ReaderSlots - 1)) == 0, "the slot index is masked");
+    __attribute__((always_inline)) ReaderSlot& CarrierReaderSlot(ThreadLocalData* tls)
+    {
+        return readerSlots[_CN6rt_api15rtMgrReaderSlotHmm(CjFieldAddr(tls), ReaderSlots - 1)];
+    }
+#else
     ReaderSlot& CarrierReaderSlot(ThreadLocalData* tls);
+#endif
     bool TryPublishReader(ReaderSlot& slot, ThreadLocalData* tls);
     void ReleaseReaderPublication(ReaderSlot& slot, bool claimedSlot);
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    __attribute__((always_inline)) bool ManagementReadersActive() const
+    {
+        static_assert(sizeof(ReaderSlot::owner) == 8 && sizeof(overflowReaders) == 8, "64-bit reader words");
+        return _CN6rt_api18rtMgrReadersActiveHmmmm(CjFieldAddr(&overflowReaders), CjFieldAddr(&readerSlots[0].owner),
+            ReaderSlots, sizeof(ReaderSlot));
+    }
+#else
     bool ManagementReadersActive() const;
+#endif
     size_t mgmtWritersWaiting = 0;
     bool managementWriter = false;
 

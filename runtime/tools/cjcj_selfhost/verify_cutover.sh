@@ -238,6 +238,29 @@ PKG_STUBS=(
 )
 ALL_CJOS=(rt_asm.cjo rt_sys.cjo rt_mem.cjo rt_obj.cjo rt_loader.cjo rt_sync.cjo rt_eh.cjo)
 
+RT_MUTATOR_SIG_EXPORTS=(
+    "_CN6rt_api10rtSigRouteHi"
+    "_CN6rt_api15rtSigPendingAddHmi"
+    "_CN6rt_api16rtSigPendingTakeHmi"
+    "_CN6rt_api19rtSigMaskDropMarkedHmmmi"
+    "_CN6rt_api14rtSigChainPlanHmjim"
+    "_CN6rt_api16rtSigHandlerFindHmmmm"
+    "_CN6rt_api15rtSigCodeNameIdHii"
+    "_CN6rt_api18rtMutSetSaferegionHmj"
+    "_CN6rt_api17rtMutInSaferegionHm"
+    "_CN6rt_api17rtMutPublishLeaveHmm"
+    "_CN6rt_api15rtMutSuspendSetHmj"
+    "_CN6rt_api17rtMutSuspendClearHmj"
+    "_CN6rt_api16rtMutSuspendLoadHm"
+    "_CN6rt_api18rtMutSuspendActionHjb"
+    "_CN6rt_api13rtMutParkNextHbb"
+    "_CN6rt_api23rtMutWatermarkNeedsPollHbmmm"
+    "_CN6rt_api17rtMutEnumYoungSetHmb"
+    "_CN6rt_api17rtMutEnumYoungGetHm"
+    "_CN6rt_api15rtMgrReaderSlotHmm"
+    "_CN6rt_api18rtMgrReadersActiveHmmmm"
+)
+
 echo "=== [0] Host & artifact provenance ==="
 uptime
 for cjo in "${ALL_CJOS[@]}"; do
@@ -350,7 +373,7 @@ done
 removed_cpp_vs_off=$(comm -23 "${WORK_DIR}/off.all" "${WORK_DIR}/on.all" | /usr/bin/grep -cE "${REMOVED_CPP_RE}" || true)
 missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
 extra_vs_off=$(comm -13 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
-expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_SYNC_LIVE_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
+expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_SYNC_LIVE_EXPORTS[@]} + ${#RT_MUTATOR_SIG_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
 echo "  ON_merged_bad_undef=${on_cj_bad_undef} ON_atomic_leaks=${on_leaked_atomic} ON_cutover_leaks=${on_leaked_cutover} ON_a_has_merged=${on_ar_has} OFF_a_has_merged=${off_ar_has}"
 echo "  dynsym diff ON vs OFF: missing_abi=${missing_vs_off} removed_internal_cpp_decoders=${removed_cpp_vs_off} extra=${extra_vs_off} (expected>=${expected_extra})"
 test "${on_cj_bad_undef}" -eq 0
@@ -397,6 +420,53 @@ echo "  C++ definitions: ON=${sync_on_cpp} OFF=${sync_off_cpp}; ON names at rt_s
 test "${sync_on_cpp}" -eq 0
 test "${sync_off_cpp}" -eq "${#RT_SYNC_LIVE_PAIRS[@]}"
 test "${sync_alias}" -eq "${#RT_SYNC_LIVE_PAIRS[@]}"
+
+echo "=== [1a-mutsig] Live signal/mutator cutover: Signal and Mutator objects vs rt_api ==="
+# Demangled C++ helpers whose definitions the ON build compiles out.
+MUTSIG_CPP_HELPERS=(
+    "MapleRuntime::AdjustSignalMask("
+    "MapleRuntime::MutatorManager::CarrierReaderSlot("
+    "MapleRuntime::MutatorManager::ManagementReadersActive("
+)
+MUTSIG_OBJS=(Signal/CMakeFiles/*/SignalStack.cpp.o Signal/CMakeFiles/*/SignalUtils.cpp.o
+    Mutator/CMakeFiles/*/Mutator.cpp.o Mutator/CMakeFiles/*/MutatorManager.cpp.o)
+nm --defined-only "${ON_SO}" | awk 'NF==3 {print $3}' | sort > "${WORK_DIR}/on.symtab"
+nm --defined-only "${OFF_SO}" | awk 'NF==3 {print $3}' | sort > "${WORK_DIR}/off.symtab"
+mutsig_on=0; mutsig_off=0
+for sym in "${RT_MUTATOR_SIG_EXPORTS[@]}"; do
+    # Exactly one definition in ON, none in OFF.
+    [[ "$(/usr/bin/grep -cx "${sym}" "${WORK_DIR}/on.symtab" || true)" == 1 ]] && mutsig_on=$((mutsig_on+1)) || true
+    /usr/bin/grep -qx "${sym}" "${WORK_DIR}/off.symtab" && mutsig_off=$((mutsig_off+1)) || true
+done
+for arm in on off; do
+    build="${ON_BUILD}"; [[ "${arm}" == off ]] && build="${OFF_BUILD}"
+    : > "${WORK_DIR}/${arm}.mutsig.imports"; : > "${WORK_DIR}/${arm}.mutsig.defs"
+    for pattern in "${MUTSIG_OBJS[@]}"; do
+        # shellcheck disable=SC2086
+        obj=$(ls ${build}/src/${pattern})
+        nm -u "${obj}" | awk '$2 ~ /^_CN6rt_api/ {print $2}' > "${WORK_DIR}/obj.imports"
+        cat "${WORK_DIR}/obj.imports" >> "${WORK_DIR}/${arm}.mutsig.imports"
+        nm -C --defined-only "${obj}" >> "${WORK_DIR}/${arm}.mutsig.defs"
+        [[ "${arm}" == off ]] || test -s "${WORK_DIR}/obj.imports"
+    done
+done
+sort -u "${WORK_DIR}/on.mutsig.imports" > "${WORK_DIR}/on.mutsig.used"
+printf '%s\n' "${RT_MUTATOR_SIG_EXPORTS[@]}" | sort > "${WORK_DIR}/mutsig.names"
+mutsig_used=$(comm -12 "${WORK_DIR}/on.mutsig.used" "${WORK_DIR}/mutsig.names" | wc -l)
+mutsig_off_imports=$(wc -l < "${WORK_DIR}/off.mutsig.imports")
+mutsig_on_cpp=0; mutsig_off_cpp=0
+for helper in "${MUTSIG_CPP_HELPERS[@]}"; do
+    /usr/bin/grep -qF " T ${helper}" "${WORK_DIR}/on.mutsig.defs" && mutsig_on_cpp=$((mutsig_on_cpp+1)) || true
+    /usr/bin/grep -qF " T ${helper}" "${WORK_DIR}/off.mutsig.defs" && mutsig_off_cpp=$((mutsig_off_cpp+1)) || true
+done
+echo "  rt_api definitions: ON=${mutsig_on}/${#RT_MUTATOR_SIG_EXPORTS[@]} OFF=${mutsig_off}; imported by Signal/Mutator objects: ON=${mutsig_used} OFF=${mutsig_off_imports}; C++ helper definitions: ON=${mutsig_on_cpp} OFF=${mutsig_off_cpp}/${#MUTSIG_CPP_HELPERS[@]}"
+comm -13 "${WORK_DIR}/on.mutsig.used" "${WORK_DIR}/mutsig.names" | sed 's/^/  not imported by these four objects: /'
+test "${mutsig_on}" -eq "${#RT_MUTATOR_SIG_EXPORTS[@]}"
+test "${mutsig_off}" -eq 0
+test "${mutsig_off_imports}" -eq 0
+test "${mutsig_used}" -ge 17
+test "${mutsig_on_cpp}" -eq 0
+test "${mutsig_off_cpp}" -eq "${#MUTSIG_CPP_HELPERS[@]}"
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'

@@ -655,6 +655,30 @@ set(CJCJ_SELFHOST_RT_DIAG_EXPORTS
     "_CN7rt_diag15g_diagProfilingE"
     "_CN7rt_diag16g_diagBufferAddrE")
 
+# Signal routing and mutator state (`rt_signal_mutator.cj`), called from C++ under
+# `CJCJ_SELFHOST_MUTATOR_SIG`.
+set(CJCJ_SELFHOST_RT_MUTATOR_SIG_EXPORTS
+    "_CN6rt_api10rtSigRouteHi"
+    "_CN6rt_api15rtSigPendingAddHmi"
+    "_CN6rt_api16rtSigPendingTakeHmi"
+    "_CN6rt_api19rtSigMaskDropMarkedHmmmi"
+    "_CN6rt_api14rtSigChainPlanHmjim"
+    "_CN6rt_api16rtSigHandlerFindHmmmm"
+    "_CN6rt_api15rtSigCodeNameIdHii"
+    "_CN6rt_api18rtMutSetSaferegionHmj"
+    "_CN6rt_api17rtMutInSaferegionHm"
+    "_CN6rt_api17rtMutPublishLeaveHmm"
+    "_CN6rt_api15rtMutSuspendSetHmj"
+    "_CN6rt_api17rtMutSuspendClearHmj"
+    "_CN6rt_api16rtMutSuspendLoadHm"
+    "_CN6rt_api18rtMutSuspendActionHjb"
+    "_CN6rt_api13rtMutParkNextHbb"
+    "_CN6rt_api23rtMutWatermarkNeedsPollHbmmm"
+    "_CN6rt_api17rtMutEnumYoungSetHmb"
+    "_CN6rt_api17rtMutEnumYoungGetHm"
+    "_CN6rt_api15rtMgrReaderSlotHmm"
+    "_CN6rt_api18rtMgrReadersActiveHmmmm")
+
 set(CJCJ_SELFHOST_RT_OBJ_STUBS
     "_CGP6rt_objiiHv"
     "_CGP6rt_objilHv"
@@ -769,6 +793,7 @@ function(cjcj_selfhost_configure)
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
                           CJCJ_SELFHOST_RT_SCHED_EXPORTS CJCJ_SELFHOST_RT_API_EXPORTS
                           CJCJ_SELFHOST_RT_DIAG_EXPORTS
+                         CJCJ_SELFHOST_RT_MUTATOR_SIG_EXPORTS
                           CJCJ_SELFHOST_EXTENDED_STUBS)
         list(APPEND _ld_flags -u "${_sym}")
         string(APPEND _keep_lines "${_sym}\n")
@@ -1013,6 +1038,13 @@ if (NOT CJCJ_SELFHOST_RUNTIME)
         "Cut over Base/Common/OS/CangjieRuntimeApi/Log/leaf CompilerCalls to pure-Cangjie rt_api" FORCE)
 endif()
 
+option(CJCJ_SELFHOST_MUTATOR_SIG
+    "Cut over signal routing and mutator saferegion/suspension state to pure-Cangjie rt_api" ON)
+if (NOT CJCJ_SELFHOST_RUNTIME)
+    set(CJCJ_SELFHOST_MUTATOR_SIG OFF CACHE BOOL
+        "Cut over signal routing and mutator saferegion/suspension state to pure-Cangjie rt_api" FORCE)
+endif()
+
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
@@ -1023,6 +1055,9 @@ if (CJCJ_SELFHOST_RUNTIME)
     endif()
     if (CJCJ_SELFHOST_CORE_API)
         add_compile_definitions(CJCJ_SELFHOST_CORE_API=1)
+    endif()
+    if (CJCJ_SELFHOST_MUTATOR_SIG)
+        add_compile_definitions(CJCJ_SELFHOST_MUTATOR_SIG=1)
     endif()
 endif()
 

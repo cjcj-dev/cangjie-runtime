@@ -49,6 +49,9 @@ public:
     static void StopDispatcher();
     static void InitializeSignalStack();
     static SignalStack* GetStacks() { return stacks; }
+#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+    static const bool* MarkTable() { return &stacks[0].isMark; }
+#endif
     struct sigaction sigAction;
 private:
     bool isMark;
