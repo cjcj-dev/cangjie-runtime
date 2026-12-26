@@ -16,6 +16,14 @@
 #include "Common/TypeDef.h"
 #include "Heap/z/zAddress.hpp"
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" uint64_t CJCJ_ZStoreBarrierBufferLiveCurrent(const uint8_t*);
+extern "C" uint64_t CJCJ_ZStoreBarrierBufferLivePending(const uint8_t*);
+extern "C" bool CJCJ_ZStoreBarrierBufferLiveTryPush(const uint8_t*, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZStoreBarrierBufferLiveClear(const uint8_t*);
+extern "C" bool CJCJ_ZStoreBarrierBufferLiveInstallColor(const uint8_t*, uint64_t);
+#endif
+
 namespace MapleRuntime {
 class Mutator;
 constexpr bool kBufferStoreBarriers = true;
@@ -36,7 +44,14 @@ public:
 
     bool IsEmpty() const;
     size_t Current() const;
-    size_t Pending() const { return kStoreBarrierBufferLength - Current(); }
+    size_t Pending() const
+    {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        return static_cast<size_t>(CJCJ_ZStoreBarrierBufferLivePending(reinterpret_cast<const uint8_t*>(this)));
+#else
+        return kStoreBarrierBufferLength - Current();
+#endif
+    }
     static constexpr size_t Capacity() { return kStoreBarrierBufferLength; }
     static StoreBarrierBuffer* buffer_for_store(bool heal);
 
@@ -105,6 +120,8 @@ static_assert(StoreBarrierEntry::p_offset() == StoreBarrierBufferABI::EntryP,
               "compiler store buffer entry p ABI");
 static_assert(StoreBarrierEntry::prev_offset() == StoreBarrierBufferABI::EntryPrev,
               "compiler store buffer entry prev ABI");
+static_assert(sizeof(StoreBarrierBuffer) == StoreBarrierBufferABI::Current + 24,
+              "compiler store buffer size ABI");
 #endif
 
 } // namespace MapleRuntime

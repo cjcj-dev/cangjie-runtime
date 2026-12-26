@@ -63,7 +63,11 @@ inline bool ZRememberedSet::at_current(uintptr_t offset) const
     if (!is_dirty_current()) {
         return false;
     }
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZRememberedSetLiveTest(current()->raw_map(), current()->size(), to_index(offset));
+#else
     return current()->at(to_index(offset));
+#endif
 }
 
 inline bool ZRememberedSet::at_previous(uintptr_t offset) const
@@ -71,13 +75,21 @@ inline bool ZRememberedSet::at_previous(uintptr_t offset) const
     if (!is_dirty_previous()) {
         return false;
     }
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZRememberedSetLiveTest(previous()->raw_map(), previous()->size(), to_index(offset));
+#else
     return previous()->at(to_index(offset));
+#endif
 }
 
 inline bool ZRememberedSet::set_current(uintptr_t offset)
 {
     const int cur = _current;
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    const bool res = CJCJ_ZRememberedSetLiveSet(_bitmap[cur].raw_map(), _bitmap[cur].size(), to_index(offset));
+#else
     const bool res = _bitmap[cur].par_set_bit(to_index(offset), std::memory_order_relaxed);
+#endif
     if (!_dirty[cur].load(std::memory_order_relaxed)) {
         _dirty[cur].store(true, std::memory_order_release);
     }
@@ -91,12 +103,21 @@ inline void ZRememberedSet::prefetch_current(uintptr_t offset) const
 
 inline void ZRememberedSet::unset_non_par_current(uintptr_t offset)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZRememberedSetLiveClear(current()->raw_map(), current()->size(), to_index(offset));
+#else
     current()->clear_bit(to_index(offset));
+#endif
 }
 
 inline void ZRememberedSet::unset_range_non_par_current(uintptr_t offset, size_t size)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZRememberedSetLiveClearRange(current()->raw_map(), current()->size(), to_index(offset),
+                                      to_index(offset + size));
+#else
     current()->clear_range(to_index(offset), to_index(offset + size));
+#endif
 }
 
 template<typename Function>

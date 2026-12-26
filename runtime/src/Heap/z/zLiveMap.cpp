@@ -14,6 +14,10 @@
 
 namespace MapleRuntime {
 
+static_assert(sizeof(uintptr_t) == 8 && sizeof(size_t) == 8, "ZLiveMap requires LP64 bitmap words");
+static_assert(sizeof(BitMap::bm_word_t) == 8, "ZLiveMap bitmap word ABI");
+static_assert(sizeof(BitMap::bm_word_t) * 8 == 64, "ZLiveMap segment word ABI");
+
 
 // ZGC zLiveMap.cpp:34-35.
 static const ZStatCounter ZCounterMarkSeqNumResetContention("Contention", "Mark SeqNum Reset Contention",

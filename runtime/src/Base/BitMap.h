@@ -140,6 +140,8 @@ public:
     idx_t size() const { return _size; }
     idx_t size_in_words() const { return calc_size_in_words(size()); }
     idx_t size_in_bytes() const { return size_in_words() * sizeof(bm_word_t); }
+    bm_word_t* raw_map() { return _map; }
+    const bm_word_t* raw_map() const { return _map; }
 
     void verify_index(idx_t bit) const { DCHECK_D(bit < _size, "BitMap index out of bounds"); }
     void verify_range(idx_t beg, idx_t end) const

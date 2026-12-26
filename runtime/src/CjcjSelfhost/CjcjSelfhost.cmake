@@ -774,7 +774,25 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZBarrierLiveIsMarkYoungGood:_CN6rt_zgc27zBarrierLiveIsMarkYoungGoodHmmm"
     "CJCJ_ZBarrierLiveIsFinalizableGood:_CN6rt_zgc29zBarrierLiveIsFinalizableGoodHmmm"
     "CJCJ_ZBarrierLiveLoadAtomic:_CN6rt_zgc22zBarrierLiveLoadAtomicHPm"
-    "CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm")
+    "CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm"
+    "CJCJ_ZLiveMapLiveGet:_CN6rt_zgc15zLiveMapLiveGetHPmmPjjPmmmm"
+    "CJCJ_ZLiveMapLiveSet:_CN6rt_zgc15zLiveMapLiveSetHPmmPjjPmPmmmmbPh"
+    "CJCJ_ZLiveMapLiveInc:_CN6rt_zgc15zLiveMapLiveIncHPjPmjm"
+    "CJCJ_ZStoreBarrierBufferLiveCurrent:_CN6rt_zgc30zStoreBarrierBufferLiveCurrentHPh"
+    "CJCJ_ZStoreBarrierBufferLivePending:_CN6rt_zgc30zStoreBarrierBufferLivePendingHPh"
+    "CJCJ_ZStoreBarrierBufferLiveTryPush:_CN6rt_zgc30zStoreBarrierBufferLiveTryPushHPhmm"
+    "CJCJ_ZStoreBarrierBufferLivePop:_CN6rt_zgc26zStoreBarrierBufferLivePopHPhPmPm"
+    "CJCJ_ZStoreBarrierBufferLiveClear:_CN6rt_zgc28zStoreBarrierBufferLiveClearHPh"
+    "CJCJ_ZStoreBarrierBufferLiveInstallColor:_CN6rt_zgc35zStoreBarrierBufferLiveInstallColorHPhm"
+    "CJCJ_ZThreadLocalAllocBufferLiveAllocate:_CN6rt_zgc35zThreadLocalAllocBufferLiveAllocateHPmmm"
+    "CJCJ_ZThreadLocalAllocBufferLiveUsed:_CN6rt_zgc31zThreadLocalAllocBufferLiveUsedHmm"
+    "CJCJ_ZThreadLocalAllocBufferLiveInitialWaste:_CN6rt_zgc39zThreadLocalAllocBufferLiveInitialWasteHmm"
+    "CJCJ_ZRememberedSetLiveTest:_CN12rt_zgc_cycle22zRememberedSetLiveTestHPmmm"
+    "CJCJ_ZRememberedSetLiveSet:_CN12rt_zgc_cycle21zRememberedSetLiveSetHPmmm"
+    "CJCJ_ZRememberedSetLiveClear:_CN12rt_zgc_cycle23zRememberedSetLiveClearHPmmm"
+    "CJCJ_ZRememberedSetLiveClearRange:_CN12rt_zgc_cycle28zRememberedSetLiveClearRangeHPmmmm"
+    "CJCJ_ZRememberedSetLiveNext:_CN12rt_zgc_cycle22zRememberedSetLiveNextHPmmm"
+    "CJCJ_ZRememberedSetLiveCopyAndClear:_CN12rt_zgc_cycle30zRememberedSetLiveCopyAndClearHPmPmm")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"

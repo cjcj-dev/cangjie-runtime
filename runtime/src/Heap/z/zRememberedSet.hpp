@@ -13,6 +13,15 @@
 
 #include <atomic>
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" bool CJCJ_ZRememberedSetLiveTest(const uint64_t*, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZRememberedSetLiveSet(const uint64_t*, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZRememberedSetLiveClear(const uint64_t*, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZRememberedSetLiveClearRange(const uint64_t*, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveNext(const uint64_t*, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZRememberedSetLiveCopyAndClear(const uint64_t*, const uint64_t*, uint64_t);
+#endif
+
 namespace MapleRuntime {
 
 class ZPage;
@@ -84,6 +93,16 @@ public:
         {}
         bool next(BitMap::idx_t* index)
         {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+            const uint64_t next = CJCJ_ZRememberedSetLiveNext(_bm->raw_map(), _bm->size(), _pos);
+            if (next >= _end) {
+                _pos = _end;
+                return false;
+            }
+            *index = next;
+            _pos = next + 1;
+            return true;
+#else
             _pos = _bm->find_first_set_bit(_pos, _end);
             if (_pos >= _end) {
                 return false;
@@ -91,6 +110,7 @@ public:
             *index = _pos;
             ++_pos;
             return true;
+#endif
         }
     };
 

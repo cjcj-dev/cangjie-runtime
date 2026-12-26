@@ -123,6 +123,8 @@ void AllocBuffer::Init()
     static_assert(offsetof(AllocBuffer, tlab) == 0, "compiler TLAB inline ABI");
     static_assert(offsetof(TLAB, top) == 0, "compiler TLAB top ABI");
     static_assert(offsetof(TLAB, end) == 8, "compiler TLAB end ABI");
+    static_assert(offsetof(TLAB, start) == 16 && offsetof(TLAB, hardEnd) == 24 && sizeof(TLAB) == 32,
+                  "compiler TLAB bounds ABI");
     tlab = TLAB{};
     ThreadLocal::InitializeCleaner();
     const auto generation = sizingGeneration.load(std::memory_order_acquire);
@@ -199,17 +201,27 @@ ZPage* AllocBuffer::GetRegion() const
 
 uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    static_assert(sizeof(uintptr_t) == sizeof(uint64_t), "live TLAB requires LP64 pointers");
+    return CJCJ_ZThreadLocalAllocBufferLiveAllocate(reinterpret_cast<uint64_t*>(&tlab.top), tlab.end, size);
+#else
     if (size > tlab.end - tlab.top) { return 0; }
     const uintptr_t result = tlab.top;
     tlab.top += size;
     return result;
+#endif
 }
 
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {
     // A live owner keeps its rate across GC. Empty probes only need the
     // clock to decay an existing window after a long idle interval.
-    const size_t used = tlab.top - tlab.start;
+    const size_t used =
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        CJCJ_ZThreadLocalAllocBufferLiveUsed(tlab.top, tlab.start);
+#else
+        tlab.top - tlab.start;
+#endif
     if (used != 0 || refillRate.HasHistory()) {
         refillRate.Observe(used, TimeUtil::NanoSeconds());
     }
@@ -284,9 +296,14 @@ void AllocBuffer::ResizeTLAB(size_t capacity, double fallbackFraction, size_t ma
 // retain-tail probes still preserve a usable retainable tail.
 size_t AllocBuffer::InitialRefillWasteLimit() const
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZThreadLocalAllocBufferLiveInitialWaste(
+        desiredTLABSize.load(std::memory_order_relaxed), MinTLABSize);
+#else
     const size_t desired = desiredTLABSize.load(std::memory_order_relaxed);
     const size_t cap = std::max(desired, MinTLABSize);
     return AlignDown(cap / 12, sizeof(uintptr_t));
+#endif
 }
 
 // HotSpot threadLocalAllocBuffer.cpp:68; convert HeapWords to byte units.

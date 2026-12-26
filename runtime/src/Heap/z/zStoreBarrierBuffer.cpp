@@ -34,6 +34,9 @@ void StoreBarrierBuffer::Initialize(uintptr_t color)
     lastProcessedColor = color;
     lastInstalledColor = color;
     detached = false;
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZStoreBarrierBufferLiveInstallColor(reinterpret_cast<const uint8_t*>(this), color);
+#endif
 }
 
 void StoreBarrierBuffer::OnDetach()
@@ -45,7 +48,11 @@ void StoreBarrierBuffer::OnDetach()
 
 void StoreBarrierBuffer::clear()
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZStoreBarrierBufferLiveClear(reinterpret_cast<const uint8_t*>(this));
+#else
     current = BufferSizeBytes;
+#endif
 }
 
 StoreBarrierBuffer* StoreBarrierBuffer::buffer_for_store(bool heal)
@@ -268,5 +275,12 @@ bool StoreBarrierBuffer::is_in(volatile zpointer* p)
 #include "Heap/z/zStoreBarrierBuffer.inline.hpp"
 
 namespace MapleRuntime {
-bool StoreBarrierBuffer::IsEmpty() const { return current == BufferSizeBytes; }
+bool StoreBarrierBuffer::IsEmpty() const
+{
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZStoreBarrierBufferLiveCurrent(reinterpret_cast<const uint8_t*>(this)) >= BufferSizeBytes;
+#else
+    return current == BufferSizeBytes;
+#endif
+}
 }

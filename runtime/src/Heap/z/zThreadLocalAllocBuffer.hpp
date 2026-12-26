@@ -19,6 +19,13 @@
 #include "Heap/z/zValue.hpp"
 #include "Heap/z/zPageFwd.hpp"
 #include "Base/Globals.h"
+
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" uintptr_t CJCJ_ZThreadLocalAllocBufferLiveAllocate(uint64_t*, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZThreadLocalAllocBufferLiveUsed(uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZThreadLocalAllocBufferLiveInitialWaste(uint64_t, uint64_t);
+#endif
+
 namespace MapleRuntime {
 class TLABAllocationAverage {
 public:

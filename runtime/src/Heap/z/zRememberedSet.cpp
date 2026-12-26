@@ -55,7 +55,12 @@ void ZRememberedSet::clear_previous()
     if (!_dirty[prev].load(std::memory_order_acquire)) {
         return;
     }
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZRememberedSetLiveClearRange(_bitmap[prev].raw_map(), _bitmap[prev].size(), 0,
+                                      _bitmap[prev].size());
+#else
     _bitmap[prev].clear_large();
+#endif
     _dirty[prev].store(false, std::memory_order_release);
 }
 
@@ -68,6 +73,12 @@ void ZRememberedSet::swap_remset_bitmaps()
         _dirty[prev].store(false, std::memory_order_release);
         return;
     }
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZRememberedSetLiveCopyAndClear(_bitmap[cur].raw_map(), _bitmap[prev].raw_map(),
+                                        _bitmap[cur].size());
+    _dirty[prev].store(true, std::memory_order_release);
+    _dirty[cur].store(false, std::memory_order_release);
+#else
     bool copied = false;
     _bitmap[cur].iterate([&](BitMap::idx_t index) {
         _bitmap[prev].set_bit(index);
@@ -79,6 +90,7 @@ void ZRememberedSet::swap_remset_bitmaps()
     }
     _bitmap[cur].clear_large();
     _dirty[cur].store(false, std::memory_order_release);
+#endif
 }
 
 ZBitMap::ReverseIterator ZRememberedSet::iterator_reverse_previous()

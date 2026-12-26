@@ -78,6 +78,20 @@ public:
     uint32_t live_objects() const;
     size_t live_bytes() const;
 
+    // Scalar ABI accessors for the pure-Cangjie marking bit operations.
+    uint64_t* raw_bitmap() { return _bitmap.raw_map(); }
+    const uint64_t* raw_bitmap() const { return _bitmap.raw_map(); }
+    size_t raw_bitmap_bits() const { return _bitmap.size(); }
+    uint32_t* raw_seqnum() { return reinterpret_cast<uint32_t*>(&_seqnum); }
+    const uint32_t* raw_seqnum() const { return reinterpret_cast<const uint32_t*>(&_seqnum); }
+    uint64_t* raw_segment_live_bits() { return &_segment_live_bits; }
+    const uint64_t* raw_segment_live_bits() const { return &_segment_live_bits; }
+    uint64_t* raw_segment_claim_bits() { return &_segment_claim_bits; }
+    uint32_t raw_segment_size() const { return _segment_size; }
+    int raw_segment_shift() const { return _segment_shift; }
+    uint32_t* raw_live_objects() { return reinterpret_cast<uint32_t*>(&_live_objects); }
+    uint64_t* raw_live_bytes() { return reinterpret_cast<uint64_t*>(&_live_bytes); }
+
     bool get(ZGenerationId id, BitMap::idx_t index) const;
     bool set(ZGenerationId id, BitMap::idx_t index, bool finalizable, bool& inc_live);
     void prefetch_bit(BitMap::idx_t index) const;

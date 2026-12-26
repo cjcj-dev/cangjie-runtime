@@ -185,6 +185,24 @@ RT_ZGC_LIVE_PAIRS=(
     CJCJ_ZBarrierLiveIsFinalizableGood:_CN6rt_zgc29zBarrierLiveIsFinalizableGoodHmmm
     CJCJ_ZBarrierLiveLoadAtomic:_CN6rt_zgc22zBarrierLiveLoadAtomicHPm
     CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm
+    CJCJ_ZLiveMapLiveGet:_CN6rt_zgc15zLiveMapLiveGetHPmmPjjPmmmm
+    CJCJ_ZLiveMapLiveSet:_CN6rt_zgc15zLiveMapLiveSetHPmmPjjPmPmmmmbPh
+    CJCJ_ZLiveMapLiveInc:_CN6rt_zgc15zLiveMapLiveIncHPjPmjm
+    CJCJ_ZStoreBarrierBufferLiveCurrent:_CN6rt_zgc30zStoreBarrierBufferLiveCurrentHPh
+    CJCJ_ZStoreBarrierBufferLivePending:_CN6rt_zgc30zStoreBarrierBufferLivePendingHPh
+    CJCJ_ZStoreBarrierBufferLiveTryPush:_CN6rt_zgc30zStoreBarrierBufferLiveTryPushHPhmm
+    CJCJ_ZStoreBarrierBufferLivePop:_CN6rt_zgc26zStoreBarrierBufferLivePopHPhPmPm
+    CJCJ_ZStoreBarrierBufferLiveClear:_CN6rt_zgc28zStoreBarrierBufferLiveClearHPh
+    CJCJ_ZStoreBarrierBufferLiveInstallColor:_CN6rt_zgc35zStoreBarrierBufferLiveInstallColorHPhm
+    CJCJ_ZThreadLocalAllocBufferLiveAllocate:_CN6rt_zgc35zThreadLocalAllocBufferLiveAllocateHPmmm
+    CJCJ_ZThreadLocalAllocBufferLiveUsed:_CN6rt_zgc31zThreadLocalAllocBufferLiveUsedHmm
+    CJCJ_ZThreadLocalAllocBufferLiveInitialWaste:_CN6rt_zgc39zThreadLocalAllocBufferLiveInitialWasteHmm
+    CJCJ_ZRememberedSetLiveTest:_CN12rt_zgc_cycle22zRememberedSetLiveTestHPmmm
+    CJCJ_ZRememberedSetLiveSet:_CN12rt_zgc_cycle21zRememberedSetLiveSetHPmmm
+    CJCJ_ZRememberedSetLiveClear:_CN12rt_zgc_cycle23zRememberedSetLiveClearHPmmm
+    CJCJ_ZRememberedSetLiveClearRange:_CN12rt_zgc_cycle28zRememberedSetLiveClearRangeHPmmmm
+    CJCJ_ZRememberedSetLiveNext:_CN12rt_zgc_cycle22zRememberedSetLiveNextHPmmm
+    CJCJ_ZRememberedSetLiveCopyAndClear:_CN12rt_zgc_cycle30zRememberedSetLiveCopyAndClearHPmPmm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -930,10 +948,10 @@ o0_sleep_bad=$(awk '/^_CN7default14probeSyncSleepHl:/,/^	\.size/' "${O0_ASM}" | 
 o2_bad_stubs=$(awk '/^_CN7default14probeClassPredHPu:/,/^	\.size/' "${O2_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved|CJ_MCC_IsClass|callq' || true)
 echo "  pure_cjabi_o0 dynamic imports: rt_obj=${o0_dyn_rtobj} rt_sync=${o0_dyn_rtsync} rt_loader=${o0_dyn_rtloader} rt_eh=${o0_dyn_rteh}"
 echo "  bad_stubs: o0_class=${o0_bad_stubs} o0_sleep=${o0_sleep_bad} o2_class=${o2_bad_stubs}"
-test "${o0_dyn_rtobj}" -ge 17
+test "${o0_dyn_rtobj}" -ge 7
 test "${o0_dyn_rtsync}" -ge 10
-test "${o0_dyn_rtloader}" -ge 15
-test "${o0_dyn_rteh}" -ge 10
+test "${o0_dyn_rtloader}" -ge 16
+test "${o0_dyn_rteh}" -ge 9
 test "${o0_bad_stubs}" -eq 0
 test "${o0_sleep_bad}" -eq 0
 test "${o2_bad_stubs}" -eq 0

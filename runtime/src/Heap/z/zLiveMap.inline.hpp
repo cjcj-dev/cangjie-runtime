@@ -13,6 +13,14 @@
 #include "Base/Log.h"
 #include "Heap/z/zBitMap.inline.hpp"
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" bool CJCJ_ZLiveMapLiveGet(const uint64_t*, uint64_t, const uint32_t*, uint32_t,
+                                      const uint64_t*, uint64_t, uint64_t, uint64_t);
+extern "C" bool CJCJ_ZLiveMapLiveSet(uint64_t*, uint64_t, uint32_t*, uint32_t, uint64_t*, uint64_t*,
+                                      uint64_t, uint64_t, uint64_t, bool, uint8_t*);
+extern "C" bool CJCJ_ZLiveMapLiveInc(uint32_t*, uint64_t*, uint32_t, uint64_t);
+#endif
+
 namespace MapleRuntime {
 
 // ZGC zLiveMap.inline.hpp:37-39.
@@ -90,15 +98,34 @@ inline BitMap::idx_t ZLiveMap::index_to_segment(BitMap::idx_t index) const
 // ZGC zLiveMap.inline.hpp:93-98.
 inline bool ZLiveMap::get(ZGenerationId id, BitMap::idx_t index) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZLiveMapLiveGet(raw_bitmap(), raw_bitmap_bits(), raw_seqnum(),
+                                ZGeneration::generation(id)->seqnum(), raw_segment_live_bits(),
+                                raw_segment_size(), static_cast<uint64_t>(raw_segment_shift()), index);
+#else
     const BitMap::idx_t segment = index_to_segment(index);
     return is_marked(id) &&                                    // Page is marked
            is_segment_live(segment) &&                         // Segment is marked
            _bitmap.par_at(index, std::memory_order_relaxed);   // Object is marked
+#endif
 }
 
 // ZGC zLiveMap.inline.hpp:100-115.
 inline bool ZLiveMap::set(ZGenerationId id, BitMap::idx_t index, bool finalizable, bool& inc_live)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    if (_bitmap.size() == 0) {
+        const_cast<ZLiveMap*>(this)->initialize_bitmap();
+    }
+    uint8_t inc = 0;
+    const bool result = CJCJ_ZLiveMapLiveSet(raw_bitmap(), raw_bitmap_bits(), raw_seqnum(),
+                                             ZGeneration::generation(id)->seqnum(),
+                                             raw_segment_live_bits(), raw_segment_claim_bits(),
+                                             raw_segment_size(), static_cast<uint64_t>(raw_segment_shift()),
+                                             index, finalizable, &inc);
+    inc_live = inc != 0;
+    return result;
+#else
     if (!is_marked(id)) {
         // First object to be marked during this
         // cycle, reset marking information.
@@ -113,6 +140,7 @@ inline bool ZLiveMap::set(ZGenerationId id, BitMap::idx_t index, bool finalizabl
     }
 
     return _bitmap.par_set_bit_pair(index, finalizable, inc_live);
+#endif
 }
 
 inline void ZLiveMap::prefetch_bit(BitMap::idx_t index) const
@@ -123,8 +151,12 @@ inline void ZLiveMap::prefetch_bit(BitMap::idx_t index) const
 // ZGC zLiveMap.inline.hpp:117-120.
 inline void ZLiveMap::inc_live(uint32_t objects, size_t bytes)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    CJCJ_ZLiveMapLiveInc(raw_live_objects(), raw_live_bytes(), objects, bytes);
+#else
     _live_objects.fetch_add(objects, std::memory_order_relaxed);
     _live_bytes.fetch_add(bytes, std::memory_order_relaxed);
+#endif
 }
 
 inline BitMap::idx_t ZLiveMap::segment_start(BitMap::idx_t segment) const
