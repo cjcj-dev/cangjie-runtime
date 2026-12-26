@@ -454,10 +454,10 @@ test "${on_eh_imports_cj}" -eq 1
 test "${on_mf_cpp_dec}" -eq 0
 test "${off_mf_cpp_dec}" -ge 5
 test "${on_mf_imports_cj}" -eq 1
-test "${on_cjfile_imports_cj}" -eq 6
 test "${on_eh_missing}" -eq 1
 test "${on_smh_missing}" -eq 1
 test "${off_smh_present}" -eq 1
+test "${on_cjfile_imports_cj}" -eq 9
 test "${on_smh_imports_cj}" -eq 1
 
 # Only standard libc `memset`/`memcpy`/`calloc`/`free` are allowed as external refs in merged.o (0 __atomic_*, 0 .ti, 0 std.core).
