@@ -609,6 +609,7 @@ set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader13strPoolDecodeHmmPhl")
 
 set(CJCJ_SELFHOST_RT_EH_EXPORTS
+    "_CN5rt_eh10ehDemangleHmmmmmm"
     "_CN5rt_eh18ehGetThreadWrapperHv"
     "_CN5rt_eh13ehRecordThrowHm"
     "_CN5rt_eh14ehClearWrapperHm"
@@ -1343,6 +1344,12 @@ if (CJCJ_SELFHOST_RUNTIME)
     if (CJCJ_SELFHOST_SCHED)
         add_compile_definitions(CJCJ_SELFHOST_SCHED=1)
     endif()
+endif()
+
+# Symbol demangling behind managed stack traces: pure-Cangjie `rt_eh` instead of `Demangler/*.cpp`.
+option(CJCJ_SELFHOST_EH "Use the pure-Cangjie rt_eh demangler in the runtime" ON)
+if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
+    add_compile_definitions(CJCJ_SELFHOST_EH=1)
 endif()
 
 # Attach the pure-Cangjie objects to a runtime library target.

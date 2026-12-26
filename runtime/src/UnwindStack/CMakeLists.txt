@@ -19,9 +19,12 @@ set(SRC_LIST
     "FrameInfo.cpp"
     "MangleNameHelper.cpp"
     "StackMetadataHelper.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../Demangler/Demangler.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../Demangler/DeCompression.cpp"
 )
+if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
+    list(APPEND SRC_LIST
+        "${CMAKE_CURRENT_SOURCE_DIR}/../Demangler/Demangler.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../Demangler/DeCompression.cpp")
+endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../Heap)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../Demangler)
