@@ -53,6 +53,7 @@ public struct CjwHandleSlot {
 }
 
 public const CJW_HANDLE_INDEX_BITS: UInt32 = 20u32
+public const CJW_HANDLE_MAX_CAP: UInt32 = 1u32 << CJW_HANDLE_INDEX_BITS
 public const CJW_HANDLE_MAX_GEN: UInt16 = 4095u16
 public const CJW_HANDLE_INVALID_IDX: UInt32 = 0xFFFFFFFFu32
 public const CJW_EXPORT_KIND: UInt64 = 0x100000000u64
@@ -93,7 +94,17 @@ func acquireHandle(obj: UInt32, kind: UInt64): UInt32 {
             g_handleFreeHead = p_handles().read(Int64(index)).nextFree
         } else {
             if (g_handleUsed == g_handleCap) {
-                let newCap = if (g_handleCap != 0u32) { g_handleCap * 2u32 } else { 64u32 }
+                if (g_handleCap >= CJW_HANDLE_MAX_CAP) {
+                    cjwFail(CJW_ERR_OOM, CJW_RC_UNSUPPORTED)
+                    return CJW_HANDLE_INVALID_IDX
+                }
+                let newCap = if (g_handleCap == 0u32) {
+                    64u32
+                } else if (g_handleCap > CJW_HANDLE_MAX_CAP / 2u32) {
+                    CJW_HANDLE_MAX_CAP
+                } else {
+                    g_handleCap * 2u32
+                }
                 let buf = realloc(CPointer<Unit>(wasmMemPtr(g_handles)), UIntNative(newCap) * sizeOf<CjwHandleSlot>())
                 if (buf.isNull()) {
                     cjwFail(CJW_ERR_OOM, CJW_RC_UNSUPPORTED)

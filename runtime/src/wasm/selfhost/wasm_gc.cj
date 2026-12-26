@@ -1000,6 +1000,11 @@ public func cjw_runtime_gc_count(): UInt32 { return g_stats_collections }
 @OverflowWrapping
 public func cjw_runtime_live_bytes(): UInt32 { return UInt32(g_stats_liveBytes) }
 
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_runtime_heap_bytes(): UInt32 { return UInt32(g_stats_heapBytes) }
+
 @C
 @NoHeapAlloc
 @NoStackGrow

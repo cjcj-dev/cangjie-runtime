@@ -91,6 +91,47 @@ func copyBytes(dst: UInt32, src: UInt32, n: UInt32): Unit {
     unsafe { let _ = memmove(CPointer<Unit>(wasmMemPtr(dst)), CPointer<Unit>(wasmMemPtr(src)), UIntNative(n)) }
 }
 
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+func checkPayloadSize(obj: UInt32, size: UInt32): Bool {
+    if (obj == 0u32) {
+        cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+        return false
+    }
+    if (obj > 0xFFFFFFFFu32 - CJW_OBJECT_HEADER_SIZE) {
+        cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+        return false
+    }
+    let ti = cjwObjTi(obj)
+    if (ti == 0u32 || ti > 0xFFFFFFFFu32 - CJW_TI_SUPER_OFFSET) {
+        cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+        return false
+    }
+    var limit = cjwTiSize(ti)
+    if (cjwTiKind(ti) == CJW_KIND_RAWARRAY) {
+        let count = wasmReadI64(obj + CJW_ARRAY_LENGTH_OFFSET)
+        let width = arrayElemBytes(ti)
+        if (count < 0i64 || (width != 0u32 && UInt64(count) >
+            (0xFFFFFFFFu64 - UInt64(CJW_ARRAY_HEADER_SIZE)) / UInt64(width))) {
+            cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+            return false
+        }
+        let payload = UInt64(CJW_ARRAY_HEADER_SIZE - CJW_OBJECT_HEADER_SIZE) +
+            UInt64(count) * UInt64(width)
+        if (payload > 0xFFFFFFFFu64) {
+            cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+            return false
+        }
+        limit = UInt32(payload)
+    }
+    if (size > limit) {
+        cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+        return false
+    }
+    return true
+}
+
 @C
 @NoHeapAlloc
 @NoStackGrow
@@ -127,6 +168,8 @@ public func CJ_MCC_ReadGeneric(dst: UInt32, _: UInt32, fieldPtr: UInt32, size: U
 @NoStackGrow
 @OverflowWrapping
 public func CJ_MCC_WriteGenericPayload(dst: UInt32, src: UInt32, size: UInt32): Unit {
+    if (size == 0u32) { return }
+    if (src > 0xFFFFFFFFu32 - CJW_OBJECT_HEADER_SIZE || !checkPayloadSize(dst, size)) { return }
     copyBytes(dst, src + CJW_OBJECT_HEADER_SIZE, size)
 }
 
@@ -135,6 +178,8 @@ public func CJ_MCC_WriteGenericPayload(dst: UInt32, src: UInt32, size: UInt32): 
 @NoStackGrow
 @OverflowWrapping
 public func CJ_MCC_ReadGenericPayload(dst: UInt32, obj: UInt32, size: UInt32): Unit {
+    if (obj == 0u32 || size == 0u32) { return }
+    if (dst > 0xFFFFFFFFu32 - CJW_OBJECT_HEADER_SIZE || !checkPayloadSize(obj, size)) { return }
     copyBytes(dst + CJW_OBJECT_HEADER_SIZE, obj, size)
 }
 
@@ -208,7 +253,11 @@ public func CJ_MCC_ArrayCopyStruct(_: UInt32, dstField: UInt32, dstSize: UInt32,
 @NoStackGrow
 @OverflowWrapping
 public func CJ_MCC_AcquireRawData(array: UInt32, isCopy: UInt32): UInt32 {
-    wasmWriteU8(isCopy, 0u8)
+    if (array > 0xFFFFFFFFu32 - CJW_ARRAY_HEADER_SIZE) {
+        cjwFail(CJW_ERR_UNSUPPORTED, CJW_RC_UNSUPPORTED)
+        return 0u32
+    }
+    if (isCopy != 0u32) { wasmWriteU8(isCopy, 0u8) }
     return array + CJW_ARRAY_HEADER_SIZE
 }
 
@@ -250,7 +299,7 @@ public func CJ_MCC_GetAllocatedHeapSize(): UIntNative { return UIntNative(cjw_ru
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func CJ_MCC_GetRealHeapSize(): IntNative { return IntNative(cjw_runtime_live_bytes()) }
+public func CJ_MCC_GetRealHeapSize(): IntNative { return IntNative(cjw_runtime_heap_bytes()) }
 
 @C
 @NoHeapAlloc
@@ -262,5 +311,12 @@ public func CJ_MCC_IsGCRunning(): Bool { unsafe { return cjw_gc_in_progress() !=
 @NoHeapAlloc
 @NoStackGrow
 @OverflowWrapping
-public func CJ_MCC_SetGCThreshold(threshold: UInt64): Unit { unsafe { cjw_gc_set_auto_threshold(UInt32(threshold)) } }
-
+public func CJ_MCC_SetGCThreshold(threshold: UInt64): Unit {
+    if (threshold == 0u64) { return }
+    let bytes = if (threshold > 0xFFFFFFFFu64 / 1024u64) {
+        0xFFFFFFFFu32
+    } else {
+        UInt32(threshold * 1024u64)
+    }
+    unsafe { cjw_gc_set_auto_threshold(bytes) }
+}
