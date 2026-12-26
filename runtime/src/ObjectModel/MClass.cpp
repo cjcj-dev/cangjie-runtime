@@ -1685,7 +1685,12 @@ bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 #ifdef CJCJ_SELFHOST_LOADER
     const bool result = _CN9rt_loader23loaderTypeInfoIsSubTypeHmm(
         reinterpret_cast<U64>(this), reinterpret_cast<U64>(typeInfo)) != 0;
-    if (g_genericCallbackDepth != 0 || IsGenericTypeInfo() || typeInfo->IsGenericTypeInfo()) {
+    // The loader leaf only sees already-published fixed ExtensionData. A
+    // false result can still mean that the C++ resolver has to materialize an
+    // extension-backed interface (for example Random <: RandomSource) or walk
+    // an inherited interface chain. Keep the pure leaf as the hit fast path,
+    // but do not turn an unresolved miss into a false subtype answer.
+    if (!result || g_genericCallbackDepth != 0 || IsGenericTypeInfo() || typeInfo->IsGenericTypeInfo()) {
         return IsSubTypeSlow(typeInfo);
     }
     return result;
