@@ -79,6 +79,10 @@ const size_t TYPEINFO_PTR_SIZE = sizeof(TypeInfo*);
 
 typedef void *(*GenericiFn)(U32 size, TypeInfo* args[]);
 
+#ifdef CJCJ_SELFHOST_LOADER
+thread_local U32 g_genericCallbackDepth = 0;
+#endif
+
 TypeInfo* ExtensionData::GetInterfaceTypeInfo(U32 argsNum, TypeInfo** args) const
 {
     if (isInterfaceTypeInfo) {
@@ -124,7 +128,14 @@ CString TypeTemplate::GetTypeInfoName(U32 argSize, TypeInfo *args[])
 
 void* TypeTemplate::ExecuteGenericFunc(void* genericFunc, U32 argSize, TypeInfo* args[])
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    ++g_genericCallbackDepth;
+    void* result = ((GenericiFn)genericFunc)(argSize, args);
+    --g_genericCallbackDepth;
+    return result;
+#else
     return ((GenericiFn)genericFunc)(argSize, args);
+#endif
 }
 
 #ifndef CJCJ_SELFHOST_LOADER
@@ -1201,12 +1212,10 @@ ExtensionData* TypeInfo::FindExtensionData(TypeInfo* itf, bool searchRecursively
 FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 {
 #ifdef CJCJ_SELFHOST_LOADER
-    auto* table = reinterpret_cast<FuncPtr*>(_CN9rt_loader23loaderTypeInfoGetMTableHmm(
-        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf)));
-    if (table == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
-        return GetMTableSlow(itf);
-    }
-    return table;
+    // Concrete instantiations such as HashSet<String> carry callback-backed
+    // ExtensionData while reporting typeArgsNum == 0. The C++ resolver is the
+    // OFF implementation that can execute those callbacks and where clauses.
+    return GetMTableSlow(itf);
 #else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     FuncPtr* cached = LookupMTableWithFallback(this, itf);
@@ -1303,12 +1312,7 @@ FuncPtr* TypeInfo::GetMTableSlowForLoader(TypeInfo* itf)
 TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
 {
 #ifdef CJCJ_SELFHOST_LOADER
-    auto* outer = reinterpret_cast<TypeInfo*>(_CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm(
-        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf), index));
-    if (outer == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
-        return GetMethodOuterTISlow(itf, index);
-    }
-    return outer;
+    return GetMethodOuterTISlow(itf, index);
 #else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     TypeInfo* cached = TypeInfoLookupCache::LookupOuter(this, itf, index);
@@ -1432,12 +1436,7 @@ TypeInfo* TypeInfo::GetMethodOuterTISlowForLoader(TypeInfo* itf, U64 index)
 FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
 #ifdef CJCJ_SELFHOST_LOADER
-    auto* table = reinterpret_cast<FuncPtr*>(_CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm(
-        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf), index, reinterpret_cast<U64>(outerTI)));
-    if (table == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
-        return GetMTableAndOuterTISlowForLoader(itf, index, outerTI);
-    }
-    return table;
+    return GetMTableAndOuterTISlow(itf, index, outerTI);
 #else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     FuncPtr* cachedTable = LookupMTableWithFallback(this, itf);
@@ -1632,7 +1631,7 @@ bool TypeInfo::IsSubType(TypeInfo* typeInfo)
 #ifdef CJCJ_SELFHOST_LOADER
     const bool result = _CN9rt_loader23loaderTypeInfoIsSubTypeHmm(
         reinterpret_cast<U64>(this), reinterpret_cast<U64>(typeInfo)) != 0;
-    if (IsGenericTypeInfo() || typeInfo->IsGenericTypeInfo()) {
+    if (g_genericCallbackDepth != 0 || IsGenericTypeInfo() || typeInfo->IsGenericTypeInfo()) {
         return IsSubTypeSlow(typeInfo);
     }
     return result;

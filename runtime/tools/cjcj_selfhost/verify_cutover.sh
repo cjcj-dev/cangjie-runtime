@@ -12,6 +12,7 @@ ON_BUILD="${1:?usage: verify_cutover.sh <ON build> <OFF build>}"
 OFF_BUILD="${2:?usage: verify_cutover.sh <ON build> <OFF build>}"
 SDK_DIR="${CANGJIE_HOME:?set CANGJIE_HOME to a Cangjie SDK v0.0.8 or newer}"
 HOST_CJC="${CJCJ_HOST_CJC:-${SDK_DIR}/bin/cjc}"
+HOST_SDK_DIR="${CJCJ_HOST_SDK_DIR:-$(cd "$(dirname "${HOST_CJC}")/.." && pwd)}"
 CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR:?set CJCJ_RUNTIME_DIR to the cjcj-runtime checkout of the ON build}"
 OUT_DIR="${OUT_DIR:-${ON_BUILD}/out}"
 
@@ -710,12 +711,12 @@ test "${foreign_hits}" -eq 0
 PURE_O0="${WORK_DIR}/pure_cjabi_o0"
 PURE_O2="${WORK_DIR}/pure_cjabi_o2"
 mkdir -p "${WORK_DIR}/o0_temps" "${WORK_DIR}/o2_temps"
-LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${SDK_DIR}/third_party/llvm/lib" \
-    CANGJIE_HOME="${SDK_DIR}" \
+LD_LIBRARY_PATH="${ON_SO_DIR}:${HOST_SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${HOST_SDK_DIR}/third_party/llvm/lib" \
+    CANGJIE_HOME="${HOST_SDK_DIR}" \
     "${HOST_CJC}" -O0 --import-path "${ON_MOD_DIR}" -L "${ON_SO_DIR}" \
     --save-temps="${WORK_DIR}/o0_temps" "${PURE_SRC}" -o "${PURE_O0}"
-LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${SDK_DIR}/third_party/llvm/lib" \
-    CANGJIE_HOME="${SDK_DIR}" \
+LD_LIBRARY_PATH="${ON_SO_DIR}:${HOST_SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${HOST_SDK_DIR}/third_party/llvm/lib" \
+    CANGJIE_HOME="${HOST_SDK_DIR}" \
     "${HOST_CJC}" -O2 --import-path "${ON_MOD_DIR}" -L "${ON_SO_DIR}" \
     --save-temps="${WORK_DIR}/o2_temps" "${PURE_SRC}" -o "${PURE_O2}"
 
@@ -751,8 +752,8 @@ E2E_SRC="${SCRIPT_DIR}/e2e_suite.cj"
 E2E_BIN="${WORK_DIR}/e2e_suite"
 
 LD_DEBUG=libs LD_PRELOAD="${ON_SO}" \
-    LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${SDK_DIR}/third_party/llvm/lib" \
-    CANGJIE_HOME="${SDK_DIR}" \
+    LD_LIBRARY_PATH="${ON_SO_DIR}:${HOST_SDK_DIR}/runtime/lib/linux_x86_64_cjnative:${HOST_SDK_DIR}/third_party/llvm/lib" \
+    CANGJIE_HOME="${HOST_SDK_DIR}" \
     "${HOST_CJC}" -O2 "${E2E_SRC}" -o "${E2E_BIN}" 2>"${WORK_DIR}/cjc_ld.log"
 cjc_loaded=$(/usr/bin/grep -m1 "calling init: ${ON_SO}" "${WORK_DIR}/cjc_ld.log" || true)
 echo "  cjc compiled e2e_suite rc=0; loaded: ${cjc_loaded}"
@@ -807,7 +808,7 @@ restore_all() {
 trap 'restore_all; relink_on_so >/dev/null 2>&1 || true; rm -rf "${WORK_DIR}"' EXIT
 
 relink_on_so() {
-    ninja -C "${ON_BUILD}" cjcj-selfhost-objects
+    ninja -C "${ON_BUILD}" -j2 cjcj-selfhost-objects
     python3 - "${ON_BUILD}" <<'PYEOF'
 import subprocess, sys
 bdir = sys.argv[1]
