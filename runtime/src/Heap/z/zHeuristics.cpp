@@ -15,10 +15,20 @@
 #include "Heap/z/zPageAge.hpp"
 #include "Heap/z/z_globals.hpp"
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZCycleHeurMediumPageSize(uint64_t maxHeap, uint64_t granule);
+extern "C" uint64_t CJCJ_ZCycleHeurEffectiveMedium(uint64_t capacity, uint64_t minSize, uint64_t maxSize);
+extern "C" uint64_t CJCJ_ZCycleHeurInitialSoftMax(uint64_t maxCapacity, uint64_t granule);
+extern "C" uint64_t CJCJ_ZCycleHeurShardCount(uint64_t softCapacity, uint64_t cpus, uint64_t maxSlots);
+extern "C" uint64_t CJCJ_ZCycleHeurTenuringLimit(uint64_t perAge, uint64_t budget, uint64_t maxAges);
+#endif
+
 namespace MapleRuntime {
 namespace {
 size_t g_maxHeapSize = 0;
 
+#if !defined(CJCJ_SELFHOST_ZGC_CYCLE)
 size_t round_down_pow2(size_t value)
 {
     if (value <= 1) {
@@ -26,6 +36,7 @@ size_t round_down_pow2(size_t value)
     }
     return size_t(1) << (63 - __builtin_clzll(value));
 }
+#endif
 
 uint32_t nworkers_based_on_ncpus(double cpu_share_in_percent)
 {
@@ -57,11 +68,16 @@ size_t ZHeuristics::max_heap_size() { return g_maxHeapSize; }
 
 void ZHeuristics::set_medium_page_size()
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // ZGC zHeuristics.cpp:36-59.
+    const size_t size = CJCJ_ZCycleHeurMediumPageSize(g_maxHeapSize, ZGranuleSize);
+#else
     const size_t min = ZGranuleSize;
     const size_t max = ZGranuleSize * 16;
     const size_t unclamped = static_cast<size_t>(g_maxHeapSize * 0.03125);
     const size_t clamped = std::min(max, std::max(min, unclamped));
     const size_t size = round_down_pow2(clamped);
+#endif
     if (size > ZPageSizeSmall) {
         ZPageSizeMediumMax = size;
         ZPageSizeMediumMaxShift = 63 - __builtin_clzll(ZPageSizeMediumMax);
@@ -94,7 +110,11 @@ size_t ZHeuristics::effective_medium_page_size(size_t effective_capacity)
     if (!use_dynamic_soft_max()) {
         return ZPageSizeMediumMax;
     }
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return CJCJ_ZCycleHeurEffectiveMedium(effective_capacity, ZPageSizeMediumMin, ZPageSizeMediumMax);
+#else
     return std::max(ZPageSizeMediumMin, std::min(ZPageSizeMediumMax, round_down_pow2(effective_capacity / 32)));
+#endif
 }
 
 static size_t dynamic_headroom(size_t capacity, size_t largest_medium_page, size_t small_workers)
@@ -140,8 +160,12 @@ size_t ZHeuristics::initial_soft_max(size_t max_capacity)
 {
     // Scale the first sampling window on large heaps without increasing the
     // mapped cache. Bound it even for very large address space reservations.
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return CJCJ_ZCycleHeurInitialSoftMax(max_capacity, ZGranuleSize);
+#else
     const size_t window = std::clamp<size_t>(max_capacity / 32, 64 * MB, 512 * MB);
     return std::max(ZGranuleSize, AlignDown(std::min(max_capacity, window), ZGranuleSize));
+#endif
 }
 
 bool ZHeuristics::use_per_cpu_shared_small_pages()
@@ -173,6 +197,9 @@ uint32_t ZHeuristics::small_page_shard_count(size_t soft_capacity)
     if (!use_dynamic_soft_max()) {
         return significant_heap_overhead() / max_slots >= ZPageSizeSmall ? max_slots : 1u;
     }
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return static_cast<uint32_t>(CJCJ_ZCycleHeurShardCount(soft_capacity, OS::InitialActiveProcessorCount(), max_slots));
+#else
     if (soft_capacity <= 48 * MB) {
         return 1u;
     }
@@ -185,6 +212,7 @@ uint32_t ZHeuristics::small_page_shard_count(size_t soft_capacity)
         ? std::max(bounded, std::min<uint32_t>(4u, cpu_pow2))
         : bounded;
     return std::max<uint32_t>(1u, std::min<uint32_t>(target, max_slots));
+#endif
 }
 
 bool ZHeuristics::use_per_cpu_shared_small_pages(size_t soft_capacity)
@@ -219,10 +247,14 @@ uint32_t ZHeuristics::tenuring_limit(bool has_medium_pages)
     // zArguments.cpp:162-170. Charge each age for its relocation targets.
     const size_t per_age = relocation_headroom(max_heap_size(), has_medium_pages);
     const size_t budget = significant_young_overhead();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return static_cast<uint32_t>(CJCJ_ZCycleHeurTenuringLimit(per_age, budget, kNumRelocationAges));
+#else
     uint32_t ages = 0;
     while (ages < kNumRelocationAges && per_age * ages < budget) {
         ++ages;
     }
     return ages;
+#endif
 }
 }

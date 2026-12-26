@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <cstring>
 #include <thread>
@@ -21,6 +22,11 @@
 #include "Heap/z/zWorkers.hpp"
 #include "Heap/z/zPageAllocator.hpp"
 #include "Heap/z/zRelocationSetSelector.inline.hpp"
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZCycleStatHeapDerive(uint64_t derived);
+#endif
+
 namespace MapleRuntime {
 
 constexpr size_t ZStatMMU::RingSize;
@@ -769,6 +775,7 @@ ZStatHeap::ZStatHeap() = default;
 
 ZStatHeap::ZAtInitialize ZStatHeap::_atInitialize;
 
+#if !defined(CJCJ_SELFHOST_ZGC_CYCLE)
 size_t ZStatHeap::CapacityHigh() const
 {
     return std::max(std::max(_atMarkStart.capacity, _atMarkEnd.capacity),
@@ -780,12 +787,37 @@ size_t ZStatHeap::CapacityLow() const
     return std::min(std::min(_atMarkStart.capacity, _atMarkEnd.capacity),
                     std::min(_atRelocateStart.capacity, _atRelocateEnd.capacity));
 }
+#endif
 
 size_t ZStatHeap::Free(size_t used) const
 {
     return _atInitialize.maxCapacity - used;
 }
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// ZGC zStat.cpp:1714-1748: rt_zgc_cycle derives these words. Shared with z_cycle_live.cj.
+struct ZStatHeap::ZDerived {
+    uint64_t usedGeneration, freed, compacted, promoted, used, usedHigh, usedLow, maxCapacity;
+    uint64_t markStartUsedGeneration, markEndLive, markEndGarbage;
+    uint64_t capacityMarkStart, capacityMarkEnd, capacityRelocateStart, capacityRelocateEnd;
+    uint64_t free, freeHigh, freeLow, live, garbage, mutatorAllocated, reclaimed, capacityHigh, capacityLow;
+};
+
+ZStatHeap::ZDerived ZStatHeap::Derive(const ZPageAllocatorStats& stats) const
+{
+    static_assert(sizeof(ZDerived) == 24 * sizeof(uint64_t) && offsetof(ZDerived, used) == 32 &&
+                  offsetof(ZDerived, maxCapacity) == 56 && offsetof(ZDerived, markStartUsedGeneration) == 64 &&
+                  offsetof(ZDerived, markEndGarbage) == 80 && offsetof(ZDerived, capacityMarkStart) == 88 &&
+                  offsetof(ZDerived, free) == 120 && offsetof(ZDerived, garbage) == 152 &&
+                  offsetof(ZDerived, reclaimed) == 168 && offsetof(ZDerived, capacityLow) == 184);
+    ZDerived derived{ stats.used_generation(), stats.freed(), stats.compacted(), stats.promoted(), stats.used(),
+                      stats.used_high(), stats.used_low(), _atInitialize.maxCapacity, _atMarkStart.usedGeneration,
+                      _atMarkEnd.live, _atMarkEnd.garbage, _atMarkStart.capacity, _atMarkEnd.capacity,
+                      _atRelocateStart.capacity, _atRelocateEnd.capacity };
+    (void)CJCJ_ZCycleStatHeapDerive(reinterpret_cast<uint64_t>(&derived));
+    return derived;
+}
+#else
 size_t ZStatHeap::MutatorAllocated(size_t usedGeneration, size_t freed, size_t relocated) const
 {
     const size_t usedGenerationDelta = usedGeneration - _atMarkStart.usedGeneration;
@@ -802,6 +834,7 @@ size_t ZStatHeap::Reclaimed(size_t freed, size_t relocated, size_t promoted) con
 {
     return freed - relocated - promoted;
 }
+#endif
 
 void ZStatHeap::AtInitialize(size_t minCapacity, size_t maxCapacity)
 {
@@ -838,7 +871,12 @@ void ZStatHeap::AtMarkEnd(const ZPageAllocatorStats& stats)
     _atMarkEnd.free = Free(stats.used());
     _atMarkEnd.used = stats.used();
     _atMarkEnd.usedGeneration = stats.used_generation();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // Nothing is freed or relocated yet, so this is the growth since mark start (zStat.cpp:1778-1787).
+    _atMarkEnd.mutatorAllocated = stats.used_generation() - _atMarkStart.usedGeneration;
+#else
     _atMarkEnd.mutatorAllocated = MutatorAllocated(stats.used_generation(), 0, 0);
+#endif
     _atMarkEnd.allocationStalls = stats.allocation_stalls();
 }
 
@@ -861,10 +899,18 @@ void ZStatHeap::AtRelocateStart(const ZPageAllocatorStats& stats)
     _atRelocateStart.free = Free(stats.used());
     _atRelocateStart.used = stats.used();
     _atRelocateStart.usedGeneration = stats.used_generation();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    const ZDerived derived = Derive(stats);
+    _atRelocateStart.live = derived.live;
+    _atRelocateStart.garbage = derived.garbage;
+    _atRelocateStart.mutatorAllocated = derived.mutatorAllocated;
+    _atRelocateStart.reclaimed = derived.reclaimed;
+#else
     _atRelocateStart.live = _atMarkEnd.live - stats.promoted();
     _atRelocateStart.garbage = Garbage(stats.freed(), stats.compacted(), stats.promoted());
     _atRelocateStart.mutatorAllocated = MutatorAllocated(stats.used_generation(), stats.freed(), stats.compacted());
     _atRelocateStart.reclaimed = Reclaimed(stats.freed(), stats.compacted(), stats.promoted());
+#endif
     _atRelocateStart.promoted = stats.promoted();
     _atRelocateStart.compacted = stats.compacted();
     _atRelocateStart.allocationStalls = stats.allocation_stalls();
@@ -874,19 +920,35 @@ void ZStatHeap::AtRelocateEnd(const ZPageAllocatorStats& stats, bool recordStats
 {
     std::lock_guard<std::mutex> locker(_statLock);
     _atRelocateEnd.capacity = stats.capacity();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    const ZDerived derived = Derive(stats);
+    _atRelocateEnd.capacityHigh = derived.capacityHigh;
+    _atRelocateEnd.capacityLow = derived.capacityLow;
+    _atRelocateEnd.free = derived.free;
+    _atRelocateEnd.freeHigh = derived.freeHigh;
+    _atRelocateEnd.freeLow = derived.freeLow;
+#else
     _atRelocateEnd.capacityHigh = CapacityHigh();
     _atRelocateEnd.capacityLow = CapacityLow();
     _atRelocateEnd.free = Free(stats.used());
     _atRelocateEnd.freeHigh = Free(stats.used_low());
     _atRelocateEnd.freeLow = Free(stats.used_high());
+#endif
     _atRelocateEnd.used = stats.used();
     _atRelocateEnd.usedHigh = stats.used_high();
     _atRelocateEnd.usedLow = stats.used_low();
     _atRelocateEnd.usedGeneration = stats.used_generation();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    _atRelocateEnd.live = derived.live;
+    _atRelocateEnd.garbage = derived.garbage;
+    _atRelocateEnd.mutatorAllocated = derived.mutatorAllocated;
+    _atRelocateEnd.reclaimed = derived.reclaimed;
+#else
     _atRelocateEnd.live = _atMarkEnd.live - stats.promoted();
     _atRelocateEnd.garbage = Garbage(stats.freed(), stats.compacted(), stats.promoted());
     _atRelocateEnd.mutatorAllocated = MutatorAllocated(stats.used_generation(), stats.freed(), stats.compacted());
     _atRelocateEnd.reclaimed = Reclaimed(stats.freed(), stats.compacted(), stats.promoted());
+#endif
     _atRelocateEnd.promoted = stats.promoted();
     _atRelocateEnd.compacted = stats.compacted();
     _atRelocateEnd.allocationStalls = stats.allocation_stalls();

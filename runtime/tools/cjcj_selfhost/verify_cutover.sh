@@ -229,6 +229,15 @@ RT_ZGC_LIVE_PAIRS=(
     CJCJ_ZPartitionChargeUsed:_CN12rt_zgc_cycle24zPartitionLiveChargeUsedHmm
     CJCJ_ZPartitionReleaseUsed:_CN12rt_zgc_cycle25zPartitionLiveReleaseUsedHmm
     CJCJ_ZPageAllocatorPartitionIndex:_CN12rt_zgc_cycle32zPageAllocatorLivePartitionIndexHmmm
+    CJCJ_ZCycleSelect:_CN12rt_zgc_cycle16zCycleLiveSelectHm
+    CJCJ_ZCycleMarkNStripes:_CN12rt_zgc_cycle22zCycleLiveMarkNStripesHmm
+    CJCJ_ZCycleMarkStripeIndex:_CN12rt_zgc_cycle25zCycleLiveMarkStripeIndexHmmm
+    CJCJ_ZCycleHeurMediumPageSize:_CN12rt_zgc_cycle28zCycleLiveHeurMediumPageSizeHmm
+    CJCJ_ZCycleHeurEffectiveMedium:_CN12rt_zgc_cycle29zCycleLiveHeurEffectiveMediumHmmm
+    CJCJ_ZCycleHeurInitialSoftMax:_CN12rt_zgc_cycle28zCycleLiveHeurInitialSoftMaxHmm
+    CJCJ_ZCycleHeurShardCount:_CN12rt_zgc_cycle24zCycleLiveHeurShardCountHmmm
+    CJCJ_ZCycleHeurTenuringLimit:_CN12rt_zgc_cycle27zCycleLiveHeurTenuringLimitHmmm
+    CJCJ_ZCycleStatHeapDerive:_CN12rt_zgc_cycle24zCycleLiveStatHeapDeriveHm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -959,7 +968,8 @@ echo "  ${#RT_ZGC_CYCLE_LIVE_PAIRS[@]} entries: imported by C++ in ON, defined b
 echo "=== [1a-zgc-cycle] ZRelocate and ZPageAllocator objects vs rt_zgc_cycle ==="
 # <object> <symbol prefix> <expected imports>: ON imports every entry from rt_zgc_cycle, OFF imports none,
 # and no C++ object in either build defines one.
-for spec in zRelocate:CJCJ_ZRelocate:3 zPageAllocator:CJCJ_ZPa:6; do
+for spec in zRelocate:CJCJ_ZRelocate:3 zPageAllocator:CJCJ_ZPa:6 zRelocationSetSelector:CJCJ_ZCycle:1 \
+        zMarkStack:CJCJ_ZCycle:2 zHeuristics:CJCJ_ZCycle:5 zStat:CJCJ_ZCycle:1; do
     IFS=: read -r cyc_obj cyc_prefix cyc_want <<< "${spec}"
     for cyc_arm in "${ON_BUILD}:${cyc_want}" "${OFF_BUILD}:0"; do
         cyc_file=$(find "${cyc_arm%:*}" -path '*CMakeFiles*' -name "${cyc_obj}.cpp.o" | sort | head -n 1)

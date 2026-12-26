@@ -804,7 +804,17 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZPartitionHarvestTarget:_CN12rt_zgc_cycle27zPartitionLiveHarvestTargetHmmmmm"
     "CJCJ_ZPartitionChargeUsed:_CN12rt_zgc_cycle24zPartitionLiveChargeUsedHmm"
     "CJCJ_ZPartitionReleaseUsed:_CN12rt_zgc_cycle25zPartitionLiveReleaseUsedHmm"
-    "CJCJ_ZPageAllocatorPartitionIndex:_CN12rt_zgc_cycle32zPageAllocatorLivePartitionIndexHmmm")
+    "CJCJ_ZPageAllocatorPartitionIndex:_CN12rt_zgc_cycle32zPageAllocatorLivePartitionIndexHmmm"
+    # Relocation set selection, mark stripes, heuristics and heap statistics (z_cycle_live.cj).
+    "CJCJ_ZCycleSelect:_CN12rt_zgc_cycle16zCycleLiveSelectHm"
+    "CJCJ_ZCycleMarkNStripes:_CN12rt_zgc_cycle22zCycleLiveMarkNStripesHmm"
+    "CJCJ_ZCycleMarkStripeIndex:_CN12rt_zgc_cycle25zCycleLiveMarkStripeIndexHmmm"
+    "CJCJ_ZCycleHeurMediumPageSize:_CN12rt_zgc_cycle28zCycleLiveHeurMediumPageSizeHmm"
+    "CJCJ_ZCycleHeurEffectiveMedium:_CN12rt_zgc_cycle29zCycleLiveHeurEffectiveMediumHmmm"
+    "CJCJ_ZCycleHeurInitialSoftMax:_CN12rt_zgc_cycle28zCycleLiveHeurInitialSoftMaxHmm"
+    "CJCJ_ZCycleHeurShardCount:_CN12rt_zgc_cycle24zCycleLiveHeurShardCountHmmm"
+    "CJCJ_ZCycleHeurTenuringLimit:_CN12rt_zgc_cycle27zCycleLiveHeurTenuringLimitHmmm"
+    "CJCJ_ZCycleStatHeapDerive:_CN12rt_zgc_cycle24zCycleLiveStatHeapDeriveHm")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
@@ -1658,7 +1668,7 @@ endif()
 option(CJCJ_SELFHOST_ZGC_FORWARDING "Serve the ZGC forwarding table from pure-Cangjie rt_zgc" ON)
 option(CJCJ_SELFHOST_ZGC_HEAP "Serve ZGC heap hot paths from pure-Cangjie rt_zgc" ON)
 option(CJCJ_SELFHOST_ZGC_ALLOC "Serve ZGC allocation and safepoint requests from pure-Cangjie rt_zgc_cycle" ON)
-option(CJCJ_SELFHOST_ZGC_CYCLE "Serve ZRelocate and ZPageAllocator leaf logic from pure-Cangjie rt_zgc_cycle" ON)
+option(CJCJ_SELFHOST_ZGC_CYCLE "Serve ZGC relocation, page allocation, set selection, mark stripe, heuristic and heap statistic logic from pure-Cangjie rt_zgc_cycle" ON)
 
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)

@@ -497,6 +497,10 @@ public:
     void PrintStalls() const;
 
 private:
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    struct ZDerived;
+    ZDerived Derive(const ZPageAllocatorStats& stats) const;
+#endif
     mutable std::mutex _statLock;
 
     struct ZAtInitialize {

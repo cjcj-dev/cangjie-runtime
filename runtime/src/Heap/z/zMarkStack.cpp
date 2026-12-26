@@ -19,6 +19,12 @@
 #include "Base/Log.h"
 #include "Heap/z/zPage.hpp"
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZCycleMarkNStripes(uint64_t nworkers, uint64_t capacity);
+extern "C" uint64_t CJCJ_ZCycleMarkStripeIndex(uint64_t nworkers, uint64_t workerId, uint64_t mask);
+#endif
+
 namespace MapleRuntime {
 
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
@@ -160,6 +166,10 @@ bool MarkStripeSet::TrySetNStripes(size_t oldNStripes, size_t newNStripes)
 
 size_t MarkStripeSet::CalculateNStripes(size_t nworkers) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zMark.cpp:94-99.
+    return CJCJ_ZCycleMarkNStripes(nworkers, stripes.size());
+#else
     // HotSpot zMark.cpp:94-99. Each active stripe has at least one home
     // worker. Excess stripes hide work on partially filled local stacks.
     size_t count = 1;
@@ -168,6 +178,7 @@ size_t MarkStripeSet::CalculateNStripes(size_t nworkers) const
         count <<= 1;
     }
     return count;
+#endif
 }
 
 bool MarkStripeSet::IsCrowded() const
@@ -216,6 +227,10 @@ MarkStripe* MarkStripeSet::StripeForWorker(size_t nworkers, size_t workerId)
 {
     CHECK_DETAIL(nworkers != 0 && workerId < nworkers, "invalid mark worker id=%zu count=%zu", workerId,
                  nworkers);
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zMarkStack.cpp:260-281.
+    return At(CJCJ_ZCycleMarkStripeIndex(nworkers, workerId, NStripesMask()));
+#else
     const size_t mask = NStripesMask();
     const size_t active = mask + 1;
     const size_t spilloverLimit = (nworkers / active) * active;
@@ -226,6 +241,7 @@ MarkStripe* MarkStripeSet::StripeForWorker(size_t nworkers, size_t workerId)
     const size_t spilloverId = workerId - spilloverLimit;
     return At(static_cast<size_t>(static_cast<double>(spilloverId) *
                                (static_cast<double>(active) / static_cast<double>(spilloverWorkers))));
+#endif
 }
 
 MarkThreadLocalStacks::MarkThreadLocalStacks(size_t stripeCount)

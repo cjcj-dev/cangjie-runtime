@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +51,11 @@
 #include "Heap/z/zRelocationSetSelector.inline.hpp"
 #include "Heap/z/zForwarding.inline.hpp"
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZCycleSelect(uint64_t context);
+#endif
+
 namespace MapleRuntime {
 
 ZRelocationSetSelectorGroupStats::ZRelocationSetSelectorGroupStats() = default;
@@ -78,6 +84,73 @@ bool ZRelocationSetSelectorGroup::is_selectable()
     return _page_type != ZPageType::large;
 }
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+namespace {
+// Shared with rt_zgc_cycle/src/z_cycle_live.cj.
+struct SelectorRow {
+    uint64_t page;
+    uint64_t live;
+    uint64_t entries;
+    uint64_t age;
+    uint64_t size;
+};
+struct SelectorContext {
+    uint64_t rows;
+    uint64_t sorted;
+    uint64_t partitions;
+    uint64_t npages;
+    uint64_t usable;
+    uint64_t keep;
+    uint64_t forwardingEntries;
+    uint64_t relocate[kPageAgeCount];
+    uint64_t selected[kPageAgeCount];
+};
+static_assert(sizeof(SelectorRow) == 40 && offsetof(SelectorRow, live) == 8 && offsetof(SelectorRow, entries) == 16 &&
+              offsetof(SelectorRow, age) == 24 && offsetof(SelectorRow, size) == 32);
+static_assert(kPageAgeCount == 16 && offsetof(SelectorContext, sorted) == 8 && offsetof(SelectorContext, partitions) == 16 &&
+              offsetof(SelectorContext, npages) == 24 && offsetof(SelectorContext, usable) == 32 &&
+              offsetof(SelectorContext, keep) == 40 && offsetof(SelectorContext, forwardingEntries) == 48 &&
+              offsetof(SelectorContext, relocate) == 56 && offsetof(SelectorContext, selected) == 184 &&
+              sizeof(SelectorContext) == 312);
+} // namespace
+
+// ZGC zRelocationSetSelector.cpp:77-196: rt_zgc_cycle sorts the pages and chooses the prefix to relocate.
+void ZRelocationSetSelectorGroup::select_inner()
+{
+    static_assert(NumPartitions == 2048);
+    const int npages = _live_pages.length();
+    std::vector<SelectorRow> rows(static_cast<size_t>(npages) * 2);
+    std::vector<uint64_t> partitions(NumPartitions);
+    for (int i = 0; i < npages; i++) {
+        ZPage* const page = _live_pages.at(i);
+        rows[static_cast<size_t>(i)] = { reinterpret_cast<uint64_t>(page), page->live_bytes(),
+                                         ZForwarding::nentries(page), untype(page->age()), page->size() };
+    }
+    SelectorRow* const sorted = rows.data() + npages;
+    SelectorContext context{};
+    context.rows = reinterpret_cast<uint64_t>(rows.data());
+    context.sorted = reinterpret_cast<uint64_t>(sorted);
+    context.partitions = reinterpret_cast<uint64_t>(partitions.data());
+    context.npages = static_cast<uint64_t>(npages);
+    context.usable = _max_page_size > _object_size_limit ? _max_page_size - _object_size_limit : 0;
+    context.keep = static_cast<uint64_t>(std::llround((100.0 - _fragmentation_limit) * 1000.0));
+    const uint64_t selected = CJCJ_ZCycleSelect(reinterpret_cast<uint64_t>(&context));
+    CHECK(selected <= static_cast<uint64_t>(npages));
+    for (int i = 0; i < npages; i++) {
+        ZPage* const page = reinterpret_cast<ZPage*>(sorted[i].page);
+        _live_pages.at_put(i, page);
+        if (static_cast<uint64_t>(i) >= selected && page->is_young()) {
+            _not_selected_pages.append(page);
+        }
+    }
+    _live_pages.trunc_to(static_cast<int>(selected));
+    _forwarding_entries = context.forwardingEntries;
+    for (uint32_t i = 0; i < kPageAgeCount; ++i) {
+        _stats[i]._relocate = context.relocate[i];
+        _stats[i]._npages_selected = context.selected[i];
+    }
+}
+#else
 size_t ZRelocationSetSelectorGroup::partition_index(const ZPage* page) const
 {
     const size_t partitionSize = page->size() >> NumPartitionsShift;
@@ -159,6 +232,7 @@ void ZRelocationSetSelectorGroup::select_inner()
     }
     (void)selected_to;
 }
+#endif
 
 void ZRelocationSetSelectorGroup::select()
 {
