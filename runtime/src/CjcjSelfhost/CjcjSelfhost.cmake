@@ -794,7 +794,17 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZRememberedSetLiveClear:_CN12rt_zgc_cycle23zRememberedSetLiveClearHPmmm"
     "CJCJ_ZRememberedSetLiveClearRange:_CN12rt_zgc_cycle28zRememberedSetLiveClearRangeHPmmmm"
     "CJCJ_ZRememberedSetLiveNext:_CN12rt_zgc_cycle22zRememberedSetLiveNextHPmmm"
-    "CJCJ_ZRememberedSetLiveCopyAndClear:_CN12rt_zgc_cycle30zRememberedSetLiveCopyAndClearHPmPmm")
+    "CJCJ_ZRememberedSetLiveCopyAndClear:_CN12rt_zgc_cycle30zRememberedSetLiveCopyAndClearHPmPmm"
+    # ZRelocate and ZPageAllocator under CJCJ_SELFHOST_ZGC_CYCLE; every parameter and result is one UInt64.
+    "CJCJ_ZRelocateCopyObject:_CN12rt_zgc_cycle23zRelocateLiveCopyObjectHmmmm"
+    "CJCJ_ZRelocateToAge:_CN12rt_zgc_cycle18zRelocateLiveToAgeHmm"
+    "CJCJ_ZRelocateDroppedAge:_CN12rt_zgc_cycle23zRelocateLiveDroppedAgeHm"
+    "CJCJ_ZPartitionIncreaseCapacity:_CN12rt_zgc_cycle30zPartitionLiveIncreaseCapacityHmmm"
+    "CJCJ_ZPartitionDecreaseCapacity:_CN12rt_zgc_cycle30zPartitionLiveDecreaseCapacityHmmmm"
+    "CJCJ_ZPartitionHarvestTarget:_CN12rt_zgc_cycle27zPartitionLiveHarvestTargetHmmmmm"
+    "CJCJ_ZPartitionChargeUsed:_CN12rt_zgc_cycle24zPartitionLiveChargeUsedHmm"
+    "CJCJ_ZPartitionReleaseUsed:_CN12rt_zgc_cycle25zPartitionLiveReleaseUsedHmm"
+    "CJCJ_ZPageAllocatorPartitionIndex:_CN12rt_zgc_cycle32zPageAllocatorLivePartitionIndexHmmm")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
@@ -1648,6 +1658,7 @@ endif()
 option(CJCJ_SELFHOST_ZGC_FORWARDING "Serve the ZGC forwarding table from pure-Cangjie rt_zgc" ON)
 option(CJCJ_SELFHOST_ZGC_HEAP "Serve ZGC heap hot paths from pure-Cangjie rt_zgc" ON)
 option(CJCJ_SELFHOST_ZGC_ALLOC "Serve ZGC allocation and safepoint requests from pure-Cangjie rt_zgc_cycle" ON)
+option(CJCJ_SELFHOST_ZGC_CYCLE "Serve ZRelocate and ZPageAllocator leaf logic from pure-Cangjie rt_zgc_cycle" ON)
 
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
@@ -1674,6 +1685,9 @@ if (CJCJ_SELFHOST_RUNTIME)
     endif()
     if (CJCJ_SELFHOST_ZGC_ALLOC)
         add_compile_definitions(CJCJ_SELFHOST_ZGC_ALLOC=1)
+    endif()
+    if (CJCJ_SELFHOST_ZGC_CYCLE)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_CYCLE=1)
     endif()
 endif()
 

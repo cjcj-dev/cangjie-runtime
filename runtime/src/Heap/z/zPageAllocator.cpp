@@ -38,6 +38,19 @@
 #include "Heap/z/zStat.hpp"
 #include "Heap/z/zRelocationSetSelector.hpp"
 #include "Common/BaseObject.h"
+
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. Capacity and used words are passed by address. No entry returns void: a Cangjie
+// Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZPartitionIncreaseCapacity(uint64_t capacity, uint64_t maxCapacity, uint64_t size);
+extern "C" uint64_t CJCJ_ZPartitionDecreaseCapacity(uint64_t capacity, uint64_t maxCapacity, uint64_t size,
+                                                    uint64_t setMax);
+extern "C" uint64_t CJCJ_ZPartitionHarvestTarget(uint64_t size, uint64_t soft, uint64_t committed,
+                                                 uint64_t maxCapacity, uint64_t cached);
+extern "C" uint64_t CJCJ_ZPartitionChargeUsed(uint64_t used, uint64_t size);
+extern "C" uint64_t CJCJ_ZPartitionReleaseUsed(uint64_t used, uint64_t size);
+extern "C" uint64_t CJCJ_ZPageAllocatorPartitionIndex(uint64_t next, uint64_t visited, uint64_t count);
+#endif
 #include "Common/ScopedObjectAccess.h"
 #include "Heap/z/zHeap.hpp"
 #include "Heap/z/zRememberedSet.hpp"
@@ -411,12 +424,52 @@ void ZPartition::sort_segments_physical(const ZVirtualMemory& vmem)
     regionManager.physicalMemory->sort_segments_physical(vmem);
 }
 
+static size_t partition_index(size_t next, size_t visited, size_t count)
+{
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return CJCJ_ZPageAllocatorPartitionIndex(next, visited, count);
+#else
+    return (next + visited) % count;
+#endif
+}
+
+static void charge_used(size_t& used, size_t size)
+{
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    (void)CJCJ_ZPartitionChargeUsed(reinterpret_cast<uint64_t>(&used), size);
+#else
+    used += size;
+#endif
+}
+
+static void release_used(size_t& used, size_t size)
+{
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    const size_t before = CJCJ_ZPartitionReleaseUsed(reinterpret_cast<uint64_t>(&used), size);
+    CHECK(before >= size);
+#else
+    CHECK(used >= size);
+    used -= size;
+#endif
+}
+
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// rt_zgc_cycle reads and writes these words as plain lock-free 64-bit values.
+static_assert(sizeof(std::atomic<size_t>) == sizeof(uint64_t) && alignof(std::atomic<size_t>) == alignof(uint64_t) &&
+              std::atomic<size_t>::is_always_lock_free && sizeof(size_t) == sizeof(uint64_t));
+#endif
+
 // ZGC zPageAllocator.cpp:648-699: single writer under allocator lock, atomic readers.
 size_t ZPartition::increase_capacity(size_t size)
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    const size_t increased = CJCJ_ZPartitionIncreaseCapacity(reinterpret_cast<uint64_t>(&capacity),
+        reinterpret_cast<uint64_t>(&currentMaxCapacity), size);
+#else
     const size_t increased = std::min(size, currentMaxCapacity.load() - capacity.load());
+    if (increased > 0) { capacity.fetch_add(increased); }
+#endif
     if (increased > 0) {
-        capacity.fetch_add(increased);
         uncommitter.Cancel();
     }
     return increased;
@@ -425,11 +478,17 @@ size_t ZPartition::increase_capacity(size_t size)
 void ZPartition::decrease_capacity(size_t size, bool set_max_capacity)
 {
     CHECK(capacity.load() >= size);
+    const size_t maxBefore = currentMaxCapacity.load();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    (void)CJCJ_ZPartitionDecreaseCapacity(reinterpret_cast<uint64_t>(&capacity),
+        reinterpret_cast<uint64_t>(&currentMaxCapacity), size, set_max_capacity ? 1 : 0);
+#else
     capacity.fetch_sub(size);
+    if (set_max_capacity) { currentMaxCapacity.store(capacity.load()); }
+#endif
     if (set_max_capacity) {
         VLOG(REPORT, "Forced to lower max partition (%u) capacity from %zuM to %zuM", numaId,
-             currentMaxCapacity.load() / MB, capacity.load() / MB);
-        currentMaxCapacity.store(capacity.load());
+             maxBefore / MB, capacity.load() / MB);
     }
 }
 
@@ -451,8 +510,7 @@ void ZPartition::free_memory(const ZVirtualMemory& vmem)
 {
     invalidate_primed_zeroed();
     cache.insert(vmem);
-    CHECK(used >= vmem.size());
-    used -= vmem.size();
+    release_used(used, vmem.size());
 }
 
 // ZGC zPageAllocator.cpp:702-762.
@@ -471,11 +529,18 @@ void ZPartition::claim_from_cache_or_increase_capacity(ZMemoryAllocation* alloca
     // consists of several extents. A partial harvest only commits the remainder.
     const size_t soft = regionManager.soft_max_capacity();
     const size_t committed = regionManager.capacity();
+#if !defined(CJCJ_SELFHOST_ZGC_CYCLE)
     const bool aboveSoft = soft < regionManager.current_max_capacity() &&
         size > soft - std::min(soft, committed);
+#endif
     // A size-class scan expects some backing to remain until its request is
     // satisfied. A partial harvest must stop at the amount already mapped.
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    const size_t harvest = CJCJ_ZPartitionHarvestTarget(size, soft, committed, regionManager.current_max_capacity(),
+        cached_bytes());
+#else
     const size_t harvest = aboveSoft ? std::min(size, cached_bytes()) : 0;
+#endif
     if (harvest != 0) { invalidate_primed_zeroed(); }
     size_t harvested = harvest == 0 ? 0 : cache.remove_discontiguous(harvest, allocation->partial_vmems());
     const size_t increased = increase_capacity(size - harvested);
@@ -493,7 +558,7 @@ bool ZPartition::claim_capacity(ZMemoryAllocation* allocation)
     if (available() < allocation->size()) { return false; }
     claim_from_cache_or_increase_capacity(allocation);
     pendingIncrease += allocation->increased_capacity();
-    used += allocation->size();
+    charge_used(used, allocation->size());
     return true;
 }
 
@@ -505,7 +570,7 @@ bool ZPartition::claim_capacity_fast_medium(ZMemoryAllocation* allocation)
     allocation->set_satisfied_from_cache_vmem_fast_medium(vmem);
     allocation->set_satisfied_from_zeroed_cache(consume_primed_zeroed(vmem));
     allocation->set_partition(this);
-    used += vmem.size();
+    charge_used(used, vmem.size());
     return true;
 }
 
@@ -514,9 +579,9 @@ bool RegionManager::claim_capacity(ZPageAllocation* allocation)
 {
     if (allocation->Flags().fast_medium()) { return claim_capacity_fast_medium(allocation); }
     for (size_t visited = 0; visited < partitions.size(); ++visited) {
-        const size_t selected = (nextPartition + visited) % partitions.size();
+        const size_t selected = partition_index(nextPartition, visited, partitions.size());
         if (partitions[selected]->claim_capacity(allocation->single_partition_allocation()->allocation())) {
-            nextPartition = (selected + 1) % partitions.size();
+            nextPartition = partition_index(selected, 1, partitions.size());
             return true;
         }
     }
@@ -526,9 +591,9 @@ bool RegionManager::claim_capacity(ZPageAllocation* allocation)
 bool RegionManager::claim_capacity_fast_medium(ZPageAllocation* allocation)
 {
     for (size_t visited = 0; visited < partitions.size(); ++visited) {
-        const size_t selected = (nextPartition + visited) % partitions.size();
+        const size_t selected = partition_index(nextPartition, visited, partitions.size());
         if (partitions[selected]->claim_capacity_fast_medium(allocation->single_partition_allocation()->allocation())) {
-            nextPartition = (selected + 1) % partitions.size();
+            nextPartition = partition_index(selected, 1, partitions.size());
             return true;
         }
     }
@@ -655,8 +720,7 @@ void RegionManager::cleanup_failed_commit_single_partition(ZSinglePartitionAlloc
 void ZPartition::free_memory_alloc_failed(ZMemoryAllocation* allocation)
 {
     CHECK(&allocation->partition() == this);
-    CHECK(used >= allocation->size());
-    used -= allocation->size();
+    release_used(used, allocation->size());
     size_t freed = 0;
     for (const ZVirtualMemory vmem : *allocation->partial_vmems()) {
         freed += vmem.size();

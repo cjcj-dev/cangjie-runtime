@@ -43,6 +43,13 @@
 #include "Heap/z/zBarrier.inline.hpp"
 #include "Common/SuspendibleThreadSet.h"
 #include "Heap/z/zUncoloredRoot.inline.hpp"
+
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZRelocateCopyObject(uint64_t from, uint64_t to, uint64_t size, uint64_t conjoint);
+extern "C" uint64_t CJCJ_ZRelocateToAge(uint64_t fromAge, uint64_t tenuringThreshold);
+extern "C" uint64_t CJCJ_ZRelocateDroppedAge(uint64_t fromAge);
+#endif
 #include "Mutator/MutatorManager.h"
 #include "ObjectModel/MArray.inline.h"
 #include "UnwindStack/StackFrameCursor.h"
@@ -226,6 +233,23 @@ void ZRelocate::relocate(ZRelocationSet* relocation_set)
     }
 }
 
+static void copy_relocated_object(zaddress from, zaddress to, size_t size, bool conjoint)
+{
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    static_assert(sizeof(zaddress) == sizeof(uint64_t) && sizeof(size_t) == sizeof(uint64_t));
+    (void)CJCJ_ZRelocateCopyObject(untype(from), untype(to), size, conjoint ? 1 : 0);
+#if defined(CANGJIE_TSAN_SUPPORT)
+    Sanitizer::TsanFixShadow(reinterpret_cast<void*>(untype(from)), reinterpret_cast<void*>(untype(to)), size);
+#endif
+#else
+    if (conjoint) {
+        ZUtils::object_copy_conjoint(from, to, size);
+    } else {
+        ZUtils::object_copy_disjoint(from, to, size);
+    }
+#endif
+}
+
 zaddress ZRelocate::relocate_object_inner(ZForwarding* forwarding, zaddress from, ForwardingCursor* cursor)
 {
     // ZGC zRelocate.cpp:354-380: allocation, disjoint copy, insert, undo.
@@ -238,7 +262,7 @@ zaddress ZRelocate::relocate_object_inner(ZForwarding* forwarding, zaddress from
         return zaddress::null;
     }
 
-    ZUtils::object_copy_disjoint(from, to, size);
+    copy_relocated_object(from, to, size, false);
     const zaddress result = forwarding->insert(from, to, cursor);
     if (result != to) {
         Heap::GetHeap().undo_alloc_object_for_relocation(to, size);
@@ -522,11 +546,7 @@ private:
         }
         const zaddress addr = allocator->alloc_object(target, size);
         if (is_null(addr)) { return zaddress::null; }
-        if (forwarding->in_place() && untype(addr) + size > untype(from)) {
-            ZUtils::object_copy_conjoint(from, addr, size);
-        } else {
-            ZUtils::object_copy_disjoint(from, addr, size);
-        }
+        copy_relocated_object(from, addr, size, forwarding->in_place() && untype(addr) + size > untype(from));
         const zaddress result = forwarding->insert(from, addr, &cursor);
         if (result != addr) {
             allocator->undo_alloc_object(target, addr, size);
@@ -803,7 +823,13 @@ void ZRelocateQueue::desynchronize()
 PageAge ZRelocate::compute_to_age(PageAge fromAge)
 {
     const uint32_t threshold = ZGeneration::young()->tenuring_threshold();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    static_assert(static_cast<uint32_t>(PageAge::eden) == 0 && static_cast<uint32_t>(PageAge::survivor14) == 14 &&
+                  static_cast<uint32_t>(PageAge::old) == 15);
+    return static_cast<PageAge>(CJCJ_ZRelocateToAge(static_cast<uint64_t>(fromAge), threshold));
+#else
     return ComputeToAge(fromAge, threshold);
+#endif
 }
 
 void ZRelocate::flip_age_pages(ZWorkers& workers, const ZArray<ZPage*>* pages)
@@ -861,7 +887,11 @@ void ZRelocate::flip_age_dropped_pages(ZWorkers& workers, const ZArray<ZPage*>* 
             for (ZPage* page; iter.next(&page);) {
                 const uint32_t fromAge = static_cast<uint32_t>(page->age());
                 CHECK(fromAge <= oldestYoung);
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+                const PageAge toAge = static_cast<PageAge>(CJCJ_ZRelocateDroppedAge(fromAge));
+#else
                 const PageAge toAge = static_cast<PageAge>(fromAge < oldestYoung ? fromAge + 1 : oldestYoung);
+#endif
                 page->reset(toAge)->reset_livemap();
                 SuspendibleThreadSet::yield();
             }

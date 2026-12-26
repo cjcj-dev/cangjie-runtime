@@ -220,6 +220,15 @@ RT_ZGC_LIVE_PAIRS=(
     CJCJ_ZRememberedSetLiveClearRange:_CN12rt_zgc_cycle28zRememberedSetLiveClearRangeHPmmmm
     CJCJ_ZRememberedSetLiveNext:_CN12rt_zgc_cycle22zRememberedSetLiveNextHPmmm
     CJCJ_ZRememberedSetLiveCopyAndClear:_CN12rt_zgc_cycle30zRememberedSetLiveCopyAndClearHPmPmm
+    CJCJ_ZRelocateCopyObject:_CN12rt_zgc_cycle23zRelocateLiveCopyObjectHmmmm
+    CJCJ_ZRelocateToAge:_CN12rt_zgc_cycle18zRelocateLiveToAgeHmm
+    CJCJ_ZRelocateDroppedAge:_CN12rt_zgc_cycle23zRelocateLiveDroppedAgeHm
+    CJCJ_ZPartitionIncreaseCapacity:_CN12rt_zgc_cycle30zPartitionLiveIncreaseCapacityHmmm
+    CJCJ_ZPartitionDecreaseCapacity:_CN12rt_zgc_cycle30zPartitionLiveDecreaseCapacityHmmmm
+    CJCJ_ZPartitionHarvestTarget:_CN12rt_zgc_cycle27zPartitionLiveHarvestTargetHmmmmm
+    CJCJ_ZPartitionChargeUsed:_CN12rt_zgc_cycle24zPartitionLiveChargeUsedHmm
+    CJCJ_ZPartitionReleaseUsed:_CN12rt_zgc_cycle25zPartitionLiveReleaseUsedHmm
+    CJCJ_ZPageAllocatorPartitionIndex:_CN12rt_zgc_cycle32zPageAllocatorLivePartitionIndexHmmm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -947,6 +956,22 @@ for cxx in AllocBuffer14AllocateInTLABEm; do
     ! grep -q "${cxx}" "${WORK_DIR}/on.cxx.def" || exit 1
 done
 echo "  ${#RT_ZGC_CYCLE_LIVE_PAIRS[@]} entries: imported by C++ in ON, defined by no C++ object, absent from OFF"
+echo "=== [1a-zgc-cycle] ZRelocate and ZPageAllocator objects vs rt_zgc_cycle ==="
+# <object> <symbol prefix> <expected imports>: ON imports every entry from rt_zgc_cycle, OFF imports none,
+# and no C++ object in either build defines one.
+for spec in zRelocate:CJCJ_ZRelocate:3 zPageAllocator:CJCJ_ZPa:6; do
+    IFS=: read -r cyc_obj cyc_prefix cyc_want <<< "${spec}"
+    for cyc_arm in "${ON_BUILD}:${cyc_want}" "${OFF_BUILD}:0"; do
+        cyc_file=$(find "${cyc_arm%:*}" -path '*CMakeFiles*' -name "${cyc_obj}.cpp.o" | sort | head -n 1)
+        test -n "${cyc_file}"
+        cyc_got=$(nm -u "${cyc_file}" | awk -v p="^${cyc_prefix}" '$2 ~ p' | sort -u | wc -l)
+        cyc_def=$(find "${cyc_arm%:*}" -path '*CMakeFiles*' -name '*.cpp.o' -exec nm --defined-only {} + 2>/dev/null |
+            awk -v p="^${cyc_prefix}" '$3 ~ p' | wc -l)
+        echo "  ${cyc_obj}.cpp.o: imports=${cyc_got} (want ${cyc_arm##*:}) C++ definitions=${cyc_def} [${cyc_arm%:*}]"
+        test "${cyc_got}" -eq "${cyc_arm##*:}"
+        test "${cyc_def}" -eq 0
+    done
+done
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
