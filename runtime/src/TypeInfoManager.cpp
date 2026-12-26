@@ -44,6 +44,10 @@ uint64_t _CN9rt_loader20tiParameterInfosCopyHmmm(uint64_t dst, uint64_t src, uin
 namespace MapleRuntime {
 #ifdef CJCJ_SELFHOST_LOADER
 namespace {
+struct ParameterInfoLayout {
+    static_assert(offsetof(ParameterInfo, name) == 0, "ParameterInfo name offset must match PI_OFF_NAME");
+};
+
 // State of one `FillOffsets` walk, shared with `rt_loader/src/type_layout.cj`.
 struct TypeLayoutState {
     U32 offset = 0;

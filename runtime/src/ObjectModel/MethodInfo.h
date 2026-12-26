@@ -19,6 +19,7 @@ class TypeInfo;
 class GenericTypeInfo;
 class Mutator;
 class RootSlot;
+struct ParameterInfoLayout;
 class ATTR_PACKED(4) ParameterInfo {
 public:
     U32 GetIndex() { return idx; }
@@ -30,6 +31,7 @@ public:
     void SetGeneric() { isGeneric = 1; }
     bool IsGeneric() { return isGeneric == 1; }
 private:
+    friend struct ParameterInfoLayout;
     DataRefOffset64<char> name;
     U32 idx;
     // Not present in IR; use padding to remember the boxed generic ABI after type resolution, e.g. "T".
