@@ -262,7 +262,9 @@ if (MACOS_FLAG MATCHES 1 OR APPLE_CROSS_FROM_LINUX)
         "${OTHER_DEFINITIONS}" "${CMAKE_INSTALL_PREFIX}" "${TARGET_ARCH}")
 endif()
 
-if (BUILD_CJTHREAD) # BUILD_CJTHREAD
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/CjcjSelfhost/CjcjSelfhost.cmake)
+
+if (BUILD_CJTHREAD AND (NOT CJCJ_SELFHOST_SCHED OR RUNTIME_TRACE_FLAG MATCHES 1)) # BUILD_CJTHREAD
 unset(_cjthread_result)
 set(_cjthread_previous_build_path "$ENV{CJTHREAD_BUILD_PATH}")
 set(ENV{CJTHREAD_BUILD_PATH} "${CMAKE_BINARY_DIR}/cjthread-build")
@@ -564,6 +566,45 @@ if (SANITIZER_SUPPORT_FLAG MATCHES 1 OR GWPASAN_SUPPORT_FLAG MATCHES 1)
 endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/src/CjcjSelfhost/CjcjSelfhost.cmake)
 
+if (CJCJ_SELFHOST_SCHED)
+    message(STATUS "CJCJ_SELFHOST_SCHED=ON: skipping libcangjie-thread.a link (pure-Cangjie rt_sched + rt_asm)")
+    set(_cjcj_sched_hdr_root "${CMAKE_CURRENT_SOURCE_DIR}/src/CJThread/src")
+    include_directories(
+        "${_cjcj_sched_hdr_root}/aio/sock/include"
+        "${_cjcj_sched_hdr_root}/base/external/include"
+        "${_cjcj_sched_hdr_root}/base/log/include"
+        "${_cjcj_sched_hdr_root}/base/mid/include"
+        "${_cjcj_sched_hdr_root}/runtime/schedule/include"
+        "${_cjcj_sched_hdr_root}/runtime/timer/include"
+        "${_cjcj_sched_hdr_root}/runtime/waitqueue/include"
+        "${_cjcj_sched_hdr_root}/sync/sema/include"
+        "${_cjcj_sched_hdr_root}/syscall/include"
+        "${_cjcj_sched_hdr_root}/syscall/include/linux")
+    if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
+        include_directories("${_cjcj_sched_hdr_root}/runtime/schedule/include/inner/gas/arm/arm64")
+        set(_cjcj_ctx_hdr "${_cjcj_sched_hdr_root}/runtime/schedule/include/inner/gas/arm/arm64/cjthread_context.h")
+    else()
+        include_directories("${_cjcj_sched_hdr_root}/runtime/schedule/include/inner/gas/x86/x86_64")
+        set(_cjcj_ctx_hdr "${_cjcj_sched_hdr_root}/runtime/schedule/include/inner/gas/x86/x86_64/cjthread_context.h")
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_OUTPUT_DIRECTORY}/include")
+    file(COPY
+        "${_cjcj_sched_hdr_root}/aio/sock/include/sock.h"
+        "${_cjcj_sched_hdr_root}/base/external/include/external.h"
+        "${_cjcj_sched_hdr_root}/base/log/include/log.h"
+        "${_cjcj_sched_hdr_root}/base/mid/include/mid.h"
+        "${_cjcj_sched_hdr_root}/base/mid/include/schedule_rename.h"
+        "${_cjcj_sched_hdr_root}/base/mid/include/schedule_rename_part2.h"
+        "${_cjcj_sched_hdr_root}/runtime/schedule/include/schedule.h"
+        "${_cjcj_sched_hdr_root}/runtime/timer/include/timer.h"
+        "${_cjcj_sched_hdr_root}/runtime/waitqueue/include/waitqueue.h"
+        "${_cjcj_sched_hdr_root}/sync/sema/include/sema.h"
+        "${_cjcj_sched_hdr_root}/syscall/include/mrt_syscall_common.h"
+        "${_cjcj_sched_hdr_root}/syscall/include/linux/mrt_syscall.h"
+        "${_cjcj_ctx_hdr}"
+        DESTINATION "${CMAKE_OUTPUT_DIRECTORY}/include")
+endif()
+
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_sources(cangjie-runtime PRIVATE $<TARGET_OBJECTS:runtime-provenance>)
 cjcj_selfhost_attach(cangjie-runtime)
@@ -632,7 +673,9 @@ elseif (WINDOWS_FLAG MATCHES 0)
     "BinaryFile" "CjFile" "CjFileLoader" "CjSemanticVersion" "Sync" "CpuProfiler" "Interpreter" ${SANITIZER_LIB})
 endif()
 
-if (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
+if (CJCJ_SELFHOST_SCHED)
+    list(APPEND LINK_LIBS "cjthreadmodel")
+elseif (MACOS_FLAG MATCHES 1 OR IOS_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 1 OR IOS_SIMULATOR_FLAG MATCHES 2)
     list(APPEND LINK_LIBS "cjthreadmodel" "cangjie-thread")
 else()
     list(APPEND LINK_LIBS "cjthreadmodel" "-Wl,--whole-archive" "cangjie-thread" "-Wl,--no-whole-archive")

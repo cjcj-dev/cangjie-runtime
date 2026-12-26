@@ -10,20 +10,28 @@ if ((CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64") AND (MACOS_FLAG MATCHES 1))
         "SignalUtils.cpp"
     )
 elseif ((CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64") AND (WINDOWS_FLAG MATCHES 0))
-    set(SRC_LIST
-        "SignalStack.cpp"
-        "SignalUtils.cpp"
-    )
+    if (CJCJ_SELFHOST_SCHED)
+        set(SRC_LIST "SignalUtils.cpp")
+    else()
+        set(SRC_LIST
+            "SignalStack.cpp"
+            "SignalUtils.cpp"
+        )
+    endif()
 elseif ((CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64") AND (MACOS_FLAG MATCHES 1))
     set(SRC_LIST
         "SignalStack.cpp"
         "SignalUtils.cpp"
     )
 elseif ((CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64") AND (WINDOWS_FLAG MATCHES 0))
-    set(SRC_LIST
-        "SignalStack.cpp"
-        "SignalUtils.cpp"
-    )
+    if (CJCJ_SELFHOST_SCHED)
+        set(SRC_LIST "SignalUtils.cpp")
+    else()
+        set(SRC_LIST
+            "SignalStack.cpp"
+            "SignalUtils.cpp"
+        )
+    endif()
 elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "arm")
     set(SRC_LIST
         "SignalStack.cpp"

@@ -6,6 +6,9 @@
 
 
 #include "SignalManager.h"
+#if defined(CJCJ_SELFHOST_SCHED)
+#include "Signal/SignalStack.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -552,5 +555,98 @@ void SignalManager::RemoveHandlerFromSignalStack(int signal, bool (*fn)(int, sig
 
     SignalStack::GetStacks()[signal].RemoveHandler(fn);
 }
+
+#if defined(CJCJ_SELFHOST_SCHED)
+extern "C" {
+uint64_t CJCJ_SignalStartDispatcher();
+uint64_t CJCJ_SignalStopDispatcher();
+uint64_t CJCJ_SignalMarkSig(int32_t sig);
+uint64_t CJCJ_SignalAddHandler(int32_t sig, const void* sa);
+uint64_t CJCJ_SignalRemoveHandler(int32_t sig, const void* fn);
+}
+
+SignalStack SignalStack::stacks[_NSIG];
+
+static decltype(&sigaction) g_rtLinkedSigaction = nullptr;
+static decltype(&sigprocmask) g_rtLinkedSigprocmask = nullptr;
+
+static void ResolveLibcSignalSymbols()
+{
+    static std::once_flag once;
+    std::call_once(once, []() {
+#if defined(__OHOS__) || defined(__ANDROID__)
+        constexpr const char* libName = "libc.so";
+#else
+        constexpr const char* libName = "libc.so.6";
+#endif
+        void* libc = dlopen(libName, RTLD_LOCAL | RTLD_LAZY);
+        if (!libc) {
+            LOG(RTLOG_FATAL, "failed to dlopen %s: %s", libName, dlerror());
+        }
+        g_rtLinkedSigaction = reinterpret_cast<decltype(&sigaction)>(dlsym(libc, "sigaction"));
+        g_rtLinkedSigprocmask = reinterpret_cast<decltype(&sigprocmask)>(dlsym(libc, "sigprocmask"));
+        if (!g_rtLinkedSigaction || !g_rtLinkedSigprocmask) {
+            LOG(RTLOG_FATAL, "failed to resolve sigaction/sigprocmask from %s", libName);
+        }
+    });
+}
+
+extern "C" int CJCJ_LibcSigactionCall(int sig, const struct sigaction* act, struct sigaction* oldact)
+{
+    ResolveLibcSignalSymbols();
+    return g_rtLinkedSigaction(sig, act, oldact);
+}
+
+extern "C" int CJCJ_LibcSigprocmaskCall(int how, const sigset_t* set, sigset_t* oldset)
+{
+    ResolveLibcSignalSymbols();
+    return g_rtLinkedSigprocmask(how, set, oldset);
+}
+
+extern "C" bool CJCJ_SignalHandlePlatformBridge(int sig, siginfo_t* info, void* ctx)
+{
+    return SignalManager::HandlePlatformSignal(sig, info, ctx);
+}
+
+extern "C" void CJCJ_SignalPrintStackBridge(int sig, const siginfo_t* info, void* ctx)
+{
+    PrintSignalHandlerStack(sig, info, ctx);
+}
+
+void SignalStack::InitializeSignalStack()
+{
+    ResolveLibcSignalSymbols();
+}
+
+void SignalStack::Register(int signal)
+{
+    ResolveLibcSignalSymbols();
+    CJCJ_SignalMarkSig(signal);
+}
+
+void SignalStack::AddHandler(SignalAction* sa)
+{
+    const int sig = static_cast<int>(this - SignalStack::stacks);
+    ResolveLibcSignalSymbols();
+    CJCJ_SignalAddHandler(sig, sa);
+}
+
+void SignalStack::RemoveHandler(bool (*fn)(int, siginfo_t*, void*))
+{
+    const int sig = static_cast<int>(this - SignalStack::stacks);
+    CJCJ_SignalRemoveHandler(sig, reinterpret_cast<const void*>(fn));
+}
+
+void SignalStack::StartDispatcher()
+{
+    ResolveLibcSignalSymbols();
+    CJCJ_SignalStartDispatcher();
+}
+
+void SignalStack::StopDispatcher()
+{
+    CJCJ_SignalStopDispatcher();
+}
+#endif // CJCJ_SELFHOST_SCHED
 
 } // namespace MapleRuntime

@@ -183,6 +183,48 @@ elseif (SANITIZER_SUPPORT_FLAG MATCHES 1 OR GWPASAN_SUPPORT_FLAG MATCHES 1)
         "Use the pure-Cangjie rt_diag package for Inspector, CpuProfiler, and Sanitizer cutover" FORCE)
 endif()
 
+# CJCJ_SELFHOST_SCHED: full pure-Cangjie M:N CJThread scheduler, netpoll,
+# timer wheel, and POSIX signal stack cutover (`rt_sched` + `rt_sys` + `rt_asm`).
+# Defaults to ON whenever CJCJ_SELFHOST_RUNTIME=ON on Linux x86_64/AArch64 and
+# TSan is disabled; fail-closed if explicitly requested with TSan.
+set(_cjcj_sched_req "")
+get_property(_cjcj_sched_cache_type CACHE CJCJ_SELFHOST_SCHED PROPERTY TYPE)
+get_property(_cjcj_sched_cache_help CACHE CJCJ_SELFHOST_SCHED PROPERTY HELPSTRING)
+if (DEFINED CJCJ_SELFHOST_SCHED AND NOT _cjcj_sched_cache_type)
+    set(_cjcj_sched_req "${CJCJ_SELFHOST_SCHED}")
+elseif (_cjcj_sched_cache_type AND (_cjcj_sched_cache_help STREQUAL "No help, variable specified on the command line."
+                                    OR NOT _CJCJ_SELFHOST_SCHED_AUTO_DEFAULTED))
+    set(_cjcj_sched_req "$CACHE{CJCJ_SELFHOST_SCHED}")
+elseif (DEFINED ENV{CJCJ_SELFHOST_SCHED} AND NOT "$ENV{CJCJ_SELFHOST_SCHED}" STREQUAL "")
+    set(_cjcj_sched_req "$ENV{CJCJ_SELFHOST_SCHED}")
+endif()
+string(TOUPPER "${_cjcj_sched_req}" _cjcj_sched_req_upper)
+if ("${_cjcj_sched_req_upper}" STREQUAL "" OR "${_cjcj_sched_req_upper}" STREQUAL "AUTO")
+    set(_CJCJ_SELFHOST_SCHED_AUTO_DEFAULTED ON CACHE INTERNAL "CJCJ_SELFHOST_SCHED resolved automatically")
+    if (CJCJ_SELFHOST_RUNTIME AND NOT (TSAN_SUPPORT_FLAG MATCHES 1))
+        set(_cjcj_sched_bool ON)
+    else()
+        set(_cjcj_sched_bool OFF)
+    endif()
+    set(CJCJ_SELFHOST_SCHED "${_cjcj_sched_bool}" CACHE BOOL
+        "Cut over CJThread scheduler, netpoll, timer and signal stack to pure-Cangjie rt_sched" FORCE)
+else()
+    set(_CJCJ_SELFHOST_SCHED_AUTO_DEFAULTED OFF CACHE INTERNAL "CJCJ_SELFHOST_SCHED explicitly set by caller")
+    if (_cjcj_sched_req)
+        if (NOT CJCJ_SELFHOST_RUNTIME)
+            message(FATAL_ERROR "CJCJ_SELFHOST_SCHED=ON requires CJCJ_SELFHOST_RUNTIME=ON")
+        endif()
+        if (TSAN_SUPPORT_FLAG MATCHES 1)
+            message(FATAL_ERROR "CJCJ_SELFHOST_SCHED=ON is unsupported with TSan; pass -DCJCJ_SELFHOST_SCHED=OFF")
+        endif()
+        set(_cjcj_sched_bool ON)
+    else()
+        set(_cjcj_sched_bool OFF)
+    endif()
+    set(CJCJ_SELFHOST_SCHED "${_cjcj_sched_bool}" CACHE BOOL
+        "Cut over CJThread scheduler, netpoll, timer and signal stack to pure-Cangjie rt_sched" FORCE)
+endif()
+
 # Canonical Pure-Cangjie ABI export table (`<legacy_CJ_MCC_name>:<pure_cj_mangled_sym>`).
 set(CJCJ_SELFHOST_RT_OBJ_EXPORTS
     "CJ_MCC_GetObjClass:_CN6rt_obj16rtObjGetObjClassHPu"
@@ -328,6 +370,210 @@ set(CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS
     "CJCJ_SyncMutexFullyUnlock:_CN7rt_sync24syncLiveMutexFullyUnlockHm"
     "CJCJ_SyncSetSaferegionHooks:_CN7rt_sync22syncSetSaferegionHooksHFCmmmEY2_m"
     "CJCJ_SyncSetRefResolveHook:_CN7rt_sync21syncSetRefResolveHookHFCmmmEm")
+
+# Zero-byte ELF --defsym bindings for pure-Cangjie M:N CJThread scheduler,
+# netpoll, timer wheel, waitqueue/sema, and POSIX signal stack (`rt_sched` + `rt_asm`).
+# Active when CJCJ_SELFHOST_SCHED=ON (replaces libcangjie-thread.a, CjTimer.cpp, SignalStack.cpp).
+set(CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS
+    # Exported ABI globals (exact C++ sizes & offsets)
+    "CJ_GScheduleManager:_CN8rt_sched17g_schedManagerAbiE"
+    "CJ_GGetTlsFunc:_CN8rt_sched12g_getTlsFuncE"
+    "CJ_GPageSize:_CN8rt_sched10g_pageSizeE"
+    "CJ_GCJThreadStackReservedSize:_CN8rt_sched27g_cjthreadStackReservedSizeE"
+    "CJ_GCJThreadKeys:_CN8rt_sched17g_cjthreadKeysAbiE"
+    "CJ_GLogFunc:_CN8rt_sched9g_logFuncE"
+    "CJ_GLogEnable:_CN8rt_sched11g_logEnableE"
+    "CJ_GLogLevel:_CN8rt_sched10g_logLevelE"
+    "CJ_GTryExit:_CN8rt_sched13g_tryExitFlagE"
+    "CJ_GRandSeed:_CN8rt_sched10g_randSeedE"
+    # Internal bridge helpers for CJThreadModel.cpp & SignalManager.cpp
+    "CJCJ_SchedLiveSetActive:_CN8rt_sched18schedLiveSetActiveHm"
+    "CJCJ_SchedAttrInitWithParams:_CN8rt_sched35schedLiveScheduleAttrInitWithParamsHmmmjbb"
+    "CJCJ_SchedGetMutatorOf:_CN8rt_sched29schedLiveCJThreadGetMutatorOfHm"
+    "CJCJ_SchedSetMutatorOf:_CN8rt_sched29schedLiveCJThreadSetMutatorOfHmm"
+    "CJCJ_SchedGetParkedMutator:_CN8rt_sched33schedLiveCJThreadGetParkedMutatorHm"
+    "CJCJ_SchedSetParkedMutator:_CN8rt_sched33schedLiveCJThreadSetParkedMutatorHmm"
+    "CJCJ_SchedIsDefaultSchedule:_CN8rt_sched34schedLiveCJThreadIsDefaultScheduleHm"
+    "CJCJ_SchedGetCreatorFrame:_CN8rt_sched32schedLiveCJThreadGetCreatorFrameHm"
+    "CJCJ_SchedCarrierWakeIfNotSearching:_CN8rt_sched34schedLiveCarrierWakeIfNotSearchingHm"
+    "CJCJ_SchedProcClaimNextForTail:_CN8rt_sched29schedLiveProcClaimNextForTailHmm"
+    "CJCJ_SchedAwaitingFirst:_CN8rt_sched30schedLiveCJThreadAwaitingFirstHm"
+    "CJCJ_SchedProcRestoreNextAfterTail:_CN8rt_sched33schedLiveProcRestoreNextAfterTailHmm"
+    "CJCJ_SignalStartDispatcher:_CN8rt_sched30schedLiveSignalStartDispatcherHv"
+    "CJCJ_SignalStopDispatcher:_CN8rt_sched29schedLiveSignalStopDispatcherHv"
+    "CJCJ_SignalMarkSig:_CN8rt_sched22schedLiveSignalMarkSigHi"
+    "CJCJ_SignalAddHandler:_CN8rt_sched25schedLiveSignalAddHandlerHim"
+    "CJCJ_SignalRemoveHandler:_CN8rt_sched28schedLiveSignalRemoveHandlerHim"
+    # POSIX signal interposition
+    "sigaction:_CN8rt_sched18schedLiveSigactionHimm"
+    "signal:_CN8rt_sched15schedLiveSignalHim"
+    "sigprocmask:_CN8rt_sched20schedLiveSigprocmaskHimm"
+    # rt_asm context switch & trampoline entries
+    "CJ_CJThreadMcall:CJThreadMcall"
+    "CJ_CJThreadMcallNosave:CJThreadMcallNosave"
+    "CJ_CJThreadExecute:CJThreadExecute"
+    "CJ_CJThreadContextInit:CJThreadContextInit"
+    "CJ_CJThreadContextGet:CJThreadContextGet"
+    "CJ_CJThreadContextSet:CJThreadContextSet"
+    # Schedule lifecycle & queries
+    "CJ_ScheduleAttrInit:_CN8rt_sched25schedLiveScheduleAttrInitHm"
+    "CJ_ScheduleNew:_CN8rt_sched20schedLiveScheduleNewHim"
+    "CJ_ScheduleStart:_CN8rt_sched22schedLiveScheduleStartHv"
+    "CJ_ScheduleStartNoWait:_CN8rt_sched28schedLiveScheduleStartNoWaitHm"
+    "CJ_ScheduleStop:_CN8rt_sched21schedLiveScheduleStopHm"
+    "CJ_ScheduleStopOutside:_CN8rt_sched28schedLiveScheduleStopOutsideHm"
+    "CJ_ScheduleSuspend:_CN8rt_sched24schedLiveScheduleSuspendHv"
+    "CJ_ScheduleResume:_CN8rt_sched23schedLiveScheduleResumeHv"
+    "CJ_ScheduleGetType:_CN8rt_sched24schedLiveScheduleGetTypeHm"
+    "CJ_ScheduleGetProcessorNum:_CN8rt_sched32schedLiveScheduleGetProcessorNumHv"
+    "CJ_ScheduleSetToCurrentThread:_CN8rt_sched35schedLiveScheduleSetToCurrentThreadHm"
+    "CJ_ScheduleNonDefaultFree:_CN8rt_sched31schedLiveScheduleNonDefaultFreeHm"
+    "CJ_ScheduleAnyCJThreadOrTimer:_CN8rt_sched35schedLiveScheduleAnyCJThreadOrTimerHv"
+    "CJ_ScheduleCJThreadCountPublic:_CN8rt_sched36schedLiveScheduleCJThreadCountPublicHi"
+    "CJ_ScheduleRunningOSThreadCount:_CN8rt_sched37schedLiveScheduleRunningOSThreadCountHv"
+    "CJ_ScheduleGlobalWrite:_CN8rt_sched28schedLiveScheduleGlobalWriteHmj"
+    "CJ_ScheduleNetpollInit:_CN8rt_sched28schedLiveScheduleNetpollInitHv"
+    "CJ_ScheduleGetTlsHookRegister:_CN8rt_sched27schedLiveGetTlsHookRegisterHm"
+    "CJ_ScheduleExitMode:_CN8rt_sched25schedLiveScheduleExitModeHm"
+    "CJ_ScheduleAllCJThreadVisit:_CN8rt_sched33schedLiveScheduleAllCJThreadVisitHmm"
+    "CJ_ScheduleRecursiveLockCreate:_CN8rt_sched36schedLiveScheduleRecursiveLockCreateHm"
+    "CJ_ScheduleTraceEvent:_CN8rt_sched27schedLiveScheduleTraceEventHjimi"
+    "CJ_ScheduleStartTrace:_CN8rt_sched19schedLiveStartTraceHt"
+    "CJ_ScheduleStopTrace:_CN8rt_sched18schedLiveStopTraceHv"
+    "CJ_ScheduleDumpTrace:_CN8rt_sched18schedLiveDumpTraceHm"
+    "CJ_SetSchedulerState:_CN8rt_sched26schedLiveSetSchedulerStateHi"
+    "CJ_GetCJThreadScheduler:_CN8rt_sched29schedLiveGetCJThreadSchedulerHv"
+    "CJ_RebindCJThread:_CN8rt_sched23schedLiveRebindCJThreadHm"
+    "CJForeignThreadExit:_CN8rt_sched28schedLiveCJForeignThreadExitHm"
+    "RunResolveCycle:_CN8rt_sched24schedLiveRunResolveCycleHm"
+    # Processor & hooks
+    "CJ_ProcessorWake:_CN8rt_sched22schedLiveProcessorWakeHmm"
+    "CJ_ProcessorLocalWrite:_CN8rt_sched28schedLiveProcessorLocalWriteHmb"
+    "CJ_ProcessorCanSpin:_CN8rt_sched16schedLiveCanSpinHv"
+    "CJ_ProcessorSchedule:_CN8rt_sched26schedLiveProcessorScheduleHv"
+    "CJ_CJThreadSchdHookRegister:_CN8rt_sched25schedLiveSchdHookRegisterHmj"
+    "CJ_CJThreadDestructorHookRegister:_CN8rt_sched31schedLiveDestructorHookRegisterHm"
+    "CJ_CJThreadGetMutatorStatusHookRegister:_CN8rt_sched34schedLiveMutatorStatusHookRegisterHm"
+    "CJ_LogRegister:_CN8rt_sched20schedLiveLogRegisterHmbi"
+    "CJ_LogInfoWritable:_CN8rt_sched24schedLiveLogInfoWritableHv"
+    "CJ_LogWrite:_CN8rt_sched17schedLiveLogWriteHijmtm"
+    "RegisterEventHandlerCallbacks:_CN8rt_sched29schedLiveRegisterEventHandlerHmm"
+    "CJRegisterStackInfoCallbacks:_CN8rt_sched26schedLiveRegisterStackInfoHm"
+    "CJRegisterArkVMInRuntime:_CN8rt_sched22schedLiveRegisterArkVMHm"
+    # CJThread lifecycle, attributes, state, roots, preemption, OS bind
+    "CJ_CJThreadAttrInit:_CN8rt_sched25schedLiveCJThreadAttrInitHm"
+    "CJ_CJThreadAttrNameSet:_CN8rt_sched28schedLiveCJThreadAttrNameSetHmm"
+    "CJ_CJThreadAttrStackSizeSet:_CN8rt_sched33schedLiveCJThreadAttrStackSizeSetHmj"
+    "CJ_CJThreadAttrCJFromCSet:_CN8rt_sched31schedLiveCJThreadAttrCjFromCSetHmb"
+    "CJ_CJThreadAttrSpecificSet:_CN8rt_sched32schedLiveCJThreadAttrSpecificSetHmjm"
+    "CJ_CJThreadNew:_CN8rt_sched20schedLiveCJThreadNewHmmmmjjm"
+    "CJ_CJThreadNewToSchedule:_CN8rt_sched20schedLiveCJThreadNewHmmmmjjm"
+    "CJ_CJThreadNewToDefault:_CN8rt_sched29schedLiveCJThreadNewToDefaultHmmmj"
+    "CJThreadNewWithCreator:_CN8rt_sched31schedLiveCJThreadNewWithCreatorHmmmmjjmm"
+    "CJ_CJThreadPark:_CN8rt_sched21schedLiveCJThreadParkHmjm"
+    "CJ_CJThreadReady:_CN8rt_sched22schedLiveCJThreadReadyHm"
+    "CJ_CJThreadResched:_CN8rt_sched16schedLiveReschedHv"
+    "CJThreadTryResched:_CN8rt_sched19schedLiveTryReschedHv"
+    "CJ_CJThreadPreemptResched:_CN8rt_sched23schedLivePreemptReschedHv"
+    "CJ_CJThreadPreemptOffCntAdd:_CN8rt_sched22schedLivePreemptOffAddHv"
+    "CJ_CJThreadPreemptOffCntSub:_CN8rt_sched22schedLivePreemptOffSubHv"
+    "CJ_CJThreadAddBatch:_CN8rt_sched25schedLiveCJThreadAddBatchHmj"
+    "CJ_CJThreadWait:_CN8rt_sched21schedLiveCJThreadWaitHv"
+    "CJ_CJThreadResumeAndWait:_CN8rt_sched30schedLiveCJThreadResumeAndWaitHm"
+    "CJ_CJThreadId:_CN8rt_sched17schedLiveThreadIdHv"
+    "CJ_CJThreadGetId:_CN8rt_sched22schedLiveCJThreadGetIdHm"
+    "CJ_CJThreadGetHandle:_CN8rt_sched26schedLiveCJThreadGetHandleHv"
+    "CJ_CJThreadGetArg:_CN8rt_sched23schedLiveCJThreadGetArgHv"
+    "CJ_CJThreadGetMutator:_CN8rt_sched27schedLiveCJThreadGetMutatorHv"
+    "CJ_CJThreadSetMutator:_CN8rt_sched27schedLiveCJThreadSetMutatorHm"
+    "CJ_CJThreadSetName:_CN8rt_sched24schedLiveCJThreadSetNameHmmm"
+    "CJThreadGetName:_CN8rt_sched24schedLiveCJThreadGetNameHm"
+    "CJThreadGetState:_CN8rt_sched25schedLiveCJThreadGetStateHm"
+    "CJThreadSetState:_CN8rt_sched25schedLiveCJThreadSetStateHmi"
+    "CJThreadHasLiveMutator:_CN8rt_sched31schedLiveCJThreadHasLiveMutatorHv"
+    "CJThreadRootsAreArmed:_CN8rt_sched30schedLiveCJThreadRootsAreArmedHmm"
+    "CJThreadVisitRoots:_CN8rt_sched27schedLiveCJThreadVisitRootsHmmm"
+    "CJ_BindOSThread:_CN8rt_sched21schedLiveBindOSThreadHv"
+    "CJ_UnbindOSThread:_CN8rt_sched23schedLiveUnbindOSThreadHv"
+    # Semi-coroutine (Lua-style CJThread) APIs
+    "CJ_CJThreadCreate:_CN8rt_sched18schedLiveLuaCreateHmmm"
+    "CJ_CJThreadResume:_CN8rt_sched18schedLiveLuaResumeHm"
+    "CJ_CJThreadYield:_CN8rt_sched17schedLiveLuaYieldHv"
+    "CJ_CJThreadStateGet:_CN8rt_sched20schedLiveLuaStateGetHm"
+    "CJ_CJThreadResultGet:_CN8rt_sched21schedLiveLuaResultGetHm"
+    "CJ_CJThreadDestroy:_CN8rt_sched19schedLiveLuaDestroyHm"
+    # Exclusive CJThread APIs
+    "ExclusiveCJThreadNew:_CN8rt_sched29schedLiveExclusiveCJThreadNewHmmjm"
+    "IsExclusiveCJThread:_CN8rt_sched28schedLiveIsExclusiveCJThreadHm"
+    "ExclusiveGetThreadContext:_CN8rt_sched34schedLiveExclusiveGetThreadContextHmm"
+    "ExclusiveExecutor:_CN8rt_sched26schedLiveExclusiveExecutorHm"
+    "ExclusiveRestore:_CN8rt_sched25schedLiveExclusiveRestoreHmmm"
+    # Stack grow, shrink & guard APIs
+    "CJThreadTryStackGrow:_CN8rt_sched21schedLiveTryStackGrowHmm"
+    "CJ_CJThreadStackGrow:_CN8rt_sched18schedLiveStackGrowHm"
+    "CJThreadHasStableStack:_CN8rt_sched23schedLiveHasStableStackHv"
+    "CJ_CJThreadStackGuardExpand:_CN8rt_sched25schedLiveStackGuardExpandHv"
+    "CJ_CJThreadStackGuardRecover:_CN8rt_sched26schedLiveStackGuardRecoverHv"
+    "CJ_CJThreadStackGuardGet:_CN8rt_sched22schedLiveStackGuardGetHv"
+    "CJ_CJThreadIsStackGuardAddress:_CN8rt_sched28schedLiveIsStackGuardAddressHm"
+    "CJ_CJThreadStackReversedSet:_CN8rt_sched25schedLiveStackReversedSetHm"
+    "CJ_CJThreadStackReversedGet:_CN8rt_sched25schedLiveStackReversedGetHv"
+    "CJ_CJThreadStackAddrGet:_CN8rt_sched21schedLiveStackAddrGetHv"
+    "CJ_CJThreadStackAddrGetByCJThrd:_CN8rt_sched29schedLiveStackAddrGetByCJThrdHm"
+    "CJ_CJThreadStackBaseAddrGet:_CN8rt_sched25schedLiveStackBaseAddrGetHv"
+    "CJ_CJThreadStackBaseAddrGetByCJThrd:_CN8rt_sched33schedLiveStackBaseAddrGetByCJThrdHm"
+    "CJ_CJThreadStackSizeGet:_CN8rt_sched21schedLiveStackSizeGetHv"
+    "CJ_CJThreadStackSizeGetByCJThrd:_CN8rt_sched29schedLiveStackSizeGetByCJThrdHm"
+    "CJThreadStackSizeForLow:_CN8rt_sched24schedLiveStackSizeForLowHmmmmm"
+    "CJ_CJThreadSetStackGrow:_CN8rt_sched21schedLiveSetStackGrowHb"
+    "CJ_CJThreadOldStackFree:_CN8rt_sched21schedLiveOldStackFreeHmm"
+    "CJ_CJThreadStackAdjust:_CN8rt_sched20schedLiveStackAdjustHmmmm"
+    # CJThreadKey TLS APIs
+    "CJ_CJThreadKeyCreateInner:_CN8rt_sched18schedLiveKeyCreateHmm"
+    "CJ_CJThreadSetSpecificInner:_CN8rt_sched20schedLiveSetSpecificHjm"
+    "CJ_CJThreadGetSpecificInner:_CN8rt_sched20schedLiveGetSpecificHj"
+    # Waitqueue & Sema
+    "CJ_WaitqueueNew:_CN8rt_sched21schedLiveWaitqueueNewHm"
+    "CJ_WaitqueueDelete:_CN8rt_sched24schedLiveWaitqueueDeleteHm"
+    "CJ_WaitqueueGetWaitNum:_CN8rt_sched28schedLiveWaitqueueGetWaitNumHm"
+    "CJ_WaitqueuePark:_CN8rt_sched22schedLiveWaitqueueParkHmlmmb"
+    "CJ_WaitqueueWakeOne:_CN8rt_sched25schedLiveWaitqueueWakeOneHmmm"
+    "CJ_WaitqueueWakeAll:_CN8rt_sched25schedLiveWaitqueueWakeAllHmmm"
+    "CJ_SemaNew:_CN8rt_sched16schedLiveSemaNewHmj"
+    "CJ_SemaTryAcquire:_CN8rt_sched23schedLiveSemaTryAcquireHm"
+    "CJ_SemaAcquire:_CN8rt_sched20schedLiveSemaAcquireHmb"
+    "CJ_SemaRelease:_CN8rt_sched20schedLiveSemaReleaseHm"
+    "CJ_SemaDelete:_CN8rt_sched19schedLiveSemaDeleteHm"
+    "CJ_SemaGetValue:_CN8rt_sched21schedLiveSemaGetValueHmm"
+    # Syscall Enter/Exit & TaskResultWait
+    "CJ_SyscallEnter:_CN8rt_sched21schedLiveSyscallEnterHv"
+    "CJ_SyscallExit:_CN8rt_sched20schedLiveSyscallExitHv"
+    "CJ_WakeIdleProcessorBeforeBlock:_CN8rt_sched28schedLiveWakeIdleBeforeBlockHv"
+    "EnterTaskResultWait:_CN8rt_sched28schedLiveEnterTaskResultWaitHv"
+    "ExitTaskResultWait:_CN8rt_sched27schedLiveExitTaskResultWaitHv"
+    # Netpoll & Schdpoll & SchdfdManager (std.net ABI)
+    "CJ_NetpollCreate:_CN8rt_sched22schedLiveNetpollCreateHv"
+    "CJ_NetpollExit:_CN8rt_sched20schedLiveNetpollExitHm"
+    "CJ_NetpollAdd:_CN8rt_sched19schedLiveNetpollAddHmimj"
+    "CJ_NetpollDel:_CN8rt_sched19schedLiveNetpollDelHmi"
+    "CJ_NetpollWait:_CN8rt_sched20schedLiveNetpollWaitHmmii"
+    "CJ_SchdpollInit:_CN8rt_sched21schedLiveSchdpollInitHv"
+    "CJ_SchdpollAdd:_CN8rt_sched20schedLiveSchdpollAddHi"
+    "CJ_SchdpollDel:_CN8rt_sched20schedLiveSchdpollDelHmimi"
+    "CJ_SchdpollWait:_CN8rt_sched21schedLiveSchdpollWaitHmi"
+    "CJ_SchdpollReady:_CN8rt_sched22schedLiveSchdpollReadyHmib"
+    "CJ_SchdpollAcquire:_CN8rt_sched24schedLiveSchdpollAcquireHmmji"
+    "CJ_SchdpollNotifyAdd:_CN8rt_sched26schedLiveSchdpollNotifyAddHiimm"
+    "CJ_SchdpollNotifyDel:_CN8rt_sched26schedLiveSchdpollNotifyDelHim"
+    # Timer wheel & clock
+    "CJ_TimerNew:_CN8rt_sched17schedLiveTimerNewHmmmm"
+    "CJ_TimerTryStop:_CN8rt_sched21schedLiveTimerTryStopHm"
+    "CJ_TimerStop:_CN8rt_sched18schedLiveTimerStopHm"
+    "CJ_TimerReset:_CN8rt_sched19schedLiveTimerResetHmmmmm"
+    "CJ_TimerRelease:_CN8rt_sched21schedLiveTimerReleaseHm"
+    "CJ_TimerSleep:_CN8rt_sched19schedLiveTimerSleepHl"
+    "CJ_CurrentNanotimeGet:_CN8rt_sched27schedLiveCurrentNanotimeGetHv"
+    "CJ_CurrentCPUTicks:_CN8rt_sched24schedLiveCurrentCPUTicksHv")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
@@ -788,6 +1034,16 @@ function(cjcj_selfhost_configure)
         list(APPEND _ld_flags -u cj_api_set_hooks)
         string(APPEND _keep_lines "cj_api_set_hooks\n")
     endif()
+    if (CJCJ_SELFHOST_SCHED)
+        foreach(_entry IN LISTS CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS)
+            string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
+            string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
+            list(APPEND _ld_flags -u "${_cj_sym}" --defsym "${_c_sym}=${_cj_sym}")
+            string(APPEND _keep_lines "${_cj_sym}\n${_c_sym}\n")
+        endforeach()
+        list(APPEND _ld_flags -u cj_sched_set_hooks)
+        string(APPEND _keep_lines "cj_sched_set_hooks\n")
+    endif()
     foreach(_sym IN LISTS CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS CJCJ_SELFHOST_RT_SYNC_EXPORTS
                           CJCJ_SELFHOST_RT_LOADER_EXPORTS CJCJ_SELFHOST_RT_EH_EXPORTS
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
@@ -882,7 +1138,11 @@ function(cjcj_selfhost_configure)
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/atomic_prim.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/work_deque.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_sched/handshake.cj"
-            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/cjthread.cj")
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/cjthread.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/sched_live.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/netpoll_live.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/timer_live.cj"
+            "${CJCJ_RUNTIME_DIR}/packages/rt_sched/signal_live.cj")
         set(_rt_asm_s "${CJCJ_RUNTIME_DIR}/${_cjcj_rt_asm_rel}")
         set(_rt_asm_o "${_out}/rt_asm_${_cjcj_target_arch}.o")
 
@@ -963,7 +1223,7 @@ function(cjcj_selfhost_configure)
             COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_sync.a"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_mod_out}/rt_sync.cjo"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
-            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sync_srcs} "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_sync_srcs} "${_out}/rt_sched.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
             COMMENT "cjc --freestanding --target=${_cjcj_target_triple} -O2: cjcj-runtime rt_sync" VERBATIM)
 
         add_custom_command(
@@ -1032,7 +1292,7 @@ function(cjcj_selfhost_configure)
     set(CJCJ_SELFHOST_OBJECTS ${_objs} PARENT_SCOPE)
     set(CJCJ_SELFHOST_MODULES_DIR "${_mod_out}" PARENT_SCOPE)
     set(CJCJ_SELFHOST_TARGET_ARCH_RESOLVED "${_cjcj_target_arch}" PARENT_SCOPE)
-    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, arch=${_cjcj_target_arch}, triple=${_cjcj_target_triple}): "
+    message(STATUS "CJCJ_SELFHOST_RUNTIME=ON (Pure-Cangjie ABI, arch=${_cjcj_target_arch}, triple=${_cjcj_target_triple}, sched=${CJCJ_SELFHOST_SCHED}): "
                    "cjc=${_cjc_path} ld=${_cjcj_ld} objcopy=${_cjcj_objcopy} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 
@@ -1063,6 +1323,9 @@ if (CJCJ_SELFHOST_RUNTIME)
     endif()
     if (CJCJ_SELFHOST_MUTATOR_SIG)
         add_compile_definitions(CJCJ_SELFHOST_MUTATOR_SIG=1)
+    endif()
+    if (CJCJ_SELFHOST_SCHED)
+        add_compile_definitions(CJCJ_SELFHOST_SCHED=1)
     endif()
 endif()
 

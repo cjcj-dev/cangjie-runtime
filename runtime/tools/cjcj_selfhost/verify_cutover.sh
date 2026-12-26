@@ -371,7 +371,27 @@ for arm in on off; do
     nm --defined-only "${!so_var}" | awk '{print $NF}' | sort -u > "${WORK_DIR}/${arm}.all"
 done
 removed_cpp_vs_off=$(comm -23 "${WORK_DIR}/off.all" "${WORK_DIR}/on.all" | /usr/bin/grep -cE "${REMOVED_CPP_RE}" || true)
-missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
+# Detect whether ON was built with CJCJ_SELFHOST_SCHED=ON (compiles out libcangjie-thread.a,
+# SignalStack.cpp, and CjTimer.cpp; internal C++ CJThread helpers are intentionally absent).
+ON_HAS_SELFHOST_SCHED=$(/usr/bin/grep -c '^_CN8rt_sched20schedLiveScheduleNewHim$' "${WORK_DIR}/on.exp" || true)
+if [[ "${ON_HAS_SELFHOST_SCHED}" -ge 1 ]]; then
+    # Every non-CJThread-internal symbol (including all CJ_MCC_*, CJ_MRT_*, InitCJRuntime,
+    # sigaction/signal/sigprocmask, CJThreadKey*) MUST stay present (0 missing).
+    missing_vs_off=$( { comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | /usr/bin/grep -Ev '^CJ_(CJThread|Schedule|Processor|Schd|Netpoll|Timer|Waitqueue|Sema|Syscall|Schmon|Thread|G|Log|Rand|Error|Lua|Bind|Unbind|Rebind|SetScheduler|GetCJThread|WakeIdle|Current)' || true; } | wc -l)
+    # Also verify all 30 stdlib-imported CJ_* scheduler/netpoll/timer/sema ABI symbols are present.
+    for std_sym in CJ_CJThreadGetId CJ_CJThreadPark CJ_CJThreadReady CJ_CJThreadResched \
+                   CJ_CurrentCPUTicks CJ_CurrentNanotimeGet CJ_GGetTlsFunc CJ_GPageSize \
+                   CJ_GScheduleManager CJ_LogInfoWritable CJ_LogWrite CJ_ProcessorLocalWrite \
+                   CJ_ProcessorWake CJ_SchdpollAdd CJ_SchdpollDel CJ_SchdpollReady CJ_SchdpollWait \
+                   CJ_ScheduleDumpTrace CJ_ScheduleGlobalWrite CJ_ScheduleRecursiveLockCreate \
+                   CJ_ScheduleStartTrace CJ_ScheduleStopTrace CJ_ScheduleTraceEvent \
+                   CJ_SemaAcquire CJ_SemaDelete CJ_SemaNew CJ_SemaRelease \
+                   CJ_TimerNew CJ_TimerRelease CJ_TimerTryStop; do
+        /usr/bin/grep -qx "${std_sym}" "${WORK_DIR}/on.exp" || missing_vs_off=$((missing_vs_off+1))
+    done
+else
+    missing_vs_off=$(comm -23 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
+fi
 extra_vs_off=$(comm -13 "${WORK_DIR}/off.exp" "${WORK_DIR}/on.exp" | wc -l)
 expected_extra=$(( ${#CUT_PAIRS[@]} + ${#RT_OBJ_HELPERS[@]} + ${#RT_SYNC_EXPORTS[@]} + ${#RT_SYNC_LIVE_EXPORTS[@]} + ${#RT_MUTATOR_SIG_EXPORTS[@]} + ${#RT_LOADER_EXPORTS[@]} + ${#RT_EH_EXPORTS[@]} + ${#PKG_STUBS[@]} ))
 echo "  ON_merged_bad_undef=${on_cj_bad_undef} ON_atomic_leaks=${on_leaked_atomic} ON_cutover_leaks=${on_leaked_cutover} ON_a_has_merged=${on_ar_has} OFF_a_has_merged=${off_ar_has}"
@@ -468,6 +488,50 @@ test "${mutsig_used}" -ge 17
 test "${mutsig_on_cpp}" -eq 0
 test "${mutsig_off_cpp}" -eq "${#MUTSIG_CPP_HELPERS[@]}"
 
+if [[ "${ON_HAS_SELFHOST_SCHED}" -ge 1 ]]; then
+echo "=== [1a-sched] Live CJThread/Netpoll/Timer/Signal cutover: libcangjie-thread.a + SignalStack.cpp + CjTimer.cpp vs rt_sched ==="
+RT_SCHED_LIVE_PAIRS=(
+    CJ_ScheduleNew:_CN8rt_sched20schedLiveScheduleNewHim
+    CJ_ScheduleStart:_CN8rt_sched22schedLiveScheduleStartHv
+    CJ_ScheduleStop:_CN8rt_sched21schedLiveScheduleStopHm
+    CJ_CJThreadNew:_CN8rt_sched20schedLiveCJThreadNewHmmmmjjm
+    CJ_CJThreadPark:_CN8rt_sched21schedLiveCJThreadParkHmjm
+    CJ_CJThreadReady:_CN8rt_sched22schedLiveCJThreadReadyHm
+    CJ_CJThreadResched:_CN8rt_sched16schedLiveReschedHv
+    CJ_ProcessorWake:_CN8rt_sched22schedLiveProcessorWakeHmm
+    CJ_WaitqueuePark:_CN8rt_sched22schedLiveWaitqueueParkHmlmmb
+    CJ_SemaAcquire:_CN8rt_sched20schedLiveSemaAcquireHmb
+    CJ_SchdpollAdd:_CN8rt_sched20schedLiveSchdpollAddHi
+    CJ_SchdpollWait:_CN8rt_sched21schedLiveSchdpollWaitHmi
+    CJ_TimerNew:_CN8rt_sched17schedLiveTimerNewHmmmm
+    CJ_TimerSleep:_CN8rt_sched19schedLiveTimerSleepHl
+    CJ_GScheduleManager:_CN8rt_sched17g_schedManagerAbiE
+    sigaction:_CN8rt_sched18schedLiveSigactionHimm
+    signal:_CN8rt_sched15schedLiveSignalHim
+    sigprocmask:_CN8rt_sched20schedLiveSigprocmaskHimm
+)
+on_has_cjthread_a=0; [[ -f "${ON_BUILD}/runtime-staging/lib/libcangjie-thread.a" ]] && on_has_cjthread_a=1
+off_has_cjthread_a=0; [[ -f "${OFF_BUILD}/runtime-staging/lib/libcangjie-thread.a" ]] && off_has_cjthread_a=1
+on_has_sigstack_o=$(find "${ON_BUILD}" -name 'SignalStack.cpp.o' -path '*CMakeFiles*' | wc -l)
+off_has_sigstack_o=$(find "${OFF_BUILD}" -name 'SignalStack.cpp.o' -path '*CMakeFiles*' | wc -l)
+on_cjtimer_syms=$(nm --defined-only -g $(find "${ON_BUILD}" -name 'CjTimer.cpp.o' -path '*CMakeFiles*') | awk 'NF==3 && $2=="T" {print $3}' | wc -l)
+sched_alias=0
+for pair in "${RT_SCHED_LIVE_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair#*:}"
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && sched_alias=$((sched_alias+1)) || true
+done
+echo "  libcangjie-thread.a: ON=${on_has_cjthread_a} OFF=${off_has_cjthread_a} | SignalStack.cpp.o: ON=${on_has_sigstack_o} OFF=${off_has_sigstack_o} | CjTimer.cpp.o T_syms: ON=${on_cjtimer_syms}"
+echo "  ON scheduler/netpoll/timer/signal names at rt_sched addresses=${sched_alias}/${#RT_SCHED_LIVE_PAIRS[@]}"
+test "${on_has_cjthread_a}" -eq 0
+test "${off_has_cjthread_a}" -eq 1
+test "${on_has_sigstack_o}" -eq 0
+test "${off_has_sigstack_o}" -ge 1
+test "${on_cjtimer_syms}" -eq 0
+test "${sched_alias}" -eq "${#RT_SCHED_LIVE_PAIRS[@]}"
+fi
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'
@@ -559,19 +623,23 @@ RT_OBJ_FILE="${CJCJ_RT_DIR}/packages/rt_obj/object_header.cj"
 RT_SYNC_FILE="${CJCJ_RT_DIR}/packages/rt_sync/src/sync_primitives.cj"
 RT_EH_FILE="${CJCJ_RT_DIR}/packages/rt_eh/src/stack_unwind.cj"
 RT_LOADER_FILE="${CJCJ_RT_DIR}/packages/rt_loader/src/func_desc.cj"
+RT_SCHED_FILE="${CJCJ_RT_DIR}/packages/rt_sched/sched_live.cj"
 PRE_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
 PRE_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
 PRE_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')
 PRE_LOADER_SHA=$(sha256sum "${RT_LOADER_FILE}" | awk '{print $1}')
+PRE_SCHED_SHA=$(sha256sum "${RT_SCHED_FILE}" | awk '{print $1}')
 cp -a "${RT_OBJ_FILE}" "${WORK_DIR}/object_header.cj.bak"
 cp -a "${RT_SYNC_FILE}" "${WORK_DIR}/sync_primitives.cj.bak"
 cp -a "${RT_EH_FILE}" "${WORK_DIR}/stack_unwind.cj.bak"
 cp -a "${RT_LOADER_FILE}" "${WORK_DIR}/func_desc.cj.bak"
+cp -a "${RT_SCHED_FILE}" "${WORK_DIR}/sched_live.cj.bak"
 restore_all() {
     cp "${WORK_DIR}/object_header.cj.bak" "${RT_OBJ_FILE}"
     cp "${WORK_DIR}/sync_primitives.cj.bak" "${RT_SYNC_FILE}"
     cp "${WORK_DIR}/stack_unwind.cj.bak" "${RT_EH_FILE}"
     cp "${WORK_DIR}/func_desc.cj.bak" "${RT_LOADER_FILE}"
+    cp "${WORK_DIR}/sched_live.cj.bak" "${RT_SCHED_FILE}"
 }
 trap 'restore_all; relink_on_so >/dev/null 2>&1 || true; rm -rf "${WORK_DIR}"' EXIT
 
@@ -674,17 +742,43 @@ test "${r4_on}" -eq 9
 /usr/bin/grep -q "E2E_4_THREADS: OK" "${WORK_DIR}/r2g4_on.out"
 /usr/bin/grep -q "FAIL: eh .* frameDecoded=false" "${WORK_DIR}/r2g4_on.out"
 test "${r4_off}" -eq 0
+cp "${WORK_DIR}/func_desc.cj.bak" "${RT_LOADER_FILE}"
+
+if [[ "${ON_HAS_SELFHOST_SCHED}" -ge 1 ]]; then
+# R2G-5: Mutate rt_sched.schedLiveCJThreadNewWithCreator -> return 0 (proves live spawn routes through pure-Cangjie rt_sched!)
+python3 - "${RT_SCHED_FILE}" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+needle = "    return schedLiveCJThreadNewCore(sch, attr, fnPtr, argStart, argSize, rootColor, ip, funcStart, funcDesc, 0u64)\n"
+assert needle in s
+open(p, "w").write(s.replace(needle, "    let _ = (sch, attr, fnPtr, argStart, argSize, rootColor, ip, funcStart, funcDesc); return 0u64 // R2G_MUTATION\n", 1))
+PYEOF
+relink_on_so
+
+set +e
+LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" timeout 10 "${E2E_BIN}" >"${WORK_DIR}/r2g5_on.out" 2>&1; r5_on=$?
+LD_LIBRARY_PATH="${OFF_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" timeout 10 "${E2E_BIN}" >"${WORK_DIR}/r2g5_off.out" 2>&1; r5_off=$?
+set -e
+r5_on_thr=$(/usr/bin/grep -c "E2E_4_THREADS: OK" "${WORK_DIR}/r2g5_on.out" || true)
+echo "  R2G-5 (rt_sched)  RED: e2e_ON_rc=${r5_on} ON_E2E_4_THREADS_OK=${r5_on_thr} | e2e_OFF_rc=${r5_off}"
+test "${r5_on}" -ne 0
+test "${r5_on_thr}" -eq 0
+test "${r5_off}" -eq 0
+fi
 
 restore_all
 POST_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
 POST_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
 POST_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')
 POST_LOADER_SHA=$(sha256sum "${RT_LOADER_FILE}" | awk '{print $1}')
-echo "  R2G restore: OBJ=${PRE_OBJ_SHA}==${POST_OBJ_SHA} | SYNC=${PRE_SYNC_SHA}==${POST_SYNC_SHA} | EH=${PRE_EH_SHA}==${POST_EH_SHA} | LOADER=${PRE_LOADER_SHA}==${POST_LOADER_SHA}"
+POST_SCHED_SHA=$(sha256sum "${RT_SCHED_FILE}" | awk '{print $1}')
+echo "  R2G restore: OBJ=${PRE_OBJ_SHA}==${POST_OBJ_SHA} | SYNC=${PRE_SYNC_SHA}==${POST_SYNC_SHA} | EH=${PRE_EH_SHA}==${POST_EH_SHA} | LOADER=${PRE_LOADER_SHA}==${POST_LOADER_SHA} | SCHED=${PRE_SCHED_SHA}==${POST_SCHED_SHA}"
 test "${PRE_OBJ_SHA}" = "${POST_OBJ_SHA}"
 test "${PRE_SYNC_SHA}" = "${POST_SYNC_SHA}"
 test "${PRE_EH_SHA}" = "${POST_EH_SHA}"
 test "${PRE_LOADER_SHA}" = "${POST_LOADER_SHA}"
+test "${PRE_SCHED_SHA}" = "${POST_SCHED_SHA}"
 relink_on_so
 
 LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${PURE_O0}" >"${WORK_DIR}/r2g_green_pure.out" 2>&1

@@ -21,6 +21,19 @@
 #endif
 #include "schedule.h"
 #include "Heap/z/zUncoloredRoot.inline.hpp"
+#if defined(CJCJ_SELFHOST_SCHED)
+#include <cerrno>
+#include <cstdlib>
+#include <climits>
+#include <unistd.h>
+#include "CangjieRuntime.h"
+#include "RuntimeStartup.h"
+#include "SignalManager.h"
+#include "ThreadCreatorInfo.h"
+#include "Mutator/Mutator.inline.h"
+#include "Mutator/ThreadLocal.h"
+#include "Mutator/ThreadSMR.h"
+#endif
 
 namespace MapleRuntime {
 namespace {
@@ -235,4 +248,329 @@ Mutator* ConcurrencyModel::GetMutator()
 }
 
 void ConcurrencyModel::SetMutator(Mutator* mutator) { CJThreadSetMutator(mutator); }
+
+#if defined(CJCJ_SELFHOST_SCHED)
+#if defined(CANGJIE_TSAN_SUPPORT)
+#error "CJCJ_SELFHOST_SCHED has no TSan annotations; build with CJCJ_SELFHOST_SCHED=OFF"
+#endif
+
+extern "C" {
+void cj_sched_set_hooks(const void* table);
+uint64_t CJCJ_SchedLiveSetActive(uint64_t active);
+int CJCJ_SchedAttrInitWithParams(void* usrAttr, uint64_t thStackBytes, uint64_t coStackBytes,
+                                 uint32_t processorNum, bool stackProtect, bool stackGrow);
+void* CJCJ_SchedGetMutatorOf(void* cjt);
+uint64_t CJCJ_SchedSetMutatorOf(void* cjt, void* mutator);
+void* CJCJ_SchedGetParkedMutator(void* cjt);
+uint64_t CJCJ_SchedSetParkedMutator(void* cjt, void* mutator);
+bool CJCJ_SchedIsDefaultSchedule(void* cjt);
+uint64_t CJCJ_SchedGetCreatorFrame(void* outPtr);
+uint64_t CJCJ_SchedCarrierWakeIfNotSearching(void* cjt);
+void* CJCJ_SchedProcClaimNextForTail(void* donorCjt, void** outProc);
+bool CJCJ_SchedAwaitingFirst(void* cjt);
+uint64_t CJCJ_SchedProcRestoreNextAfterTail(void* proc, void* nextCjt);
+
+int CJCJ_LibcSigactionCall(int sig, const struct sigaction* act, struct sigaction* oldact);
+int CJCJ_LibcSigprocmaskCall(int how, const sigset_t* set, sigset_t* oldset);
+bool CJCJ_SignalHandlePlatformBridge(int sig, siginfo_t* info, void* ctx);
+void CJCJ_SignalPrintStackBridge(int sig, const siginfo_t* info, void* ctx);
+bool MRT_EnterSaferegion(bool updateUnwindContext);
+bool MRT_LeaveSaferegion();
+} // extern "C"
+
+void MutatorManager::CacheCarrierMutator(Mutator* mutator, bool republished)
+{
+    void* task = mutator->GetCjthreadPtr();
+    CJCJ_SchedSetMutatorOf(task, nullptr);
+    CJCJ_SchedSetParkedMutator(task, mutator);
+    if (republished) {
+        CJCJ_SchedCarrierWakeIfNotSearching(task);
+    }
+}
+
+bool MutatorManager::PassAllocationTail(Mutator& donor)
+{
+    void* proc = nullptr;
+    void* next = CJCJ_SchedProcClaimNextForTail(donor.GetCjthreadPtr(), &proc);
+    if (next == nullptr) {
+        return false;
+    }
+    auto* nextMut = static_cast<Mutator*>(CJCJ_SchedGetMutatorOf(next));
+    if (nextMut != nullptr && CJCJ_SchedAwaitingFirst(next) &&
+        nextMut->GetStackWatermark().processing_started() &&
+        nextMut->tlab()->TLABSize() == 0) {
+        donor.tlab()->PassTail(*nextMut->tlab());
+    }
+    CJCJ_SchedProcRestoreNextAfterTail(proc, next);
+    return true;
+}
+
+void MutatorManager::ConstructMutator(void* carrier)
+{
+    CHECK_DETAIL(carrier != nullptr && CJCJ_SchedGetMutatorOf(carrier) == nullptr,
+                 "logical mutator construction requires an empty carrier");
+    auto* mutator = static_cast<Mutator*>(CJCJ_SchedGetParkedMutator(carrier));
+    const bool reuse = mutator != nullptr;
+    if (!reuse) {
+        mutator = Mutator::NewMutator();
+        mutator->SetCjthreadPtr(carrier);
+        mutator->reusableCarrier = CJCJ_SchedIsDefaultSchedule(carrier);
+    }
+    auto& manager = MutatorManager::Instance();
+    auto* tls = ThreadLocal::GetThreadLocalData();
+    tls = manager.AcquireReader(tls, tls->mutator);
+    if (reuse) {
+        auto lock = mutator->LockLifecycle();
+        mutator->ReattachToGC();
+        CJCJ_SchedSetParkedMutator(carrier, nullptr);
+    } else {
+        mutator->AttachToGC();
+        ThreadsSMRSupport::add_thread(mutator, mutator->listActivity);
+    }
+    CJCJ_SchedSetMutatorOf(carrier, mutator);
+    manager.ReleaseReader(tls);
+}
+
+CreatorFrameInfo CJThreadGetCreatorFrame()
+{
+    CreatorFrameInfo info{};
+    CJCJ_SchedGetCreatorFrame(&info);
+    return info;
+}
+
+extern "C" int ScheduleAttrInitWithParams(struct ScheduleAttr* usrAttr, const ConcurrencyParam param,
+                                          bool stackProtect, bool stackGrow)
+{
+    return CJCJ_SchedAttrInitWithParams(usrAttr, param.thStackSize, param.coStackSize,
+                                        static_cast<uint32_t>(param.processorNum), stackProtect, stackGrow);
+}
+
+namespace {
+using SchedHookFn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
+
+uint64_t SchedHookGetTls(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return MRT_GetThreadLocalData();
+}
+uint64_t SchedHookSetCJProcFlag(uint64_t flag, uint64_t, uint64_t, uint64_t)
+{
+    ThreadLocal::SetCJProcessorFlag(flag != 0);
+    return 0;
+}
+uint64_t SchedHookRegisterMarkFlush(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    auto* tlData = ThreadLocal::GetThreadLocalData();
+    if (UNLIKELY(!tlData->markFlushRegistered || !tlData->cleanerRegistered)) {
+        RegisterCurrentMarkFlushThread();
+    }
+    return 0;
+}
+uint64_t SchedHookConstructMutator(uint64_t cjt, uint64_t, uint64_t, uint64_t)
+{
+    MutatorManager::ConstructMutator(reinterpret_cast<void*>(cjt));
+    return 0;
+}
+uint64_t SchedHookSetMutatorDispatch(uint64_t tls, uint64_t mut, uint64_t, uint64_t)
+{
+    reinterpret_cast<ThreadLocalData*>(tls)->SetMutatorForDispatch(reinterpret_cast<Mutator*>(mut));
+    return 0;
+}
+uint64_t SchedHookSetMutator(uint64_t tls, uint64_t mut, uint64_t, uint64_t)
+{
+    reinterpret_cast<ThreadLocalData*>(tls)->SetMutator(reinterpret_cast<Mutator*>(mut));
+    return 0;
+}
+uint64_t SchedHookPreparedToPark(uint64_t mut, uint64_t pc, uint64_t fp, uint64_t)
+{
+    reinterpret_cast<Mutator*>(mut)->PreparedToPark(reinterpret_cast<void*>(pc), reinterpret_cast<void*>(fp));
+    return 0;
+}
+uint64_t SchedHookPreparedToRun(uint64_t mut, uint64_t tls, uint64_t, uint64_t)
+{
+    reinterpret_cast<Mutator*>(mut)->PreparedToRun(reinterpret_cast<ThreadLocalData*>(tls));
+    return 0;
+}
+uint64_t SchedHookBindUncoloredColor(uint64_t slot, uint64_t, uint64_t, uint64_t)
+{
+    return reinterpret_cast<uint64_t>(MRT_BindUncoloredVisitColor(reinterpret_cast<uintptr_t*>(slot)));
+}
+uint64_t SchedHookNotifyReady(uint64_t sch, uint64_t, uint64_t, uint64_t)
+{
+    NotifyRuntimeSchedulerReady(reinterpret_cast<ScheduleHandle>(sch));
+    return 0;
+}
+uint64_t SchedHookCreateSubSched(uint64_t type, uint64_t, uint64_t, uint64_t)
+{
+    auto* rt = reinterpret_cast<CangjieRuntime*>(&Runtime::Current());
+    return reinterpret_cast<uint64_t>(rt->CreateSubSchedulerAndInit(static_cast<ScheduleType>(type)));
+}
+uint64_t SchedHookInstallAltStack(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    SignalManager::InstallThreadAltStack();
+    return 0;
+}
+uint64_t SchedHookPthreadCreate(uint64_t outTidPtr, uint64_t stackSize, uint64_t startRoutine, uint64_t arg)
+{
+    pthread_t tid{};
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
+    if (stackSize > 0) {
+        size_t sz = static_cast<size_t>(stackSize);
+        if (sz < static_cast<size_t>(PTHREAD_STACK_MIN)) {
+            sz = static_cast<size_t>(PTHREAD_STACK_MIN);
+        }
+        pthread_attr_setstacksize(&attr, sz);
+    }
+    int rc = pthread_create(&tid, &attr, reinterpret_cast<void* (*)(void*)>(startRoutine),
+                            reinterpret_cast<void*>(arg));
+    pthread_attr_destroy(&attr);
+    if (rc == 0 && outTidPtr != 0) {
+        *reinterpret_cast<pthread_t*>(outTidPtr) = tid;
+    }
+    return static_cast<uint64_t>(rc);
+}
+uint64_t SchedHookPthreadJoin(uint64_t tid, uint64_t, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(pthread_join(static_cast<pthread_t>(tid), nullptr));
+}
+uint64_t SchedHookPthreadSelf(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(pthread_self());
+}
+uint64_t SchedHookGetNprocs(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? static_cast<uint64_t>(n) : 1ULL;
+}
+uint64_t SchedHookSigHandlePlatform(uint64_t sig, uint64_t info, uint64_t uctx, uint64_t)
+{
+    return CJCJ_SignalHandlePlatformBridge(static_cast<int>(sig),
+                                           reinterpret_cast<siginfo_t*>(info),
+                                           reinterpret_cast<void*>(uctx)) ? 1ULL : 0ULL;
+}
+uint64_t SchedHookSigPrintStack(uint64_t sig, uint64_t info, uint64_t uctx, uint64_t)
+{
+    CJCJ_SignalPrintStackBridge(static_cast<int>(sig),
+                                reinterpret_cast<const siginfo_t*>(info),
+                                reinterpret_cast<void*>(uctx));
+    return 0;
+}
+uint64_t SchedHookSigLibcAction(uint64_t sig, uint64_t act, uint64_t oldact, uint64_t)
+{
+    return static_cast<uint64_t>(static_cast<int64_t>(
+        CJCJ_LibcSigactionCall(static_cast<int>(sig),
+                               reinterpret_cast<const struct sigaction*>(act),
+                               reinterpret_cast<struct sigaction*>(oldact))));
+}
+uint64_t SchedHookSigLibcProcmask(uint64_t how, uint64_t set, uint64_t oldset, uint64_t)
+{
+    return static_cast<uint64_t>(static_cast<int64_t>(
+        CJCJ_LibcSigprocmaskCall(static_cast<int>(how),
+                                 reinterpret_cast<const sigset_t*>(set),
+                                 reinterpret_cast<sigset_t*>(oldset))));
+}
+uint64_t SchedHookSigEnterSafe(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return MRT_EnterSaferegion(false) ? 1ULL : 0ULL;
+}
+uint64_t SchedHookSigLeaveSafe(uint64_t entered, uint64_t, uint64_t, uint64_t)
+{
+    if (entered != 0) {
+        (void)MRT_LeaveSaferegion();
+    }
+    return 0;
+}
+uint64_t SchedHookRunCJTask(uint64_t fn, uint64_t arg, uint64_t, uint64_t)
+{
+    return reinterpret_cast<uint64_t>(RunCJTask(reinterpret_cast<CJTaskFunc>(fn), reinterpret_cast<void*>(arg)));
+}
+uint64_t SchedHookGetTaskRet(uint64_t handle, uint64_t outRet, uint64_t, uint64_t)
+{
+    void* res = nullptr;
+    int rc = GetTaskRet(reinterpret_cast<CJThreadHandle>(handle), &res);
+    if (outRet != 0) {
+        *reinterpret_cast<void**>(outRet) = res;
+    }
+    ReleaseHandle(reinterpret_cast<CJThreadHandle>(handle));
+    return static_cast<uint64_t>(static_cast<int64_t>(rc));
+}
+uint64_t SchedHookReadErrno(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(static_cast<int64_t>(errno));
+}
+uint64_t SchedHookWriteErrno(uint64_t val, uint64_t, uint64_t, uint64_t)
+{
+    errno = static_cast<int>(val);
+    return 0;
+}
+uint64_t SchedHookAbort(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    std::abort();
+}
+uint64_t SchedHookPthreadMutexInit(uint64_t mtxPtr, uint64_t recursive, uint64_t, uint64_t)
+{
+    auto* mtx = reinterpret_cast<pthread_mutex_t*>(mtxPtr);
+    if (recursive != 0) {
+        pthread_mutexattr_t attr;
+        int rc = pthread_mutexattr_init(&attr);
+        if (rc != 0) { return static_cast<uint64_t>(rc); }
+        rc = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        if (rc == 0) { rc = pthread_mutex_init(mtx, &attr); }
+        pthread_mutexattr_destroy(&attr);
+        return static_cast<uint64_t>(rc);
+    }
+    return static_cast<uint64_t>(pthread_mutex_init(mtx, nullptr));
+}
+uint64_t SchedHookPthreadMutexDestroy(uint64_t mtxPtr, uint64_t, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(pthread_mutex_destroy(reinterpret_cast<pthread_mutex_t*>(mtxPtr)));
+}
+uint64_t SchedHookSyscallLibc(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return 0;
+}
+
+// Same exact order as SCHED_HOOK_* constants in rt_sched/sched_live.cj (0..29).
+static const SchedHookFn g_schedHooks[30] = {
+    SchedHookGetTls,              // 0: SCHED_HOOK_GET_TLS
+    SchedHookSetCJProcFlag,       // 1: SCHED_HOOK_SET_CJ_PROC_FLAG
+    SchedHookRegisterMarkFlush,   // 2: SCHED_HOOK_REGISTER_MARK_FLUSH
+    SchedHookConstructMutator,    // 3: SCHED_HOOK_CONSTRUCT_MUTATOR
+    SchedHookSetMutatorDispatch,  // 4: SCHED_HOOK_SET_MUTATOR_DISPATCH
+    SchedHookSetMutator,          // 5: SCHED_HOOK_SET_MUTATOR
+    SchedHookPreparedToPark,      // 6: SCHED_HOOK_PREPARED_TO_PARK
+    SchedHookPreparedToRun,       // 7: SCHED_HOOK_PREPARED_TO_RUN
+    SchedHookBindUncoloredColor,  // 8: SCHED_HOOK_BIND_UNCOLORED_COLOR
+    SchedHookNotifyReady,         // 9: SCHED_HOOK_NOTIFY_READY
+    SchedHookCreateSubSched,      // 10: SCHED_HOOK_CREATE_SUB_SCHED
+    SchedHookInstallAltStack,     // 11: SCHED_HOOK_INSTALL_ALT_STACK
+    SchedHookPthreadCreate,       // 12: SCHED_HOOK_PTHREAD_CREATE
+    SchedHookPthreadJoin,         // 13: SCHED_HOOK_PTHREAD_JOIN
+    SchedHookPthreadSelf,         // 14: SCHED_HOOK_PTHREAD_SELF
+    SchedHookGetNprocs,           // 15: SCHED_HOOK_GET_NPROCS
+    SchedHookSigHandlePlatform,   // 16: SCHED_HOOK_SIG_HANDLE_PLATFORM
+    SchedHookSigPrintStack,       // 17: SCHED_HOOK_SIG_PRINT_STACK
+    SchedHookSigLibcAction,       // 18: SCHED_HOOK_SIG_LIBC_ACTION
+    SchedHookSigLibcProcmask,     // 19: SCHED_HOOK_SIG_LIBC_PROCMASK
+    SchedHookSigEnterSafe,        // 20: SCHED_HOOK_SIG_ENTER_SAFE
+    SchedHookSigLeaveSafe,        // 21: SCHED_HOOK_SIG_LEAVE_SAFE
+    SchedHookRunCJTask,           // 22: SCHED_HOOK_RUN_CJ_TASK
+    SchedHookGetTaskRet,          // 23: SCHED_HOOK_GET_TASK_RET
+    SchedHookReadErrno,           // 24: SCHED_HOOK_READ_ERRNO
+    SchedHookWriteErrno,          // 25: SCHED_HOOK_WRITE_ERRNO
+    SchedHookAbort,               // 26: SCHED_HOOK_ABORT
+    SchedHookPthreadMutexInit,    // 27: SCHED_HOOK_PTHREAD_MUTEX_INIT
+    SchedHookPthreadMutexDestroy, // 28: SCHED_HOOK_PTHREAD_MUTEX_DESTROY
+    SchedHookSyscallLibc,         // 29: SCHED_HOOK_SYSCALL_LIBC
+};
+
+__attribute__((constructor(101))) static void InstallPureCangjieSchedHooks()
+{
+    cj_sched_set_hooks(g_schedHooks);
+    CJCJ_SchedLiveSetActive(1);
+}
+} // namespace
+#endif // CJCJ_SELFHOST_SCHED
+
 } // namespace MapleRuntime

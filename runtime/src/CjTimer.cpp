@@ -25,8 +25,10 @@ void MRT_Sleep(int64_t ns)
     }
     TimerSleep(ns);
 }
-#else
-// Scheduler services for syncLiveSleep.
+#elif !defined(CJCJ_SELFHOST_SCHED)
+// Scheduler services for syncLiveSleep when pure-Cangjie rt_sched is disabled.
+// When CJCJ_SELFHOST_SCHED=1, rt_sync calls rt_sched.schedLiveTimerSleep /
+// schedLiveTryResched directly with zero C++ hook overhead.
 uint64_t CJCJ_SyncHookSleep(uint64_t ns, uint64_t, uint64_t)
 {
     TimerSleep(static_cast<int64_t>(ns));
@@ -37,7 +39,7 @@ uint64_t CJCJ_SyncHookResched(uint64_t, uint64_t, uint64_t)
     CJThreadTryResched();
     return 0;
 }
-#endif // !CJCJ_SELFHOST_SYNC
+#endif // !CJCJ_SELFHOST_SYNC / !CJCJ_SELFHOST_SCHED
 #ifdef __cplusplus
 };
 #endif
