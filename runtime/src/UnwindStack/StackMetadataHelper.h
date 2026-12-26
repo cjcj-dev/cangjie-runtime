@@ -13,9 +13,17 @@
 #include "Base/Macros.h"
 #include "Base/Types.h"
 #include "Common/TypeDef.h"
+#ifdef CJCJ_SELFHOST_EH
+#include "Common/Runtime.h"
+#endif
 #include "MangleNameHelper.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "ObjectModel/MFuncdesc.h"
+
+#ifdef CJCJ_SELFHOST_EH
+extern "C" uint32_t _CN5rt_eh18ehDecodeLineNumberHPhrrb(
+    const uint8_t* stackMapPtr, uintptr_t funcStartPC, uintptr_t framePC, bool hasStackPointerMap);
+#endif
 
 namespace MapleRuntime {
 // The function of this class is to encapsulate the parsing interface of
@@ -75,7 +83,23 @@ public:
     };
 
     // Get file level line number.
+#ifdef CJCJ_SELFHOST_EH
+    uint32_t GetLineNumber() const
+    {
+        if (funcDesc == nullptr) {
+            return 0;
+        }
+        ElfUnloadQuiescence::ReadScope metadataReader;
+        const auto* stackMapPtr = reinterpret_cast<const uint8_t*>(
+            reinterpret_cast<FuncDescRef>(funcDesc)->GetStackMap());
+        CHECK_DETAIL(stackMapPtr != nullptr, "managed frame missing stackmap startPC=%p ip=%p",
+                     reinterpret_cast<const void*>(funcStartAddress), reinterpret_cast<const void*>(funcPC));
+        return _CN5rt_eh18ehDecodeLineNumberHPhrrb(
+            stackMapPtr, funcStartAddress, reinterpret_cast<uintptr_t>(funcPC), CangjieRuntime::HasStackPointerMap());
+    }
+#else
     uint32_t GetLineNumber() const;
+#endif
 
     // Get file path information.
     CString GetFilePath() const

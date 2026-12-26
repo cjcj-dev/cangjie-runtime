@@ -24,10 +24,13 @@ ON_CC_O="${ON_BUILD}/src/CMakeFiles/cangjie-runtime.dir/CompilerCalls.cpp.o"
 OFF_CC_O="${OFF_BUILD}/src/CMakeFiles/cangjie-runtime.dir/CompilerCalls.cpp.o"
 ON_EH_O="${ON_BUILD}/src/Exception/CMakeFiles/Exception.dir/EhTable.cpp.o"
 OFF_EH_O="${OFF_BUILD}/src/Exception/CMakeFiles/Exception.dir/EhTable.cpp.o"
+ON_EXCEPTION_O="${ON_BUILD}/src/Exception/CMakeFiles/Exception.dir/Exception.cpp.o"
 ON_MF_O="${ON_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/MFunc.cpp.o"
 OFF_MF_O="${OFF_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/MFunc.cpp.o"
 ON_CJFILE_O="${ON_BUILD}/src/Loader/BinaryFile/CjFile/CMakeFiles/CjFile.dir/CjFile.cpp.o"
 ON_SMH_O="${ON_BUILD}/src/UnwindStack/CMakeFiles/UnwindStack.dir/StackMetadataHelper.cpp.o"
+OFF_SMH_O="${OFF_BUILD}/src/UnwindStack/CMakeFiles/UnwindStack.dir/StackMetadataHelper.cpp.o"
+ON_FI_O="${ON_BUILD}/src/UnwindStack/CMakeFiles/UnwindStack.dir/FrameInfo.cpp.o"
 ON_CJ_O="${ON_BUILD}/cjcj_selfhost/cjcj_selfhost_merged.o"
 OBJDUMP="${SDK_DIR}/third_party/llvm/bin/llvm-objdump"
 [[ -x "${OBJDUMP}" ]] || OBJDUMP="objdump"
@@ -238,6 +241,7 @@ RT_EH_EXPORTS=(
     _CN5rt_eh14unwindDecodePcHmPhlPhl
     _CN5rt_eh18ehLookupLandingPadHmm
     _CN5rt_eh10ehScanLsdaHPhmmmPmPm
+    _CN5rt_eh18ehDecodeLineNumberHPhrrb
     _CN5rt_eh17safepointPageInitHv
     _CN5rt_eh16safepointPageArmHv
     _CN5rt_eh19safepointPageDisarmHv
@@ -357,17 +361,23 @@ test "${on_stubs}" -eq "${#PKG_STUBS[@]}"
 test "${off_stubs}" -eq 0
 
 # Internal C++ Loader / StackMap / EH leaf object ownership checks (ON vs OFF).
-on_eh_cpp_dec=$(nm --defined-only -g "${ON_EH_O}"  | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
+on_eh_cpp_dec=0
+if [[ -f "${ON_EH_O}" ]]; then
+    on_eh_cpp_dec=$(nm --defined-only -g "${ON_EH_O}"  | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
+fi
 off_eh_cpp_dec=$(nm --defined-only -g "${OFF_EH_O}" | /usr/bin/grep -cE 'BuildEHTable|ScanEHTable|MatchActionTable|ReadULEB128|ReadSLEB128|ReadAbsPtr|ReadUData4|ReadIndirPcRel' || true)
-on_eh_imports_cj=$(nm -u "${ON_EH_O}" | /usr/bin/grep -c '_CN5rt_eh10ehScanLsdaHPhmmmPmPm' || true)
+on_eh_imports_cj=$(nm -u "${ON_EXCEPTION_O}" | /usr/bin/grep -c '_CN5rt_eh10ehScanLsdaHPhmmmPmPm' || true)
 on_mf_cpp_dec=$(nm --defined-only -g "${ON_MF_O}"  | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
 off_mf_cpp_dec=$(nm --defined-only -g "${OFF_MF_O}" | /usr/bin/grep -cE 'GetStrPoolDictSplitSize|ULEBDecode|FastULEBDecode|Split|Merge' || true)
 on_mf_imports_cj=$(nm -u "${ON_MF_O}" | /usr/bin/grep -c '_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl' || true)
 on_cjfile_imports_cj=$(nm -u "${ON_CJFILE_O}" | /usr/bin/grep -c '_CN9rt_loader' || true)
-on_smh_imports_cj=$(nm -u "${ON_SMH_O}" | /usr/bin/grep -c '_CN6rt_obj23rtStackMapDecodeLineNumHPhrrb' || true)
-echo "  EhTable.cpp.o : ON_cpp_decoders=${on_eh_cpp_dec} OFF_cpp_decoders=${off_eh_cpp_dec} ON_imports_rt_eh=${on_eh_imports_cj}"
+on_smh_imports_cj=$(nm -u "${ON_FI_O}" | /usr/bin/grep -c '_CN5rt_eh18ehDecodeLineNumberHPhrrb' || true)
+on_eh_missing=$([[ ! -f "${ON_EH_O}" ]] && echo 1 || echo 0)
+on_smh_missing=$([[ ! -f "${ON_SMH_O}" ]] && echo 1 || echo 0)
+off_smh_present=$([[ -f "${OFF_SMH_O}" ]] && echo 1 || echo 0)
+echo "  EhTable.cpp.o : ON_missing=${on_eh_missing} ON_cpp_decoders=${on_eh_cpp_dec} OFF_cpp_decoders=${off_eh_cpp_dec} ON_imports_rt_eh=${on_eh_imports_cj}"
 echo "  MFunc.cpp.o   : ON_cpp_decoders=${on_mf_cpp_dec} OFF_cpp_decoders=${off_mf_cpp_dec} ON_imports_rt_loader=${on_mf_imports_cj}"
-echo "  CjFile.cpp.o  : ON_imports_rt_loader=${on_cjfile_imports_cj} | StackMetadataHelper.cpp.o: ON_imports_rt_obj=${on_smh_imports_cj}"
+echo "  CjFile.cpp.o  : ON_imports_rt_loader=${on_cjfile_imports_cj} | StackMetadataHelper.cpp.o: ON_missing=${on_smh_missing} OFF_present=${off_smh_present} FrameInfo.cpp.o: ON_imports_rt_eh=${on_smh_imports_cj}"
 test "${on_eh_cpp_dec}" -eq 0
 test "${off_eh_cpp_dec}" -ge 8
 test "${on_eh_imports_cj}" -eq 1
@@ -375,6 +385,9 @@ test "${on_mf_cpp_dec}" -eq 0
 test "${off_mf_cpp_dec}" -ge 5
 test "${on_mf_imports_cj}" -eq 1
 test "${on_cjfile_imports_cj}" -eq 6
+test "${on_eh_missing}" -eq 1
+test "${on_smh_missing}" -eq 1
+test "${off_smh_present}" -eq 1
 test "${on_smh_imports_cj}" -eq 1
 
 # Only standard libc `memset`/`memcpy`/`calloc`/`free` are allowed as external refs in merged.o (0 __atomic_*, 0 .ti, 0 std.core).

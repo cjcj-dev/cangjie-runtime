@@ -617,6 +617,7 @@ set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh14unwindDecodePcHmPhlPhl"
     "_CN5rt_eh18ehLookupLandingPadHmm"
     "_CN5rt_eh10ehScanLsdaHPhmmmPmPm"
+    "_CN5rt_eh18ehDecodeLineNumberHPhrrb"
     "_CN5rt_eh17safepointPageInitHv"
     "_CN5rt_eh16safepointPageArmHv"
     "_CN5rt_eh19safepointPageDisarmHv"

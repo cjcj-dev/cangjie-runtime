@@ -19,8 +19,23 @@
 #include "Mutator/MutatorManager.h"
 #include "UnwindStack/EhStackInfo.h"
 #include "schedule.h"
+#ifdef CJCJ_SELFHOST_EH
+#include "ObjectModel/MObject.inline.h"
+#endif
 
 namespace MapleRuntime {
+#ifdef CJCJ_SELFHOST_EH
+bool ScanEHTableWithRtEh(const uint32_t* pc, const ExceptionWrapper& eWrapper,
+                         const uint32_t* startIp, const uint8_t* lsda, ScanResult& result)
+{
+    const ExceptionRef exceptionRef = eWrapper.GetExceptionRef();
+    const uint64_t thrownTiAddr = exceptionRef == nullptr
+        ? 0ULL : reinterpret_cast<uint64_t>(exceptionRef->GetTypeInfo());
+    return _CN5rt_eh10ehScanLsdaHPhmmmPmPm(
+        lsda, reinterpret_cast<uint64_t>(startIp), reinterpret_cast<uint64_t>(pc),
+        thrownTiAddr, &result.typeIndex, &result.landingPad);
+}
+#endif
 // Use the prologue info in stackmap to restore the registers layer by layer.
 // Return the capture point address.
 extern "C" uintptr_t MRT_RestoreContext(CalleeSavedRegisterContext& context)

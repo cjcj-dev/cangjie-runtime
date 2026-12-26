@@ -18,8 +18,10 @@ set(SRC_LIST
     "UnwindCApi.cpp"
     "FrameInfo.cpp"
     "MangleNameHelper.cpp"
-    "StackMetadataHelper.cpp"
 )
+if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
+    list(APPEND SRC_LIST "StackMetadataHelper.cpp")
+endif()
 if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
     list(APPEND SRC_LIST
         "${CMAKE_CURRENT_SOURCE_DIR}/../Demangler/Demangler.cpp"

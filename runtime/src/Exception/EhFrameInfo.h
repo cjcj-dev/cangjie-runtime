@@ -29,6 +29,15 @@
 extern "C" uint32_t _CN6rt_obj24rtStackMapDecodePrologueHPhPjPjj(
     const uint8_t* stackMapPtr, uint32_t* outRegIdx, uint32_t* outSlotOff, uint32_t cap);
 #endif
+#ifdef CJCJ_SELFHOST_EH
+extern "C" bool _CN5rt_eh10ehScanLsdaHPhmmmPmPm(
+    const uint8_t* lsda, uint64_t funcStartPC, uint64_t returnPC,
+    uint64_t thrownTiAddr, uint64_t* outTypeIndex, uint64_t* outLandingPad);
+namespace MapleRuntime {
+bool ScanEHTableWithRtEh(const uint32_t* pc, const ExceptionWrapper& eWrapper,
+                         const uint32_t* startIp, const uint8_t* lsda, ScanResult& result);
+}
+#endif
 namespace MapleRuntime {
 
 class IEHFrameInfo {
@@ -60,7 +69,11 @@ public:
             pc = reinterpret_cast<uint32_t*>(PtrauthAuthWithInstAkey(reinterpret_cast<Uptr>(pc),
                 reinterpret_cast<Uptr>(mFrame.GetPtrAuthRAMod())));
 #endif
+#ifdef CJCJ_SELFHOST_EH
+            result.isCaught = ScanEHTableWithRtEh(pc, eWrapper, startProc, lsdaStart, result);
+#else
             EHTable ehTable(pc, eWrapper, startProc, lsdaStart, result);
+#endif
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
             result.landingPad = reinterpret_cast<Uptr>(
                                     PtrauthSignWithInstAkey(reinterpret_cast<Uptr>(result.landingPad),

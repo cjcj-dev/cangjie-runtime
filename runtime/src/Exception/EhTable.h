@@ -8,6 +8,8 @@
 #ifndef MRT_EH_TABLE_H
 #define MRT_EH_TABLE_H
 
+#include <cstddef>
+
 #include "Common/TypeDef.h"
 
 namespace MapleRuntime {
@@ -37,12 +39,17 @@ struct ScanResult {
     bool isCaught;
 };
 
+static_assert(offsetof(ScanResult, typeIndex) == 0, "EH scan type index ABI");
+static_assert(offsetof(ScanResult, landingPad) == sizeof(uint64_t), "EH scan landing pad ABI");
+static_assert(offsetof(ScanResult, isCaught) == sizeof(uint64_t) * 2, "EH scan caught flag ABI");
+static_assert(sizeof(ScanResult) == sizeof(uint64_t) * 3, "EH scan result size ABI");
+
 // language-specific data area
 struct EHTable {
     EHTable() = delete;
     EHTable(const uint32_t* pc, const ExceptionWrapper& eWrapper, const uint32_t* startIp, const uint8_t* lsda,
             ScanResult& result);
-#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+#ifdef CJCJ_SELFHOST_EH
     ~EHTable() = default;
 #else
     explicit EHTable(const uint8_t* lsda) { BuildEHTable(lsda); }
@@ -76,7 +83,7 @@ struct EHTable {
         return lsda == nullptr;
     }
 
-#ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
+#ifndef CJCJ_SELFHOST_EH
 private:
     static int64_t ReadSLEB128(const uint8_t** data);
 

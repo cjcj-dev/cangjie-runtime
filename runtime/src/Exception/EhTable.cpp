@@ -11,14 +11,14 @@
 #include "Exception.h"
 #include "ObjectModel/MObject.inline.h"
 
-#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+#ifdef CJCJ_SELFHOST_EH
 extern "C" bool _CN5rt_eh10ehScanLsdaHPhmmmPmPm(
     const uint8_t* lsda, uint64_t funcStartPC, uint64_t returnPC,
     uint64_t thrownTiAddr, uint64_t* outTypeIndex, uint64_t* outLandingPad);
 #endif
 
 namespace MapleRuntime {
-#ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
+#ifdef CJCJ_SELFHOST_EH
 EHTable::EHTable(const uint32_t* pc, const ExceptionWrapper& eWrapper, const uint32_t* startIp, const uint8_t* lsda,
                  ScanResult& result)
 {
@@ -255,5 +255,5 @@ uint64_t EHTable::MatchActionTable(uint64_t actionEntryIdx, const ExceptionRef& 
         }
     }
 }
-#endif // !CJCJ_SELFHOST_LOADER_EH_LEAF
+#endif // !CJCJ_SELFHOST_EH
 } // namespace MapleRuntime
