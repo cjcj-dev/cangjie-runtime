@@ -331,6 +331,15 @@ set(CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS
     "_ZN12MapleRuntime10MethodInfo23GetGenericParameterInfoEj:_CN9rt_loader31omMethodGetGenericParameterInfoHmj"
     "_ZN12MapleRuntime13ParameterInfo7SetNameEPKc:_CN9rt_loader18omParameterSetNameHmm")
 
+# TypeInfo lookup leaves are called by ON-only C++ adapters. Keep these pure
+# symbols live without exporting a zero-byte member alias; generic callback
+# records still use the native slow resolver.
+set(CJCJ_SELFHOST_RT_OBJECT_MODEL_PURE_EXPORTS
+    _CN9rt_loader23loaderTypeInfoIsSubTypeHmm
+    _CN9rt_loader23loaderTypeInfoGetMTableHmm
+    _CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm
+    _CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm)
+
 # Pure-Cangjie `rt_eh` exception ABI exports (`exception_state.cj`).
 set(CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
     "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
@@ -1146,6 +1155,10 @@ function(cjcj_selfhost_configure)
         string(APPEND _keep_lines "${_cj_sym}\n")
         list(APPEND _ld_flags "--defsym" "${_legacy}=${_cj_sym}")
         string(APPEND _keep_lines "${_legacy}\n")
+    endforeach()
+    foreach(_sym IN LISTS CJCJ_SELFHOST_RT_OBJECT_MODEL_PURE_EXPORTS)
+        list(APPEND _ld_flags -u "${_sym}")
+        string(APPEND _keep_lines "${_sym}\n")
     endforeach()
     set(_live_bindings ${CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS})
     if (CJCJ_SELFHOST_EH_FRAME)

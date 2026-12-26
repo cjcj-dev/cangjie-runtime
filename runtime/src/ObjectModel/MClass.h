@@ -1254,6 +1254,14 @@ public:
     // GetMTable(itf) and GetMethodOuterTI(itf, index) for one interface
     // dispatch site. Writes the outer TypeInfo to *outerTI, returns the table.
     FuncPtr* GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI);
+    // Generic interface records can carry compiler callbacks instead of a
+    // fixed interface TypeInfo. The pure loader leaves handle fixed records;
+    // these narrow helpers retain callback-backed parity without restoring the
+    // replaced public lookup bodies.
+    FuncPtr* GetMTableSlowForLoader(TypeInfo* itf);
+    TypeInfo* GetMethodOuterTISlowForLoader(TypeInfo* itf, U64 index);
+    FuncPtr* GetMTableAndOuterTISlowForLoader(TypeInfo* itf, U64 index, TypeInfo** outerTI);
+    bool IsSubTypeSlowForLoader(TypeInfo* typeInfo);
     U32 GetUUID();
     // Same result as GetUUID() for a caller that already holds an
     // ElfUnloadQuiescence::ReadScope over its whole metadata walk; that

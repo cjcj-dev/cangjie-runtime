@@ -2332,6 +2332,9 @@ extern "C" bool CJ_MCC_IsSubType(TypeInfo* typeInfo, TypeInfo* superTypeInfo)
     if (LIKELY(cached >= 0)) {
         return cached != 0;
     }
+    if (typeInfo->IsGenericTypeInfo() || superTypeInfo->IsGenericTypeInfo()) {
+        return typeInfo->IsSubTypeSlowForLoader(superTypeInfo);
+    }
     return typeInfo->IsSubType(superTypeInfo);
 }
 
@@ -2982,7 +2985,11 @@ extern "C" FuncPtr* CJ_MCC_GetMTable(TypeInfo* ti, TypeInfo* itf)
     if (LIKELY(cached != nullptr)) {
         return cached;
     }
-    return ti->GetMTable(itf);
+    auto* table = ti->GetMTable(itf);
+    if (table == nullptr && (ti->IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return ti->GetMTableSlowForLoader(itf);
+    }
+    return table;
 }
 
 extern "C" TypeInfo* CJ_MCC_GetMethodOuterTI(TypeInfo* ti, TypeInfo* itf, U64 index)
@@ -2991,7 +2998,11 @@ extern "C" TypeInfo* CJ_MCC_GetMethodOuterTI(TypeInfo* ti, TypeInfo* itf, U64 in
     if (LIKELY(cached != nullptr)) {
         return cached;
     }
-    return ti->GetMethodOuterTI(itf, index);
+    auto* outer = ti->GetMethodOuterTI(itf, index);
+    if (outer == nullptr && (ti->IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return ti->GetMethodOuterTISlowForLoader(itf, index);
+    }
+    return outer;
 }
 
 extern "C" FuncPtr* CJ_MCC_GetMTableAndOuterTI(TypeInfo* ti, TypeInfo* itf, U64 index, TypeInfo** outerTI)
@@ -3004,7 +3015,11 @@ extern "C" FuncPtr* CJ_MCC_GetMTableAndOuterTI(TypeInfo* ti, TypeInfo* itf, U64 
             return cachedTable;
         }
     }
-    return ti->GetMTableAndOuterTI(itf, index, outerTI);
+    auto* table = ti->GetMTableAndOuterTI(itf, index, outerTI);
+    if (table == nullptr && (ti->IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return ti->GetMTableAndOuterTISlowForLoader(itf, index, outerTI);
+    }
+    return table;
 }
 
 extern "C" void CJ_MCC_UpdateVMT(TypeInfo* ti, TypeInfo* itf, ExtensionData* extensionData)

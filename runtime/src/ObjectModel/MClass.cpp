@@ -45,6 +45,12 @@
 #endif
 
 namespace MapleRuntime {
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" U32 _CN9rt_loader23loaderTypeInfoIsSubTypeHmm(U64, U64);
+extern "C" U64 _CN9rt_loader23loaderTypeInfoGetMTableHmm(U64, U64);
+extern "C" U64 _CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm(U64, U64, U64);
+extern "C" U64 _CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm(U64, U64, U64, U64);
+#endif
 #if defined(MRT_STABLE_HIT_TEST_HOOK)
 // Test-only rendezvous.  The production build does not compile this hook;
 // the harness supplies the weak symbol from its executable when validating
@@ -1194,6 +1200,14 @@ ExtensionData* TypeInfo::FindExtensionData(TypeInfo* itf, bool searchRecursively
 
 FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    auto* table = reinterpret_cast<FuncPtr*>(_CN9rt_loader23loaderTypeInfoGetMTableHmm(
+        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf)));
+    if (table == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return GetMTableSlow(itf);
+    }
+    return table;
+#else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     FuncPtr* cached = LookupMTableWithFallback(this, itf);
     if (LIKELY(cached != nullptr)) {
@@ -1201,6 +1215,7 @@ FuncPtr* TypeInfo::GetMTable(TypeInfo* itf)
     }
 #endif
     return GetMTableSlow(itf);
+#endif
 }
 
 ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableSlow(TypeInfo* itf)
@@ -1280,8 +1295,21 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableSlow(TypeInfo* itf)
     return funcTable;
 }
 
+FuncPtr* TypeInfo::GetMTableSlowForLoader(TypeInfo* itf)
+{
+    return GetMTableSlow(itf);
+}
+
 TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    auto* outer = reinterpret_cast<TypeInfo*>(_CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm(
+        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf), index));
+    if (outer == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return GetMethodOuterTISlow(itf, index);
+    }
+    return outer;
+#else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     TypeInfo* cached = TypeInfoLookupCache::LookupOuter(this, itf, index);
     if (LIKELY(cached != nullptr)) {
@@ -1289,6 +1317,7 @@ TypeInfo* TypeInfo::GetMethodOuterTI(TypeInfo* itf, U64 index)
     }
 #endif
     return GetMethodOuterTISlow(itf, index);
+#endif
 }
 
 ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index)
@@ -1395,8 +1424,21 @@ ATTR_NO_INLINE TypeInfo* TypeInfo::GetMethodOuterTISlow(TypeInfo* itf, U64 index
     return cache(this);
 }
 
+TypeInfo* TypeInfo::GetMethodOuterTISlowForLoader(TypeInfo* itf, U64 index)
+{
+    return GetMethodOuterTISlow(itf, index);
+}
+
 FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** outerTI)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    auto* table = reinterpret_cast<FuncPtr*>(_CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm(
+        reinterpret_cast<U64>(this), reinterpret_cast<U64>(itf), index, reinterpret_cast<U64>(outerTI)));
+    if (table == nullptr && (IsGenericTypeInfo() || itf->IsGenericTypeInfo())) {
+        return GetMTableAndOuterTISlowForLoader(itf, index, outerTI);
+    }
+    return table;
+#else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     FuncPtr* cachedTable = LookupMTableWithFallback(this, itf);
     if (LIKELY(cachedTable != nullptr)) {
@@ -1408,6 +1450,7 @@ FuncPtr* TypeInfo::GetMTableAndOuterTI(TypeInfo* itf, U64 index, TypeInfo** oute
     }
 #endif
     return GetMTableAndOuterTISlow(itf, index, outerTI);
+#endif
 }
 
 ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 index, TypeInfo** outerTI)
@@ -1483,6 +1526,13 @@ ATTR_NO_INLINE FuncPtr* TypeInfo::GetMTableAndOuterTISlow(TypeInfo* itf, U64 ind
     funcTable = GetMTable(itf);
     *outerTI = GetMethodOuterTI(itf, index);
     return funcTable;
+}
+
+FuncPtr* TypeInfo::GetMTableAndOuterTISlowForLoader(TypeInfo* itf, U64 index, TypeInfo** outerTI)
+{
+    FuncPtr* table = GetMTableSlow(itf);
+    *outerTI = GetMethodOuterTISlow(itf, index);
+    return table;
 }
 
 static bool IsVariantSubType(TypeInfo* source, TypeInfo* target)
@@ -1579,6 +1629,14 @@ bool TypeInfo::IsSubType(TypeInfo* typeInfo)
     if (UNLIKELY(typeInfo == nullptr)) {
         return false;
     }
+#ifdef CJCJ_SELFHOST_LOADER
+    const bool result = _CN9rt_loader23loaderTypeInfoIsSubTypeHmm(
+        reinterpret_cast<U64>(this), reinterpret_cast<U64>(typeInfo)) != 0;
+    if (IsGenericTypeInfo() || typeInfo->IsGenericTypeInfo()) {
+        return IsSubTypeSlow(typeInfo);
+    }
+    return result;
+#else
 #if defined(MRT_HAS_TYPEINFO_LOOKUP_CACHE)
     const int cached = LookupSubTypeWithFallback(this, typeInfo);
     if (LIKELY(cached >= 0)) {
@@ -1594,6 +1652,7 @@ bool TypeInfo::IsSubType(TypeInfo* typeInfo)
     return result;
 #else
     return IsSubTypeSlow(typeInfo);
+#endif
 #endif
 }
 
@@ -1669,6 +1728,11 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
         return isSubType;
     }
     return false;
+}
+
+bool TypeInfo::IsSubTypeSlowForLoader(TypeInfo* typeInfo)
+{
+    return IsSubTypeSlow(typeInfo);
 }
 
 #ifndef CJCJ_SELFHOST_LOADER
@@ -2232,8 +2296,29 @@ struct GCTibLayoutCheck {
             "ptr/gctib offset mismatch");
     }
 };
+#endif
 
 struct ExtensionDataLayoutCheck {
+    // ExtensionData is consumed by the pure-Cangjie rt_loader leaf. Keep its
+    // packed ABI explicit even in non-interpreter production builds.
+#if UINTPTR_MAX == UINT64_MAX
+    static_assert(std::is_standard_layout<ExtensionData>::value,
+        "ExtensionData must remain standard-layout for loader offset checks");
+    static_assert(alignof(ExtensionData) == 4, "loader ExtensionData alignment");
+    static_assert(offsetof(ExtensionData, argNum) == 0, "loader ExtensionData argNum");
+    static_assert(offsetof(ExtensionData, isInterfaceTypeInfo) == 4,
+        "loader ExtensionData isInterfaceTypeInfo");
+    static_assert(offsetof(ExtensionData, flag) == 5, "loader ExtensionData flag");
+    static_assert(offsetof(ExtensionData, funcTableSize) == 6, "loader ExtensionData funcTableSize");
+    static_assert(offsetof(ExtensionData, tt) == 8, "loader ExtensionData target");
+    static_assert(offsetof(ExtensionData, interfaceTypeInfo) == 16,
+        "loader ExtensionData interfaceTypeInfo");
+    static_assert(offsetof(ExtensionData, whereCondFn) == 24, "loader ExtensionData whereCondFn");
+    static_assert(offsetof(ExtensionData, funcTable) == 32, "loader ExtensionData funcTable");
+    static_assert(sizeof(ExtensionData) == 40, "loader ExtensionData size");
+#endif
+
+#ifdef INTERPRETER_ENABLED
     // ExtensionData and DYN_ExtensionData are binary mirrors. Keep both
     // standard-layout so every named field below can be checked with offsetof.
     static void CheckInterpreterMirror()
@@ -2274,15 +2359,17 @@ struct ExtensionDataLayoutCheck {
                 __builtin_offsetof(ExtensionData, funcTable),
             "funcTable offset mismatch");
     }
-};
-
 #endif
+};
 
 struct TypeInfoLayoutCheck {
     // AOT metadata producers use the order below. The runtime compiler checks the
     // physical layout; generate-runtime-layout.py derives both indices and offsets.
     // This is the 64-bit compiler ABI; ARM32 has a distinct pointer layout.
 #if UINTPTR_MAX == UINT64_MAX
+    static_assert(std::is_standard_layout<TypeInfo>::value,
+        "TypeInfo must remain standard-layout for loader offset checks");
+    static_assert(alignof(TypeInfo) == 8, "loader TypeInfo alignment");
     static_assert(offsetof(TypeInfo, typeInfoName) == 0, "compiler TypeInfo field typeInfoName");
     static_assert(offsetof(TypeInfo, type) == 8, "compiler TypeInfo field type");
     static_assert(offsetof(TypeInfo, flag) == 9, "compiler TypeInfo field flag");
