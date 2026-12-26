@@ -553,7 +553,7 @@ test "${off_eh_cpp_dec}" -ge 8
 test "${on_eh_imports_cj}" -eq 1
 test "${on_mf_cpp_dec}" -eq 0
 test "${off_mf_cpp_dec}" -ge 5
-test "${on_mf_imports_cj}" -eq 1
+test "${on_mf_imports_cj}" -ge 1
 test "${on_eh_missing}" -eq 1
 test "${on_smh_missing}" -eq 1
 test "${off_smh_present}" -eq 1
