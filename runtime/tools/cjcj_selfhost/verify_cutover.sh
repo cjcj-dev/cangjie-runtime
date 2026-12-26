@@ -692,6 +692,36 @@ test "${om_off_cpp}" -eq "${#RT_OBJECT_MODEL_PAIRS[@]}"
 test "${om_alias}" -eq "${#RT_OBJECT_MODEL_PAIRS[@]}"
 test "${om_pkg_info}" -eq 0
 
+echo "=== [1a-loader-elf] Live CJFile metadata and generic TypeInfo fast map cutover ==="
+mapfile -t RT_LOADER_ELF_PAIRS < <(sed -n \
+    '/^set(CJCJ_SELFHOST_RT_LOADER_ELF_BINDINGS$/,/)$/s/^ *"\(.*\)")*$/\1/p' \
+    "${SCRIPT_DIR}/../../src/CjcjSelfhost/CjcjSelfhost.cmake")
+elf_syms() {
+    { find "$1/src/Loader" -name '*.cpp.o' -print0
+      find "$1/src/CMakeFiles" -name 'TypeInfoManager.cpp.o' -print0; } |
+        xargs -0 nm --defined-only | awk 'NF==3 {print $3}' | sort -u
+}
+elf_syms "${ON_BUILD}" > "${WORK_DIR}/on_elf.syms"
+elf_syms "${OFF_BUILD}" > "${WORK_DIR}/off_elf.syms"
+elf_on_cpp=0; elf_off_cpp=0; elf_alias=0
+for pair in "${RT_LOADER_ELF_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair#*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_elf.syms"  && elf_on_cpp=$((elf_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_elf.syms" && elf_off_cpp=$((elf_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && elf_alias=$((elf_alias+1)) || true
+done
+elf_on_rec=$(/usr/bin/grep -c 'CJFile24RecordNativeMetaSections' "${WORK_DIR}/on_elf.syms" || true)
+elf_off_rec=$(/usr/bin/grep -c 'CJFile24RecordNativeMetaSections' "${WORK_DIR}/off_elf.syms" || true)
+echo "  C++ definitions: ON=${elf_on_cpp} OFF=${elf_off_cpp}; ON names at rt_loader addresses=${elf_alias}/${#RT_LOADER_ELF_PAIRS[@]}; CJFile::RecordNativeMetaSections ON=${elf_on_rec} OFF=${elf_off_rec}"
+test "${#RT_LOADER_ELF_PAIRS[@]}" -ge 6
+test "${elf_on_cpp}" -eq 0
+test "${elf_off_cpp}" -eq "${#RT_LOADER_ELF_PAIRS[@]}"
+test "${elf_alias}" -eq "${#RT_LOADER_ELF_PAIRS[@]}"
+test "${elf_on_rec}" -eq 0
+test "${elf_off_rec}" -eq 1
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'

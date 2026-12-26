@@ -340,6 +340,28 @@ set(CJCJ_SELFHOST_RT_OBJECT_MODEL_PURE_EXPORTS
     _CN9rt_loader30loaderTypeInfoGetMethodOuterTIHmmm
     _CN9rt_loader33loaderTypeInfoGetMTableAndOuterTIHmmmm)
 
+# CJCJ_SELFHOST_LOADER_ELF: provide the generic `TypeInfo` interning fast map, the `TypeInfo` residence
+# ranges and the `CJFile` metadata section parsing from pure-Cangjie `rt_loader`
+# (`type_info_fast_map.cj`, `cj_file_header.cj`) and compile out the C++ bodies. Only meaningful with
+# CJCJ_SELFHOST_RUNTIME=ON; OFF keeps the C++ bodies (A/B control arm).
+option(CJCJ_SELFHOST_LOADER_ELF "Provide CJFile metadata parsing and the generic TypeInfo fast map from pure-Cangjie rt_loader" ON)
+
+# `<C++ member symbol>:<pure_cj_mangled_sym>`.
+set(CJCJ_SELFHOST_RT_LOADER_ELF_BINDINGS
+    "_ZN12MapleRuntime15TypeInfoManager20GenericTiDescFastMap17NormalizeCapacityEm:_CN9rt_loader26tiFastMapNormalizeCapacityHm"
+    "_ZN12MapleRuntime15TypeInfoManager20GenericTiDescFastMap11ComputeHashEPNS_12TypeTemplateEjPPNS_8TypeInfoE:_CN9rt_loader20tiFastMapComputeHashHmjm"
+    "_ZNK12MapleRuntime15TypeInfoManager20GenericTiDescFastMap5Entry7MatchesEmPNS_12TypeTemplateEjPPNS_8TypeInfoE:_CN9rt_loader21tiFastMapEntryMatchesHmmmjm"
+    "_ZN12MapleRuntime15TypeInfoManager20GenericTiDescFastMap11FindInTableEPNS1_5TableEmPNS_12TypeTemplateEjPPNS_8TypeInfoE:_CN9rt_loader20tiFastMapFindInTableHmmmjm"
+    "_ZN12MapleRuntime15TypeInfoManager20GenericTiDescFastMap15InsertIntoTableEPNS1_5TableEPNS1_5EntryE:_CN9rt_loader24tiFastMapInsertIntoTableHmm"
+    "_ZNK12MapleRuntime15TypeInfoManager20GenericTiDescFastMap3GetEPNS_12TypeTemplateEjPPNS_8TypeInfoERm:_CN9rt_loader12tiFastMapGetHmmjmm")
+
+# `rt_loader` functions the remaining C++ code calls by their Cangjie name.
+set(CJCJ_SELFHOST_RT_LOADER_ELF_LEAVES
+    _CN9rt_loader13tiRangesBuildHmmm
+    _CN9rt_loader14cjFileMetaLoadHmm
+    _CN9rt_loader24cjFileRecordMetaSectionsHmm
+    _CN9rt_loader25cjFileMetaSectionsContainHmmm)
+
 # Pure-Cangjie `rt_eh` exception ABI exports (`exception_state.cj`).
 set(CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
     "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
@@ -1147,8 +1169,16 @@ function(cjcj_selfhost_configure)
     if (CJCJ_SELFHOST_LOADER)
         set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS})
     endif()
+    set(_loader_elf_bindings)
+    if (CJCJ_SELFHOST_LOADER_ELF)
+        set(_loader_elf_bindings ${CJCJ_SELFHOST_RT_LOADER_ELF_BINDINGS})
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_ELF_LEAVES)
+            list(APPEND _ld_flags -u "${_sym}")
+            string(APPEND _keep_lines "${_sym}\n")
+        endforeach()
+    endif()
     foreach(_entry IN LISTS CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
-            _object_model_bindings)
+            _object_model_bindings _loader_elf_bindings)
         string(REGEX REPLACE ":.*$" "" _legacy "${_entry}")
         string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
         list(APPEND _ld_flags -u "${_cj_sym}")

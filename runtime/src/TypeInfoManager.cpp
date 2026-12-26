@@ -21,6 +21,10 @@
 #include "ObjectManager.inline.h"
 #include "Sync/Sync.h"
 
+#ifdef CJCJ_SELFHOST_LOADER_ELF
+extern "C" uint64_t _CN9rt_loader13tiRangesBuildHmmm(uint64_t src, uint64_t count, uint64_t dst);
+#endif
+
 namespace MapleRuntime {
 void TypeGCInfo::FillTypeGCInfo(TypeInfo* ti, CString &gcTibStr, U32 &curSize)
 {
@@ -166,6 +170,16 @@ TypeInfoManager::AddressRangeSnapshot* TypeInfoManager::BuildRangeSnapshot(
 {
     auto* snap = new (std::nothrow) AddressRangeSnapshot();
     CHECK_DETAIL(snap != nullptr, "fail to allocate TypeInfo range snapshot");
+#ifdef CJCJ_SELFHOST_LOADER_ELF
+    using MappedRange = std::pair<uintptr_t, size_t>;
+    static_assert(sizeof(MappedRange) == 16 && offsetof(MappedRange, first) == 0 && offsetof(MappedRange, second) == 8,
+        "mapped range layout");
+    static_assert(sizeof(AddressRange) == 16 && offsetof(AddressRange, start) == 0 && offsetof(AddressRange, end) == 8,
+        "AddressRange layout");
+    snap->ranges.resize(list.size());
+    const size_t out = _CN9rt_loader13tiRangesBuildHmmm(reinterpret_cast<uint64_t>(list.data()), list.size(),
+        reinterpret_cast<uint64_t>(snap->ranges.data()));
+#else
     snap->ranges.reserve(list.size());
     for (const auto& m : list) {
         if (m.second == 0 || m.first > UINTPTR_MAX - m.second) {
@@ -187,6 +201,7 @@ TypeInfoManager::AddressRangeSnapshot* TypeInfoManager::BuildRangeSnapshot(
             snap->ranges[out++] = snap->ranges[i];
         }
     }
+#endif
     snap->ranges.resize(out);
     return snap;
 }
@@ -997,6 +1012,7 @@ TypeInfoManager::GenericTiDescFastMap::Entry::Entry(
     }
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_ELF
 bool TypeInfoManager::GenericTiDescFastMap::Entry::Matches(
     U64 keyHash, TypeTemplate* keyTT, U32 keyArgSize, TypeInfo* keyArgs[]) const
 {
@@ -1010,6 +1026,7 @@ bool TypeInfoManager::GenericTiDescFastMap::Entry::Matches(
     }
     return true;
 }
+#endif // CJCJ_SELFHOST_LOADER_ELF
 
 TypeInfoManager::GenericTiDescFastMap::Table::Table(size_t tableCapacity)
     : capacity(tableCapacity), slots(new std::atomic<Entry*>[tableCapacity])
@@ -1025,6 +1042,7 @@ TypeInfoManager::GenericTiDescFastMap::Table::~Table()
     delete[] slots;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_ELF
 size_t TypeInfoManager::GenericTiDescFastMap::NormalizeCapacity(size_t capacity)
 {
     size_t normalized = 8;
@@ -1079,22 +1097,41 @@ TypeInfoManager::GenericTiDescFastMap::Entry* TypeInfoManager::GenericTiDescFast
     return nullptr;
 }
 
-void TypeInfoManager::GenericTiDescFastMap::InsertIntoTable(Table* table, Entry* entry)
+bool TypeInfoManager::GenericTiDescFastMap::InsertIntoTable(Table* table, Entry* entry)
 {
     size_t slot = entry->hash & (table->capacity - 1);
     for (size_t probe = 0; probe < table->capacity; ++probe) {
         if (table->slots[slot].load(std::memory_order_relaxed) == nullptr) {
             table->slots[slot].store(entry, std::memory_order_release);
             ++table->size;
-            return;
+            return true;
         }
         slot = (slot + 1) & (table->capacity - 1);
     }
-    CHECK_DETAIL(false, "generic TypeInfo fast map has no empty slot");
+    return false;
 }
+#endif // CJCJ_SELFHOST_LOADER_ELF
 
 TypeInfoManager::GenericTiDescFastMap::GenericTiDescFastMap(size_t initialCapacity)
 {
+#if defined(__LP64__)
+    // `rt_loader/src/type_info_fast_map.cj` reads these by offset.
+    static_assert(sizeof(std::atomic<Table*>) == 8 && sizeof(std::atomic<Entry*>) == 8 &&
+        sizeof(std::atomic<U64>) == 8, "fast map atomics are plain words");
+    static_assert(offsetof(GenericTiDescFastMap, activeTable) == 0, "fast map activeTable offset");
+    static_assert(offsetof(GenericTiDescFastMap, generation) == 8, "fast map generation offset");
+    static_assert(MAX_INLINE_ARGS == 3, "fast map inline arity");
+    static_assert(std::is_standard_layout<Table>::value && sizeof(Table) == 24, "fast map Table size");
+    static_assert(offsetof(Table, capacity) == 0, "fast map Table capacity offset");
+    static_assert(offsetof(Table, size) == 8, "fast map Table size offset");
+    static_assert(offsetof(Table, slots) == 16, "fast map Table slots offset");
+    static_assert(std::is_standard_layout<Entry>::value && sizeof(Entry) == 56, "fast map Entry size");
+    static_assert(offsetof(Entry, hash) == 0, "fast map Entry hash offset");
+    static_assert(offsetof(Entry, tt) == 8, "fast map Entry tt offset");
+    static_assert(offsetof(Entry, argSize) == 16, "fast map Entry argSize offset");
+    static_assert(offsetof(Entry, args) == 24, "fast map Entry args offset");
+    static_assert(offsetof(Entry, desc) == 48, "fast map Entry desc offset");
+#endif
     Table* table = new (std::nothrow) Table(NormalizeCapacity(initialCapacity));
     CHECK_DETAIL(table != nullptr, "fail to allocate initial generic TypeInfo fast map");
     tables.push_back(table);
@@ -1111,6 +1148,7 @@ TypeInfoManager::GenericTiDescFastMap::~GenericTiDescFastMap()
     }
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_ELF
 TypeInfoManager::GenericTiDesc* TypeInfoManager::GenericTiDescFastMap::Get(
     TypeTemplate* tt, U32 argSize, TypeInfo* args[], U64& observedGeneration) const
 {
@@ -1126,6 +1164,7 @@ TypeInfoManager::GenericTiDesc* TypeInfoManager::GenericTiDescFastMap::Get(
     }
     return entry == nullptr ? nullptr : entry->desc;
 }
+#endif // CJCJ_SELFHOST_LOADER_ELF
 
 void TypeInfoManager::GenericTiDescFastMap::PublishResizedTable(size_t capacity)
 {
@@ -1135,7 +1174,7 @@ void TypeInfoManager::GenericTiDescFastMap::PublishResizedTable(size_t capacity)
     for (size_t idx = 0; idx < oldTable->capacity; ++idx) {
         Entry* entry = oldTable->slots[idx].load(std::memory_order_relaxed);
         if (entry != nullptr) {
-            InsertIntoTable(newTable, entry);
+            CHECK_DETAIL(InsertIntoTable(newTable, entry), "generic TypeInfo fast map has no empty slot");
         }
     }
     tables.push_back(newTable);
@@ -1164,7 +1203,7 @@ void TypeInfoManager::GenericTiDescFastMap::Insert(
     Entry* entry = new (std::nothrow) Entry(hash, tt, argSize, args, desc);
     CHECK_DETAIL(entry != nullptr, "fail to allocate generic TypeInfo fast map entry");
     entries.push_back(entry);
-    InsertIntoTable(table, entry);
+    CHECK_DETAIL(InsertIntoTable(table, entry), "generic TypeInfo fast map has no empty slot");
 }
 
 void TypeInfoManager::GenericTiDescFastMap::Invalidate()

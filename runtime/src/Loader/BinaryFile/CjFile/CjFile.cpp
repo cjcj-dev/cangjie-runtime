@@ -11,6 +11,9 @@
 #include "Base/Types.h"
 #include "CjFileMeta.h"
 #include "Common/TypeDef.h"
+#include <cstddef>
+#include <type_traits>
+
 #include "Heap/z/zHeap.hpp"
 #include "Utils/Demangler.h"
 #ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
@@ -21,10 +24,50 @@ uint32_t _CN9rt_loader17cjHeaderTableSizeHml(uint64_t hdrAddr, int64_t idx);
 uint32_t _CN9rt_loader25cjHeaderReadGcFlagsPackedHm(uint64_t hdrAddr);
 int32_t _CN9rt_loader23cjHeaderValidateGcFlagsHm(uint64_t hdrAddr);
 const char* _CN9rt_loader22cjHeaderSdkVersionCStrHm(uint64_t hdrAddr);
+#ifdef CJCJ_SELFHOST_LOADER_ELF
+uint64_t _CN9rt_loader14cjFileMetaLoadHmm(uint64_t hdrAddr, uint64_t metaAddr);
+uint64_t _CN9rt_loader24cjFileRecordMetaSectionsHmm(uint64_t hdrAddr, uint64_t sectionsAddr);
+uint32_t _CN9rt_loader25cjFileMetaSectionsContainHmmm(uint64_t sectionsAddr, uint64_t count, uint64_t addr);
+#endif
 }
 #endif
 
 namespace MapleRuntime {
+#if defined(__LP64__)
+// `rt_loader/src/cj_file_header.cj` writes `CJFileMeta` and reads `CJFileHeaderV2` by offset.
+static_assert(std::is_standard_layout<CJFileMeta>::value && sizeof(CJFileMeta) == 200, "CJFileMeta size");
+static_assert(offsetof(CJFileMeta, stackMapTbl.stackMapTotalSize) == 0 && offsetof(CJFileMeta, stackMapTbl.stackMapBasePtr) == 8,
+    "CJFileMeta stackMapTbl offsets");
+static_assert(offsetof(CJFileMeta, typeInfoTbl.typeInfoTotalSize) == 16 && offsetof(CJFileMeta, typeInfoTbl.typeInfoBasePtr) == 24,
+    "CJFileMeta typeInfoTbl offsets");
+static_assert(offsetof(CJFileMeta, funcDescTbl.funcDescTotalSize) == 32 && offsetof(CJFileMeta, funcDescTbl.funcDescBasePtr) == 40,
+    "CJFileMeta funcDescTbl offsets");
+static_assert(offsetof(CJFileMeta, globalInitFuncTbl.globalInitFuncTotalSize) == 48 && offsetof(CJFileMeta, globalInitFuncTbl.globalInitFuncBasePtr) == 56,
+    "CJFileMeta globalInitFuncTbl offsets");
+static_assert(offsetof(CJFileMeta, gcTibTbl.gcTibTotalSize) == 64 && offsetof(CJFileMeta, gcTibTbl.gcTibBasePtr) == 72,
+    "CJFileMeta gcTibTbl offsets");
+static_assert(offsetof(CJFileMeta, extensionDataTbl.extensionDataTotalSize) == 80 && offsetof(CJFileMeta, extensionDataTbl.extensionDataBasePtr) == 88,
+    "CJFileMeta extensionDataTbl offsets");
+static_assert(offsetof(CJFileMeta, innerTyExtensionTbl.innerTyExtensionTotalSize) == 96 && offsetof(CJFileMeta, innerTyExtensionTbl.innerTyExtensionBasePtr) == 104,
+    "CJFileMeta innerTyExtensionTbl offsets");
+static_assert(offsetof(CJFileMeta, outerTyExtensionTbl.outerTyExtensionTotalSize) == 112 && offsetof(CJFileMeta, outerTyExtensionTbl.outerTyExtensionBasePtr) == 120,
+    "CJFileMeta outerTyExtensionTbl offsets");
+static_assert(offsetof(CJFileMeta, staticGITbl.staticGITotalSize) == 128 && offsetof(CJFileMeta, staticGITbl.staticGIBasePtr) == 136,
+    "CJFileMeta staticGITbl offsets");
+static_assert(offsetof(CJFileMeta, packageInfoTbl.packageInfoTotalSize) == 152 && offsetof(CJFileMeta, packageInfoTbl.packageInfoBasePtr) == 160,
+    "CJFileMeta packageInfoTbl offsets");
+static_assert(offsetof(CJFileMeta, typeExtTbl.typeExtTotalSize) == 184 && offsetof(CJFileMeta, typeExtTbl.typeExtBasePtr) == 192,
+    "CJFileMeta typeExtTbl offsets");
+static_assert(sizeof(CJGCFlagsTable) == 4 && offsetof(CJFileMeta, gcFlagsTbl) == 144 &&
+    offsetof(CJGCFlagsTable, withSafepoint) == 0 && offsetof(CJGCFlagsTable, withBarrier) == 1 &&
+    offsetof(CJGCFlagsTable, hasStackPointerMap) == 2 && offsetof(CJGCFlagsTable, stackGrowConfig) == 3,
+    "CJFileMeta gcFlagsTbl offsets");
+static_assert(offsetof(CJFileMeta, gcRootsAddr) == 168, "CJFileMeta gcRootsAddr offset");
+static_assert(offsetof(CJFileMeta, gcRootSize) == 176, "CJFileMeta gcRootSize offset");
+static_assert(sizeof(ArchUInt) == 8, "GC root slot size");
+static_assert(C_FILE_MAX == 19 && sizeof(TableRangeV2) == 16 && sizeof(CJFileHeaderV2) == 336, "CJFileHeaderV2 size");
+#endif
+
 #ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
 namespace {
 CJGCFlagsTable ReadGCFlags(Uptr address, U32 size)
@@ -53,6 +96,7 @@ void CJFile::UnregisterFile()
     }
 }
 
+#ifndef CJCJ_SELFHOST_LOADER_ELF
 void CJFile::RecordNativeMetaSections(const CJFileHeaderV2* header)
 {
     metaSectionCount = 0;
@@ -79,10 +123,18 @@ void CJFile::RecordNativeMetaSections(const CJFileHeaderV2* header)
     }
 #endif
 }
+#endif // CJCJ_SELFHOST_LOADER_ELF
 
 void CJFile::LoadNativeCJFileMeta()
 {
     Uptr begin = GetFileMetaAddr();
+#ifdef CJCJ_SELFHOST_LOADER_ELF
+    static_assert(sizeof(MetaSectionRange) == 16 && offsetof(MetaSectionRange, begin) == 0 &&
+        offsetof(MetaSectionRange, end) == 8, "MetaSectionRange layout");
+    static_assert(sizeof(metaSections) == (C_FILE_MAX + 2) * sizeof(MetaSectionRange), "metaSections capacity");
+    metaSectionCount = _CN9rt_loader24cjFileRecordMetaSectionsHmm(begin, reinterpret_cast<uint64_t>(metaSections));
+    (void)_CN9rt_loader14cjFileMetaLoadHmm(begin, reinterpret_cast<uint64_t>(&cJFileMeta));
+#else
     const auto* header = reinterpret_cast<const CJFileHeaderV2*>(begin);
     RecordNativeMetaSections(header);
 #ifdef CJCJ_SELFHOST_LOADER_EH_LEAF
@@ -164,6 +216,7 @@ void CJFile::LoadNativeCJFileMeta()
     cJFileMeta.typeExtTbl.typeExtBasePtr = reinterpret_cast<TypeExt*>(header->tables[TYPE_EXT_TABLE].begin);
     cJFileMeta.typeExtTbl.typeExtTotalSize = RangeSize(header->tables[TYPE_EXT_TABLE]);
 #endif
+#endif // CJCJ_SELFHOST_LOADER_ELF
     if (cJFileMeta.gcRootsAddr != 0 && cJFileMeta.gcRootSize != 0) {
         LoaderManager::GetInstance()->RegisterStaticRoots(cJFileMeta.gcRootsAddr, cJFileMeta.gcRootSize);
     }
@@ -241,12 +294,17 @@ const CJFileMeta& CJFile::GetCJFileMeta() const { return cJFileMeta; }
 
 bool CJFile::IsAddrInCJFile(Uptr addr) const
 {
+#ifdef CJCJ_SELFHOST_LOADER_ELF
+    return _CN9rt_loader25cjFileMetaSectionsContainHmmm(
+        reinterpret_cast<uint64_t>(metaSections), metaSectionCount, addr) != 0;
+#else
     for (size_t i = 0; i < metaSectionCount; ++i) {
         if (metaSections[i].begin <= addr && addr < metaSections[i].end) {
             return true;
         }
     }
     return false;
+#endif
 }
 
 void CJFile::GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const

@@ -281,7 +281,8 @@ private:
         static size_t NormalizeCapacity(size_t capacity);
         static U64 ComputeHash(TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
         static Entry* FindInTable(Table* table, U64 hash, TypeTemplate* tt, U32 argSize, TypeInfo* args[]);
-        static void InsertIntoTable(Table* table, Entry* entry);
+        // False when the table has no free slot.
+        static bool InsertIntoTable(Table* table, Entry* entry);
         void PublishResizedTable(size_t capacity);
 
         std::atomic<Table*> activeTable { nullptr };
