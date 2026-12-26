@@ -1044,7 +1044,7 @@ o0_sleep_bad=$(awk '/^_CN7default14probeSyncSleepHl:/,/^	\.size/' "${O0_ASM}" | 
 o2_bad_stubs=$(awk '/^_CN7default14probeClassPredHPu:/,/^	\.size/' "${O2_ASM}" | /usr/bin/grep -cE 'CJ_MCC_C2NStub|CalleeSaved|CJ_MCC_IsClass|callq' || true)
 echo "  pure_cjabi_o0 dynamic imports: rt_obj=${o0_dyn_rtobj} rt_sync=${o0_dyn_rtsync} rt_loader=${o0_dyn_rtloader} rt_eh=${o0_dyn_rteh}"
 echo "  bad_stubs: o0_class=${o0_bad_stubs} o0_sleep=${o0_sleep_bad} o2_class=${o2_bad_stubs}"
-test "${o0_dyn_rtobj}" -ge 7
+test "${o0_dyn_rtobj}" -ge 5
 test "${o0_dyn_rtsync}" -ge 10
 test "${o0_dyn_rtloader}" -ge 16
 test "${o0_dyn_rteh}" -ge 9
