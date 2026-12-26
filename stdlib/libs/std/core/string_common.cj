@@ -300,6 +300,19 @@ func checkUtf8Of4BytesWithoutException(arr: RawArray<UInt8>, startIndex: Int64, 
  */
 func checkInvalid(arr: RawArray<Byte>, startIndex: Int64, endIndex: Int64): Unit {
     var i = startIndex
+    while (i + 32 <= endIndex) {
+        if ((swarRead8(arr, i) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8(arr, i + 8) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8(arr, i + 16) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8(arr, i + 24) & 0x8080_8080_8080_8080u64) != 0u64) {
+            break
+        }
+        i += 32
+    }
+    while (i + 8 <= endIndex &&
+        (swarRead8(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
+        i += 8
+    }
     while (i < endIndex) {
         var nowByte: UInt8 = arrayGetUnchecked<UInt8>(arr, i)
         match {
@@ -321,6 +334,19 @@ func checkInvalid(arr: RawArray<Byte>, startIndex: Int64, endIndex: Int64): Unit
 @When[local_mode_api == "on"]
 func checkInvalid(arr: RawArray<Byte> @local?, startIndex: Int64, endIndex: Int64): Unit {
     var i = startIndex
+    while (i + 32 <= endIndex) {
+        if ((swarRead8Local(arr, i) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8Local(arr, i + 8) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8Local(arr, i + 16) & 0x8080_8080_8080_8080u64) != 0u64 ||
+            (swarRead8Local(arr, i + 24) & 0x8080_8080_8080_8080u64) != 0u64) {
+            break
+        }
+        i += 32
+    }
+    while (i + 8 <= endIndex &&
+        (swarRead8Local(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
+        i += 8
+    }
     while (i < endIndex) {
         var nowByte: UInt8 = arrayGetUnchecked<UInt8>(arr, i)
         match {

@@ -362,6 +362,16 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func toRuneArray(): Array<Rune> {
+        if (this.isAscii()) {
+            let runes: Array<Rune> = Array<Rune>(Int64(length), repeat: unsafe { zeroValue<Rune>() })
+            var i: Int64 = 0
+            let base = Int64(start)
+            while (i < Int64(length)) {
+                runes[i] = Rune(arrayGetUnchecked<UInt8>(myData, base + i))
+                i++
+            }
+            return runes
+        }
         let runeSize = utf8RuneSize(myData, Int64(start), Int64(length))
         let runes: Array<Rune> = Array<Rune>(runeSize, repeat: unsafe { zeroValue<Rune>() })
         var i: Int64 = Int64(start)
@@ -379,6 +389,16 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toRuneArray(this @local!): Array<Rune> @local! {
+        if (this.isAscii()) {
+            let runes: Array<Rune> @local! = Array<Rune>(Int64(length), repeat: unsafe { zeroValue2<Rune>() })
+            var i: Int64 = 0
+            let base = Int64(start)
+            while (i < Int64(length)) {
+                arraySet<Rune>(runes.rawptr, i, Rune(arrayGetUnchecked<UInt8>(myData, base + i)))
+                i++
+            }
+            return runes
+        }
         var runeSize: Int64 = 0
         for (i in Int64(length) - 1..=0 : -1) {
             if ((arrayGetUnchecked<UInt8>(myData, Int64(start) + i) & 0xC0) != 0x80) {
@@ -1538,9 +1558,16 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func toAsciiLower(): String {
-        var first = 0
+        let base = Int64(start)
+        var first: Int64 = 0
+        while (first + 8 <= size) {
+            if (swarHasByteInRange(swarRead8(myData, base + first), ASCII_A, ASCII_Z + 1)) {
+                break
+            }
+            first += 8
+        }
         while (first < size) {
-            let c = arrayGetUnchecked(myData, Int64(start) + first)
+            let c = arrayGetUnchecked<UInt8>(myData, base + first)
             if (c >= ASCII_A && c <= ASCII_Z) {
                 break
             }
@@ -1554,13 +1581,34 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (first > 0) {
             intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, Int64(start), 0, first)
         }
-        for (i in first..size) {
-            var c: UInt8 = arrayGetUnchecked(this.myData, i + Int64(start))
-            if (ASCII_A <= c && c <= ASCII_Z) {
-                arraySetUnchecked(newRawPtr, i, c + ASCII_UPPER_LOWER_DIFFERENCE)
-            } else {
-                arraySetUnchecked(newRawPtr, i, c)
+        var i = first
+        while (i + 8 <= size) {
+            let word = swarRead8(myData, base + i)
+            if (!swarHasByteInRange(word, ASCII_A, ASCII_Z + 1)) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base + i, i, 8)
+                i += 8
+                continue
             }
+            var j: Int64 = 0
+            while (j < 8) {
+                let c = arrayGetUnchecked<UInt8>(myData, base + i + j)
+                arraySetUnchecked(newRawPtr, i + j, if (ASCII_A <= c && c <= ASCII_Z) {
+                    c + ASCII_UPPER_LOWER_DIFFERENCE
+                } else {
+                    c
+                })
+                j++
+            }
+            i += 8
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + i)
+            arraySetUnchecked(newRawPtr, i, if (ASCII_A <= c && c <= ASCII_Z) {
+                c + ASCII_UPPER_LOWER_DIFFERENCE
+            } else {
+                c
+            })
+            i++
         }
         return String(newRawPtr, 0, length)
     }
@@ -1568,16 +1616,57 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toAsciiLower(this @local!): String @local! {
+        let base = Int64(start)
+        var first: Int64 = 0
+        while (first + 8 <= size) {
+            if (swarHasByteInRange(swarRead8Local(myData, base + first), ASCII_A, ASCII_Z + 1)) {
+                break
+            }
+            first += 8
+        }
+        while (first < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + first)
+            if (c >= ASCII_A && c <= ASCII_Z) {
+                break
+            }
+            first++
+        }
+        if (first == size) {
+            return this
+        }
         let newRawPtr = rawArrayAllocate2<UInt8>(this.size)
         rawArrayInitByValue(newRawPtr, this.size, 0)
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in Int64(length) - 1..=0 : -1) {
-            var c = arrayGetUnchecked(this.myData, i + Int64(start))
-            if (ASCII_A <= c && c <= ASCII_Z) {
-                arraySetUnchecked(newRawPtr, i, c + ASCII_UPPER_LOWER_DIFFERENCE)
-            } else {
-                arraySetUnchecked(newRawPtr, i, c)
+        if (first > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base, 0, first)
+        }
+        var i = first
+        while (i + 8 <= size) {
+            let word = swarRead8Local(myData, base + i)
+            if (!swarHasByteInRange(word, ASCII_A, ASCII_Z + 1)) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base + i, i, 8)
+                i += 8
+                continue
             }
+            var j: Int64 = 0
+            while (j < 8) {
+                let c = arrayGetUnchecked<UInt8>(myData, base + i + j)
+                arraySetUnchecked(newRawPtr, i + j, if (ASCII_A <= c && c <= ASCII_Z) {
+                    c + ASCII_UPPER_LOWER_DIFFERENCE
+                } else {
+                    c
+                })
+                j++
+            }
+            i += 8
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + i)
+            arraySetUnchecked(newRawPtr, i, if (ASCII_A <= c && c <= ASCII_Z) {
+                c + ASCII_UPPER_LOWER_DIFFERENCE
+            } else {
+                c
+            })
+            i++
         }
         String(newRawPtr, 0, length)
     }
@@ -1585,16 +1674,57 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func toAsciiUpper(): String {
+        let base = Int64(start)
+        var first: Int64 = 0
+        while (first + 8 <= size) {
+            if (swarHasByteInRange(swarRead8(myData, base + first), ASCII_a, ASCII_z + 1)) {
+                break
+            }
+            first += 8
+        }
+        while (first < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + first)
+            if (c >= ASCII_a && c <= ASCII_z) {
+                break
+            }
+            first++
+        }
+        if (first == size) {
+            return this
+        }
         let newRawPtr = rawArrayAllocate<UInt8>(this.size)
         rawArrayInitByValue(newRawPtr, this.size, 0)
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in Int64(length) - 1..=0 : -1) {
-            var c: UInt8 = arrayGetUnchecked(this.myData, i + Int64(start))
-            if (ASCII_a <= c && c <= ASCII_z) {
-                arraySetUnchecked(newRawPtr, i, c - ASCII_UPPER_LOWER_DIFFERENCE)
-            } else {
-                arraySetUnchecked(newRawPtr, i, c)
+        if (first > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base, 0, first)
+        }
+        var i = first
+        while (i + 8 <= size) {
+            let word = swarRead8(myData, base + i)
+            if (!swarHasByteInRange(word, ASCII_a, ASCII_z + 1)) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base + i, i, 8)
+                i += 8
+                continue
             }
+            var j: Int64 = 0
+            while (j < 8) {
+                let c = arrayGetUnchecked<UInt8>(myData, base + i + j)
+                arraySetUnchecked(newRawPtr, i + j, if (ASCII_a <= c && c <= ASCII_z) {
+                    c - ASCII_UPPER_LOWER_DIFFERENCE
+                } else {
+                    c
+                })
+                j++
+            }
+            i += 8
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + i)
+            arraySetUnchecked(newRawPtr, i, if (ASCII_a <= c && c <= ASCII_z) {
+                c - ASCII_UPPER_LOWER_DIFFERENCE
+            } else {
+                c
+            })
+            i++
         }
         return String(newRawPtr, 0, length)
     }
@@ -1602,16 +1732,57 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func toAsciiUpper(this @local!): String @local! {
+        let base = Int64(start)
+        var first: Int64 = 0
+        while (first + 8 <= size) {
+            if (swarHasByteInRange(swarRead8Local(myData, base + first), ASCII_a, ASCII_z + 1)) {
+                break
+            }
+            first += 8
+        }
+        while (first < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + first)
+            if (c >= ASCII_a && c <= ASCII_z) {
+                break
+            }
+            first++
+        }
+        if (first == size) {
+            return this
+        }
         let newRawPtr = rawArrayAllocate2<UInt8>(this.size)
         rawArrayInitByValue(newRawPtr, this.size, 0)
-        /* Back-to-front traversal can reduce boundary checks and improve performance */
-        for (i in Int64(length) - 1..=0 : -1) {
-            var c = arrayGetUnchecked(this.myData, i + Int64(start))
-            if (ASCII_a <= c && c <= ASCII_z) {
-                arraySetUnchecked(newRawPtr, i, c - ASCII_UPPER_LOWER_DIFFERENCE)
-            } else {
-                arraySetUnchecked(newRawPtr, i, c)
+        if (first > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base, 0, first)
+        }
+        var i = first
+        while (i + 8 <= size) {
+            let word = swarRead8Local(myData, base + i)
+            if (!swarHasByteInRange(word, ASCII_a, ASCII_z + 1)) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base + i, i, 8)
+                i += 8
+                continue
             }
+            var j: Int64 = 0
+            while (j < 8) {
+                let c = arrayGetUnchecked<UInt8>(myData, base + i + j)
+                arraySetUnchecked(newRawPtr, i + j, if (ASCII_a <= c && c <= ASCII_z) {
+                    c - ASCII_UPPER_LOWER_DIFFERENCE
+                } else {
+                    c
+                })
+                j++
+            }
+            i += 8
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked<UInt8>(myData, base + i)
+            arraySetUnchecked(newRawPtr, i, if (ASCII_a <= c && c <= ASCII_z) {
+                c - ASCII_UPPER_LOWER_DIFFERENCE
+            } else {
+                c
+            })
+            i++
         }
         String(newRawPtr, 0, length)
     }
@@ -1687,73 +1858,73 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @OverflowWrapping
     public func trimAsciiStart(): String {
-        var start: Int64 = 0
-        var foundFirst: Bool = false
-        for (i in 0..size) {
-            if (!arrayGetUnchecked(myData, i + Int64(this.start)).isAsciiWhiteSpace()) {
-                start = i
-                foundFirst = true
-                break
-            }
+        let base = Int64(this.start)
+        var trimStart: Int64 = 0
+        while (trimStart + 8 <= size &&
+            swarAsciiWhitespaceFlags(swarRead8(myData, base + trimStart)) == 0x0101_0101_0101_0101u64) {
+            trimStart += 8
         }
-        if (!foundFirst) {
+        while (trimStart < size && arrayGetUnchecked<UInt8>(myData, base + trimStart).isAsciiWhiteSpace()) {
+            trimStart++
+        }
+        if (trimStart == size) {
             return String.empty
         }
-        String(myData, this.start + UInt32(start), length - UInt32(start))
+        String(myData, this.start + UInt32(trimStart), length - UInt32(trimStart))
     }
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func trimAsciiStart(this @local!): String @local! {
-        var start: Int64 = 0
-        var foundFirst: Bool = false
-        for (i in 0..size) {
-            if (!arrayGetUnchecked(myData, i + Int64(this.start)).isAsciiWhiteSpace()) {
-                start = i
-                foundFirst = true
-                break
-            }
+        let base = Int64(this.start)
+        var trimStart: Int64 = 0
+        while (trimStart + 8 <= size &&
+            swarAsciiWhitespaceFlags(swarRead8Local(myData, base + trimStart)) == 0x0101_0101_0101_0101u64) {
+            trimStart += 8
         }
-        if (!foundFirst) {
+        while (trimStart < size && arrayGetUnchecked<UInt8>(myData, base + trimStart).isAsciiWhiteSpace()) {
+            trimStart++
+        }
+        if (trimStart == size) {
             return String() @local!
         }
-        String(myData, this.start + UInt32(start), length - UInt32(start))
+        String(myData, this.start + UInt32(trimStart), length - UInt32(trimStart))
     }
 
     @Frozen
     @OverflowWrapping
     public func trimAsciiEnd(): String {
-        var end: Int64 = size - 1
-        var foundLast: Bool = false
-        for (i in end..-1 : -1) {
-            if (!arrayGetUnchecked(myData, i + Int64(this.start)).isAsciiWhiteSpace()) {
-                end = i
-                foundLast = true
-                break
-            }
+        let base = Int64(this.start)
+        var trimEnd = size
+        while (trimEnd >= 8 &&
+            swarAsciiWhitespaceFlags(swarRead8(myData, base + trimEnd - 8)) == 0x0101_0101_0101_0101u64) {
+            trimEnd -= 8
         }
-        if (!foundLast) {
+        while (trimEnd > 0 && arrayGetUnchecked<UInt8>(myData, base + trimEnd - 1).isAsciiWhiteSpace()) {
+            trimEnd--
+        }
+        if (trimEnd == 0) {
             return String.empty
         }
-        String(myData, this.start, UInt32(end) + 1)
+        String(myData, this.start, UInt32(trimEnd))
     }
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave func trimAsciiEnd(this @local!): String @local! {
-        var end: Int64 = size - 1
-        var foundLast: Bool = false
-        for (i in end..-1 : -1) {
-            if (!arrayGetUnchecked(myData, i + Int64(this.start)).isAsciiWhiteSpace()) {
-                end = i
-                foundLast = true
-                break
-            }
+        let base = Int64(this.start)
+        var trimEnd = size
+        while (trimEnd >= 8 &&
+            swarAsciiWhitespaceFlags(swarRead8Local(myData, base + trimEnd - 8)) == 0x0101_0101_0101_0101u64) {
+            trimEnd -= 8
         }
-        if (!foundLast) {
+        while (trimEnd > 0 && arrayGetUnchecked<UInt8>(myData, base + trimEnd - 1).isAsciiWhiteSpace()) {
+            trimEnd--
+        }
+        if (trimEnd == 0) {
             return String() @local!
         }
-        String(myData, this.start, UInt32(end) + 1)
+        String(myData, this.start, UInt32(trimEnd))
     }
 
     @Frozen
@@ -4035,6 +4206,35 @@ func swarSplat(b: UInt8): UInt64 {
     return UInt64(b) * SWAR_ONES
 }
 
+// Checks one packed word exactly. The byte extraction avoids cross-byte borrow
+// in packed subtraction while keeping the common no-letter path bulk-copyable.
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarHasByteInRange(x: UInt64, lo: UInt8, hi: UInt8): Bool {
+    var i: Int64 = 0
+    while (i < 8) {
+        let b = UInt8(x >> UInt64(i * 8))
+        if (b >= lo && b < hi) {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+@When[backend == "cjnative"]
+@Frozen
+@OverflowWrapping
+func swarAsciiWhitespaceFlags(x: UInt64): UInt64 {
+    return swarZeroByteFlags(x ^ swarSplat(b' ')) |
+        swarZeroByteFlags(x ^ swarSplat(b'\t')) |
+        swarZeroByteFlags(x ^ swarSplat(b'\n')) |
+        swarZeroByteFlags(x ^ swarSplat(b'\r')) |
+        swarZeroByteFlags(x ^ swarSplat(b'\v')) |
+        swarZeroByteFlags(x ^ swarSplat(b'\f'))
+}
+
 // Cheaper than swarZeroByteFlags(x) != 0, but does not tell which byte is zero.
 @When[backend == "cjnative"]
 @Frozen
@@ -4130,6 +4330,22 @@ func utf8RuneSize(arr: RawArray<UInt8>, start: Int64, length: Int64): Int64 {
     var pos = start
     var contTotal: Int64 = 0
     if (length >= 8) {
+        while (pos + 32 <= end) {
+            if ((swarRead8(arr, pos) & 0x8080_8080_8080_8080u64) != 0u64 ||
+                (swarRead8(arr, pos + 8) & 0x8080_8080_8080_8080u64) != 0u64 ||
+                (swarRead8(arr, pos + 16) & 0x8080_8080_8080_8080u64) != 0u64 ||
+                (swarRead8(arr, pos + 24) & 0x8080_8080_8080_8080u64) != 0u64) {
+                break
+            }
+            pos += 32
+        }
+        while (pos + 8 <= end &&
+            (swarRead8(arr, pos) & 0x8080_8080_8080_8080u64) == 0u64) {
+            pos += 8
+        }
+        if (pos == end) {
+            return length
+        }
         var acc: UInt64 = 0u64
         var words: Int64 = 0
         while (pos + 8 <= end) {
