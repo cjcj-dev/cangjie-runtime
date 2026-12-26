@@ -20,7 +20,7 @@ extern "C" uint64_t CJCJ_ZLiveMapLiveGet(const uint64_t* map, const uint64_t* bi
 // Bit 0: newly marked. Bit 1: the caller must account the object as live.
 extern "C" uint64_t CJCJ_ZLiveMapLiveSet(uint64_t* map, uint64_t* bitmap, uint64_t bitmapBits,
                                          uint64_t index, bool finalizable);
-extern "C" bool CJCJ_ZLiveMapLiveInc(uint32_t*, uint64_t*, uint32_t, uint64_t);
+extern "C" uint64_t CJCJ_ZLiveMapLiveInc(uint32_t*, uint64_t*, uint32_t, uint64_t);
 #endif
 
 namespace MapleRuntime {

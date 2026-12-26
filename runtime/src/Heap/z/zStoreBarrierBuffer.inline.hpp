@@ -8,8 +8,8 @@ namespace MapleRuntime {
 inline void StoreBarrierBuffer::add(volatile zpointer* p, zpointer prev)
 {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-    if (!CJCJ_ZStoreBarrierBufferLiveTryPush(reinterpret_cast<const uint8_t*>(this),
-                                             reinterpret_cast<uint64_t>(p), static_cast<uint64_t>(prev))) {
+    if (CJCJ_ZStoreBarrierBufferLiveTryPush(reinterpret_cast<const uint8_t*>(this),
+                                             reinterpret_cast<uint64_t>(p), static_cast<uint64_t>(prev)) == 0) {
         Flush();
         (void)CJCJ_ZStoreBarrierBufferLiveTryPush(reinterpret_cast<const uint8_t*>(this),
                                                   reinterpret_cast<uint64_t>(p), static_cast<uint64_t>(prev));

@@ -436,12 +436,46 @@ bool ZMark::RebalanceWork(MarkContext& context, size_t workerId)
     return ZAbort::should_abort() || (gcWorkers != nullptr && gcWorkers->should_worker_resize());
 }
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+// Marks every parked object. Returns whether there was one, since marking it may have pushed new work.
+bool ZMark::MarkDeferred(MarkContext& context)
+{
+    MarkLiveCache& cache = context.Cache();
+    cache.SetDefersMarks(false);
+    bool any = false;
+    uint64_t address = 0;
+    ZPage* page = nullptr;
+    while (cache.TakeDeferredMark(address, page)) {
+        any = true;
+        MarkObject<false, true, true, false>(to_zaddress(address), page, &context.Stacks(), &cache);
+    }
+    return any;
+}
+#endif
+
 bool ZMark::Drain(MarkContext& context, size_t workerId)
 {
     MarkStackEntry entry;
     size_t processed = 0;
     context.SetStripe(stripes.StripeForWorker(nworkers, workerId));
     context.SetNStripes(stripes.NStripes());
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    // Parked objects count as this worker's work: the ring is empty whenever Drain returns, so stealing,
+    // termination and worker resizing never see a stack that looks empty while marks are outstanding.
+    do {
+        context.Cache().SetDefersMarks(true);
+        while (context.Stacks().Pop(smr, workerId, stripes, context.Stripe(), entry)) {
+            MarkAndFollow(context, entry);
+            if ((processed++ & 31) == 0 && RebalanceWork(context, workerId)) {
+                if (MarkDeferred(context)) {
+                    (void)context.Stacks().Flush(stripes);
+                }
+                return false;
+            }
+        }
+    } while (MarkDeferred(context));
+    return true;
+#else
     while (context.Stacks().Pop(smr, workerId, stripes, context.Stripe(), entry)) {
         MarkAndFollow(context, entry);
         if ((processed++ & 31) == 0 && RebalanceWork(context, workerId)) {
@@ -449,6 +483,7 @@ bool ZMark::Drain(MarkContext& context, size_t workerId)
         }
     }
     return true;
+#endif
 }
 
 bool ZMark::FollowWork(bool partial)

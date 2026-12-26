@@ -14,12 +14,12 @@
 #include <atomic>
 
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-extern "C" bool CJCJ_ZRememberedSetLiveTest(const uint64_t*, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZRememberedSetLiveSet(const uint64_t*, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZRememberedSetLiveClear(const uint64_t*, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZRememberedSetLiveClearRange(const uint64_t*, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveTest(const uint64_t*, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveSet(const uint64_t*, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveClear(const uint64_t*, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveClearRange(const uint64_t*, uint64_t, uint64_t, uint64_t);
 extern "C" uint64_t CJCJ_ZRememberedSetLiveNext(const uint64_t*, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZRememberedSetLiveCopyAndClear(const uint64_t*, const uint64_t*, uint64_t);
+extern "C" uint64_t CJCJ_ZRememberedSetLiveCopyAndClear(const uint64_t*, const uint64_t*, uint64_t);
 #endif
 
 namespace MapleRuntime {

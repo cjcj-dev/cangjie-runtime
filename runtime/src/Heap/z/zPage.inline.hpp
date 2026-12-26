@@ -210,6 +210,12 @@ inline bool ZPage::mark_object(zaddress addr, bool finalizable, bool& inc_live)
     return livemap().set(generation_id(), index, finalizable, inc_live);
 }
 
+// Address of the bitmap word that holds the mark bits of addr. Only a prefetch hint: the bitmap may not exist yet.
+inline uint64_t ZPage::livemap_word_address(zaddress addr) const
+{
+    return reinterpret_cast<uint64_t>(livemap().raw_bitmap()) + (bit_index(addr) >> 6) * sizeof(uint64_t);
+}
+
 inline void ZPage::prefetch_livemap(zaddress addr) const
 {
     livemap().prefetch_bit(bit_index(addr));

@@ -66,7 +66,7 @@ MarkStackEntry MarkStripeStack::Pop()
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
     uint64_t raw = 0;
     // Fails on an empty stack, so no separate IsEmpty() call.
-    CHECK_DETAIL(CJCJ_ZMarkStackPopRaw(reinterpret_cast<uint64_t>(this), &raw),
+    CHECK_DETAIL(CJCJ_ZMarkStackPopRaw(reinterpret_cast<uint64_t>(this), &raw) != 0,
                  "failed to pop mark stack entry");
     return MarkStackEntry::FromRaw(raw);
 #else

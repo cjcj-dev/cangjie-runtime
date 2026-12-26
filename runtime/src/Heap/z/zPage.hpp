@@ -180,6 +180,7 @@ public:
     bool is_marked() const;
 
     BitMap::idx_t bit_index(zaddress addr) const;
+    uint64_t livemap_word_address(zaddress addr) const;
     zoffset offset_from_bit_index(BitMap::idx_t index) const;
     BaseObject* object_from_bit_index(BitMap::idx_t index) const;
 

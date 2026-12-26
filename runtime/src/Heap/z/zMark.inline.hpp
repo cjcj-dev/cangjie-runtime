@@ -27,6 +27,19 @@ inline void ZMark::MarkObject(zaddress address, ZPage* page, MarkThreadLocalStac
         return;
     }
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    if constexpr (gcThread && follow && !finalizable && !resurrect) {
+        // Prefetch this object's mark bits and mark the one parked longest instead.
+        if (cache != nullptr && cache->DefersMarks()) {
+            uint64_t parked = raw(address);
+            if (!cache->DeferMark(parked, page, page->livemap_word_address(address))) {
+                return;
+            }
+            address = to_zaddress(parked);
+        }
+    }
+#endif
+
     const bool markBeforePush = gcThread;
     bool incLive = false;
     if (markBeforePush) {

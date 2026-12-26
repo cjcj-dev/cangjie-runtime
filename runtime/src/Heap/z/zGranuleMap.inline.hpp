@@ -9,10 +9,10 @@
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
 extern "C" uint64_t CJCJ_ZGranuleMapLiveGet(const uint64_t*, uint64_t, uint64_t);
 extern "C" uint64_t CJCJ_ZGranuleMapLiveGetAcquire(const uint64_t*, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZGranuleMapLivePut(const uint64_t*, uint64_t, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZGranuleMapLiveReleasePut(const uint64_t*, uint64_t, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZGranuleMapLivePutRange(const uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZGranuleMapLiveReleasePutRange(const uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZGranuleMapLivePut(const uint64_t*, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZGranuleMapLiveReleasePut(const uint64_t*, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZGranuleMapLivePutRange(const uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZGranuleMapLiveReleasePutRange(const uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t);
 #endif
 
 namespace MapleRuntime {

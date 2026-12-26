@@ -35,12 +35,12 @@ struct MarkStripeStackLayoutProbe;
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
 extern "C" uint64_t CJCJ_ZMarkStackCreate(bool);
 extern "C" uint64_t CJCJ_ZMarkStackDestroy(uint64_t);
-extern "C" bool CJCJ_ZMarkStackIsEmpty(uint64_t);
-extern "C" bool CJCJ_ZMarkStackIsFull(uint64_t);
+extern "C" uint64_t CJCJ_ZMarkStackIsEmpty(uint64_t);
+extern "C" uint64_t CJCJ_ZMarkStackIsFull(uint64_t);
 extern "C" size_t CJCJ_ZMarkStackSize(uint64_t);
 extern "C" size_t CJCJ_ZMarkStackCapacity(uint64_t);
-extern "C" bool CJCJ_ZMarkStackPushRaw(uint64_t, uint64_t);
-extern "C" bool CJCJ_ZMarkStackPopRaw(uint64_t, uint64_t*);
+extern "C" uint64_t CJCJ_ZMarkStackPushRaw(uint64_t, uint64_t);
+extern "C" uint64_t CJCJ_ZMarkStackPopRaw(uint64_t, uint64_t*);
 #endif
 
 class BaseObject;
@@ -58,7 +58,7 @@ public:
     bool IsEmpty() const
     {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-        return CJCJ_ZMarkStackIsEmpty(reinterpret_cast<uint64_t>(this));
+        return CJCJ_ZMarkStackIsEmpty(reinterpret_cast<uint64_t>(this)) != 0;
 #else
         return top == 0;
 #endif
@@ -66,7 +66,7 @@ public:
     bool IsFull() const
     {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-        return CJCJ_ZMarkStackIsFull(reinterpret_cast<uint64_t>(this));
+        return CJCJ_ZMarkStackIsFull(reinterpret_cast<uint64_t>(this)) != 0;
 #else
         return top == entries.length();
 #endif
@@ -77,7 +77,7 @@ public:
     {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
         // Fails on a full stack, so no separate IsFull() call.
-        CHECK_DETAIL(CJCJ_ZMarkStackPushRaw(reinterpret_cast<uint64_t>(this), entry.raw()),
+        CHECK_DETAIL(CJCJ_ZMarkStackPushRaw(reinterpret_cast<uint64_t>(this), entry.raw()) != 0,
                      "failed to push mark stack entry");
 #else
         CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");

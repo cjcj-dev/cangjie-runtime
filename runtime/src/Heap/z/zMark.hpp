@@ -123,6 +123,9 @@ public:
     bool FollowWork(bool partial);
     bool FollowWork(MarkContext& context, bool partial);
     bool Drain(MarkContext& context, size_t workerId);
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    bool MarkDeferred(MarkContext& context);
+#endif
 
 
 private:

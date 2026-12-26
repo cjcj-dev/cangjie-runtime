@@ -778,6 +778,8 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZLiveMapLiveGet:_CN6rt_zgc15zLiveMapLiveGetHPmPmmmj"
     "CJCJ_ZLiveMapLiveSet:_CN6rt_zgc15zLiveMapLiveSetHPmPmmmb"
     "CJCJ_ZLiveMapLiveInc:_CN6rt_zgc15zLiveMapLiveIncHPjPmjm"
+    "CJCJ_ZMarkPrefetchRingSwap:_CN6rt_zgc21zMarkPrefetchRingSwapHPmmmm"
+    "CJCJ_ZMarkPrefetchRingTake:_CN6rt_zgc21zMarkPrefetchRingTakeHPm"
     "CJCJ_ZStoreBarrierBufferLiveCurrent:_CN6rt_zgc30zStoreBarrierBufferLiveCurrentHPh"
     "CJCJ_ZStoreBarrierBufferLivePending:_CN6rt_zgc30zStoreBarrierBufferLivePendingHPh"
     "CJCJ_ZStoreBarrierBufferLiveTryPush:_CN6rt_zgc30zStoreBarrierBufferLiveTryPushHPhmm"
