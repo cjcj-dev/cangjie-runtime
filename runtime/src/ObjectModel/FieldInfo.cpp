@@ -19,7 +19,9 @@ namespace MapleRuntime {
 // CompilerCalls.h also defines TU-local aliases; declare the shared accessor here.
 extern "C" void MCC_WriteRefField(ObjectPtr ref, ObjectPtr obj, RefField<false>* field);
 
+#ifndef CJCJ_SELFHOST_LOADER
 U32 InstanceFieldInfo::GetModifier() const { return modifier; }
+#endif
 
 const char* InstanceFieldInfo::GetName(TypeInfo* declaringTypeInfo) const
 {

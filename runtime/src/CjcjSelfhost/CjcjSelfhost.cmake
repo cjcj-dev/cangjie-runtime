@@ -278,6 +278,59 @@ set(CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS
     "CJ_MCC_GetEnumConstructorInfo:_CN9rt_loader28loaderGetEnumConstructorInfoHPuj"
     "CJ_MCC_GetEnumConstructorName:_CN9rt_loader28loaderGetEnumConstructorNameHPu")
 
+# CJCJ_SELFHOST_LOADER: provide `ObjectModel` metadata accessors from pure-Cangjie `rt_loader`
+# (`object_model.cj`) and compile out the C++ bodies. Only meaningful with
+# CJCJ_SELFHOST_RUNTIME=ON; OFF keeps the C++ bodies (A/B control arm).
+option(CJCJ_SELFHOST_LOADER "Provide ObjectModel metadata accessors from pure-Cangjie rt_loader" ON)
+
+# `<C++ member symbol>:<pure_cj_mangled_sym>`.
+set(CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS
+    "_ZN12MapleRuntime11PackageInfo11GetTypeInfoEPKc:_CN9rt_loader26omPackageGetTypeInfoByNameHmm"
+    "_ZN12MapleRuntime11PackageInfo15GetTypeTemplateEPKc:_CN9rt_loader30omPackageGetTypeTemplateByNameHmm"
+    "_ZN12MapleRuntime11PackageInfo11GetTypeInfoEj:_CN9rt_loader20omPackageGetTypeInfoHmj"
+    "_ZN12MapleRuntime11PackageInfo19GetGlobalMethodInfoEj:_CN9rt_loader28omPackageGetGlobalMethodInfoHmj"
+    "_ZN12MapleRuntime11PackageInfo18GetGlobalFieldInfoEj:_CN9rt_loader27omPackageGetGlobalFieldInfoHmj"
+    "_ZN12MapleRuntime11ReflectInfo13SetFieldNamesEPNS_10FieldNamesE:_CN9rt_loader22omReflectSetFieldNamesHmm"
+    "_ZN12MapleRuntime11ReflectInfo21SetInstanceMethodInfoEjPNS_10MethodInfoE:_CN9rt_loader30omReflectSetInstanceMethodInfoHmjm"
+    "_ZN12MapleRuntime11ReflectInfo19SetStaticMethodInfoEjPNS_10MethodInfoE:_CN9rt_loader28omReflectSetStaticMethodInfoHmjm"
+    "_ZNK12MapleRuntime11ReflectInfo12GetFieldNameEj:_CN9rt_loader21omReflectGetFieldNameHmj"
+    "_ZN12MapleRuntime11ReflectInfo20GetInstanceFieldInfoEj:_CN9rt_loader29omReflectGetInstanceFieldInfoHmj"
+    "_ZN12MapleRuntime11ReflectInfo18GetStaticFieldInfoEj:_CN9rt_loader27omReflectGetStaticFieldInfoHmj"
+    "_ZNK12MapleRuntime11ReflectInfo21GetInstanceMethodInfoEj:_CN9rt_loader30omReflectGetInstanceMethodInfoHmj"
+    "_ZN12MapleRuntime11ReflectInfo19GetStaticMethodInfoEj:_CN9rt_loader28omReflectGetStaticMethodInfoHmj"
+    "_ZNK12MapleRuntime11ReflectInfo17GetReflectVersionEv:_CN9rt_loader26omReflectGetReflectVersionHm"
+    "_ZNK12MapleRuntime8EnumInfo17GetReflectVersionEv:_CN9rt_loader23omEnumGetReflectVersionHm"
+    "_ZNK12MapleRuntime8EnumInfo21GetInstanceMethodInfoEj:_CN9rt_loader27omEnumGetInstanceMethodInfoHmj"
+    "_ZN12MapleRuntime8EnumInfo19GetStaticMethodInfoEj:_CN9rt_loader25omEnumGetStaticMethodInfoHmj"
+    "_ZN12MapleRuntime8EnumInfo21SetInstanceMethodInfoEjPNS_10MethodInfoE:_CN9rt_loader27omEnumSetInstanceMethodInfoHmjm"
+    "_ZN12MapleRuntime8EnumInfo19SetStaticMethodInfoEjPNS_10MethodInfoE:_CN9rt_loader25omEnumSetStaticMethodInfoHmjm"
+    "_ZN12MapleRuntime13EnumDebugInfo12SetEnumCtorsEPv:_CN9rt_loader23omEnumDebugSetEnumCtorsHmm"
+    "_ZNK12MapleRuntime12TypeTemplate15ReflectIsEnableEv:_CN9rt_loader25omTemplateReflectIsEnableHm"
+    "_ZNK12MapleRuntime12TypeTemplate10IsEnumCtorEv:_CN9rt_loader20omTemplateIsEnumCtorHm"
+    "_ZNK12MapleRuntime8TypeInfo14GetReflectInfoEv:_CN9rt_loader20omTypeGetReflectInfoHm"
+    "_ZNK12MapleRuntime8TypeInfo15ReflectIsEnableEv:_CN9rt_loader21omTypeReflectIsEnableHm"
+    "_ZNK12MapleRuntime8TypeInfo20GetReflectionVersionEv:_CN9rt_loader26omTypeGetReflectionVersionHm"
+    "_ZNK12MapleRuntime8TypeInfo11GetModifierEv:_CN9rt_loader17omTypeGetModifierHm"
+    "_ZN12MapleRuntime8TypeInfo18SetFlagHasRefFieldEv:_CN9rt_loader24omTypeSetFlagHasRefFieldHm"
+    "_ZNK12MapleRuntime8TypeInfo10IsEnumCtorEv:_CN9rt_loader16omTypeIsEnumCtorHm"
+    "_ZNK12MapleRuntime8TypeInfo17GetFinalizeMethodEv:_CN9rt_loader23omTypeGetFinalizeMethodHm"
+    "_ZN12MapleRuntime8TypeInfo26GetNumOfInstanceFieldInfosEv:_CN9rt_loader32omTypeGetNumOfInstanceFieldInfosHm"
+    "_ZN12MapleRuntime8TypeInfo24GetNumOfStaticFieldInfosEv:_CN9rt_loader30omTypeGetNumOfStaticFieldInfosHm"
+    "_ZN12MapleRuntime8TypeInfo27GetNumOfInstanceMethodInfosEv:_CN9rt_loader33omTypeGetNumOfInstanceMethodInfosHm"
+    "_ZN12MapleRuntime8TypeInfo25GetNumOfStaticMethodInfosEv:_CN9rt_loader31omTypeGetNumOfStaticMethodInfosHm"
+    "_ZN12MapleRuntime8TypeInfo20GetInstanceFieldInfoEj:_CN9rt_loader26omTypeGetInstanceFieldInfoHmj"
+    "_ZN12MapleRuntime8TypeInfo18GetStaticFieldInfoEj:_CN9rt_loader24omTypeGetStaticFieldInfoHmj"
+    "_ZN12MapleRuntime8TypeInfo21GetInstanceMethodInfoEj:_CN9rt_loader27omTypeGetInstanceMethodInfoHmj"
+    "_ZN12MapleRuntime8TypeInfo19GetStaticMethodInfoEj:_CN9rt_loader25omTypeGetStaticMethodInfoHmj"
+    "_ZNK12MapleRuntime17InstanceFieldInfo11GetModifierEv:_CN9rt_loader26omInstanceFieldGetModifierHm"
+    "_ZN12MapleRuntime10MethodInfo13GetEntryPointEv:_CN9rt_loader21omMethodGetEntryPointHm"
+    "_ZN12MapleRuntime10MethodInfo7HasSRetEv:_CN9rt_loader15omMethodHasSRetHm"
+    "_ZN12MapleRuntime10MethodInfo13SetMethodNameEPKc:_CN9rt_loader21omMethodSetMethodNameHmm"
+    "_ZN12MapleRuntime10MethodInfo23SetActualParameterInfosEm:_CN9rt_loader31omMethodSetActualParameterInfosHmm"
+    "_ZN12MapleRuntime10MethodInfo24SetGenericParameterInfosEm:_CN9rt_loader32omMethodSetGenericParameterInfosHmm"
+    "_ZN12MapleRuntime10MethodInfo23GetGenericParameterInfoEj:_CN9rt_loader31omMethodGetGenericParameterInfoHmj"
+    "_ZN12MapleRuntime13ParameterInfo7SetNameEPKc:_CN9rt_loader18omParameterSetNameHmm")
+
 # Pure-Cangjie `rt_eh` exception ABI exports (`exception_state.cj`).
 set(CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
     "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
@@ -1081,7 +1134,12 @@ function(cjcj_selfhost_configure)
         string(APPEND _keep_lines "${_stub}\n")
     endforeach()
 
-    foreach(_entry IN LISTS CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS)
+    set(_object_model_bindings)
+    if (CJCJ_SELFHOST_LOADER)
+        set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS})
+    endif()
+    foreach(_entry IN LISTS CJCJ_SELFHOST_RT_LOADER_ALIAS_EXPORTS CJCJ_SELFHOST_RT_EH_ALIAS_EXPORTS
+            _object_model_bindings)
         string(REGEX REPLACE ":.*$" "" _legacy "${_entry}")
         string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
         list(APPEND _ld_flags -u "${_cj_sym}")
@@ -1419,6 +1477,9 @@ if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
     add_compile_definitions(CJCJ_SELFHOST_EH=1)
     if (CJCJ_SELFHOST_EH_FRAME)
         add_compile_definitions(CJCJ_SELFHOST_EH_FRAME=1)
+    endif()
+    if (CJCJ_SELFHOST_LOADER)
+        add_compile_definitions(CJCJ_SELFHOST_LOADER=1)
     endif()
 endif()
 

@@ -121,6 +121,7 @@ void* TypeTemplate::ExecuteGenericFunc(void* genericFunc, U32 argSize, TypeInfo*
     return ((GenericiFn)genericFunc)(argSize, args);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 ReflectInfo* TypeInfo::GetReflectInfo() const
 {
     return reflectInfo;
@@ -144,6 +145,7 @@ U8 TypeInfo::GetReflectionVersion() const
     }
     return 0;
 }
+#endif
 
 TypeInfo* TypeTemplate::GetFieldType(U16 fieldIdx, U32 argSize, TypeInfo* args[])
 {
@@ -164,7 +166,9 @@ TypeInfo* TypeTemplate::GetSuperTypeInfo(U32 argSize, TypeInfo* args[])
     return super;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void TypeInfo::SetFlagHasRefField() { this->flag |= FLAG_HAS_REF_FIELD; }
+#endif
 
 void TypeInfo::SetGCTib(GCTib gctib)
 {
@@ -1667,6 +1671,7 @@ ATTR_NO_INLINE bool TypeInfo::IsSubTypeSlow(TypeInfo* typeInfo)
     return false;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void ReflectInfo::SetFieldNames(FieldNames* fieldNames)
 {
     fieldNamesOffset.refOffset = reinterpret_cast<Uptr>(fieldNames) - reinterpret_cast<Uptr>(&fieldNamesOffset);
@@ -1753,6 +1758,7 @@ U8 EnumInfo::GetReflectVersion() const
 {
     return GetReflectVersionFromModifier(GetModifier());
 }
+#endif
 
 static void* GetAnnotations(Uptr annotationMethod, TypeInfo* arrayTi)
 {
@@ -1785,6 +1791,7 @@ static void* GetAnnotations(Uptr annotationMethod, TypeInfo* arrayTi)
     return obj;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 bool TypeInfo::ReflectIsEnable() const { return static_cast<bool>(flag & FLAG_REFLECTION); }
 
 bool TypeTemplate::ReflectIsEnable() const { return static_cast<bool>(flag & FLAG_REFLECTION); }
@@ -1798,12 +1805,14 @@ bool TypeTemplate::IsEnumCtor() const
     // while reflection-enabled enum constructors with EnumCtorReflectInfo set MODIFIER_ENUM_CTOR.
     return enumInfo == nullptr || static_cast<bool>(enumInfo->GetModifier() & MODIFIER_ENUM_CTOR);
 }
+#endif
 
 void* ReflectInfo::GetAnnotations(TypeInfo* arrayTi)
 {
     return MapleRuntime::GetAnnotations(annotationMethod, arrayTi);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 U32 TypeInfo::GetModifier() const
 {
     // Open generic descriptors do not contain the fields read below.
@@ -1829,6 +1838,7 @@ bool TypeInfo::IsEnumCtor() const
     // while reflection-enabled enum constructors with EnumCtorReflectInfo set MODIFIER_ENUM_CTOR.
     return enumInfo == nullptr || static_cast<bool>(enumInfo->GetModifier() & MODIFIER_ENUM_CTOR);
 }
+#endif
 
 bool TypeInfo::IsOptionLikeRefEnum()
 {
@@ -1932,6 +1942,7 @@ bool TypeInfo::IsEnumKind1()
     return enumInfo->IsEnumKind1();
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 U32 TypeInfo::GetNumOfInstanceFieldInfos()
 {
     if ((IsGenericTypeInfo() && !GetSourceGeneric()->ReflectIsEnable()) || !ReflectIsEnable()) {
@@ -2014,6 +2025,7 @@ MethodInfo* TypeInfo::GetStaticMethodInfo(U32 index)
     }
     return GetReflectInfo()->GetStaticMethodInfo(index);
 }
+#endif
 
 U32 TypeInfo::GetNumOfEnumCtor()
 {
@@ -2071,6 +2083,7 @@ void* TypeInfo::GetAnnotations(TypeInfo* arrayTi)
     return GetReflectInfo()->GetAnnotations(arrayTi);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 FuncRef TypeInfo::GetFinalizeMethod() const
 {
     if (GetTypeArgNum() == 0) {
@@ -2079,6 +2092,7 @@ FuncRef TypeInfo::GetFinalizeMethod() const
         return GetSourceGeneric()->GetFinalizeMethod();
     }
 }
+#endif
 
 bool TypeInfo::NeedRefresh()
 {
@@ -2132,10 +2146,12 @@ EnumCtorInfo* EnumDebugInfo::GetEnumCtor(U32 idx) const
     return enumCtorInfo + idx;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void EnumDebugInfo::SetEnumCtors(void* ctors)
 {
     enumCtorInfos.refOffset = reinterpret_cast<Uptr>(ctors) - reinterpret_cast<Uptr>(this);
 }
+#endif
 
 void* EnumInfo::GetAnnotations(TypeInfo* arrayTi)
 {
@@ -2147,6 +2163,7 @@ void* EnumInfo::GetCtorAnnotations(U32 idx, TypeInfo* arrayTi)
     return MapleRuntime::GetAnnotations(GetCtorAnnotationMethod(idx), arrayTi);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 MethodInfo* EnumInfo::GetInstanceMethodInfo(U32 index) const
 {
     Uptr baseAddr = GetBaseAddr();
@@ -2160,6 +2177,7 @@ MethodInfo* EnumInfo::GetStaticMethodInfo(U32 index)
     baseAddr += index * sizeof(DataRefOffset64<MethodInfo>);
     return reinterpret_cast<DataRefOffset64<MethodInfo>*>(baseAddr)->GetDataRef();
 }
+#endif
 
 Uptr EnumInfo::GetCtorAnnotationMethod(U32 index) const
 {
@@ -2171,6 +2189,7 @@ Uptr EnumInfo::GetCtorAnnotationMethod(U32 index) const
     return *reinterpret_cast<Uptr*>(baseAddr);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void EnumInfo::SetInstanceMethodInfo(U32 idx, MethodInfo* methodInfo)
 {
     Uptr baseAddr = GetBaseAddr();
@@ -2187,6 +2206,7 @@ void EnumInfo::SetStaticMethodInfo(U32 idx, MethodInfo* methodInfo)
     I64* addr = reinterpret_cast<I64*>(baseAddr);
     *addr = reinterpret_cast<Uptr>(methodInfo) - reinterpret_cast<Uptr>(addr);
 }
+#endif
 void EnumCtorInfo::SetName(const char* pName)
 {
     name.refOffset = reinterpret_cast<Uptr>(pName) - reinterpret_cast<Uptr>(this);

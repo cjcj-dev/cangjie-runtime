@@ -647,6 +647,33 @@ test "${eh_on_cpp}" -eq 0
 test "${eh_off_cpp}" -eq "${#RT_EH_FRAME_PAIRS[@]}"
 test "${eh_alias}" -eq "${#RT_EH_FRAME_PAIRS[@]}"
 
+echo "=== [1a-loader] Live ObjectModel cutover: ObjectModel.dir objects vs rt_loader ==="
+# Pairs come from the binding table the ON build was configured with.
+mapfile -t RT_OBJECT_MODEL_PAIRS < <(sed -n \
+    '/^set(CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS$/,/)$/s/^ *"\(.*\)")*$/\1/p' \
+    "${SCRIPT_DIR}/../../src/CjcjSelfhost/CjcjSelfhost.cmake")
+om_syms() {
+    find "$1/src/ObjectModel" -name '*.cpp.o' -exec nm --defined-only {} + | awk 'NF==3 {print $3}' | sort -u
+}
+om_syms "${ON_BUILD}" > "${WORK_DIR}/on_om.syms"
+om_syms "${OFF_BUILD}" > "${WORK_DIR}/off_om.syms"
+om_on_cpp=0; om_off_cpp=0; om_alias=0
+for pair in "${RT_OBJECT_MODEL_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair#*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_om.syms"  && om_on_cpp=$((om_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_om.syms" && om_off_cpp=$((om_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && om_alias=$((om_alias+1)) || true
+done
+om_pkg_info=$(nm --defined-only "${ON_BUILD}/src/ObjectModel/CMakeFiles/ObjectModel.dir/PackageInfo.cpp.o" | wc -l)
+echo "  C++ definitions: ON=${om_on_cpp} OFF=${om_off_cpp}; ON names at rt_loader addresses=${om_alias}/${#RT_OBJECT_MODEL_PAIRS[@]}; ON PackageInfo.cpp.o symbols=${om_pkg_info}"
+test "${#RT_OBJECT_MODEL_PAIRS[@]}" -ge 45
+test "${om_on_cpp}" -eq 0
+test "${om_off_cpp}" -eq "${#RT_OBJECT_MODEL_PAIRS[@]}"
+test "${om_alias}" -eq "${#RT_OBJECT_MODEL_PAIRS[@]}"
+test "${om_pkg_info}" -eq 0
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'

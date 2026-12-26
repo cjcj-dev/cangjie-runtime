@@ -202,10 +202,12 @@ void* ParameterInfo::GetAnnotations(TypeInfo* arrayTi)
     return obj;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void ParameterInfo::SetName(const char* paraName)
 {
     name.refOffset = reinterpret_cast<Uptr>(paraName) - reinterpret_cast<Uptr>(&name);
 }
+#endif
 
 void* MethodInfo::MemoryAlloc(size_t cnt, size_t size)
 {
@@ -225,6 +227,7 @@ void MethodInfo::MemoryFree(void* ptr)
     }
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void* MethodInfo::GetEntryPoint()
 {
     void* funcEntryPoint = reinterpret_cast<void*>(entryPoint);
@@ -245,6 +248,7 @@ void MethodInfo::SetGenericParameterInfos(Uptr genericParamInfosAddr)
 {
     genericParameterInfos.refOffset = genericParamInfosAddr - reinterpret_cast<Uptr>(&genericParameterInfos);
 }
+#endif
 
 void* MethodInfo::GetAnnotations(TypeInfo* arrayTi)
 {
@@ -310,6 +314,7 @@ ParameterInfoRef MethodInfo::GetActualParameterInfo(U32 index, bool isFromTypeTe
     return pi;
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 bool MethodInfo::HasSRet()
 {
     return (static_cast<bool>(modifier & MODIFIER_HAS_SRET0) ||
@@ -326,6 +331,7 @@ GenericTypeInfo* MethodInfo::GetGenericParameterInfo(U32 index)
     GenericParameterInfo* genericParameterInfo = genericParameterInfos.GetDataRef() + index;
     return genericParameterInfo->GetType();
 }
+#endif
 
 bool MethodInfo::CheckGenericConstraint(GenericTypeInfo* genericTi, TypeInfo* ti, void* genericArgsArray)
 {
