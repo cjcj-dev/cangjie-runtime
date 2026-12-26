@@ -814,7 +814,22 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZCycleHeurInitialSoftMax:_CN12rt_zgc_cycle28zCycleLiveHeurInitialSoftMaxHmm"
     "CJCJ_ZCycleHeurShardCount:_CN12rt_zgc_cycle24zCycleLiveHeurShardCountHmmm"
     "CJCJ_ZCycleHeurTenuringLimit:_CN12rt_zgc_cycle27zCycleLiveHeurTenuringLimitHmmm"
-    "CJCJ_ZCycleStatHeapDerive:_CN12rt_zgc_cycle24zCycleLiveStatHeapDeriveHm")
+    "CJCJ_ZCycleStatHeapDerive:_CN12rt_zgc_cycle24zCycleLiveStatHeapDeriveHm"
+    # Reference processing, stack watermarks and thread-local masks (z_roots_live.cj).
+    "CJCJ_ZRootsReferenceInactive:_CN12rt_zgc_cycle27zRootsLiveReferenceInactiveHmm"
+    "CJCJ_ZRootsReferenceSoftlyLive:_CN12rt_zgc_cycle29zRootsLiveReferenceSoftlyLiveHmm"
+    "CJCJ_ZRootsListAppend:_CN12rt_zgc_cycle20zRootsLiveListAppendHmm"
+    "CJCJ_ZRootsListTake:_CN12rt_zgc_cycle18zRootsLiveListTakeHm"
+    "CJCJ_ZRootsPendingPublish:_CN12rt_zgc_cycle24zRootsLivePendingPublishHmmmm"
+    "CJCJ_ZRootsCountersReset:_CN12rt_zgc_cycle23zRootsLiveCountersResetHmmm"
+    "CJCJ_ZRootsCountersSum:_CN12rt_zgc_cycle21zRootsLiveCountersSumHmmmm"
+    "CJCJ_ZRootsWorkerGate:_CN12rt_zgc_cycle20zRootsLiveWorkerGateHmmmm"
+    "CJCJ_ZRootsPendingPresent:_CN12rt_zgc_cycle24zRootsLivePendingPresentHmm"
+    "CJCJ_ZRootsWatermarkReset:_CN12rt_zgc_cycle24zRootsLiveWatermarkResetHmm"
+    "CJCJ_ZRootsWatermarkColor:_CN12rt_zgc_cycle24zRootsLiveWatermarkColorHmmm"
+    "CJCJ_ZRootsWatermarkSave:_CN12rt_zgc_cycle23zRootsLiveWatermarkSaveHmmmm"
+    "CJCJ_ZRootsWatermarkShift:_CN12rt_zgc_cycle24zRootsLiveWatermarkShiftHmmm"
+    "CJCJ_ZRootsInstallMasks:_CN12rt_zgc_cycle22zRootsLiveInstallMasksHmm")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"

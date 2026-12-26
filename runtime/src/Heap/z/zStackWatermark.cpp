@@ -14,6 +14,14 @@
 
 #include <unordered_set>
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZRootsWatermarkReset(void* marks, uint64_t storeBad);
+extern "C" uint64_t CJCJ_ZRootsWatermarkColor(const void* marks, uint64_t newest, uint64_t sp);
+extern "C" uint64_t CJCJ_ZRootsWatermarkSave(void* marks, uint64_t newest, uint64_t color, uint64_t watermark);
+extern "C" uint64_t CJCJ_ZRootsWatermarkShift(void* marks, uint64_t newest, uint64_t offset);
+#endif
+
 namespace MapleRuntime {
 
 // Payload of the private, synchronous StackWatermark::process callback.
@@ -441,12 +449,18 @@ StackWatermarkProcessOopClosure::StackWatermarkProcessOopClosure(void* context, 
     : function(select_function(context)), color(color) {}
 void StackWatermarkProcessOopClosure::do_root(zaddress_unsafe* p) { function(p, color); }
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+static_assert(sizeof(ZColorWatermark) == 16 && offsetof(ZColorWatermark, color) == 0 &&
+              offsetof(ZColorWatermark, watermark) == 8, "ZColorWatermark layout is shared with rt_zgc_cycle");
+#endif
+#if !defined(CJCJ_SELFHOST_ZGC_CYCLE) || defined(MRT_TESTABLE_INTERNALS)
 bool ZColorWatermark::covers(const ZColorWatermark& other) const
 {
     if (watermark == 0) { return true; }
     if (other.watermark == 0) { return false; }
     return watermark >= other.watermark;
 }
+#endif
 
 ZStackWatermark::ZStackWatermark(Mutator& owner) : StackWatermark(owner) { Reset(); }
 void ZStackWatermark::Reset()
@@ -454,20 +468,31 @@ void ZStackWatermark::Reset()
     StackWatermark::Reset();
     pendingFields.clear();
     processedEnd = 0;
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    static_assert(OldWatermarksMax == 3, "OldWatermarksMax is shared with rt_zgc_cycle");
+    newest = static_cast<int>(CJCJ_ZRootsWatermarkReset(oldWatermarks, ZPointerStoreBadMask));
+#else
     oldWatermarks[0] = { ZPointerStoreBadMask, 1 };
     oldWatermarks[1] = {};
     oldWatermarks[2] = {};
     newest = 0;
+#endif
     allocStats = TLABStatistics{};
 }
 uintptr_t ZStackWatermark::prev_head_color() const { return oldWatermarks[newest].color; }
 uintptr_t ZStackWatermark::prev_frame_color(const FrameInfo& frame) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zStackWatermark.cpp:83-93. All ones means that no interval holds the frame.
+    const uint64_t color = CJCJ_ZRootsWatermarkColor(oldWatermarks, newest, frame.mFrame.GetSP());
+    if (color != UINT64_MAX) { return color; }
+#else
     for (int i = newest; i >= 0; --i) {
         if (oldWatermarks[i].watermark == 0 || frame.mFrame.GetSP() <= oldWatermarks[i].watermark) {
             return oldWatermarks[i].color;
         }
     }
+#endif
     LOG(RTLOG_FATAL, "Found no matching previous color for the frame");
     return 0;
 }
@@ -477,6 +502,11 @@ void ZStackWatermark::save_old_watermark()
     const uintptr_t previousColor = GetEpoch();
     if (previousColor == prev_head_color()) { return; }
     const ZColorWatermark previous { previousColor, IsDone() ? 0 : last_processed_raw() };
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zStackWatermark.cpp:64-77, :95-134.
+    newest = static_cast<int>(CJCJ_ZRootsWatermarkSave(oldWatermarks, newest, previous.color, previous.watermark));
+    CHECK_DETAIL(newest < OldWatermarksMax, "Unexpected amount of old watermarks");
+#else
     int replace = -1;
     for (int i = 0; i <= newest; ++i) {
         if (previous.covers(oldWatermarks[i])) { replace = i; break; }
@@ -484,6 +514,7 @@ void ZStackWatermark::save_old_watermark()
     newest = replace == -1 ? newest + 1 : replace;
     CHECK_DETAIL(newest < OldWatermarksMax, "Unexpected amount of old watermarks");
     oldWatermarks[newest] = previous;
+#endif
 }
 
 // oopMap.inline.hpp:89-110 (OopMapDo::iterate_oops_do) hands each oop
@@ -674,9 +705,13 @@ void ZStackWatermark::ShiftForGrow(intptr_t offset)
         LOG(RTLOG_FATAL, "stack grows with %zu expanded stack fields pending", pendingFields.size());
     }
     if (processedEnd != 0) { processedEnd += offset; }
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    CJCJ_ZRootsWatermarkShift(oldWatermarks, newest, offset);
+#else
     for (int i = 0; i <= newest; ++i) {
         if (oldWatermarks[i].watermark > 1) { oldWatermarks[i].watermark += offset; }
     }
+#endif
 }
 
 void ZStackWatermark::OnStackGrow(intptr_t offset)

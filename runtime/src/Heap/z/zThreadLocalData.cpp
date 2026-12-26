@@ -7,6 +7,11 @@
 #include "Mutator/Mutator.h"
 #include <mutex>
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZRootsInstallMasks(void* data, const void* masks);
+#endif
+
 namespace MapleRuntime {
 namespace {
 std::mutex masksMutex;
@@ -27,11 +32,24 @@ ThreadGCData::Masks ThreadGCData::PublishedMasks()
 
 void ThreadGCData::InstallMasks(const Masks& masks)
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zThreadLocalData.hpp:73-91.
+    static_assert(sizeof(Masks) == 40 && offsetof(Masks, loadGood) == 0 && offsetof(Masks, loadBad) == 8 &&
+                  offsetof(Masks, markBad) == 16 && offsetof(Masks, storeGood) == 24 && offsetof(Masks, storeBad) == 32,
+                  "ThreadGCData::Masks layout is shared with rt_zgc_cycle");
+    static_assert(ThreadGCDataABI::LoadBadMask == ThreadGCDataABI::LoadGoodMask + 8 &&
+                  ThreadGCDataABI::MarkBadMask == ThreadGCDataABI::LoadGoodMask + 16 &&
+                  ThreadGCDataABI::StoreGoodMask == ThreadGCDataABI::LoadGoodMask + 24 &&
+                  ThreadGCDataABI::StoreBadMask == ThreadGCDataABI::LoadGoodMask + 32,
+                  "ThreadGCData mask words are shared with rt_zgc_cycle");
+    CJCJ_ZRootsInstallMasks(&loadGoodMask, &masks);
+#else
     loadGoodMask = masks.loadGood;
     loadBadMask = masks.loadBad;
     markBadMask = masks.markBad;
     storeGoodMask = masks.storeGood;
     storeBadMask = masks.storeBad;
+#endif
 }
 
 bool ThreadGCData::FlushMarkStacks(ZMark& domain)

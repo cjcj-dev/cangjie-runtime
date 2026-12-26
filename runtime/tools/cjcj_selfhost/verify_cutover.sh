@@ -238,6 +238,20 @@ RT_ZGC_LIVE_PAIRS=(
     CJCJ_ZCycleHeurShardCount:_CN12rt_zgc_cycle24zCycleLiveHeurShardCountHmmm
     CJCJ_ZCycleHeurTenuringLimit:_CN12rt_zgc_cycle27zCycleLiveHeurTenuringLimitHmmm
     CJCJ_ZCycleStatHeapDerive:_CN12rt_zgc_cycle24zCycleLiveStatHeapDeriveHm
+    CJCJ_ZRootsReferenceInactive:_CN12rt_zgc_cycle27zRootsLiveReferenceInactiveHmm
+    CJCJ_ZRootsReferenceSoftlyLive:_CN12rt_zgc_cycle29zRootsLiveReferenceSoftlyLiveHmm
+    CJCJ_ZRootsListAppend:_CN12rt_zgc_cycle20zRootsLiveListAppendHmm
+    CJCJ_ZRootsListTake:_CN12rt_zgc_cycle18zRootsLiveListTakeHm
+    CJCJ_ZRootsPendingPublish:_CN12rt_zgc_cycle24zRootsLivePendingPublishHmmmm
+    CJCJ_ZRootsCountersReset:_CN12rt_zgc_cycle23zRootsLiveCountersResetHmmm
+    CJCJ_ZRootsCountersSum:_CN12rt_zgc_cycle21zRootsLiveCountersSumHmmmm
+    CJCJ_ZRootsWorkerGate:_CN12rt_zgc_cycle20zRootsLiveWorkerGateHmmmm
+    CJCJ_ZRootsPendingPresent:_CN12rt_zgc_cycle24zRootsLivePendingPresentHmm
+    CJCJ_ZRootsWatermarkReset:_CN12rt_zgc_cycle24zRootsLiveWatermarkResetHmm
+    CJCJ_ZRootsWatermarkColor:_CN12rt_zgc_cycle24zRootsLiveWatermarkColorHmmm
+    CJCJ_ZRootsWatermarkSave:_CN12rt_zgc_cycle23zRootsLiveWatermarkSaveHmmmm
+    CJCJ_ZRootsWatermarkShift:_CN12rt_zgc_cycle24zRootsLiveWatermarkShiftHmmm
+    CJCJ_ZRootsInstallMasks:_CN12rt_zgc_cycle22zRootsLiveInstallMasksHmm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -969,7 +983,8 @@ echo "=== [1a-zgc-cycle] ZRelocate and ZPageAllocator objects vs rt_zgc_cycle ==
 # <object> <symbol prefix> <expected imports>: ON imports every entry from rt_zgc_cycle, OFF imports none,
 # and no C++ object in either build defines one.
 for spec in zRelocate:CJCJ_ZRelocate:3 zPageAllocator:CJCJ_ZPa:6 zRelocationSetSelector:CJCJ_ZCycle:1 \
-        zMarkStack:CJCJ_ZCycle:2 zHeuristics:CJCJ_ZCycle:5 zStat:CJCJ_ZCycle:1; do
+        zMarkStack:CJCJ_ZCycle:2 zHeuristics:CJCJ_ZCycle:5 zStat:CJCJ_ZCycle:1 \
+        zReferenceProcessor:CJCJ_ZRoots:9 zStackWatermark:CJCJ_ZRoots:4 zThreadLocalData:CJCJ_ZRoots:1; do
     IFS=: read -r cyc_obj cyc_prefix cyc_want <<< "${spec}"
     for cyc_arm in "${ON_BUILD}:${cyc_want}" "${OFF_BUILD}:0"; do
         cyc_file=$(find "${cyc_arm%:*}" -path '*CMakeFiles*' -name "${cyc_obj}.cpp.o" | sort | head -n 1)

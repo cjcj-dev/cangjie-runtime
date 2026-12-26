@@ -36,8 +36,40 @@
 
 
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+// Pure-Cangjie rt_zgc_cycle. No entry returns void: a Cangjie Unit result takes a hidden sret pointer.
+extern "C" uint64_t CJCJ_ZRootsReferenceInactive(uint64_t kind, uint64_t word);
+extern "C" uint64_t CJCJ_ZRootsReferenceSoftlyLive(uint64_t kind, uint64_t clearAll);
+extern "C" uint64_t CJCJ_ZRootsListAppend(void* list, void* reference);
+extern "C" uint64_t CJCJ_ZRootsListTake(void* slot);
+extern "C" uint64_t CJCJ_ZRootsPendingPublish(void* pending, void* pendingTail, void* head, void* tail);
+extern "C" uint64_t CJCJ_ZRootsCountersReset(void* rows, uint64_t stride, uint64_t workers);
+extern "C" uint64_t CJCJ_ZRootsCountersSum(const void* rows, uint64_t stride, uint64_t workers, uint64_t kind);
+extern "C" uint64_t CJCJ_ZRootsWorkerGate(uint64_t handler, uint64_t running, uint64_t ready, uint64_t state);
+extern "C" uint64_t CJCJ_ZRootsPendingPresent(uint64_t word, uint64_t metadataMask);
+#endif
+
 namespace MapleRuntime {
 
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+static_assert(static_cast<int>(ReferenceType::SOFT) == 0 && static_cast<int>(ReferenceType::WEAK) == 1 &&
+              static_cast<int>(ReferenceType::FINAL) == 2 && static_cast<int>(ReferenceType::PHANTOM) == 3 &&
+              ReferenceProcessor::REFERENCE_TYPE_COUNT == 4 && sizeof(size_t) == 8,
+              "ReferenceType values and counter rows are shared with rt_zgc_cycle");
+
+// Keep list of one worker, written by CJCJ_ZRootsListAppend.
+struct ReferenceKeepList {
+    BaseObject* head;
+    BaseObject* tail;
+};
+static_assert(sizeof(ReferenceKeepList) == 16 && offsetof(ReferenceKeepList, head) == 0 &&
+              offsetof(ReferenceKeepList, tail) == 8, "ReferenceKeepList layout is shared with rt_zgc_cycle");
+
+static size_t SumCounters(const void* rows, size_t kind)
+{
+    return CJCJ_ZRootsCountersSum(rows, ZPerWorkerStorage::Offset, ZPerWorkerStorage::count(), kind);
+}
+#endif
 
 static const ZStatSubPhase ZSubPhaseConcurrentReferencesProcess("Concurrent References Process",
                                                                 ZGenerationId::old);
@@ -64,12 +96,14 @@ static void reference_set_discovered(BaseObject* reference, BaseObject* value) {
 static BaseObject* reference_next(BaseObject* reference) { return MReference::next(reference); }
 static void reference_set_next(BaseObject* reference, BaseObject* value) { MReference::set_next(reference, value); }
 
+#if !defined(CJCJ_SELFHOST_ZGC_CYCLE)
 void ReferenceProcessor::list_append(BaseObject*& head, BaseObject*& tail, BaseObject* reference)
 {
     if (head == nullptr) { head = reference; }
     else { reference_set_discovered(tail, reference); }
     tail = reference;
 }
+#endif
 
 ReferenceProcessor::ReferenceProcessor(ZWorkers* workers)
     : workers(workers),
@@ -100,8 +134,14 @@ bool ReferenceProcessor::uses_clear_all_soft_reference_policy() const
 
 bool ReferenceProcessor::is_inactive(BaseObject* reference, BaseObject* referent, ReferenceType type) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zReferenceProcessor.cpp:142.
+    BaseObject* word = type == ReferenceType::FINAL ? reference_next(reference) : referent;
+    return CJCJ_ZRootsReferenceInactive(TypeIndex(type), reinterpret_cast<uintptr_t>(word)) != 0;
+#else
     if (type == ReferenceType::FINAL) { return reference_next(reference) != nullptr; }
     return referent == nullptr;
+#endif
 }
 
 bool ReferenceProcessor::is_strongly_live(BaseObject* referent) const
@@ -115,10 +155,15 @@ bool ReferenceProcessor::is_strongly_live(BaseObject* referent) const
 bool ReferenceProcessor::is_softly_live(BaseObject* reference, ReferenceType type) const
 {
     (void)reference;
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zReferenceProcessor.cpp:162.
+    return CJCJ_ZRootsReferenceSoftlyLive(TypeIndex(type), clear_all_soft_references) != 0;
+#else
     if (type != ReferenceType::SOFT) {
         return false;
     }
     return !clear_all_soft_references;
+#endif
 }
 
 bool ReferenceProcessor::should_discover(BaseObject* reference, ReferenceType type) const
@@ -178,24 +223,42 @@ bool ReferenceProcessor::discover_reference(BaseObject* reference, ReferenceType
 
 void ReferenceProcessor::process_worker_discovered_list(BaseObject* list)
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    ReferenceKeepList keep {};
+#else
     BaseObject* keep_head = nullptr;
     BaseObject* keep_tail = nullptr;
+#endif
     for (BaseObject* reference = list; reference != nullptr;) {
         const ReferenceType type = MReference::reference_type(reference->GetTypeInfo());
         BaseObject* next = reference_discovered(reference);
         reference_set_discovered(reference, nullptr);
         if (try_make_inactive(reference, type)) {
             enqueued_count.get(worker_index())[TypeIndex(type)]++;
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+            // HotSpot zReferenceProcessor.cpp:285-331.
+            if (const uint64_t previous = CJCJ_ZRootsListAppend(&keep, reference); previous != 0) {
+                reference_set_discovered(reinterpret_cast<BaseObject*>(previous), reference);
+            }
+#else
             list_append(keep_head, keep_tail, reference);
+#endif
         }
         reference = next;
         SuspendibleThreadSet::yield();
     }
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    if (keep.head != nullptr) {
+        const uint64_t old = CJCJ_ZRootsPendingPublish(pending_list.addr(), &pending_list_tail, keep.head, keep.tail);
+        reference_set_discovered(keep.tail, reinterpret_cast<BaseObject*>(old));
+    }
+#else
     if (keep_head != nullptr) {
         BaseObject* old = __atomic_exchange_n(pending_list.addr(), keep_head, __ATOMIC_ACQ_REL);
         reference_set_discovered(keep_tail, old);
         if (old == nullptr) { pending_list_tail = keep_tail; }
     }
+#endif
 }
 
 void ReferenceProcessor::work()
@@ -203,7 +266,12 @@ void ReferenceProcessor::work()
     SuspendibleThreadSetJoiner stsJoiner;
     ZPerWorkerIterator<BaseObject*> iter(&discovered_list);
     for (BaseObject** start; iter.next(&start);) {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+        // HotSpot zReferenceProcessor.cpp:333-345.
+        BaseObject* list = reinterpret_cast<BaseObject*>(CJCJ_ZRootsListTake(start));
+#else
         BaseObject* list = __atomic_exchange_n(start, nullptr, __ATOMIC_ACQ_REL);
+#endif
         if (list != nullptr) {
             process_worker_discovered_list(list);
         }
@@ -224,6 +292,14 @@ void ReferenceProcessor::verify_empty() const
 void ReferenceProcessor::reset_statistics()
 {
     verify_empty();
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zReferenceProcessor.cpp:358-384.
+    static_assert(sizeof(Counters) == 32, "counter rows are shared with rt_zgc_cycle");
+    const uint32_t count = ZPerWorkerStorage::count();
+    CJCJ_ZRootsCountersReset(encountered_count.addr(0), ZPerWorkerStorage::Offset, count);
+    CJCJ_ZRootsCountersReset(discovered_count.addr(0), ZPerWorkerStorage::Offset, count);
+    CJCJ_ZRootsCountersReset(enqueued_count.addr(0), ZPerWorkerStorage::Offset, count);
+#else
     ZPerWorkerIterator<Counters> iter_encountered(&encountered_count);
     for (Counters* counters; iter_encountered.next(&counters);) {
         for (size_t i = 0; i < REFERENCE_TYPE_COUNT; ++i) {
@@ -242,6 +318,7 @@ void ReferenceProcessor::reset_statistics()
             (*counters)[i] = 0;
         }
     }
+#endif
 }
 
 void ReferenceProcessor::collect_statistics()
@@ -249,6 +326,14 @@ void ReferenceProcessor::collect_statistics()
     Counters encountered = {};
     Counters discovered = {};
     Counters enqueued = {};
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    // HotSpot zReferenceProcessor.cpp:386-441.
+    for (size_t i = 0; i < REFERENCE_TYPE_COUNT; ++i) {
+        encountered[i] = SumCounters(encountered_count.addr(0), i);
+        discovered[i] = SumCounters(discovered_count.addr(0), i);
+        enqueued[i] = SumCounters(enqueued_count.addr(0), i);
+    }
+#else
     ZPerWorkerConstIterator<Counters> iter_encountered(&encountered_count);
     for (const Counters* counters; iter_encountered.next(&counters);) {
         for (size_t i = 0; i < REFERENCE_TYPE_COUNT; ++i) {
@@ -267,6 +352,7 @@ void ReferenceProcessor::collect_statistics()
             enqueued[i] += (*counters)[i];
         }
     }
+#endif
     ZStatReferences::set_soft(encountered[0], discovered[0], enqueued[0]);
     ZStatReferences::set_weak(encountered[1], discovered[1], enqueued[1]);
     ZStatReferences::set_final(encountered[2], discovered[2], enqueued[2]);
@@ -328,32 +414,44 @@ void ReferenceProcessor::enqueue_references()
 
 size_t ReferenceProcessor::Encountered(ReferenceType type) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return SumCounters(encountered_count.addr(0), TypeIndex(type));
+#else
     size_t sum = 0;
     ZPerWorkerConstIterator<Counters> iter(&encountered_count);
     for (const Counters* counters; iter.next(&counters);) {
         sum += (*counters)[TypeIndex(type)];
     }
     return sum;
+#endif
 }
 
 size_t ReferenceProcessor::Discovered(ReferenceType type) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return SumCounters(discovered_count.addr(0), TypeIndex(type));
+#else
     size_t sum = 0;
     ZPerWorkerConstIterator<Counters> iter(&discovered_count);
     for (const Counters* counters; iter.next(&counters);) {
         sum += (*counters)[TypeIndex(type)];
     }
     return sum;
+#endif
 }
 
 size_t ReferenceProcessor::Enqueued(ReferenceType type) const
 {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return SumCounters(enqueued_count.addr(0), TypeIndex(type));
+#else
     size_t sum = 0;
     ZPerWorkerConstIterator<Counters> iter(&enqueued_count);
     for (const Counters* counters; iter.next(&counters);) {
         sum += (*counters)[TypeIndex(type)];
     }
     return sum;
+#endif
 }
 
 bool ReferenceProcessor::Empty() const
@@ -496,6 +594,25 @@ void FinalizerProcessor::RunWorker(bool handler)
 {
     NotifyStarted();
     {
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+        static_assert(static_cast<int>(HandlerState::Waiting) == 0 && static_cast<int>(HandlerState::Bound) == 1 &&
+                      static_cast<int>(HandlerState::Unavailable) == 2, "HandlerState values are shared with rt_zgc_cycle");
+        constexpr uint64_t gateWait = 0;
+        constexpr uint64_t gateServe = 1;
+        constexpr uint64_t gateUnavailable = 2;
+        MonitorLocker lock(HeapMonitor());
+        uint64_t gate = gateWait;
+        while ((gate = CJCJ_ZRootsWorkerGate(handler, IsRunning(),
+                                             firstPending && methodsReady.load(std::memory_order_acquire),
+                                             static_cast<uint64_t>(handlerState))) == gateWait) {
+            lock.wait();
+        }
+        if (gate == gateUnavailable) {
+            handlerState = HandlerState::Unavailable;
+            lock.notify_all();
+        }
+        if (gate != gateServe) { return; }
+#else
         MonitorLocker lock(HeapMonitor());
         if (handler) {
             while (IsRunning() && !(firstPending && methodsReady.load(std::memory_order_acquire))) {
@@ -510,6 +627,7 @@ void FinalizerProcessor::RunWorker(bool handler)
             while (handlerState == HandlerState::Waiting) { lock.wait(); }
             if (handlerState != HandlerState::Bound) { return; }
         }
+#endif
     }
     if (!RunBoundWorker(handler, NewFinalizerCJThread()) && handler) {
         MonitorLocker lock(HeapMonitor());
@@ -587,7 +705,12 @@ void FinalizerProcessor::NotifyPending()
 bool FinalizerProcessor::HasPendingList() const
 {
     CHECK_DETAIL(HeapMonitor().owned_by_self(), "pending predicate requires Heap_lock ownership");
+#if defined(CJCJ_SELFHOST_ZGC_CYCLE)
+    return CJCJ_ZRootsPendingPresent(untype(referencePending->GetFieldValue(std::memory_order_acquire)),
+                                     ZPointerAllMetadataMask) != 0;
+#else
     return !is_null_any(referencePending->GetFieldValue(std::memory_order_acquire));
+#endif
 }
 
 BaseObject* FinalizerProcessor::WaitPending()
