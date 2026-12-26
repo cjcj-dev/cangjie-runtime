@@ -750,7 +750,7 @@ set(CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS
 # authoritative; these bindings pass only scalar fields and raw backing arrays.
 set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm"
-    "CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmmPm"
+    "CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmm"
     "CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm"
     "CJCJ_ZGranuleMapLiveGet:_CN6rt_zgc18zGranuleMapLiveGetHPmmm"
     "CJCJ_ZGranuleMapLiveGetAcquire:_CN6rt_zgc25zGranuleMapLiveGetAcquireHPmmm"
@@ -775,8 +775,8 @@ set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZBarrierLiveIsFinalizableGood:_CN6rt_zgc29zBarrierLiveIsFinalizableGoodHmmm"
     "CJCJ_ZBarrierLiveLoadAtomic:_CN6rt_zgc22zBarrierLiveLoadAtomicHPm"
     "CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm"
-    "CJCJ_ZLiveMapLiveGet:_CN6rt_zgc15zLiveMapLiveGetHPmmPjjPmmmm"
-    "CJCJ_ZLiveMapLiveSet:_CN6rt_zgc15zLiveMapLiveSetHPmmPjjPmPmmmmbPh"
+    "CJCJ_ZLiveMapLiveGet:_CN6rt_zgc15zLiveMapLiveGetHPmPmmmj"
+    "CJCJ_ZLiveMapLiveSet:_CN6rt_zgc15zLiveMapLiveSetHPmPmmmb"
     "CJCJ_ZLiveMapLiveInc:_CN6rt_zgc15zLiveMapLiveIncHPjPmjm"
     "CJCJ_ZStoreBarrierBufferLiveCurrent:_CN6rt_zgc30zStoreBarrierBufferLiveCurrentHPh"
     "CJCJ_ZStoreBarrierBufferLivePending:_CN6rt_zgc30zStoreBarrierBufferLivePendingHPh"

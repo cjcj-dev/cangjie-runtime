@@ -14,10 +14,12 @@
 #include "Heap/z/zBitMap.inline.hpp"
 
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-extern "C" bool CJCJ_ZLiveMapLiveGet(const uint64_t*, uint64_t, const uint32_t*, uint32_t,
-                                      const uint64_t*, uint64_t, uint64_t, uint64_t);
-extern "C" bool CJCJ_ZLiveMapLiveSet(uint64_t*, uint64_t, uint32_t*, uint32_t, uint64_t*, uint64_t*,
-                                      uint64_t, uint64_t, uint64_t, bool, uint8_t*);
+// 1 if marked, else 0. Not bool: a Cangjie Bool return only defines its lowest bit.
+extern "C" uint64_t CJCJ_ZLiveMapLiveGet(const uint64_t* map, const uint64_t* bitmap, uint64_t bitmapBits,
+                                         uint64_t index, uint32_t generationSeq);
+// Bit 0: newly marked. Bit 1: the caller must account the object as live.
+extern "C" uint64_t CJCJ_ZLiveMapLiveSet(uint64_t* map, uint64_t* bitmap, uint64_t bitmapBits,
+                                         uint64_t index, bool finalizable);
 extern "C" bool CJCJ_ZLiveMapLiveInc(uint32_t*, uint64_t*, uint32_t, uint64_t);
 #endif
 
@@ -99,9 +101,8 @@ inline BitMap::idx_t ZLiveMap::index_to_segment(BitMap::idx_t index) const
 inline bool ZLiveMap::get(ZGenerationId id, BitMap::idx_t index) const
 {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-    return CJCJ_ZLiveMapLiveGet(raw_bitmap(), raw_bitmap_bits(), raw_seqnum(),
-                                ZGeneration::generation(id)->seqnum(), raw_segment_live_bits(),
-                                raw_segment_size(), static_cast<uint64_t>(raw_segment_shift()), index);
+    return CJCJ_ZLiveMapLiveGet(raw_words(), raw_bitmap(), raw_bitmap_bits(), index,
+                                ZGeneration::generation(id)->seqnum()) != 0;
 #else
     const BitMap::idx_t segment = index_to_segment(index);
     return is_marked(id) &&                                    // Page is marked
@@ -120,14 +121,9 @@ inline bool ZLiveMap::set(ZGenerationId id, BitMap::idx_t index, bool finalizabl
         // stays native.
         reset(id);
     }
-    uint8_t inc = 0;
-    const bool result = CJCJ_ZLiveMapLiveSet(raw_bitmap(), raw_bitmap_bits(), raw_seqnum(),
-                                             ZGeneration::generation(id)->seqnum(),
-                                             raw_segment_live_bits(), raw_segment_claim_bits(),
-                                             raw_segment_size(), static_cast<uint64_t>(raw_segment_shift()),
-                                             index, finalizable, &inc);
-    inc_live = inc != 0;
-    return result;
+    const uint64_t result = CJCJ_ZLiveMapLiveSet(raw_words(), raw_bitmap(), raw_bitmap_bits(), index, finalizable);
+    inc_live = (result & 2) != 0;
+    return (result & 1) != 0;
 #else
     if (!is_marked(id)) {
         // First object to be marked during this

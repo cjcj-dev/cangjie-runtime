@@ -22,6 +22,9 @@ namespace MapleRuntime {
 // map live together and are reset together (reset(id)).
 class ZLiveMap {
     friend class ZLiveMapTest;
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    friend struct ZLiveMapLayoutProbe;
+#endif
 
 private:
     static const uint32_t NumSegments = 64;
@@ -79,6 +82,8 @@ public:
     size_t live_bytes() const;
 
     // Scalar ABI accessors for the pure-Cangjie marking bit operations.
+    uint64_t* raw_words() { return reinterpret_cast<uint64_t*>(this); }
+    const uint64_t* raw_words() const { return reinterpret_cast<const uint64_t*>(this); }
     uint64_t* raw_bitmap() { return _bitmap.raw_map(); }
     const uint64_t* raw_bitmap() const { return _bitmap.raw_map(); }
     size_t raw_bitmap_bits() const { return _bitmap.size(); }
@@ -104,6 +109,17 @@ public:
     BitMap::idx_t find_base_bit(BitMap::idx_t index);
     BitMap::idx_t find_base_bit_in_segment(BitMap::idx_t start, BitMap::idx_t index);
 };
+
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+// rt_zgc's z_page.cj reads the live map header through these offsets.
+struct ZLiveMapLayoutProbe {
+    static_assert(offsetof(ZLiveMap, _segment_size) == 0, "live map segment size must be at 0");
+    static_assert(offsetof(ZLiveMap, _segment_shift) == 4, "live map segment shift must be at 4");
+    static_assert(offsetof(ZLiveMap, _seqnum) == 8, "live map seqnum must be at 8");
+    static_assert(offsetof(ZLiveMap, _segment_live_bits) == 24, "live map segment live bits must be at 24");
+    static_assert(offsetof(ZLiveMap, _segment_claim_bits) == 32, "live map segment claim bits must be at 32");
+};
+#endif
 
 } // namespace MapleRuntime
 

@@ -53,8 +53,8 @@ namespace MapleRuntime {
 #if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
 // Bound to rt_zgc's z_forwarding.cj (CjcjSelfhost.cmake, CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS).
 extern "C" uint64_t CJCJ_ZForwardingNEntries(uint64_t objectCountUpperBound);
-extern "C" uint64_t CJCJ_ZForwardingFind(const void* entries, uint64_t capacity, uint64_t fromIndex,
-                                         uint64_t* cursor);
+// Returns the populated entry, or the probe position shifted left by one if absent.
+extern "C" uint64_t CJCJ_ZForwardingFind(const void* entries, uint64_t capacity, uint64_t fromIndex);
 extern "C" uint64_t CJCJ_ZForwardingInsert(void* entries, uint64_t capacity, uint64_t fromIndex, uint64_t toOffset,
                                            uint64_t* cursor);
 #endif
@@ -138,9 +138,9 @@ namespace MapleRuntime {
 inline ForwardingEntry ZForwarding::find_index(uintptr_t fromIndex, ForwardingCursor* cursor) const
     {
 #if defined(CJCJ_SELFHOST_ZGC_FORWARDING)
-        uint64_t position = 0;
-        const uint64_t raw = CJCJ_ZForwardingFind(entries(), _entries.length(), fromIndex, &position);
-        *cursor = static_cast<size_t>(position);
+        const uint64_t raw = CJCJ_ZForwardingFind(entries(), _entries.length(), fromIndex);
+        // Only an insert after a miss reads the cursor.
+        *cursor = static_cast<size_t>(raw >> 1);
         return ForwardingEntry::FromRaw(raw);
 #else
         ForwardingEntry entry = first(fromIndex, cursor);

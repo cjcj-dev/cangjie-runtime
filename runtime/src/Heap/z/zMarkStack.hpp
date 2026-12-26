@@ -75,11 +75,12 @@ public:
     size_t Capacity() const;
     void Push(const MarkStackEntry& entry)
     {
-        CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        // Fails on a full stack, so no separate IsFull() call.
         CHECK_DETAIL(CJCJ_ZMarkStackPushRaw(reinterpret_cast<uint64_t>(this), entry.raw()),
                      "failed to push mark stack entry");
 #else
+        CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");
         entries(this)[top++] = entry;
 #endif
     }
