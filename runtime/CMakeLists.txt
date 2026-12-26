@@ -268,6 +268,13 @@ if (BUILD_CJTHREAD AND (NOT CJCJ_SELFHOST_SCHED OR RUNTIME_TRACE_FLAG MATCHES 1)
 unset(_cjthread_result)
 set(_cjthread_previous_build_path "$ENV{CJTHREAD_BUILD_PATH}")
 set(ENV{CJTHREAD_BUILD_PATH} "${CMAKE_BINARY_DIR}/cjthread-build")
+set(_cjthread_previous_skip_scheduler "$ENV{CJTHREAD_SKIP_SCHEDULER_ARCHIVE}")
+if (CJCJ_SELFHOST_SCHED)
+    # rt_sched replaces the C++ scheduler; this build only supplies the trace and aio archives.
+    set(ENV{CJTHREAD_SKIP_SCHEDULER_ARCHIVE} 1)
+else ()
+    set(ENV{CJTHREAD_SKIP_SCHEDULER_ARCHIVE} "")
+endif ()
 set(_cjthread_previous_public_sdk "$ENV{OHOS_PUBLIC_SDK}")
 if (OHOS_FLAG IN_LIST OHOS_FLAG_LIST)
     set(ENV{OHOS_PUBLIC_SDK} "${OHOS_PUBLIC_SDK}")
@@ -383,6 +390,7 @@ else ()
 endif () # WINDOWS_FLAG
 
 set(ENV{CJTHREAD_BUILD_PATH} "${_cjthread_previous_build_path}")
+set(ENV{CJTHREAD_SKIP_SCHEDULER_ARCHIVE} "${_cjthread_previous_skip_scheduler}")
 set(ENV{OHOS_PUBLIC_SDK} "${_cjthread_previous_public_sdk}")
 # Only an executed child has a result (BUILD_CJTHREAD=OFF never enters here).
 # Restore the caller's environment before reporting a child failure.

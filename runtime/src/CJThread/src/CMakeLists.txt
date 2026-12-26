@@ -74,7 +74,10 @@ $<TARGET_OBJECTS:sema>
 $<TARGET_OBJECTS:external>
 )
 
-if (TARGET_ARCH)
+if ("$ENV{CJTHREAD_SKIP_SCHEDULER_ARCHIVE}")
+    # The runtime links rt_sched instead of this archive: neither build nor install it.
+    set_target_properties(cangjie-thread PROPERTIES EXCLUDE_FROM_ALL TRUE)
+elseif (TARGET_ARCH)
 install(TARGETS cangjie-thread ARCHIVE DESTINATION lib/${TARGET_ARCH}${SANITIZER_SUBPATH})
 set(STRIP_PROGRAM "${CMAKE_STRIP}")
 if (NOT STRIP_PROGRAM)
