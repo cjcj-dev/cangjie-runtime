@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ON_BUILD="${1:?usage: verify_cutover.sh <ON build> <OFF build>}"
 OFF_BUILD="${2:?usage: verify_cutover.sh <ON build> <OFF build>}"
 SDK_DIR="${CANGJIE_HOME:?set CANGJIE_HOME to a Cangjie SDK v0.0.8 or newer}"
-HOST_CJC="${SDK_DIR}/bin/cjc"
+HOST_CJC="${CJCJ_HOST_CJC:-${SDK_DIR}/bin/cjc}"
 CJCJ_RT_DIR="${CJCJ_RUNTIME_DIR:?set CJCJ_RUNTIME_DIR to the cjcj-runtime checkout of the ON build}"
 OUT_DIR="${OUT_DIR:-${ON_BUILD}/out}"
 
@@ -233,7 +233,35 @@ RT_LOADER_EXPORTS=(
     _CN9rt_loader22funcDescDecodeAtOffsetHmjPhl
     _CN9rt_loader13strPoolDecodeHmmPhl
 )
+# C++ frame, unwind and catch entry points owned by rt_eh (`frame_unwind.cj`).
+RT_EH_FRAME_PAIRS=(
+    "_ZNK12MapleRuntime12MachineFrame14IsN2CStubFrameEv:_CN5rt_eh12ehFrameIsN2CHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2NStubFrameEv:_CN5rt_eh12ehFrameIsC2NHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2RStubFrameEv:_CN5rt_eh12ehFrameIsC2RHm"
+    "_ZNK12MapleRuntime12MachineFrame20IsExclusiveStubFrameEv:_CN5rt_eh18ehFrameIsExclusiveHm"
+    "_ZNK12MapleRuntime12MachineFrame20IsStackGrowStubFrameEv:_CN5rt_eh18ehFrameIsStackGrowHm"
+    "_ZNK12MapleRuntime12MachineFrame27IsSafepointHandlerStubFrameEv:_CN5rt_eh18ehFrameIsSafepointHm"
+    "_ZNK12MapleRuntime12MachineFrame33IsReturnSafepointHandlerStubFrameEv:_CN5rt_eh24ehFrameIsReturnSafepointHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsRuntimeFrameEv:_CN5rt_eh16ehFrameIsRuntimeHm"
+    "_ZNK12MapleRuntime12MachineFrame18IsInterpreterFrameEv:_CN5rt_eh20ehFrameIsInterpreterHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2IStubFrameEv:_CN5rt_eh12ehFrameIsC2IHm"
+    "_ZNK12MapleRuntime12MachineFrame10IsI2IFrameEv:_CN5rt_eh12ehFrameIsI2IHm"
+    "_ZNK12MapleRuntime12MachineFrame10IsI2NFrameEv:_CN5rt_eh12ehFrameIsI2NHm"
+    "_ZNK12MapleRuntime12MachineFrame13IsAnchorFrameEPKj:_CN5rt_eh15ehFrameIsAnchorHmm"
+    "_ZNK12MapleRuntime12MachineFrame26UnwindToCallerMachineFrameERS0_:_CN5rt_eh13ehFrameUnwindHmm"
+    "_ZNK12MapleRuntime13UnwindContext21UnwindToCallerContextERS0_:_CN5rt_eh15ehContextUnwindHmm"
+    "_ZNK12MapleRuntime13UnwindContext32UnwindToCallerContextFromN2CStubERS0_:_CN5rt_eh18ehContextUnwindN2CHmm"
+    "_ZN12MapleRuntime13UnwindContext17GoIntoManagedCodeEv:_CN5rt_eh21ehContextEnterManagedHm"
+    "_ZN12MapleRuntime13UnwindContext16GoIntoNativeCodeEPKjPv:_CN5rt_eh20ehContextEnterNativeHmmm"
+    "_ZN12MapleRuntime12StackManager14IsRuntimeFrameEm:_CN5rt_eh13ehPcIsRuntimeHm"
+    "_ZN12MapleRuntime12StackManager21IsInterpreterCodeAddrEm:_CN5rt_eh17ehPcIsInterpreterHm"
+    "_ZN12MapleRuntime16StackFrameStream22AnalyseAndSetFrameTypeERNS_13UnwindContextE:_CN5rt_eh16ehStreamClassifyHmm"
+    "_ZNK12MapleRuntime16StackFrameStream12IsN2CContextERKNS_13UnwindContextE:_CN5rt_eh20ehStreamIsN2CContextHmm"
+    "_ZN12MapleRuntime16ExceptionManager10BeginCatchEPNS_16ExceptionWrapperE:_CN5rt_eh12ehBeginCatchHm"
+    "MRT_GetTopManagedPC:_CN5rt_eh14ehTopManagedPcHv"
+)
 RT_EH_EXPORTS=(
+    _CN5rt_eh16ehBindFrameTableHm
     _CN5rt_eh18ehGetThreadWrapperHv
     _CN5rt_eh13ehRecordThrowHm
     _CN5rt_eh14ehClearWrapperHm
@@ -573,6 +601,28 @@ test "${on_cjtimer_syms}" -eq 0
 test "${sched_alias}" -eq "${#RT_SCHED_LIVE_PAIRS[@]}"
 fi
 
+echo "=== [1a-eh] Live EH cutover: every C++ object vs rt_eh ==="
+# Weak definitions count too, so an inline copy in any object is caught.
+cxx_syms() {
+    find "$1/src" -name '*.cpp.o' -path '*CMakeFiles*' -print0 | xargs -0 nm --defined-only -g 2>/dev/null |
+        awk 'NF==3 {print $3}' | sort -u
+}
+cxx_syms "${ON_BUILD}" > "${WORK_DIR}/on_cxx.syms"
+cxx_syms "${OFF_BUILD}" > "${WORK_DIR}/off_cxx.syms"
+eh_on_cpp=0; eh_off_cpp=0; eh_alias=0
+for pair in "${RT_EH_FRAME_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair#*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_cxx.syms"  && eh_on_cpp=$((eh_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_cxx.syms" && eh_off_cpp=$((eh_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && eh_alias=$((eh_alias+1)) || true
+done
+echo "  C++ definitions: ON=${eh_on_cpp} OFF=${eh_off_cpp}; ON names at rt_eh addresses=${eh_alias}/${#RT_EH_FRAME_PAIRS[@]}"
+test "${eh_on_cpp}" -eq 0
+test "${eh_off_cpp}" -eq "${#RT_EH_FRAME_PAIRS[@]}"
+test "${eh_alias}" -eq "${#RT_EH_FRAME_PAIRS[@]}"
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'
@@ -663,22 +713,26 @@ echo "=== [4] 4-Subsystem Surgical Red-to-Green mutation proof (rt_obj + rt_sync
 RT_OBJ_FILE="${CJCJ_RT_DIR}/packages/rt_obj/object_header.cj"
 RT_SYNC_FILE="${CJCJ_RT_DIR}/packages/rt_sync/src/sync_primitives.cj"
 RT_EH_FILE="${CJCJ_RT_DIR}/packages/rt_eh/src/stack_unwind.cj"
+RT_FRAME_FILE="${CJCJ_RT_DIR}/packages/rt_eh/src/frame_unwind.cj"
 RT_LOADER_FILE="${CJCJ_RT_DIR}/packages/rt_loader/src/func_desc.cj"
 RT_SCHED_FILE="${CJCJ_RT_DIR}/packages/rt_sched/sched_live.cj"
 PRE_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
 PRE_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
+PRE_FRAME_SHA=$(sha256sum "${RT_FRAME_FILE}" | awk '{print $1}')
 PRE_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')
 PRE_LOADER_SHA=$(sha256sum "${RT_LOADER_FILE}" | awk '{print $1}')
 PRE_SCHED_SHA=$(sha256sum "${RT_SCHED_FILE}" | awk '{print $1}')
 cp -a "${RT_OBJ_FILE}" "${WORK_DIR}/object_header.cj.bak"
 cp -a "${RT_SYNC_FILE}" "${WORK_DIR}/sync_primitives.cj.bak"
 cp -a "${RT_EH_FILE}" "${WORK_DIR}/stack_unwind.cj.bak"
+cp -a "${RT_FRAME_FILE}" "${WORK_DIR}/frame_unwind.cj.bak"
 cp -a "${RT_LOADER_FILE}" "${WORK_DIR}/func_desc.cj.bak"
 cp -a "${RT_SCHED_FILE}" "${WORK_DIR}/sched_live.cj.bak"
 restore_all() {
     cp "${WORK_DIR}/object_header.cj.bak" "${RT_OBJ_FILE}"
     cp "${WORK_DIR}/sync_primitives.cj.bak" "${RT_SYNC_FILE}"
     cp "${WORK_DIR}/stack_unwind.cj.bak" "${RT_EH_FILE}"
+    cp "${WORK_DIR}/frame_unwind.cj.bak" "${RT_FRAME_FILE}"
     cp "${WORK_DIR}/func_desc.cj.bak" "${RT_LOADER_FILE}"
     cp "${WORK_DIR}/sched_live.cj.bak" "${RT_SCHED_FILE}"
 }
@@ -808,7 +862,33 @@ test "${r5_on_thr}" -eq 0
 test "${r5_off}" -eq 0
 fi
 
+cp "${WORK_DIR}/func_desc.cj.bak" "${RT_LOADER_FILE}"
+
+# R2G-5: Mutate rt_eh.ehBeginCatch -> hand the handler no exception (proves live catch entry runs in rt_eh)
+python3 - "${RT_FRAME_FILE}" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    return thrown\n}"
+assert s.count(old) == 1
+open(p, "w").write(s.replace(old, "    let _ = thrown; return 0u64 // R2G_MUTATION\n}"))
+PYEOF
+relink_on_so
+
+set +e
+LD_LIBRARY_PATH="${ON_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g5_on.out" 2>&1; r5_on=$?
+LD_LIBRARY_PATH="${OFF_SO_DIR}:${SDK_DIR}/runtime/lib/linux_x86_64_cjnative" "${E2E_BIN}" >"${WORK_DIR}/r2g5_off.out" 2>&1; r5_off=$?
+set -e
+r5_on_eh=$(/usr/bin/grep -c "E2E_5_EH: OK" "${WORK_DIR}/r2g5_on.out" || true)
+r5_off_eh=$(/usr/bin/grep -c "E2E_5_EH: OK" "${WORK_DIR}/r2g5_off.out" || true)
+echo "  R2G-5 (rt_eh catch) RED: e2e_ON_rc=${r5_on} ON_E2E_5_EH_OK=${r5_on_eh} | e2e_OFF_rc=${r5_off} OFF_E2E_5_EH_OK=${r5_off_eh}"
+test "${r5_on}" -ne 0
+test "${r5_on_eh}" -eq 0
+test "${r5_off_eh}" -eq 1
+test "${r5_off}" -eq 0
+
 restore_all
+test "${PRE_FRAME_SHA}" = "$(sha256sum "${RT_FRAME_FILE}" | awk '{print $1}')"
 POST_OBJ_SHA=$(sha256sum "${RT_OBJ_FILE}" | awk '{print $1}')
 POST_SYNC_SHA=$(sha256sum "${RT_SYNC_FILE}" | awk '{print $1}')
 POST_EH_SHA=$(sha256sum "${RT_EH_FILE}" | awk '{print $1}')

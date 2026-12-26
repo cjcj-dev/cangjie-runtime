@@ -13,14 +13,17 @@ set(SRC_LIST
     "StackGrowStackInfo.cpp"
     "PrintStackInfo.cpp"
     "PrintSignalStackInfo.cpp"
-    "MachineFrame.cpp"
-    "UnwindContext.cpp"
     "UnwindCApi.cpp"
     "FrameInfo.cpp"
     "MangleNameHelper.cpp"
 )
 if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
     list(APPEND SRC_LIST "StackMetadataHelper.cpp")
+endif()
+if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH_FRAME)
+    list(APPEND SRC_LIST "EhFrameTable.cpp")
+else()
+    list(APPEND SRC_LIST "MachineFrame.cpp" "UnwindContext.cpp")
 endif()
 if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
     list(APPEND SRC_LIST

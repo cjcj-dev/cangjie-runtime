@@ -433,6 +433,7 @@ void ExceptionManager::ThrowException(const ExceptionRef& exception)
     ExceptionHandling eh(mExceptionWrapper, nullptr);
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 void* ExceptionManager::BeginCatch(ExceptionWrapper* mExceptionWrapper __attribute__((unused)))
 {
     ScopedEntryTrace trace("CJRT_CATCH_EXCEPTION");
@@ -449,4 +450,5 @@ void* ExceptionManager::BeginCatch(ExceptionWrapper* mExceptionWrapper __attribu
     eWrapper.SetExceptionRef(nullptr);
     return thrown;
 }
+#endif
 } // namespace MapleRuntime

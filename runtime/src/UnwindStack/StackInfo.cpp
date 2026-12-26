@@ -95,6 +95,7 @@ void StackFrameStream::CheckTopUnwindContextAndInit(UnwindContext& uwContext)
 #endif
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 void StackFrameStream::AnalyseAndSetFrameType(UnwindContext& uwContext)
 {
     FrameInfo& frameInfo = uwContext.frameInfo;
@@ -187,6 +188,7 @@ bool StackFrameStream::IsN2CContext(const UnwindContext& uwContext) const
         return false;
     }
 }
+#endif
 
 uint32_t* StackFrameStream::GetAnchorFAFromMutatorContext() const
 {

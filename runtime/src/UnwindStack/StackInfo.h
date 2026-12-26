@@ -57,6 +57,7 @@ public:
     const RegSlotsMap& RegisterMap() const { return regSlotsMap; }
 
 protected:
+    friend struct EhLayoutCheck;
     uint32_t n2cCount;
     uint32_t* anchorFA = nullptr;
     FrameType lastFrameType;

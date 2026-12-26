@@ -57,11 +57,13 @@ extern "C" uintptr_t MRT_RestoreContext(CalleeSavedRegisterContext& context)
     return eWrapper.GetLandingPad();
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 extern "C" uintptr_t MRT_GetTopManagedPC()
 {
     ExceptionWrapper& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
     return eWrapper.GetTopManagedPC();
 }
+#endif
 
 void ExceptionWrapper::RestoreContext(CalleeSavedRegisterContext& context)
 {

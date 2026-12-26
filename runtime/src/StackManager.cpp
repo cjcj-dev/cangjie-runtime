@@ -725,6 +725,7 @@ void InitAddressScopeForCJthreadTrace()
 // cjthread-trace, cjc host, libc, user C code) is a runtime/native frame from
 // the unwinder's point of view and must never be decoded with managed
 // metadata. Interpreter code is classified separately by IsInterpreterFrame.
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 bool StackManager::IsRuntimeFrame(Uptr pc)
 {
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI)
@@ -749,6 +750,13 @@ bool StackManager::IsInterpreterCodeAddr(Uptr addr)
 {
     return interpreterSoStartAddr <= addr && addr < interpreterSoEndAddr;
 }
+#endif
+#else
+void BindEhFrameTable();
+
+// Runs before the runtime can walk a stack or enter a handler. It lives in this file
+// because a constructor in an otherwise unreferenced archive member is never linked.
+__attribute__((constructor(101))) static void InstallEhFrameTable() { BindEhFrameTable(); }
 #endif
 
 } // namespace MapleRuntime

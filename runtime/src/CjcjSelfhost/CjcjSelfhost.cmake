@@ -608,7 +608,36 @@ set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl"
     "_CN9rt_loader13strPoolDecodeHmmPhl")
 
+# C++ frame, unwind and catch entry points that `rt_eh` (`frame_unwind.cj`) defines when
+# CJCJ_SELFHOST_EH_FRAME is on. The C++ definitions are then not compiled.
+set(CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS
+    "_ZNK12MapleRuntime12MachineFrame14IsN2CStubFrameEv:_CN5rt_eh12ehFrameIsN2CHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2NStubFrameEv:_CN5rt_eh12ehFrameIsC2NHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2RStubFrameEv:_CN5rt_eh12ehFrameIsC2RHm"
+    "_ZNK12MapleRuntime12MachineFrame20IsExclusiveStubFrameEv:_CN5rt_eh18ehFrameIsExclusiveHm"
+    "_ZNK12MapleRuntime12MachineFrame20IsStackGrowStubFrameEv:_CN5rt_eh18ehFrameIsStackGrowHm"
+    "_ZNK12MapleRuntime12MachineFrame27IsSafepointHandlerStubFrameEv:_CN5rt_eh18ehFrameIsSafepointHm"
+    "_ZNK12MapleRuntime12MachineFrame33IsReturnSafepointHandlerStubFrameEv:_CN5rt_eh24ehFrameIsReturnSafepointHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsRuntimeFrameEv:_CN5rt_eh16ehFrameIsRuntimeHm"
+    "_ZNK12MapleRuntime12MachineFrame18IsInterpreterFrameEv:_CN5rt_eh20ehFrameIsInterpreterHm"
+    "_ZNK12MapleRuntime12MachineFrame14IsC2IStubFrameEv:_CN5rt_eh12ehFrameIsC2IHm"
+    "_ZNK12MapleRuntime12MachineFrame10IsI2IFrameEv:_CN5rt_eh12ehFrameIsI2IHm"
+    "_ZNK12MapleRuntime12MachineFrame10IsI2NFrameEv:_CN5rt_eh12ehFrameIsI2NHm"
+    "_ZNK12MapleRuntime12MachineFrame13IsAnchorFrameEPKj:_CN5rt_eh15ehFrameIsAnchorHmm"
+    "_ZNK12MapleRuntime12MachineFrame26UnwindToCallerMachineFrameERS0_:_CN5rt_eh13ehFrameUnwindHmm"
+    "_ZNK12MapleRuntime13UnwindContext21UnwindToCallerContextERS0_:_CN5rt_eh15ehContextUnwindHmm"
+    "_ZNK12MapleRuntime13UnwindContext32UnwindToCallerContextFromN2CStubERS0_:_CN5rt_eh18ehContextUnwindN2CHmm"
+    "_ZN12MapleRuntime13UnwindContext17GoIntoManagedCodeEv:_CN5rt_eh21ehContextEnterManagedHm"
+    "_ZN12MapleRuntime13UnwindContext16GoIntoNativeCodeEPKjPv:_CN5rt_eh20ehContextEnterNativeHmmm"
+    "_ZN12MapleRuntime12StackManager14IsRuntimeFrameEm:_CN5rt_eh13ehPcIsRuntimeHm"
+    "_ZN12MapleRuntime12StackManager21IsInterpreterCodeAddrEm:_CN5rt_eh17ehPcIsInterpreterHm"
+    "_ZN12MapleRuntime16StackFrameStream22AnalyseAndSetFrameTypeERNS_13UnwindContextE:_CN5rt_eh16ehStreamClassifyHmm"
+    "_ZNK12MapleRuntime16StackFrameStream12IsN2CContextERKNS_13UnwindContextE:_CN5rt_eh20ehStreamIsN2CContextHmm"
+    "_ZN12MapleRuntime16ExceptionManager10BeginCatchEPNS_16ExceptionWrapperE:_CN5rt_eh12ehBeginCatchHm"
+    "MRT_GetTopManagedPC:_CN5rt_eh14ehTopManagedPcHv")
+
 set(CJCJ_SELFHOST_RT_EH_EXPORTS
+    "_CN5rt_eh16ehBindFrameTableHm"
     "_CN5rt_eh10ehDemangleHmmmmmm"
     "_CN5rt_eh18ehGetThreadWrapperHv"
     "_CN5rt_eh13ehRecordThrowHm"
@@ -1034,7 +1063,11 @@ function(cjcj_selfhost_configure)
         list(APPEND _ld_flags "--defsym" "${_legacy}=${_cj_sym}")
         string(APPEND _keep_lines "${_legacy}\n")
     endforeach()
-    foreach(_entry IN LISTS CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS)
+    set(_live_bindings ${CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS})
+    if (CJCJ_SELFHOST_EH_FRAME)
+        list(APPEND _live_bindings ${CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS})
+    endif()
+    foreach(_entry IN LISTS _live_bindings)
         string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
         string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
         list(APPEND _ld_flags -u "${_cj_sym}" --defsym "${_c_sym}=${_cj_sym}")
@@ -1328,6 +1361,14 @@ if (NOT CJCJ_SELFHOST_RUNTIME)
         "Cut over signal routing and mutator saferegion/suspension state to pure-Cangjie rt_api" FORCE)
 endif()
 
+option(CJCJ_SELFHOST_EH "Use the pure-Cangjie rt_eh exception and unwind code in the runtime" ON)
+# `rt_eh` neither strips signed return addresses nor untags HWASan pointers, so those
+# configurations keep the C++ frame code.
+set(CJCJ_SELFHOST_EH_FRAME OFF)
+if (CJCJ_SELFHOST_EH AND NOT RUNTIME_BACKWARD_PTRAUTH_CFI MATCHES 1 AND NOT HWASAN_SUPPORT_FLAG MATCHES 1)
+    set(CJCJ_SELFHOST_EH_FRAME ON)
+endif()
+
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
@@ -1347,10 +1388,12 @@ if (CJCJ_SELFHOST_RUNTIME)
     endif()
 endif()
 
-# Symbol demangling behind managed stack traces: pure-Cangjie `rt_eh` instead of `Demangler/*.cpp`.
-option(CJCJ_SELFHOST_EH "Use the pure-Cangjie rt_eh demangler in the runtime" ON)
+# Pure-Cangjie `rt_eh` for symbol demangling, frame classification, unwinding and catch entry.
 if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
     add_compile_definitions(CJCJ_SELFHOST_EH=1)
+    if (CJCJ_SELFHOST_EH_FRAME)
+        add_compile_definitions(CJCJ_SELFHOST_EH_FRAME=1)
+    endif()
 endif()
 
 # Attach the pure-Cangjie objects to a runtime library target.

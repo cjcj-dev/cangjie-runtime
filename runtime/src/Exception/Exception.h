@@ -208,6 +208,7 @@ public:
     void RestoreContext(CalleeSavedRegisterContext& context);
 
 private:
+    friend struct EhLayoutCheck;
     ExceptionRef exceptionRef;
     bool isCaught;
     uint32_t typeIndex;
