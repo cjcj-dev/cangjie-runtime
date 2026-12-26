@@ -28,6 +28,7 @@ void cjw_diag(const char* fmt, ...);
 #endif
 
 // Unsupported features
+#ifndef CJW_SELFHOST_HEAP
 CJW_COLD
 _Noreturn void cjw_unsupported(const char* feature, int code)
 {
@@ -37,18 +38,22 @@ _Noreturn void cjw_unsupported(const char* feature, int code)
     if (trap != NULL && trap[0] == '1') { __builtin_trap(); }
     exit(code);
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Arena (collector boundary): cjw_alloc / cjw_collect / cjw_arena_bytes and
 // managed object/array allocation entry points live in CjWasmHeap.c so fast
 // cursor allocation inlines directly into CJ_MCC_NewObject / CJ_MCC_NewArray*.
 
+#ifndef CJW_SELFHOST_HEAP
 static int8_t TiKind(const void* ti) { return *(const int8_t*)((const uint8_t*)ti + CJW_TI_KIND_OFFSET); }
 static uint32_t TiSize(const void* ti) { return *(const uint32_t*)((const uint8_t*)ti + CJW_TI_SIZE_OFFSET); }
+#endif
 
 // ---------------------------------------------------------------------------
 // The non-moving collector needs no relocation barrier. Atomic reference
 // entry points still synchronize concurrent mutators.
+#ifndef CJW_SELFHOST_HEAP
 void* CJ_MCC_ReadRefField(void* obj, void** field) { (void)obj; return *field; }
 void* CJ_MCC_ReadWeakRef(void* obj, void** field) { (void)obj; return *field; }
 void CJ_MCC_WriteRefField(void* ref, void* obj, void** field) { (void)obj; *field = ref; }
@@ -174,6 +179,7 @@ void* CJ_MCC_AcquireRawData(void* array, uint8_t* isCopy)
     return (uint8_t*)array + CJW_ARRAY_HEADER_SIZE;
 }
 void CJ_MCC_ReleaseRawData(void* array, void* rawPtr, int32_t unused) { (void)array; (void)rawPtr; (void)unused; }
+#endif
 
 // ---------------------------------------------------------------------------
 // TypeInfo / TypeTemplate as emitted by cjcj for 32-bit pointers (%TypeInfo,
@@ -917,6 +923,7 @@ int64_t CJ_MCC_ReferenceNanoTime(void)
 
 // ---------------------------------------------------------------------------
 // std.runtime GC, memory, thread, and profiling queries (CompilerCalls.h:59-76, CommonAlias.h:46-58).
+#ifndef CJW_SELFHOST_HEAP
 void CJ_MCC_InvokeGC(bool heavy)
 {
     (void)heavy;
@@ -928,13 +935,16 @@ void CJ_MCC_InvokeGCImpl(bool sync)
     (void)sync;
     (void)cjw_gc_collect();
 }
+#endif
 
+#ifndef CJW_SELFHOST_HEAP
 size_t CJ_MCC_GetGCCount(void)
 {
     CjwGcStats stats;
     cjw_gc_get_stats(&stats);
     return (size_t)stats.collections;
 }
+#endif
 
 uint64_t CJ_MCC_GetGCTimeUs(void)
 {
@@ -950,6 +960,7 @@ size_t CJ_MCC_GetGCFreedSize(void)
     return stats.freedBytesTotal;
 }
 
+#ifndef CJW_SELFHOST_HEAP
 void CJ_MCC_SetGCThreshold(uint64_t threshold)
 {
     // Native CangjieRuntime::SetGCThreshold accepts kilobytes and ignores 0 (CangjieRuntime.h:43-50).
@@ -957,6 +968,7 @@ void CJ_MCC_SetGCThreshold(uint64_t threshold)
     size_t bytes = threshold > (uint64_t)(SIZE_MAX / 1024u) ? SIZE_MAX : (size_t)(threshold * 1024u);
     cjw_gc_set_auto_threshold(bytes);
 }
+#endif
 
 size_t CJ_MCC_GetMaxHeapSize(void)
 {
@@ -964,6 +976,7 @@ size_t CJ_MCC_GetMaxHeapSize(void)
     return (size_t)65535u * 65536u;
 }
 
+#ifndef CJW_SELFHOST_HEAP
 size_t CJ_MCC_GetAllocatedHeapSize(void)
 {
     CjwGcStats stats;
@@ -977,8 +990,11 @@ ssize_t CJ_MCC_GetRealHeapSize(void)
     cjw_gc_get_stats(&stats);
     return (ssize_t)stats.heapBytes;
 }
+#endif
 
+#ifndef CJW_SELFHOST_HEAP
 bool CJ_MCC_IsGCRunning(void) { return cjw_gc_in_progress() != 0; }
+#endif
 
 size_t CJ_MCC_GetCJThreadNumber(void)
 {

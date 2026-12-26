@@ -990,6 +990,16 @@ public func cjw_gc_in_progress(): Int32 {
     return Int32(g_inGc)
 }
 
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_runtime_gc_count(): UInt32 { return g_stats_collections }
+
+@NoHeapAlloc
+@NoStackGrow
+@OverflowWrapping
+public func cjw_runtime_live_bytes(): UInt32 { return UInt32(g_stats_liveBytes) }
+
 @C
 @NoHeapAlloc
 @NoStackGrow

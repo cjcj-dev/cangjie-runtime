@@ -42,7 +42,6 @@ foreign func cjw_in_exclusive_scope(): Bool
 foreign func cjw_context(): CPointer<Unit>
 foreign func cjw_trace_contexts(chain: CFunc<(UInt32) -> Unit>, root: CFunc<(UInt32, UInt32) -> Unit>): Unit
 foreign func cjw_trace_suspended(chain: CFunc<(UInt32) -> Unit>, root: CFunc<(UInt32, UInt32) -> Unit>): Unit
-foreign func cjw_trace_handles(root: CFunc<(UInt32, UInt32) -> Unit>): Unit
 
 public const CJW_WASM_PAGE: UInt32 = 65536u32
 public const CJW_BLOCK_SHIFT: UInt32 = 12u32
