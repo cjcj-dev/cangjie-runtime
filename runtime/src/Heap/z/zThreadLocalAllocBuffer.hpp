@@ -27,6 +27,13 @@ extern "C" uint64_t CJCJ_ZThreadLocalAllocBufferLiveInitialWaste(uint64_t, uint6
 #endif
 
 namespace MapleRuntime {
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+// rt_zgc_cycle/src/z_heap.cj. `tlab` is an AllocBuffer::TLAB.
+extern "C" uintptr_t CJCJ_ZTlabAllocate(void* tlab, size_t size);
+extern "C" void CJCJ_ZTlabFill(void* tlab, uintptr_t start, size_t size, size_t readySize);
+extern "C" uintptr_t CJCJ_ZTlabExtendedEnd(const void* tlab, size_t size, size_t step);
+#endif
+
 class TLABAllocationAverage {
 public:
     void Sample(double value)
@@ -196,12 +203,23 @@ private:
         uintptr_t hardEnd = 0;
     };
     TLAB tlab;
+    // Offsets used by zTlabLive* in rt_zgc_cycle/src/z_heap.cj.
+    static void CheckSelfhostLayout()
+    {
+        static_assert(sizeof(TLAB) == 32 && sizeof(uintptr_t) == 8);
+        static_assert(offsetof(TLAB, top) == 0 && offsetof(TLAB, end) == 8);
+        static_assert(offsetof(TLAB, start) == 16 && offsetof(TLAB, hardEnd) == 24);
+    }
     bool initialized = false;
     bool tlabPrecleared = false;
     // Only a byte count crosses executions. The previous slice is retired.
     uint16_t initialSliceBytes = 0;
     static constexpr size_t MinTLABSize = 2 * 1024;
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    uintptr_t AllocateInTLAB(size_t size) { return CJCJ_ZTlabAllocate(&tlab, size); }
+#else
     uintptr_t AllocateInTLAB(size_t size);
+#endif
 
     // HotSpot ThreadLocalAllocBuffer: thread-owned statistics survive refills
     // and reset only at a young-cycle boundary.

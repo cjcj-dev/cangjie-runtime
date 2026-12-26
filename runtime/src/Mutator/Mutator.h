@@ -45,6 +45,14 @@ extern "C" MRT_EXPORT bool MRT_LeaveSaferegion();
 extern "C" MRT_EXPORT bool MRT_LeaveNative();
 extern "C" MRT_EXPORT bool MRT_CheckRuntimeFinished();
 
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+// rt_zgc_cycle/src/z_mutator.cj. `mutators` is an array of Mutator*.
+extern "C" void CJCJ_ZMutatorSetSuspension(void* flagAddr, uint64_t flag);
+extern "C" void CJCJ_ZMutatorClearSuspension(void* flagAddr, uint64_t flag);
+extern "C" void CJCJ_ZMutatorRequestAll(void* mutators, size_t count, size_t flagOffset, uint64_t flag);
+extern "C" size_t CJCJ_ZMutatorCompactRunning(void* mutators, size_t count, size_t stateOffset, uint64_t running);
+#endif
+
 class BaseObject;
 class Mutator {
     friend class StackWatermark;
@@ -336,7 +344,9 @@ public:
 
     __attribute__((always_inline)) inline void SetSuspensionFlag(SuspensionType flag)
     {
-#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        CJCJ_ZMutatorSetSuspension(&suspensionFlag, flag);
+#elif defined(CJCJ_SELFHOST_MUTATOR_SIG)
         _CN6rt_api15rtMutSuspendSetHmj(CjFieldAddr(&suspensionFlag), flag);
 #else
         suspensionFlag.fetch_or(flag, std::memory_order_seq_cst);
@@ -345,12 +355,38 @@ public:
 
     __attribute__((always_inline)) inline void ClearSuspensionFlag(SuspensionType flag)
     {
-#ifdef CJCJ_SELFHOST_MUTATOR_SIG
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        CJCJ_ZMutatorClearSuspension(&suspensionFlag, flag);
+#elif defined(CJCJ_SELFHOST_MUTATOR_SIG)
         _CN6rt_api17rtMutSuspendClearHmj(CjFieldAddr(&suspensionFlag), flag);
 #else
         suspensionFlag.fetch_and(~flag, std::memory_order_seq_cst);
 #endif
     }
+
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+    // rt_zgc_cycle takes these offsets as arguments: std::mutex, and so this
+    // layout, differs between targets. The atomics must be plain 32-bit words.
+    static size_t SuspensionFlagOffset()
+    {
+        static_assert(sizeof(suspensionFlag) == 4 && decltype(suspensionFlag)::is_always_lock_free);
+        static_assert(offsetof(Mutator, suspensionFlag) % 4 == 0);
+        return offsetof(Mutator, suspensionFlag);
+    }
+    static size_t SaferegionStateOffset()
+    {
+        static_assert(sizeof(inSaferegion) == 4 && decltype(inSaferegion)::is_always_lock_free);
+        static_assert(offsetof(Mutator, inSaferegion) % 4 == 0);
+        return offsetof(Mutator, inSaferegion);
+    }
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+#endif
 
     // Pair the request and safe-state observations in one SC order: a requester
     // that observed the old safe state cannot also be missed after safe=false.

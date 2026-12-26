@@ -33,6 +33,9 @@ public:
 
   bool is_null() const;
 
+  // Layout read by rt_zgc_cycle/z_heap.cj.
+  static constexpr size_t size_offset() { return offsetof(ZRange, _size); }
+
   Start start() const;
   End end() const;
 

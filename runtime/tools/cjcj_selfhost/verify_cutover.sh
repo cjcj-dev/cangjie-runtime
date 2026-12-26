@@ -158,7 +158,22 @@ RT_SYNC_LIVE_PAIRS=(
     MRT_ThreadReady:_CN7rt_sync19syncLiveThreadReadyHm
 )
 # ZForwarding table entries served by `rt_zgc/src/z_forwarding.cj` (C symbol:Cangjie symbol).
+# Allocation and safepoint-requester entries served by rt_zgc_cycle.
+RT_ZGC_CYCLE_LIVE_PAIRS=(
+    CJCJ_ZObjectAllocatorAlloc:_CN12rt_zgc_cycle25zObjectAllocatorLiveAllocHmmmm
+    CJCJ_ZObjectAllocatorInstall:_CN12rt_zgc_cycle27zObjectAllocatorLiveInstallHmmmmm
+    CJCJ_ZObjectAllocatorRemaining:_CN12rt_zgc_cycle29zObjectAllocatorLiveRemainingHm
+    CJCJ_ZTlabAllocate:_CN12rt_zgc_cycle17zTlabLiveAllocateHmm
+    CJCJ_ZTlabFill:_CN12rt_zgc_cycle13zTlabLiveFillHmmmm
+    CJCJ_ZTlabExtendedEnd:_CN12rt_zgc_cycle20zTlabLiveExtendedEndHmmm
+    CJCJ_ZObjArrayFillPairs:_CN12rt_zgc_cycle22zObjArrayLiveFillPairsHmmmm
+    CJCJ_ZMutatorSetSuspension:_CN12rt_zgc_cycle25zMutatorLiveSetSuspensionHmm
+    CJCJ_ZMutatorClearSuspension:_CN12rt_zgc_cycle27zMutatorLiveClearSuspensionHmm
+    CJCJ_ZMutatorRequestAll:_CN12rt_zgc_cycle22zMutatorLiveRequestAllHmmmm
+    CJCJ_ZMutatorCompactRunning:_CN12rt_zgc_cycle26zMutatorLiveCompactRunningHmmmm
+)
 RT_ZGC_LIVE_PAIRS=(
+    "${RT_ZGC_CYCLE_LIVE_PAIRS[@]}"
     CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm
     CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmm
     CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm
@@ -910,6 +925,28 @@ test "${zgc_known_on}" -eq "${zgc_on_refs}"
 test "${zgc_unknown_on}" -eq 0
 test "${zgc_off_refs}" -eq 0
 test "${zgc_alias}" -eq "${#RT_ZGC_LIVE_PAIRS[@]}"
+
+echo "=== [1a-zgc-cycle] Allocation and safepoint requests: all C++ objects vs rt_zgc_cycle ==="
+cxx_syms() {
+    find "$1/src" -path '*CMakeFiles*' -name '*.cpp.o' -exec nm "$2" {} + 2>/dev/null | awk 'NF>=2 {print $NF}' | sort -u
+}
+cxx_syms "${ON_BUILD}" --undefined-only > "${WORK_DIR}/on.cxx.undef"
+cxx_syms "${ON_BUILD}" --defined-only > "${WORK_DIR}/on.cxx.def"
+cxx_syms "${OFF_BUILD}" --undefined-only > "${WORK_DIR}/off.cxx.undef"
+cxx_syms "${OFF_BUILD}" --defined-only > "${WORK_DIR}/off.cxx.def"
+for pair in "${RT_ZGC_CYCLE_LIVE_PAIRS[@]}"; do
+    c_sym="${pair%%:*}"
+    [[ "${pair#*:}" == _CN12rt_zgc_cycle* ]]
+    grep -qx "${c_sym}" "${WORK_DIR}/on.cxx.undef"
+    ! grep -qx "${c_sym}" "${WORK_DIR}/on.cxx.def" || exit 1
+    ! grep -qx "${c_sym}" "${WORK_DIR}/off.cxx.undef" || exit 1
+done
+# The C++ bodies these entries replace are compiled into OFF only.
+for cxx in AllocBuffer14AllocateInTLABEm; do
+    grep -q "${cxx}" "${WORK_DIR}/off.cxx.def"
+    ! grep -q "${cxx}" "${WORK_DIR}/on.cxx.def" || exit 1
+done
+echo "  ${#RT_ZGC_CYCLE_LIVE_PAIRS[@]} entries: imported by C++ in ON, defined by no C++ object, absent from OFF"
 
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'

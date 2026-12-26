@@ -49,6 +49,14 @@
 #include "Sync/Sync.h"
 
 namespace MapleRuntime {
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+// rt_zgc_cycle/src/z_heap.cj.
+extern "C" uintptr_t CJCJ_ZObjectAllocatorAlloc(ZPage** shared, ZPage** observed, size_t size, uintptr_t heapBase);
+extern "C" uintptr_t CJCJ_ZObjectAllocatorInstall(ZPage** shared, ZPage* observed, ZPage* fresh, size_t size,
+                                                  uintptr_t heapBase);
+extern "C" size_t CJCJ_ZObjectAllocatorRemaining(ZPage* const* shared);
+#endif
+
 void ZObjectAllocator::PerAge::update_small_page_sharding(size_t soft_capacity)
 {
     const uint32_t shards = ZHeuristics::small_page_shard_count(soft_capacity);
@@ -106,8 +114,13 @@ void ZObjectAllocator::PerAge::undo_alloc_page(ZPage* page)
 uintptr_t ZObjectAllocator::PerAge::alloc_object_in_shared_page(
     ZPage** shared, ZPageType type, size_t pageSize, size_t size, ZAllocationFlags flags)
 {
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    ZPage* page;
+    uintptr_t addr = CJCJ_ZObjectAllocatorAlloc(shared, &page, size, ZAddressHeapBase);
+#else
     ZPage* page = __atomic_load_n(shared, __ATOMIC_ACQUIRE);
     uintptr_t addr = page == nullptr ? 0 : page->alloc_object_atomic(size);
+#endif
     if (addr != 0) { return addr; }
 #if defined(__linux__) || defined(hongmeng)
     // A failed small allocation on an existing Eden page means at least
@@ -120,6 +133,12 @@ uintptr_t ZObjectAllocator::PerAge::alloc_object_in_shared_page(
     if (fresh == nullptr) { return 0; }
     addr = fresh->alloc_object(size);
     CHECK(addr != 0);
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    const uintptr_t winner = CJCJ_ZObjectAllocatorInstall(shared, page, fresh, size, ZAddressHeapBase);
+    if (winner == 0) { return addr; }
+    undo_alloc_page(fresh);
+    return winner;
+#else
     for (;;) {
         if (__atomic_compare_exchange_n(shared, &page, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             return addr;
@@ -130,14 +149,20 @@ uintptr_t ZObjectAllocator::PerAge::alloc_object_in_shared_page(
         undo_alloc_page(fresh);
         return previous;
     }
+#endif
 }
 
 // ZGC zObjectAllocator.cpp:112-158: page-local, locked non-blocking, unlocked blocking.
 uintptr_t ZObjectAllocator::PerAge::alloc_object_in_medium_page(size_t size, ZAllocationFlags flags)
 {
     ZPage** shared = shared_medium_page_addr();
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    ZPage* page;
+    uintptr_t addr = CJCJ_ZObjectAllocatorAlloc(shared, &page, size, ZAddressHeapBase);
+#else
     ZPage* page = __atomic_load_n(shared, __ATOMIC_ACQUIRE);
     uintptr_t addr = page == nullptr ? 0 : page->alloc_object_atomic(size);
+#endif
     if (addr == 0) {
         std::lock_guard<ZLock> lock(mediumPageAllocLock);
         ZAllocationFlags nonBlocking = flags;
@@ -205,8 +230,12 @@ size_t ZObjectAllocator::fast_available(PageAge age) const
     CHECK_DETAIL(ThreadLocal::GetMutator() != nullptr, "Should be a mutator thread");
 
     ZPage* const* shared = allocator(age)->shared_small_page_addr();
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    return CJCJ_ZObjectAllocatorRemaining(shared);
+#else
     ZPage* page = __atomic_load_n(shared, __ATOMIC_ACQUIRE);
     return page == nullptr ? 0 : page->remaining();
+#endif
 }
 
 // ZGC zObjectAllocator.cpp:238-241.

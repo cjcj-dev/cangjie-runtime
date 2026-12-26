@@ -67,6 +67,16 @@ private:
     const ZVirtualMemory _virtual;
     volatile zoffset_end _top;
     friend class RegionManager;
+
+    // Offsets used by zNativePageAlloc in rt_zgc_cycle/src/z_heap.cj.
+    static void CheckSelfhostLayout()
+    {
+        static_assert(sizeof(ZVirtualMemory) == 16 && ZVirtualMemory::size_offset() == 8);
+        static_assert(offsetof(ZPage, _object_alignment_shift) == 3);
+        static_assert(offsetof(ZPage, _virtual) == 16);
+        static_assert(offsetof(ZPage, _top) == 32 && sizeof(_top) == 8);
+    }
+
     // Initially true only for entirely new anonymous backing. Revoked before
     // any allocation-top rewind can hand out bytes previously owned by an object.
     std::atomic<bool> _zeroed_tail{false};

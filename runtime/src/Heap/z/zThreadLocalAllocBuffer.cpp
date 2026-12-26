@@ -161,10 +161,14 @@ void AllocBuffer::FillTLAB(uintptr_t start, size_t size, size_t readySize, bool 
     CHECK(readySize <= size && (precleared || readySize == size));
     initialSliceBytes = 0;
     tlabPrecleared = precleared;
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    CJCJ_ZTlabFill(&tlab, start, size, readySize);
+#else
     tlab.start = start;
     tlab.top = start;
     tlab.end = start + readySize;
     tlab.hardEnd = start + size;
+#endif
     // The same owner records both values until the watermark takes its snapshot.
     tlabStatistics.allocatedSize += size;
     ++tlabStatistics.refills;
@@ -177,11 +181,16 @@ void AllocBuffer::FillTLAB(uintptr_t start, size_t size, size_t readySize, bool 
 void AllocBuffer::ExtendTLAB(size_t size)
 {
     CHECK(tlabPrecleared && size <= TLABFree());
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    const uintptr_t newEnd = CJCJ_ZTlabExtendedEnd(&tlab, size, ZeroingStep);
+    if (newEnd == 0) { return; }
+#else
     const size_t spare = TLABFree() - size;
     // Do not leave a short last step.
     const size_t ahead = spare < ZeroingStep + ZeroingStep / 2 ? spare : ZeroingStep;
     const uintptr_t newEnd = tlab.top + size + ahead;
     if (newEnd <= tlab.end) { return; }
+#endif
     std::memset(reinterpret_cast<void*>(tlab.end), 0, newEnd - tlab.end);
     tlab.end = newEnd;
 }
@@ -199,6 +208,7 @@ ZPage* AllocBuffer::GetRegion() const
     return tlab.start == 0 ? nullptr : Heap::page(to_zaddress_unsafe(tlab.start));
 }
 
+#if !defined(CJCJ_SELFHOST_ZGC_ALLOC)
 uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
 {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
@@ -211,6 +221,7 @@ uintptr_t AllocBuffer::AllocateInTLAB(size_t size)
     return result;
 #endif
 }
+#endif
 
 void AllocBuffer::RetireTLAB(bool gcWaste)
 {

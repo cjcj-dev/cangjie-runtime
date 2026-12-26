@@ -772,17 +772,27 @@ bool MutatorManager::SuspendAndWaitForMutators()
 
     Mutator** active = overflowBuf.empty() ? inlineBuf : overflowBuf.data();
     SetSuspensionMutatorCount(static_cast<uint32_t>(count));
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    CJCJ_ZMutatorRequestAll(active, count, Mutator::SuspensionFlagOffset(),
+                            Mutator::SuspensionType::SUSPENSION_FOR_SYNC);
+#else
     for (size_t i = 0; i < count; ++i) {
         active[i]->SetSuspensionFlag(Mutator::SuspensionType::SUSPENSION_FOR_SYNC);
     }
+#endif
     ArmAllThreadPolls();
 
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+    const size_t remaining = CJCJ_ZMutatorCompactRunning(active, count, Mutator::SaferegionStateOffset(),
+                                                         Mutator::SaferegionState::SAFE_REGION_FALSE);
+#else
     size_t remaining = 0;
     for (size_t i = 0; i < count; ++i) {
         if (!active[i]->InSaferegion()) {
             active[remaining++] = active[i];
         }
     }
+#endif
     if (remaining != 0) {
         WaitUntilMutatorsStopped(active, remaining);
     }
@@ -810,6 +820,10 @@ void MutatorManager::WaitUntilMutatorsStopped(Mutator** unstopped, size_t remain
     bool inBackoff = (spinLimitNs == 0);
 
     while (true) {
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+        const size_t nextRemaining = CJCJ_ZMutatorCompactRunning(unstopped, remaining, Mutator::SaferegionStateOffset(),
+                                                                 Mutator::SaferegionState::SAFE_REGION_FALSE);
+#else
         size_t nextRemaining = 0;
         for (size_t i = 0; i < remaining; ++i) {
             Mutator* mutator = unstopped[i];
@@ -817,6 +831,7 @@ void MutatorManager::WaitUntilMutatorsStopped(Mutator** unstopped, size_t remain
                 unstopped[nextRemaining++] = mutator;
             }
         }
+#endif
         if (nextRemaining == 0) {
             return;
         }

@@ -886,6 +886,22 @@ set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh20safepointPageDestroyHv"
     "_CN5rt_eh17classifySegvFaultHmimm")
 
+# Object, TLAB and array allocation and the safepoint requester, under
+# CJCJ_SELFHOST_ZGC_ALLOC. Leaf code over native objects; the C++ callers keep
+# page allocation, locking and everything that can block.
+set(CJCJ_SELFHOST_RT_ZGC_CYCLE_LIVE_BINDINGS
+    "CJCJ_ZObjectAllocatorAlloc:_CN12rt_zgc_cycle25zObjectAllocatorLiveAllocHmmmm"
+    "CJCJ_ZObjectAllocatorInstall:_CN12rt_zgc_cycle27zObjectAllocatorLiveInstallHmmmmm"
+    "CJCJ_ZObjectAllocatorRemaining:_CN12rt_zgc_cycle29zObjectAllocatorLiveRemainingHm"
+    "CJCJ_ZTlabAllocate:_CN12rt_zgc_cycle17zTlabLiveAllocateHmm"
+    "CJCJ_ZTlabFill:_CN12rt_zgc_cycle13zTlabLiveFillHmmmm"
+    "CJCJ_ZTlabExtendedEnd:_CN12rt_zgc_cycle20zTlabLiveExtendedEndHmmm"
+    "CJCJ_ZObjArrayFillPairs:_CN12rt_zgc_cycle22zObjArrayLiveFillPairsHmmmm"
+    "CJCJ_ZMutatorSetSuspension:_CN12rt_zgc_cycle25zMutatorLiveSetSuspensionHmm"
+    "CJCJ_ZMutatorClearSuspension:_CN12rt_zgc_cycle27zMutatorLiveClearSuspensionHmm"
+    "CJCJ_ZMutatorRequestAll:_CN12rt_zgc_cycle22zMutatorLiveRequestAllHmmmm"
+    "CJCJ_ZMutatorCompactRunning:_CN12rt_zgc_cycle26zMutatorLiveCompactRunningHmmmm")
+
 # Wave 11 Pure-Cangjie ABI exports (`rt_zgc`, `rt_zgc_cycle`, `rt_sched`, `rt_api`).
 set(CJCJ_SELFHOST_RT_ZGC_EXPORTS
     "_CN6rt_zgc11zIsPowerOf2Hm"
@@ -1324,6 +1340,9 @@ function(cjcj_selfhost_configure)
     if (CJCJ_SELFHOST_ZGC_FORWARDING)
         list(APPEND _live_bindings ${CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS})
     endif()
+    if (CJCJ_SELFHOST_ZGC_ALLOC)
+        list(APPEND _live_bindings ${CJCJ_SELFHOST_RT_ZGC_CYCLE_LIVE_BINDINGS})
+    endif()
     foreach(_entry IN LISTS _live_bindings)
         string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
         string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
@@ -1627,6 +1646,8 @@ if (CJCJ_SELFHOST_EH AND NOT RUNTIME_BACKWARD_PTRAUTH_CFI MATCHES 1 AND NOT HWAS
 endif()
 
 option(CJCJ_SELFHOST_ZGC_FORWARDING "Serve the ZGC forwarding table from pure-Cangjie rt_zgc" ON)
+option(CJCJ_SELFHOST_ZGC_HEAP "Serve ZGC heap hot paths from pure-Cangjie rt_zgc" ON)
+option(CJCJ_SELFHOST_ZGC_ALLOC "Serve ZGC allocation and safepoint requests from pure-Cangjie rt_zgc_cycle" ON)
 
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
@@ -1645,6 +1666,15 @@ if (CJCJ_SELFHOST_RUNTIME)
     if (CJCJ_SELFHOST_SCHED)
         add_compile_definitions(CJCJ_SELFHOST_SCHED=1)
     endif()
+    if (CJCJ_SELFHOST_ZGC_FORWARDING)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_FORWARDING=1)
+    endif()
+    if (CJCJ_SELFHOST_ZGC_HEAP)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_HEAP=1)
+    endif()
+    if (CJCJ_SELFHOST_ZGC_ALLOC)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_ALLOC=1)
+    endif()
 endif()
 
 # Pure-Cangjie `rt_eh` for symbol demangling, frame classification, unwinding and catch entry.
@@ -1655,13 +1685,6 @@ if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
     endif()
     if (CJCJ_SELFHOST_LOADER)
         add_compile_definitions(CJCJ_SELFHOST_LOADER=1)
-    endif()
-    if (CJCJ_SELFHOST_ZGC_FORWARDING)
-        add_compile_definitions(CJCJ_SELFHOST_ZGC_FORWARDING=1)
-    endif()
-    option(CJCJ_SELFHOST_ZGC_HEAP "Serve ZGC heap hot paths from pure-Cangjie rt_zgc" ON)
-    if (CJCJ_SELFHOST_ZGC_HEAP)
-        add_compile_definitions(CJCJ_SELFHOST_ZGC_HEAP=1)
     endif()
 endif()
 

@@ -47,6 +47,10 @@ static void color_flat_segment(MArray* array, size_t processed, size_t bytes, ui
 }
 
 // Large-array segment boundaries are whole pairs and the array is invisible.
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+// rt_zgc_cycle/src/z_heap.cj.
+extern "C" void CJCJ_ZObjArrayFillPairs(std::byte* start, size_t bytes, size_t ref, uintptr_t color);
+#else
 static void fill_flat_pairs(std::byte* start, size_t bytes, size_t ref, uintptr_t color)
 {
     auto* words = reinterpret_cast<uintptr_t*>(start);
@@ -57,6 +61,7 @@ static void fill_flat_pairs(std::byte* start, size_t bytes, size_t ref, uintptr_
         words[i + (1 - column)] = 0;
     }
 }
+#endif
 
 MArray* ZObjArrayAllocator::initialize(MAddress address) const
 {
@@ -110,7 +115,11 @@ MArray* ZObjArrayAllocator::initialize(MAddress address) const
                                                          : ::g_cjStoreGoodMask;
             const uintptr_t fillValue = isRefArray ? coloredNull : 0;
             if (flatPairs) {
+#if defined(CJCJ_SELFHOST_ZGC_ALLOC)
+                CJCJ_ZObjArrayFillPairs(start, segment, pairRef, coloredNull);
+#else
                 fill_flat_pairs(start, segment, pairRef, coloredNull);
+#endif
             } else if (flatRefs) {
                 // Zero and colour each L1-sized sub-chunk back to back so the
                 // colouring pass hits lines the zero fill just wrote, instead
