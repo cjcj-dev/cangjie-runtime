@@ -246,6 +246,7 @@ private:
 class Mutator;
 void ProcessExceptionStackWatermark(Mutator& owner);
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 class ExceptionHandling {
 public:
     ExceptionHandling() = delete;
@@ -275,5 +276,6 @@ private:
     // If the value is not empty, it means that an exception is thrown in the signal.
     void* sigContext;
 };
+#endif
 } // namespace MapleRuntime
 #endif // MRT_EXCEPTION_H

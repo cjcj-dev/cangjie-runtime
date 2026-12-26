@@ -26,7 +26,12 @@ public:
 #endif
     }
 
+#ifdef CJCJ_SELFHOST_EH_FRAME
+    // Key function: `EhFrameTable.cpp` emits the vtable.
+    ~EHStackInfo() override;
+#else
     ~EHStackInfo() override = default;
+#endif
     void FillInStackTrace() override;
 };
 } // namespace MapleRuntime

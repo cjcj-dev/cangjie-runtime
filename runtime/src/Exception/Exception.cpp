@@ -143,6 +143,7 @@ void ProcessExceptionStackWatermark(Mutator& owner)
     watermark.restore_saved_top(savedTop);
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 void ExceptionHandling::BuildEHFrameInfo()
 {
     Mutator* owner = Mutator::GetMutator();
@@ -263,4 +264,5 @@ void ExceptionHandling::ChangeEHStackInfoLR() const
         lastRuntimeFrame.mFrame.GetFA(), lastRuntimeFrame.mFrame.GetIP());
 #endif
 }
+#endif // !CJCJ_SELFHOST_EH_FRAME
 } // namespace MapleRuntime

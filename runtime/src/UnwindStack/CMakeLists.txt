@@ -6,12 +6,10 @@
 
 set(SRC_LIST
     "StackInfo.cpp"
-    "EhStackInfo.cpp"
     "GcStackInfo.cpp"
     "StackFrameCursor.cpp"
     "../Heap/z/zStackWatermark.cpp"
     "StackGrowStackInfo.cpp"
-    "PrintStackInfo.cpp"
     "PrintSignalStackInfo.cpp"
     "UnwindCApi.cpp"
     "FrameInfo.cpp"
@@ -23,7 +21,7 @@ endif()
 if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH_FRAME)
     list(APPEND SRC_LIST "EhFrameTable.cpp")
 else()
-    list(APPEND SRC_LIST "MachineFrame.cpp" "UnwindContext.cpp")
+    list(APPEND SRC_LIST "MachineFrame.cpp" "UnwindContext.cpp" "EhStackInfo.cpp" "PrintStackInfo.cpp")
 endif()
 if (NOT (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH))
     list(APPEND SRC_LIST

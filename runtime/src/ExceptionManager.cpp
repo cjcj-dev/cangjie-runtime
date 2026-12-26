@@ -402,6 +402,7 @@ void ExceptionManager::ThrowImplicitException(ImplicitExceptionType type)
         reinterpret_cast<void*>(threadData), 0);
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 void ExceptionManager::ThrowException(const ExceptionRef& exception)
 {
     ScopedEntryTrace trace("CJRT_THROW_EXCEPTION");
@@ -432,6 +433,7 @@ void ExceptionManager::ThrowException(const ExceptionRef& exception)
     mExceptionWrapper.SetExceptionRef(exception);
     ExceptionHandling eh(mExceptionWrapper, nullptr);
 }
+#endif
 
 #ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 void* ExceptionManager::BeginCatch(ExceptionWrapper* mExceptionWrapper __attribute__((unused)))

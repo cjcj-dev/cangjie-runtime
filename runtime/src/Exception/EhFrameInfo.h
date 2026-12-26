@@ -90,6 +90,8 @@ public:
         return result.isCaught;
     }
 
+    const ScanResult& GetScanResult() const { return result; }
+
     uint64_t GetTTypeIndex() const override
     {
         return result.typeIndex;

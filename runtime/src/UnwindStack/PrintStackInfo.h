@@ -26,7 +26,12 @@ public:
 #endif
     }
 
+#ifdef CJCJ_SELFHOST_EH_FRAME
+    // Key function: `EhFrameTable.cpp` emits the vtable.
+    ~PrintStackInfo() override;
+#else
     ~PrintStackInfo() override = default;
+#endif
     void FillInStackTrace() override;
     virtual void PrintStackTrace() const;
 #if defined(__IOS__)

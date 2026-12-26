@@ -101,6 +101,7 @@ public:
 
 protected:
     void ProcessOnIteration(const FrameInfo& frame);
+    friend struct EhLayoutCheck;
     Mutator* processingOwner = nullptr;
     std::vector<FrameInfo> stack;
 };

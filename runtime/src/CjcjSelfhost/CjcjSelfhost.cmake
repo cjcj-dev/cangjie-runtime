@@ -634,10 +634,18 @@ set(CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS
     "_ZN12MapleRuntime16StackFrameStream22AnalyseAndSetFrameTypeERNS_13UnwindContextE:_CN5rt_eh16ehStreamClassifyHmm"
     "_ZNK12MapleRuntime16StackFrameStream12IsN2CContextERKNS_13UnwindContextE:_CN5rt_eh20ehStreamIsN2CContextHmm"
     "_ZN12MapleRuntime16ExceptionManager10BeginCatchEPNS_16ExceptionWrapperE:_CN5rt_eh12ehBeginCatchHm"
-    "MRT_GetTopManagedPC:_CN5rt_eh14ehTopManagedPcHv")
+    "MRT_GetTopManagedPC:_CN5rt_eh14ehTopManagedPcHv"
+    "_ZN12MapleRuntime16ExceptionManager14ThrowExceptionERKPNS_7MObjectE:_CN5rt_eh11ehThrowSlotHm"
+    "MCC_ThrowException:_CN5rt_eh13ehThrowObjectHm"
+    "MRT_ThrowPendingException:_CN5rt_eh14ehThrowPendingHm"
+    "_ZN12MapleRuntime11EHStackInfo16FillInStackTraceEv:_CN5rt_eh11ehWalkThrowHm"
+    "_ZN12MapleRuntime14PrintStackInfo16FillInStackTraceEv:_CN5rt_eh11ehWalkPrintHm"
+    "_ZN12MapleRuntime16StackFrameStream28CheckTopUnwindContextAndInitERNS_13UnwindContextE:_CN5rt_eh11ehStreamTopHmm"
+    "_ZNK12MapleRuntime9StackInfo29ExtractLiteFrameInfoFromStackERSt6vectorImSaImEEm:_CN5rt_eh12ehLiteFramesHmmm")
 
 set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh16ehBindFrameTableHm"
+    "_CN5rt_eh10ehDispatchHmm"
     "_CN5rt_eh10ehDemangleHmmmmmm"
     "_CN5rt_eh18ehGetThreadWrapperHv"
     "_CN5rt_eh13ehRecordThrowHm"

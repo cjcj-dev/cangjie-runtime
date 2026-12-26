@@ -779,7 +779,9 @@ extern "C" void* MCC_PostThrowException(ExceptionWrapper* mExceptionWrapper)
     return ExceptionManager::BeginCatch(mExceptionWrapper);
 }
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 extern "C" void MCC_ThrowException(ExceptionRef exception) { ExceptionManager::ThrowException(exception); }
+#endif
 
 extern "C" void MCC_RegisterImplicitExceptionRaisers(void* raiser)
 {
