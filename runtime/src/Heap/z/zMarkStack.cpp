@@ -20,6 +20,11 @@
 #include "Heap/z/zPage.hpp"
 
 namespace MapleRuntime {
+
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+static_assert(sizeof(size_t) == sizeof(uint64_t), "live mark stack requires LP64 size_t");
+static_assert(sizeof(MarkStripeStack) == 16, "live mark stack header must be top + attached length");
+#endif
 #if defined(MRT_TESTABLE_INTERNALS)
 std::atomic<void (*)()> pushCreatedBreakpoint{nullptr};
 #endif
@@ -39,6 +44,11 @@ void MarkThreadLocalStacks::SetPushCreatedBreakpoint(void (*callback)())
 
 MarkStripeStack* MarkStripeStack::Create(bool firstStack)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    MarkStripeStack* const stack = reinterpret_cast<MarkStripeStack*>(CJCJ_ZMarkStackCreate(firstStack));
+    CHECK_DETAIL(stack != nullptr, "failed to allocate live mark stripe stack");
+    return ::new (stack) MarkStripeStack(firstStack ? FIRST_STACK_CAPACITY : REGULAR_STACK_CAPACITY);
+#else
     // ZGC zMarkStack.cpp:33-47: one allocation owns the header and entries.
     // Only these bounded capacities reach ZAttachedArray's size arithmetic.
     static_assert(std::is_trivially_destructible<MarkStackEntry>::value,
@@ -47,12 +57,18 @@ MarkStripeStack* MarkStripeStack::Create(bool firstStack)
     void* const memory = AttachedArray::alloc(capacity);
     auto* const stack = ::new (memory) MarkStripeStack(capacity);
     return stack;
+#endif
 }
 
 void MarkStripeStack::Destroy(MarkStripeStack* stack)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    stack->~MarkStripeStack();
+    CJCJ_ZMarkStackDestroy(reinterpret_cast<uint64_t>(stack));
+#else
     stack->~MarkStripeStack();
     AttachedArray::free(stack);
+#endif
 }
 
 MarkStripeStack::MarkStripeStack(size_t capacity)

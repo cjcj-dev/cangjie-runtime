@@ -9,8 +9,22 @@
 #include "Heap/z/zMark.hpp"
 #include "Heap/z/zAddress.inline.hpp"
 namespace MapleRuntime {
-size_t MarkStripeStack::Size() const { return top; }
-size_t MarkStripeStack::Capacity() const { return entries.length(); }
+size_t MarkStripeStack::Size() const
+{
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZMarkStackSize(reinterpret_cast<uint64_t>(this));
+#else
+    return top;
+#endif
+}
+size_t MarkStripeStack::Capacity() const
+{
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZMarkStackCapacity(reinterpret_cast<uint64_t>(this));
+#else
+    return entries.length();
+#endif
+}
 bool MarkStripe::IsEmpty() const { return published.IsEmpty() && overflowed.IsEmpty(); }
 size_t MarkStripeSet::StripeId(const MarkStripe* stripe) const
 {
@@ -39,6 +53,12 @@ const MarkStripe* MarkStripeSet::At(size_t stripeId) const
 MarkStackEntry MarkStripeStack::Pop()
 {
     CHECK_DETAIL(!IsEmpty(), "cannot pop from an empty mark stripe stack");
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    uint64_t raw = 0;
+    CHECK_DETAIL(CJCJ_ZMarkStackPopRaw(reinterpret_cast<uint64_t>(this), &raw),
+                 "failed to pop mark stack entry");
+    return MarkStackEntry::FromRaw(raw);
+#else
     constexpr size_t lookahead = 2;
     if (top > lookahead) {
         const auto& next = entries(this)[top - 1 - lookahead];
@@ -48,6 +68,7 @@ MarkStackEntry MarkStripeStack::Pop()
         }
     }
     return entries(this)[--top];
+#endif
 }
 
 

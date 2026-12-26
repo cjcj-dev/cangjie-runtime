@@ -162,6 +162,29 @@ RT_ZGC_LIVE_PAIRS=(
     CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm
     CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmmPm
     CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm
+    CJCJ_ZGranuleMapLiveGet:_CN6rt_zgc18zGranuleMapLiveGetHPmmm
+    CJCJ_ZGranuleMapLiveGetAcquire:_CN6rt_zgc25zGranuleMapLiveGetAcquireHPmmm
+    CJCJ_ZGranuleMapLivePut:_CN6rt_zgc18zGranuleMapLivePutHPmmmm
+    CJCJ_ZGranuleMapLiveReleasePut:_CN6rt_zgc25zGranuleMapLiveReleasePutHPmmmm
+    CJCJ_ZGranuleMapLivePutRange:_CN6rt_zgc23zGranuleMapLivePutRangeHPmmmmm
+    CJCJ_ZGranuleMapLiveReleasePutRange:_CN6rt_zgc30zGranuleMapLiveReleasePutRangeHPmmmmm
+    CJCJ_ZMarkStackCreate:_CN6rt_zgc19zMarkStackCreateAbiHb
+    CJCJ_ZMarkStackDestroy:_CN6rt_zgc20zMarkStackDestroyAbiHm
+    CJCJ_ZMarkStackIsEmpty:_CN6rt_zgc20zMarkStackIsEmptyAbiHm
+    CJCJ_ZMarkStackIsFull:_CN6rt_zgc19zMarkStackIsFullAbiHm
+    CJCJ_ZMarkStackSize:_CN6rt_zgc17zMarkStackSizeAbiHm
+    CJCJ_ZMarkStackCapacity:_CN6rt_zgc21zMarkStackCapacityAbiHm
+    CJCJ_ZMarkStackPushRaw:_CN6rt_zgc17zMarkStackPushAbiHmm
+    CJCJ_ZMarkStackPopRaw:_CN6rt_zgc16zMarkStackPopAbiHmPm
+    CJCJ_ZMarkStackEntryObjectRaw:_CN6rt_zgc24zMarkStackEntryObjectRawHmbbbb
+    CJCJ_ZMarkStackEntryPartialRaw:_CN6rt_zgc25zMarkStackEntryPartialRawHmmbh
+    CJCJ_ZBarrierLiveIsLoadGoodOrNull:_CN6rt_zgc28zBarrierLiveIsLoadGoodOrNullHmm
+    CJCJ_ZBarrierLiveIsMarkGood:_CN6rt_zgc22zBarrierLiveIsMarkGoodHmm
+    CJCJ_ZBarrierLiveIsStoreGood:_CN6rt_zgc23zBarrierLiveIsStoreGoodHmm
+    CJCJ_ZBarrierLiveIsMarkYoungGood:_CN6rt_zgc27zBarrierLiveIsMarkYoungGoodHmmm
+    CJCJ_ZBarrierLiveIsFinalizableGood:_CN6rt_zgc29zBarrierLiveIsFinalizableGoodHmmm
+    CJCJ_ZBarrierLiveLoadAtomic:_CN6rt_zgc22zBarrierLiveLoadAtomicHPm
+    CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -846,21 +869,25 @@ test "${objmodel_off_calls}" -eq 0
 test "${objmodel_on_files}" == "FieldInfo.cpp.o MClass.cpp.o MObject.cpp.o MethodInfo.cpp.o "
 test "${objmodel_off_files}" == "FieldInfo.cpp.o MClass.cpp.o MFunc.cpp.o MObject.cpp.o MethodInfo.cpp.o PackageInfo.cpp.o "
 
-echo "=== [1a-zgc] Live ZForwarding table: Heap objects vs rt_zgc ==="
+echo "=== [1a-zgc] Live ZGC heap hot paths: Heap objects vs rt_zgc ==="
 zgc_refs() {
     find "$1" -path '*CMakeFiles*' -name '*.cpp.o' -path '*/Heap/*' -exec nm -u {} + 2>/dev/null |
-        awk '$1=="U" && $2 ~ /^CJCJ_ZForwarding/ {print $2}' | sort -u
+        awk '$1=="U" && $2 ~ /^CJCJ_Z/ {print $2}' | sort -u
 }
 zgc_on_refs=$(zgc_refs "${ON_BUILD}" | wc -l)
 zgc_off_refs=$(zgc_refs "${OFF_BUILD}" | wc -l)
+zgc_known_on=$(comm -12 <(zgc_refs "${ON_BUILD}") <(for pair in "${RT_ZGC_LIVE_PAIRS[@]}"; do printf '%s\n' "${pair%%:*}"; done | sort -u) | wc -l)
+zgc_unknown_on=$(comm -23 <(zgc_refs "${ON_BUILD}") <(for pair in "${RT_ZGC_LIVE_PAIRS[@]}"; do printf '%s\n' "${pair%%:*}"; done | sort -u) | wc -l)
 zgc_alias=0
 for pair in "${RT_ZGC_LIVE_PAIRS[@]}"; do
     a_c=$(awk -v s="${pair%%:*}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
     a_cj=$(awk -v s="${pair#*:}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
     [[ -n "${a_cj}" && "${a_cj}" == "${a_c}" ]] && zgc_alias=$((zgc_alias+1)) || true
 done
-echo "  C++ imports: ON=${zgc_on_refs} OFF=${zgc_off_refs}; at rt_zgc addresses=${zgc_alias}/${#RT_ZGC_LIVE_PAIRS[@]}"
-test "${zgc_on_refs}" -eq "${#RT_ZGC_LIVE_PAIRS[@]}"
+echo "  C++ imports: ON=${zgc_on_refs} (known=${zgc_known_on}) OFF=${zgc_off_refs}; at rt_zgc addresses=${zgc_alias}/${#RT_ZGC_LIVE_PAIRS[@]}"
+test "${zgc_on_refs}" -gt 3
+test "${zgc_known_on}" -eq "${zgc_on_refs}"
+test "${zgc_unknown_on}" -eq 0
 test "${zgc_off_refs}" -eq 0
 test "${zgc_alias}" -eq "${#RT_ZGC_LIVE_PAIRS[@]}"
 

@@ -27,6 +27,22 @@
 
 namespace MapleRuntime {
 
+class MarkStripeStack;
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+struct MarkStripeStackLayoutProbe;
+#endif
+
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" uint64_t CJCJ_ZMarkStackCreate(bool);
+extern "C" uint64_t CJCJ_ZMarkStackDestroy(uint64_t);
+extern "C" bool CJCJ_ZMarkStackIsEmpty(uint64_t);
+extern "C" bool CJCJ_ZMarkStackIsFull(uint64_t);
+extern "C" size_t CJCJ_ZMarkStackSize(uint64_t);
+extern "C" size_t CJCJ_ZMarkStackCapacity(uint64_t);
+extern "C" bool CJCJ_ZMarkStackPushRaw(uint64_t, uint64_t);
+extern "C" bool CJCJ_ZMarkStackPopRaw(uint64_t, uint64_t*);
+#endif
+
 class BaseObject;
 
 // ZGC zMarkStack.hpp:35-54. A chunk is single-owner while it is being
@@ -39,25 +55,55 @@ public:
     MarkStripeStack(const MarkStripeStack&) = delete;
     MarkStripeStack& operator=(const MarkStripeStack&) = delete;
 
-    bool IsEmpty() const { return top == 0; }
-    bool IsFull() const { return top == entries.length(); }
+    bool IsEmpty() const
+    {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        return CJCJ_ZMarkStackIsEmpty(reinterpret_cast<uint64_t>(this));
+#else
+        return top == 0;
+#endif
+    }
+    bool IsFull() const
+    {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        return CJCJ_ZMarkStackIsFull(reinterpret_cast<uint64_t>(this));
+#else
+        return top == entries.length();
+#endif
+    }
     size_t Size() const;
     size_t Capacity() const;
     void Push(const MarkStackEntry& entry)
     {
         CHECK_DETAIL(!IsFull(), "cannot push to a full mark stripe stack");
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        CHECK_DETAIL(CJCJ_ZMarkStackPushRaw(reinterpret_cast<uint64_t>(this), entry.raw()),
+                     "failed to push mark stack entry");
+#else
         entries(this)[top++] = entry;
+#endif
     }
     MarkStackEntry Pop();
 
 
 private:
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    friend struct MarkStripeStackLayoutProbe;
+#endif
     using AttachedArray = ZAttachedArray<MarkStripeStack, MarkStackEntry>;
     explicit MarkStripeStack(size_t capacity);
     ~MarkStripeStack() = default;
     size_t top = 0;
     AttachedArray entries;
 };
+
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+struct MarkStripeStackLayoutProbe {
+    static_assert(offsetof(MarkStripeStack, top) == 0, "live mark stack top offset must be zero");
+    static_assert(offsetof(MarkStripeStack, entries) == sizeof(size_t),
+                  "live mark stack entries offset must follow top");
+};
+#endif
 
 class MarkStripeStackListNode {
 public:

@@ -14,6 +14,11 @@
 
 namespace MapleRuntime {
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" uint64_t CJCJ_ZMarkStackEntryObjectRaw(uint64_t, bool, bool, bool, bool);
+extern "C" uint64_t CJCJ_ZMarkStackEntryPartialRaw(uint64_t, uint64_t, bool, uint8_t);
+#endif
+
 //
 // ZGC zMarkStackEntry.hpp:30-140.
 //
@@ -89,20 +94,29 @@ public:
     }
 
     MarkStackEntry(uintptr_t object_address, bool mark, bool inc_live, bool follow, bool finalizable)
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        : _entry(CJCJ_ZMarkStackEntryObjectRaw(object_address, mark, inc_live, follow, finalizable)) {}
+#else
         : _entry(field_object_address::encode(object_address) |
                  field_mark::encode(mark) |
                  field_inc_live::encode(inc_live) |
                  field_follow::encode(follow) |
                  field_partial_array::encode(false) |
                  field_finalizable::encode(finalizable)) {}
+#endif
 
     MarkStackEntry(size_t partial_array_offset, size_t partial_array_length, bool finalizable,
                    ArrayLayout layout = ArrayLayout::Contiguous)
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+        : _entry(CJCJ_ZMarkStackEntryPartialRaw(partial_array_offset, partial_array_length, finalizable,
+                                                static_cast<uint8_t>(layout))) {}
+#else
         : _entry(field_partial_array_offset::encode(partial_array_offset) |
                  field_partial_array_length::encode(partial_array_length) |
                  field_partial_array_layout::encode(static_cast<uint8_t>(layout)) |
                  field_partial_array::encode(true) |
                  field_finalizable::encode(finalizable)) {}
+#endif
 
     bool finalizable() const
     {
@@ -147,6 +161,14 @@ public:
     uintptr_t object_address() const
     {
         return field_object_address::decode(_entry);
+    }
+
+    uint64_t raw() const { return _entry; }
+    static MarkStackEntry FromRaw(uint64_t raw)
+    {
+        MarkStackEntry entry;
+        entry._entry = raw;
+        return entry;
     }
 };
 

@@ -19,6 +19,11 @@
 
 namespace MapleRuntime {
 
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" uintptr_t CJCJ_ZPageLiveAllocObjectAtomic(const volatile uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t,
+                                                      uint64_t);
+#endif
+
 
 inline ZLiveMap& ZPage::livemap()
 {
@@ -49,6 +54,14 @@ inline uintptr_t ZPage::alloc_object(size_t size)
 inline uintptr_t ZPage::alloc_object_atomic(size_t size)
 {
     MRT_ASSERT(is_allocating(), "Invalid state");
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZPageLiveAllocObjectAtomic(reinterpret_cast<const volatile uint64_t*>(&_top),
+                                           static_cast<uint64_t>(raw(start())),
+                                           static_cast<uint64_t>(untype(end())),
+                                           static_cast<uint64_t>(size),
+                                           static_cast<uint64_t>(object_alignment()),
+                                           static_cast<uint64_t>(ZAddressHeapBase));
+#else
     const size_t aligned = AlignUp<size_t>(size, object_alignment());
     zoffset_end addr = top();
     for (;;) {
@@ -66,6 +79,7 @@ inline uintptr_t ZPage::alloc_object_atomic(size_t size)
         }
         addr = prevTop;
     }
+#endif
 }
 
 // zPage.inline.hpp:72-101 object_alignment_shift: cached in ZPage's 1-byte

@@ -24,6 +24,14 @@
 #include "securec.h"
 
 namespace MapleRuntime {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+extern "C" bool CJCJ_ZBarrierLiveIsLoadGoodOrNull(uint64_t, uintptr_t);
+extern "C" bool CJCJ_ZBarrierLiveIsMarkGood(uint64_t, uintptr_t);
+extern "C" bool CJCJ_ZBarrierLiveIsStoreGood(uint64_t, uintptr_t);
+extern "C" bool CJCJ_ZBarrierLiveIsMarkYoungGood(uint64_t, uintptr_t, uintptr_t);
+extern "C" bool CJCJ_ZBarrierLiveIsFinalizableGood(uint64_t, uintptr_t, uintptr_t);
+extern "C" uint64_t CJCJ_ZBarrierLiveLoadAtomic(const volatile uint64_t*);
+#endif
 // ZZBarrier::barrier, zBarrier.inline.hpp:319-344. Retain the observed colored
 // word until after marking: the color operation needs its old-generation bits.
 template<typename SlowPath>
@@ -59,8 +67,13 @@ inline void ZBarrier::MarkYoung(zaddress address)
 // ZZBarrier::is_mark_young_good_fast_path, zBarrier.inline.hpp:392-394.
 inline bool ZBarrier::IsMarkYoungGoodFastPath(zpointer value)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsMarkYoungGood(raw(value), ZPointerLoadBadMask,
+                                            ZPointerMarkedYoung);
+#else
     return ZPointer::is_load_good(to_zpointer(raw(value))) &&
            ZPointer::is_marked_young(to_zpointer(raw(value)));
+#endif
 }
 
 inline zpointer ZBarrier::ColorMarkYoungGood(zaddress address, zpointer previous)
@@ -78,7 +91,11 @@ inline void ZBarrier::MarkYoungGoodBarrierOnOopField(NativeSlot& field)
 // ZBarrier fast/color functions, zBarrier.inline.hpp:379-448.
 inline bool ZBarrier::IsMarkGoodFastPath(zpointer value)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsMarkGood(raw(value), ZPointerMarkBadMask);
+#else
     return ZPointer::is_mark_good(value);
+#endif
 }
 
 inline bool ZBarrier::IsStoreGoodOrNullAnyFastPath(zpointer value)
@@ -94,7 +111,12 @@ inline zpointer ZBarrier::ColorMarkGood(zaddress address, zpointer previous)
 // ZZBarrier::is_finalizable_good_fast_path / color_finalizable_good, :396/:418.
 inline bool ZBarrier::IsFinalizableGoodFastPath(zpointer value)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsFinalizableGood(raw(value), ZPointerLoadBadMask,
+                                              ZPointerMarkedOld | ZPointerFinalizable);
+#else
     return ZPointer::is_load_good(value) && ZPointer::is_marked_any_old(value);
+#endif
 }
 
 inline zpointer ZBarrier::ColorFinalizableGood(zaddress address, zpointer previous)
@@ -238,17 +260,29 @@ inline bool ZBarrier::RemsetBarrierOnOopField(RefField<>& field, MarkThreadLocal
 
 inline bool ZBarrier::is_load_good_or_null_fast_path(zpointer ptr)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsLoadGoodOrNull(raw(ptr), ZPointerLoadBadMask);
+#else
     return ZPointer::is_load_good_or_null(ptr);
+#endif
 }
 
 inline bool ZBarrier::is_mark_good_fast_path(zpointer ptr)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsMarkGood(raw(ptr), ZPointerMarkBadMask);
+#else
     return ZPointer::is_mark_good(ptr);
+#endif
 }
 
 inline bool ZBarrier::is_store_good_fast_path(zpointer ptr)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return CJCJ_ZBarrierLiveIsStoreGood(raw(ptr), ZPointerStoreBadMask);
+#else
     return ZPointer::is_store_good(ptr);
+#endif
 }
 
 inline bool ZBarrier::is_store_good_or_null_fast_path(zpointer ptr)
@@ -273,7 +307,11 @@ inline bool ZBarrier::is_finalizable_good_fast_path(zpointer ptr)
 
 inline zpointer ZBarrier::load_atomic(volatile zpointer* p)
 {
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    return to_zpointer(CJCJ_ZBarrierLiveLoadAtomic(reinterpret_cast<const volatile uint64_t*>(p)));
+#else
     return HeapSlotAt(p).GetFieldValue(std::memory_order_relaxed);
+#endif
 }
 
 inline zaddress ZBarrier::promote_slow_path(zaddress addr)

@@ -746,12 +746,35 @@ set(CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS
     "CJ_CurrentNanotimeGet:_CN8rt_sched27schedLiveCurrentNanotimeGetHv"
     "CJ_CurrentCPUTicks:_CN8rt_sched24schedLiveCurrentCPUTicksHv")
 
-# ZForwarding's table (zForwarding.inline.hpp) under CJCJ_SELFHOST_ZGC_FORWARDING. The rest of
-# Heap/ and Mutator/ stays C++.
+# ZGC heap hot paths under CJCJ_SELFHOST_ZGC_HEAP. The C++ objects remain
+# authoritative; these bindings pass only scalar fields and raw backing arrays.
 set(CJCJ_SELFHOST_RT_ZGC_LIVE_BINDINGS
     "CJCJ_ZForwardingNEntries:_CN6rt_zgc19zForwardingNEntriesHm"
     "CJCJ_ZForwardingFind:_CN6rt_zgc19zForwardingLiveFindHPmmmPm"
-    "CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm")
+    "CJCJ_ZForwardingInsert:_CN6rt_zgc21zForwardingLiveInsertHPmmmmPm"
+    "CJCJ_ZGranuleMapLiveGet:_CN6rt_zgc18zGranuleMapLiveGetHPmmm"
+    "CJCJ_ZGranuleMapLiveGetAcquire:_CN6rt_zgc25zGranuleMapLiveGetAcquireHPmmm"
+    "CJCJ_ZGranuleMapLivePut:_CN6rt_zgc18zGranuleMapLivePutHPmmmm"
+    "CJCJ_ZGranuleMapLiveReleasePut:_CN6rt_zgc25zGranuleMapLiveReleasePutHPmmmm"
+    "CJCJ_ZGranuleMapLivePutRange:_CN6rt_zgc23zGranuleMapLivePutRangeHPmmmmm"
+    "CJCJ_ZGranuleMapLiveReleasePutRange:_CN6rt_zgc30zGranuleMapLiveReleasePutRangeHPmmmmm"
+    "CJCJ_ZMarkStackCreate:_CN6rt_zgc19zMarkStackCreateAbiHb"
+    "CJCJ_ZMarkStackDestroy:_CN6rt_zgc20zMarkStackDestroyAbiHm"
+    "CJCJ_ZMarkStackIsEmpty:_CN6rt_zgc20zMarkStackIsEmptyAbiHm"
+    "CJCJ_ZMarkStackIsFull:_CN6rt_zgc19zMarkStackIsFullAbiHm"
+    "CJCJ_ZMarkStackSize:_CN6rt_zgc17zMarkStackSizeAbiHm"
+    "CJCJ_ZMarkStackCapacity:_CN6rt_zgc21zMarkStackCapacityAbiHm"
+    "CJCJ_ZMarkStackPushRaw:_CN6rt_zgc17zMarkStackPushAbiHmm"
+    "CJCJ_ZMarkStackPopRaw:_CN6rt_zgc16zMarkStackPopAbiHmPm"
+    "CJCJ_ZMarkStackEntryObjectRaw:_CN6rt_zgc24zMarkStackEntryObjectRawHmbbbb"
+    "CJCJ_ZMarkStackEntryPartialRaw:_CN6rt_zgc25zMarkStackEntryPartialRawHmmbh"
+    "CJCJ_ZBarrierLiveIsLoadGoodOrNull:_CN6rt_zgc28zBarrierLiveIsLoadGoodOrNullHmm"
+    "CJCJ_ZBarrierLiveIsMarkGood:_CN6rt_zgc22zBarrierLiveIsMarkGoodHmm"
+    "CJCJ_ZBarrierLiveIsStoreGood:_CN6rt_zgc23zBarrierLiveIsStoreGoodHmm"
+    "CJCJ_ZBarrierLiveIsMarkYoungGood:_CN6rt_zgc27zBarrierLiveIsMarkYoungGoodHmmm"
+    "CJCJ_ZBarrierLiveIsFinalizableGood:_CN6rt_zgc29zBarrierLiveIsFinalizableGoodHmmm"
+    "CJCJ_ZBarrierLiveLoadAtomic:_CN6rt_zgc22zBarrierLiveLoadAtomicHPm"
+    "CJCJ_ZPageLiveAllocObjectAtomic:_CN6rt_zgc26zPageLiveAllocObjectAtomicHPmmmmmm")
 
 set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader19loaderRegisterImageHm"
@@ -1615,6 +1638,10 @@ if (CJCJ_SELFHOST_RUNTIME AND CJCJ_SELFHOST_EH)
     endif()
     if (CJCJ_SELFHOST_ZGC_FORWARDING)
         add_compile_definitions(CJCJ_SELFHOST_ZGC_FORWARDING=1)
+    endif()
+    option(CJCJ_SELFHOST_ZGC_HEAP "Serve ZGC heap hot paths from pure-Cangjie rt_zgc" ON)
+    if (CJCJ_SELFHOST_ZGC_HEAP)
+        add_compile_definitions(CJCJ_SELFHOST_ZGC_HEAP=1)
     endif()
 endif()
 
