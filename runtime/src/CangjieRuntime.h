@@ -13,6 +13,7 @@
 #include "RuntimeConfig.h"
 #include "Base/Globals.h"
 #include "Base/Log.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "schedule.h"
 
 #include <unordered_map>
@@ -55,6 +56,9 @@ public:
     RuntimeParam GetRuntimeParam() const override { return param; }
     void SetCommandLinesArgs(int argc, const char* argv[])
     {
+#ifdef CJCJ_SELFHOST_CORE_API
+        (void)_CN6rt_api15rtApiCmdArgsSetHim(argc, reinterpret_cast<uint64_t>(argv));
+#else
         commandLineArgs = new const char* [argc + 1]();
         size_t cstrLen = 0;
         for (int i = 0; i < argc; ++i) {
@@ -62,9 +66,17 @@ public:
             commandLineArgs[i] = new const char[cstrLen]();
             CHECK_E(memcpy_s(const_cast<char*>(commandLineArgs[i]), cstrLen, argv[i], cstrLen) != EOK, "memcpy_s fail");
         }
+#endif
     }
 
-    const char** GetCommandLineArgs() { return commandLineArgs; }
+    const char** GetCommandLineArgs()
+    {
+#ifdef CJCJ_SELFHOST_CORE_API
+        return reinterpret_cast<const char**>(_CN6rt_api15rtApiCmdArgsGetHv());
+#else
+        return commandLineArgs;
+#endif
+    }
     static StackGrowConfig stackGrowConfig;
     static StackPtrMapConfig stackPtrMapConfig;
     static bool HasStackPointerMap()
@@ -79,12 +91,16 @@ protected:
     explicit CangjieRuntime(const RuntimeParam& runtimeParam);
     ~CangjieRuntime() override
     {
+#ifdef CJCJ_SELFHOST_CORE_API
+        (void)_CN6rt_api16rtApiCmdArgsFreeHv();
+#else
         if (commandLineArgs) {
             for (int i = 0; commandLineArgs[i]; ++i) {
                 delete[] commandLineArgs[i];
             }
             delete[] commandLineArgs;
         }
+#endif
     }
 
 private:
@@ -92,7 +108,9 @@ private:
     void Fini();
 
     RuntimeParam param;
+#ifndef CJCJ_SELFHOST_CORE_API
     const char** commandLineArgs = nullptr;
+#endif
     ConcurrencyModelMap subModelMap;
     std::mutex mtx;
 };

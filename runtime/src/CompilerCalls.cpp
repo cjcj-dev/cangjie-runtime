@@ -760,6 +760,7 @@ extern "C" size_t MCC_GetGCFreedSize()
            heap.serviceability_cycle_memory_manager(false)->gc_freed_size();
 }
 
+#ifndef CJCJ_SELFHOST_CORE_API // cjcj-runtime rt_api provides CPU profiling & GC threshold entrypoints
 extern "C" bool MCC_StartCpuProfiling()
 {
     return CpuProfiler::GetInstance().StartCpuProfilerForFile();
@@ -771,6 +772,7 @@ extern "C" bool MCC_StopCpuProfiling(int fd)
 }
 
 extern "C" void MCC_SetGCThreshold(uint64_t GCThreshold) { Runtime::Current().SetGCThreshold(GCThreshold); }
+#endif // !CJCJ_SELFHOST_CORE_API
 
 extern "C" void* MCC_PostThrowException(ExceptionWrapper* mExceptionWrapper)
 {
@@ -808,7 +810,7 @@ extern "C" MRT_OPTIONAL_DISABLE_TAIL_CALL void MCC_ThrowStackOverflowError(uint3
     ExceptionManager::StackOverflow(size, ip);
 }
 
-#ifndef _WIN64
+#if !defined(_WIN64) && !defined(CJCJ_SELFHOST_CORE_API) // cjcj-runtime rt_api provides signal leaf entrypoints
 extern "C" sighandler_t CJ_MCC_SignalRegister(int sig, sighandler_t handler)
 {
     return signal(sig, handler);
@@ -844,7 +846,7 @@ extern "C" void CJ_MCC_RemoveSignalHandler(int signal, bool (*fn)(int, siginfo_t
 {
     RemoveHandlerFromSignalStack(signal, fn);
 }
-#endif // _WIN64
+#endif // !_WIN64 && !CJCJ_SELFHOST_CORE_API
 
 extern "C" ArrayRef MCC_FillInStackTraceImpl(const TypeInfo* arrayInfo, const ArrayRef excepMsg)
 {

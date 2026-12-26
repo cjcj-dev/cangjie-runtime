@@ -13,24 +13,33 @@
 #endif
 
 #include "NativeAllocator.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "Mutator/ThreadLocal.h"
 
 namespace MapleRuntime {
 void* NativeAllocator::MapPages(size_t bytes)
 {
-#ifdef _WIN64
+#ifdef CJCJ_SELFHOST_CORE_API
+    void* pages = reinterpret_cast<void*>(_CN6rt_api13rtApiMapPagesHm(static_cast<uint64_t>(bytes)));
+    CHECK_DETAIL(pages != nullptr, "rtApiMapPages native pages failed");
+    return pages;
+#elif defined(_WIN64)
     void* pages = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     CHECK_DETAIL(pages != nullptr, "VirtualAlloc native pages failed");
+    return pages;
 #else
     void* pages = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK_DETAIL(pages != MAP_FAILED, "mmap native pages failed: %d", errno);
-#endif
     return pages;
+#endif
 }
 
 void NativeAllocator::UnmapPages(void* address, size_t bytes)
 {
-#ifdef _WIN64
+#ifdef CJCJ_SELFHOST_CORE_API
+    CHECK_DETAIL(_CN6rt_api15rtApiUnmapPagesHmm(reinterpret_cast<uint64_t>(address), static_cast<uint64_t>(bytes)),
+                 "rtApiUnmapPages native pages failed");
+#elif defined(_WIN64)
     CHECK_DETAIL(VirtualFree(address, 0, MEM_RELEASE), "VirtualFree native pages failed");
 #else
     CHECK_DETAIL(munmap(address, bytes) == 0, "munmap native pages failed: %d", errno);

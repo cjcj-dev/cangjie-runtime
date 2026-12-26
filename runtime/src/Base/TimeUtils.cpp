@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "Base/Macros.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "securec.h"
 
 namespace MapleRuntime {
@@ -32,13 +33,41 @@ uint64_t ClockTime(clockid_t clock)
     return std::chrono::duration_cast<TimeUnit>(duration).count();
 }
 
-uint64_t NanoSeconds() { return ClockTime<Ns>(CLOCK_MONOTONIC); }
+uint64_t NanoSeconds()
+{
+#ifdef CJCJ_SELFHOST_CORE_API
+    return _CN6rt_api18rtApiTimeMonoNanosHv();
+#else
+    return ClockTime<Ns>(CLOCK_MONOTONIC);
+#endif
+}
 
-uint64_t MilliSeconds() { return ClockTime<Ms>(CLOCK_MONOTONIC); }
+uint64_t MilliSeconds()
+{
+#ifdef CJCJ_SELFHOST_CORE_API
+    return _CN6rt_api19rtApiTimeMonoMillisHv();
+#else
+    return ClockTime<Ms>(CLOCK_MONOTONIC);
+#endif
+}
 
-uint64_t MicroSeconds() noexcept { return ClockTime<Us>(CLOCK_MONOTONIC); }
+uint64_t MicroSeconds() noexcept
+{
+#ifdef CJCJ_SELFHOST_CORE_API
+    return _CN6rt_api19rtApiTimeMonoMicrosHv();
+#else
+    return ClockTime<Us>(CLOCK_MONOTONIC);
+#endif
+}
 
-void SleepForNano(uint64_t ns) { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
+void SleepForNano(uint64_t ns)
+{
+#ifdef CJCJ_SELFHOST_CORE_API
+    (void)_CN6rt_api18rtApiTimeSleepNanoHm(ns);
+#else
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+#endif
+}
 
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
 // yyyy-mm-dd hh:mm::ss format

@@ -16,7 +16,10 @@
 #endif
 
 #include "Base/Log.h"
+#include "Base/LogFile.h"
+#include "Base/Semaphore.h"
 #include "Cangjie.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "Concurrency/CJThreadModel/CJThreadModel.h"
 #include "ExceptionManager.inline.h"
 #include "Mutator/Mutator.h"
@@ -52,6 +55,8 @@
 #include "HeapManager.inline.h"
 
 CANGJIE_RT_API_DECLS_BEGIN
+
+#if !defined(CJCJ_SELFHOST_CORE_API)
 
 static std::atomic_bool g_runtimeInited = ATOMIC_VAR_INIT(false);
 static std::atomic_bool g_runtimeFinished = ATOMIC_VAR_INIT(false);
@@ -960,5 +965,533 @@ MRT_EXPORT bool CJ_MRT_EnterBlockingSyscall(void)
 }
 
 MRT_EXPORT void CJ_MRT_ExitBlockingSyscall(void) { ExitTaskResultWait(); }
+
+#else  // CJCJ_SELFHOST_CORE_API
+
+// All lifecycle, command-line args, futex-backed task-handle pool, UI/scheduler
+// wrappers, signal leaves, GC threshold, and MRT_DumpLog logic live in pure-Cangjie
+// `cjcj-runtime/packages/rt_api/src/{rt_base_os.cj,rt_live_api.cj}`.
+// This translation unit retains only the C++ subsystem hook table (`g_apiHooks`)
+// and `UserFuncExecutorLive` / `UserFuncWrapperLive` trampolines for sibling C++
+// subsystems (ZGC, CJThread, Loader, Signal, CpuProfiler).
+
+static void* StartCJRuntimeLive(void* arg)
+{
+    RuntimeParam* p = static_cast<RuntimeParam*>(arg);
+    MapleRuntime::CangjieRuntime::CreateAndInit(*p);
+    MapleRuntime::ThreadLocal::SetCJProcessorFlag(true);
+    int result = ScheduleStart();
+    if (result != 0) {
+        LOG(RTLOG_FATAL, "Failed to start runtime scheduler: %d", result);
+    }
+    return nullptr;
+}
+
+static void* UserFuncExecutorLive(void* arg, [[maybe_unused]] unsigned int len)
+{
+    auto lwtData = static_cast<MapleRuntime::LWTData*>(arg);
+    uint64_t slot = reinterpret_cast<uint64_t>(lwtData->fn);
+    auto fn = reinterpret_cast<CJTaskFunc>(_CN6rt_api18rtApiTaskSlotGetFnHm(slot));
+    void* fnArg = reinterpret_cast<void*>(_CN6rt_api19rtApiTaskSlotGetArgHm(slot));
+    auto* pending = reinterpret_cast<MapleRuntime::ElfUnloadQuiescence::PendingTask*>(
+        _CN6rt_api23rtApiTaskSlotGetPendingHm(slot));
+    uintptr_t threadData = MapleRuntime::MRT_GetThreadLocalData();
+    MapleRuntime::Mutator* mutator = reinterpret_cast<MapleRuntime::ThreadLocalData*>(threadData)->mutator;
+    MapleRuntime::MRT_PreRunManagedCode(mutator, 0, reinterpret_cast<MapleRuntime::ThreadLocalData*>(threadData));
+    void* ptr = MapleRuntime::ExecuteCangjieStub(fnArg, 0, 0, reinterpret_cast<void*>(fn),
+                                                 reinterpret_cast<void*>(threadData), 0);
+    if (pending != nullptr) {
+        MapleRuntime::ElfUnloadQuiescence::PendingTask::CompletionScope taskComplete(*pending);
+    }
+#ifdef CANGJIE_TSAN_SUPPORT
+    MapleRuntime::Sanitizer::TsanFinalize();
+#endif
+    MapleRuntime::ExceptionManager::CheckAndDumpException();
+    MapleRuntime::Runtime::Current().GetMutatorManager().TransitMutatorToExit();
+    (void)_CN6rt_api21rtApiTaskSlotCompleteHmm(slot, reinterpret_cast<uint64_t>(ptr));
+    return ptr;
+}
+
+struct SemiTaskCtxLive {
+    const CJTaskFunc fn;
+    MapleRuntime::ElfUnloadQuiescence::PendingTask pendingTask;
+    void* arg;
+    SemiTaskCtxLive(void* a, const CJTaskFunc f)
+        : fn(f), pendingTask(reinterpret_cast<MapleRuntime::Uptr>(f)), arg(a) {}
+};
+
+static void* UserFuncWrapperLive(void* arg)
+{
+    auto* ctx = static_cast<SemiTaskCtxLive*>(arg);
+    uintptr_t threadData = MapleRuntime::MRT_GetThreadLocalData();
+    MapleRuntime::Mutator* mutator = reinterpret_cast<MapleRuntime::ThreadLocalData*>(threadData)->mutator;
+    MapleRuntime::MRT_PreRunManagedCode(mutator, 0, reinterpret_cast<MapleRuntime::ThreadLocalData*>(threadData));
+    void* ptr = MapleRuntime::ExecuteCangjieStub(ctx->arg, 0, 0, reinterpret_cast<void*>(ctx->fn),
+                                                 reinterpret_cast<void*>(threadData), 0);
+    {
+        MapleRuntime::ElfUnloadQuiescence::PendingTask::CompletionScope taskComplete(ctx->pendingTask);
+    }
+    MapleRuntime::ExceptionManager::CheckAndDumpException();
+    MapleRuntime::Runtime::Current().GetMutatorManager().TransitMutatorToExit();
+    delete ctx;
+    return ptr;
+}
+
+using CoreApiHook = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
+
+static uint64_t ApiHookLogError(uint64_t code, uint64_t arg0, uint64_t, uint64_t)
+{
+    switch (code) {
+        case 1: LOG(RTLOG_ERROR, "Cangjie runtime has been finished and don't support init again."); break;
+        case 2: LOG(RTLOG_ERROR, "Cangjie runtime has been initialized and don't support init again."); break;
+        case 3: LOG(RTLOG_ERROR, "Cangjie runtime has not been initialized when executing finish."); break;
+        case 4: LOG(RTLOG_ERROR, "Cangjie runtime has been finished and don't support finish again."); break;
+        case 5: LOG(RTLOG_ERROR, "RuntimeParam.coParam.coStackSize must be in range [64KB, 1GB].\n"); break;
+        case 6: LOG(RTLOG_ERROR, "RuntimeParam.heapParam.regionSize must be in range [%zuKB, 2048KB].\n",
+                    static_cast<size_t>(arg0)); break;
+        case 7: LOG(RTLOG_ERROR, "Cangjie runtime should be initialized when initialize a sub scheduler."); break;
+        case 8: LOG(RTLOG_ERROR, "Fail to create and init a sub scheduler."); break;
+        case 9: LOG(RTLOG_ERROR, "Cangjie runtime should be initialized when run a sub scheduler."); break;
+        case 10: LOG(RTLOG_ERROR, "Cangjie runtime should be initialized when setting command line args."); break;
+        case 11: LOG(RTLOG_WARNING, "Cangjie command line args are not set."); break;
+        case 12: LOG(RTLOG_ERROR, "task func can not be nullptr.\n"); break;
+        case 13: LOG(RTLOG_ERROR, "Cangjie runtime has not been initialized.\n"); break;
+        case 14: LOG(RTLOG_ERROR, "Cangjie runtime has been finished.\n"); break;
+        case 15: LOG(RTLOG_ERROR, "schedule is invalid, failed to create cjthread.\n"); break;
+        case 16: LOG(RTLOG_ERROR, "new future failed.\n"); break;
+        case 17: LOG(RTLOG_ERROR, "libName can NOT be NULL.\n"); break;
+        case 18: LOG(RTLOG_ERROR, "LoadCJLibrary fail.\n"); break;
+        case 19: LOG(RTLOG_ERROR, "runtime has NOT been initialized.\n"); break;
+        case 20: LOG(RTLOG_ERROR, "InitCJLibrary fail. as RunCJTask return null\n"); break;
+        case 21: LOG(RTLOG_ERROR, "The threshold must be greater than 0.\n"); break;
+        default: break;
+    }
+    return 0;
+}
+
+static uint64_t ApiHookInitStart(uint64_t configPtr, uint64_t, uint64_t, uint64_t)
+{
+    auto* config = reinterpret_cast<RuntimeParam*>(configPtr);
+    if (!MapleRuntime::GCArguments::parse_vm_init_args(config->heapParam)) {
+        return static_cast<uint64_t>(static_cast<int64_t>(E_ARGS));
+    }
+    if (!MapleRuntime::GCArguments::initialize_heap_flags_and_sizes(config->heapParam)) {
+        return static_cast<uint64_t>(static_cast<int64_t>(E_ARGS));
+    }
+    pthread_t thread;
+    pthread_attr_t attr;
+    size_t stackSize = config->coParam.thStackSize * MapleRuntime::KB;
+    const size_t minStackSize = static_cast<size_t>(PTHREAD_STACK_MIN);
+    if (stackSize < minStackSize) {
+        stackSize = minStackSize;
+    }
+    CHECK_PTHREAD_CALL(pthread_attr_init, (&attr), "init pthread attr");
+    CHECK_PTHREAD_CALL(pthread_attr_setdetachstate, (&attr, PTHREAD_CREATE_JOINABLE), "set pthread joinable");
+    CHECK_PTHREAD_CALL(pthread_attr_setstacksize, (&attr, stackSize), "set pthread stacksize");
+    CHECK_PTHREAD_CALL(pthread_create, (&thread, &attr, StartCJRuntimeLive, config), "create StartCJRuntime thread");
+    CHECK_PTHREAD_CALL(pthread_attr_destroy, (&attr), "destroy pthread attr");
+    return static_cast<uint64_t>(E_OK);
+}
+
+static uint64_t ApiHookInitFinish(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    ScheduleHandle scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
+    ScheduleSetToCurrentThread(scheduler);
+#ifndef _WIN64
+    MapleRuntime::SignalStack::StartDispatcher();
+#endif
+    return 0;
+}
+
+static uint64_t ApiHookFiniRun(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    MapleRuntime::CpuProfiler::GetInstance().TryStopSampling();
+    MapleRuntime::Mutator* mutator = MapleRuntime::Mutator::GetMutator();
+    if (mutator != nullptr) {
+        MapleRuntime::MutatorManager::Instance().TransitMutatorToExit();
+    }
+    ScheduleHandle scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
+#ifndef _WIN64
+    MapleRuntime::SignalStack::StopDispatcher();
+#endif
+    const int stopResult = ScheduleStopOutside(scheduler);
+    if (stopResult != 0) {
+        return static_cast<uint64_t>(static_cast<int64_t>(E_FAILED));
+    }
+    MapleRuntime::CangjieRuntime::FiniAndDelete();
+    return static_cast<uint64_t>(E_OK);
+}
+
+static uint64_t ApiHookIsCurrSched(uint64_t sched, uint64_t, uint64_t, uint64_t)
+{
+    return reinterpret_cast<ScheduleHandle>(sched) ==
+        MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler() ? 1u : 0u;
+}
+
+static uint64_t ApiHookInitUISched(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    auto runtime = reinterpret_cast<MapleRuntime::CangjieRuntime*>(&MapleRuntime::Runtime::Current());
+    return reinterpret_cast<uint64_t>(runtime->CreateSingleThreadScheduler());
+}
+
+static uint64_t ApiHookRunUISched(uint64_t timeout, uint64_t, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(ScheduleStartNoWait(timeout));
+}
+
+static uint64_t ApiHookGetScheduler(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    ScheduleHandle scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
+    if (scheduler == nullptr) {
+        LOG(RTLOG_ERROR, "failed to get scheduler.\n");
+        return 0;
+    }
+    return reinterpret_cast<uint64_t>(scheduler);
+}
+
+static uint64_t ApiHookSubmitTask(uint64_t slotPtr, uint64_t schedPtr, uint64_t dataPtr, uint64_t num)
+{
+    MapleRuntime::ScopedEntryTrace trace("CJRT_INVOKE_CJTASK_ASYNC");
+    uint64_t fnAddr = _CN6rt_api18rtApiTaskSlotGetFnHm(slotPtr);
+    auto* pending = new (std::nothrow) MapleRuntime::ElfUnloadQuiescence::PendingTask(
+        static_cast<MapleRuntime::Uptr>(fnAddr));
+    if (pending == nullptr) {
+        return 0;
+    }
+    (void)_CN6rt_api23rtApiTaskSlotSetPendingHmm(slotPtr, reinterpret_cast<uint64_t>(pending));
+
+    CJThreadAttr attr;
+    CJThreadAttrInit(&attr);
+    CJThreadAttrNameSet(&attr, "cangjie");
+    if (dataPtr != 0) {
+        auto* data = reinterpret_cast<CJThreadSpecificDataInner*>(dataPtr);
+        if (CJThreadAttrSpecificSet(&attr, static_cast<int>(num), data) != 0) {
+            LOG(RTLOG_ERROR, "failed to set cjthread specific, please check your input num.\n");
+            return 0;
+        }
+    }
+    MapleRuntime::LWTData lwtData{};
+    lwtData.fn = reinterpret_cast<void*>(slotPtr);
+    CJThreadHandle handle = CJThreadNewToSchedule(
+        reinterpret_cast<ScheduleHandle>(schedPtr), (const struct CJThreadAttr*)(&attr),
+        UserFuncExecutorLive, &lwtData, sizeof(lwtData), CJTHREAD_CREATE_SOURCE_DEFAULT, ZPointerStoreGoodMask);
+    if (handle == nullptr) {
+        LOG(RTLOG_ERROR, "failed to create cjthread.\n");
+        return 0;
+    }
+    return 1;
+}
+
+static uint64_t ApiHookTaskWaitEnter(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    uint64_t tok = 0;
+    MapleRuntime::Mutator* mutator = MapleRuntime::Mutator::GetMutator();
+    if (mutator != nullptr && !mutator->InSaferegion()) {
+        if (mutator->EnterSaferegion(false)) {
+            tok |= 1u;
+        }
+    }
+    if (EnterTaskResultWait()) {
+        tok |= 2u;
+    }
+    return tok;
+}
+
+static uint64_t ApiHookTaskWaitExit(uint64_t tok, uint64_t, uint64_t, uint64_t)
+{
+    if ((tok & 2u) != 0) {
+        SyscallExit();
+    }
+    if ((tok & 1u) != 0) {
+        MapleRuntime::Mutator* mutator = MapleRuntime::Mutator::GetMutator();
+        if (mutator != nullptr) {
+            mutator->LeaveSaferegion();
+        }
+    }
+    return 0;
+}
+
+static uint64_t ApiHookTaskFreePending(uint64_t pendingObj, uint64_t, uint64_t, uint64_t)
+{
+    delete reinterpret_cast<MapleRuntime::ElfUnloadQuiescence::PendingTask*>(pendingObj);
+    return 0;
+}
+
+static uint64_t ApiHookCreateCJThread(uint64_t funcPtr, uint64_t argPtr, uint64_t dataPtr, uint64_t num)
+{
+    ScheduleHandle scheduler = MapleRuntime::Runtime::Current().GetConcurrencyModel().GetThreadScheduler();
+    if (scheduler == nullptr) {
+        LOG(RTLOG_ERROR, "failed to get scheduler.\n");
+        return 0;
+    }
+    auto* ctx = new (std::nothrow) SemiTaskCtxLive(
+        reinterpret_cast<void*>(argPtr), reinterpret_cast<CJTaskFunc>(funcPtr));
+    if (ctx == nullptr) {
+        LOG(RTLOG_ERROR, "new future failed.\n");
+        return 0;
+    }
+    CJThreadAttr attr;
+    CJThreadAttrInit(&attr);
+    if (dataPtr != 0 &&
+        CJThreadAttrSpecificSet(&attr, static_cast<int>(num),
+                                reinterpret_cast<CJThreadSpecificDataInner*>(dataPtr)) != 0) {
+        LOG(RTLOG_ERROR, "failed to set CJThreadSpecificData, check in-arg num.\n");
+        delete ctx;
+        return 0;
+    }
+    CJThreadHandle handle = CJ_CJThreadCreate((const struct CJThreadAttr*)(&attr), UserFuncWrapperLive, ctx);
+    if (handle == nullptr) {
+        LOG(RTLOG_ERROR, "failed to create cjthread.\n");
+        delete ctx;
+        return 0;
+    }
+    return reinterpret_cast<uint64_t>(handle);
+}
+
+static uint64_t ApiHookCJThreadOp(uint64_t subOp, uint64_t co, uint64_t, uint64_t)
+{
+    auto h = reinterpret_cast<SemiCJThreadHandle>(co);
+    switch (subOp) {
+        case 0: return static_cast<uint64_t>(static_cast<int64_t>(CJ_CJThreadYield()));
+        case 1: return static_cast<uint64_t>(static_cast<int64_t>(CJ_CJThreadResume(h)));
+        case 2: return static_cast<uint64_t>(static_cast<int64_t>(CJ_CJThreadStateGet(h)));
+        case 3: return reinterpret_cast<uint64_t>(CJ_CJThreadResultGet(h));
+        case 4: return static_cast<uint64_t>(static_cast<int64_t>(CJ_CJThreadDestroy(h)));
+        default: return 0;
+    }
+}
+
+static uint64_t ApiHookSchedCtrl(uint64_t subOp, uint64_t, uint64_t, uint64_t)
+{
+    switch (subOp) {
+        case 0: return static_cast<uint64_t>(static_cast<int64_t>(ScheduleSuspend()));
+        case 1: return static_cast<uint64_t>(static_cast<int64_t>(ScheduleResume()));
+        case 2: return ScheduleAnyCJThreadOrTimer() ? 1u : 0u;
+        default: return 0;
+    }
+}
+
+static uint64_t ApiHookNetPollAdd(uint64_t fd, uint64_t events, uint64_t funcPtr, uint64_t argPtr)
+{
+    return reinterpret_cast<uint64_t>(SchdpollNotifyAdd(
+        static_cast<int>(fd), static_cast<int>(events),
+        reinterpret_cast<NetPollNotifyFunc>(funcPtr), reinterpret_cast<void*>(argPtr)));
+}
+
+static uint64_t ApiHookNetPollDel(uint64_t fd, uint64_t pd, uint64_t, uint64_t)
+{
+    return static_cast<uint64_t>(static_cast<int64_t>(
+        SchdpollNotifyDel(static_cast<int>(fd), reinterpret_cast<void*>(pd))));
+}
+
+static uint64_t ApiHookLoaderOp(uint64_t subOp, uint64_t a0, uint64_t a1, uint64_t)
+{
+    auto* lm = MapleRuntime::LoaderManager::GetInstance();
+    switch (subOp) {
+        case 0: return reinterpret_cast<uint64_t>(lm->LoadCJLibrary(reinterpret_cast<const char*>(a0)));
+        case 1: return static_cast<uint64_t>(lm->FindSymbol(
+            reinterpret_cast<const char*>(a0), reinterpret_cast<const char*>(a1)));
+        case 2: return static_cast<uint64_t>(static_cast<int64_t>(
+            lm->UnLoadLibrary(reinterpret_cast<const char*>(a0))));
+        default: return 0;
+    }
+}
+
+static uint64_t ApiHookRegStackCb(uint64_t uFunc, uint64_t, uint64_t, uint64_t)
+{
+    CJRegisterStackInfoCallbacks(reinterpret_cast<UpdateStackInfoFunc>(uFunc));
+    return 0;
+}
+
+static uint64_t ApiHookRegArkVM(uint64_t vm, uint64_t, uint64_t, uint64_t)
+{
+    CJRegisterArkVMInRuntime(static_cast<unsigned long long>(vm));
+    return 0;
+}
+
+static uint64_t ApiHookTsdOp(uint64_t subOp, uint64_t a0, uint64_t a1, uint64_t)
+{
+    switch (subOp) {
+        case 0: return static_cast<uint64_t>(static_cast<int64_t>(CJThreadKeyCreateInner(
+            reinterpret_cast<CJThreadKey*>(a0), reinterpret_cast<DestructorFunc>(a1))));
+        case 1: return static_cast<uint64_t>(static_cast<int64_t>(CJThreadSetspecificInner(
+            static_cast<CJThreadKey>(a0), reinterpret_cast<void*>(a1))));
+        case 2: return reinterpret_cast<uint64_t>(CJThreadGetspecificInner(static_cast<CJThreadKey>(a0)));
+        default: return 0;
+    }
+}
+
+static uint64_t ApiHookSignalStackOp(uint64_t subOp, uint64_t sig, uint64_t ptr, uint64_t)
+{
+    if (subOp == 0) {
+        MapleRuntime::SignalManager::AddHandlerToSignalStack(
+            static_cast<int>(sig), reinterpret_cast<SignalAction*>(ptr));
+    } else {
+        MapleRuntime::SignalManager::RemoveHandlerFromSignalStack(
+            static_cast<int>(sig), reinterpret_cast<bool (*)(int, siginfo_t*, void*)>(ptr));
+    }
+    return 0;
+}
+
+static uint64_t ApiHookReleaseFreeHeap(uint64_t keepBytes, uint64_t, uint64_t, uint64_t)
+{
+    if (!MapleRuntime::ConcurrentGCThread::IsRuntimeInitialized()) {
+        return 0;
+    }
+    return static_cast<uint64_t>(MapleRuntime::Heap::GetHeap().ReleaseFreeHeap(static_cast<size_t>(keepBytes)));
+}
+
+static uint64_t ApiHookDemangle(uint64_t funcNamePtr, uint64_t, uint64_t, uint64_t)
+{
+    MapleRuntime::MangleNameHelper helper(reinterpret_cast<const char*>(funcNamePtr));
+    helper.Demangle();
+    MapleRuntime::CString methodname = helper.GetDemangleName();
+    int32_t len = static_cast<int32_t>(strlen(methodname.GetStr()));
+    char* demangleName = reinterpret_cast<char*>(malloc(static_cast<size_t>(len + 1)));
+    if (demangleName == nullptr) {
+        LOG(RTLOG_ERROR, "malloc demangleName failed, size is %d", len + 1);
+        return 0;
+    }
+    int32_t ret = strcpy_s(demangleName, static_cast<size_t>(len + 1), methodname.GetStr());
+    if (ret != EOK) {
+        LOG(RTLOG_ERROR, "strcpy_s failed when copy func or file names");
+        free(demangleName);
+        return 0;
+    }
+    return reinterpret_cast<uint64_t>(demangleName);
+}
+
+static uint64_t ApiHookDumpHeap(uint64_t fd, uint64_t, uint64_t, uint64_t)
+{
+    MapleRuntime::ScopedEnterSaferegion enterSaferegion(false);
+    MapleRuntime::CjHeapData cjHeapData;
+    cjHeapData.DumpHeap(static_cast<int>(fd));
+    return 0;
+}
+
+static uint64_t ApiHookForceGC(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    MapleRuntime::HeapManager::RequestGC(MapleRuntime::GC_REASON_USER);
+    return 0;
+}
+
+static uint64_t ApiHookBlockingSyscall(uint64_t isEnter, uint64_t, uint64_t, uint64_t)
+{
+    if (isEnter != 0) {
+        MapleRuntime::Mutator* mutator = MapleRuntime::Mutator::GetMutator();
+        if (mutator != nullptr && !mutator->InSaferegion()) {
+            return 0;
+        }
+        return EnterTaskResultWait() ? 1u : 0u;
+    }
+    ExitTaskResultWait();
+    return 0;
+}
+
+static uint64_t ApiHookSetGCThreshold(uint64_t thresholdKB, uint64_t, uint64_t, uint64_t)
+{
+    if (MapleRuntime::Runtime::CurrentRef() != nullptr) {
+        MapleRuntime::Runtime::Current().SetGCThreshold(thresholdKB);
+    }
+    return 0;
+}
+
+static uint64_t ApiHookCpuProf(uint64_t isStop, uint64_t fd, uint64_t, uint64_t)
+{
+    if (isStop == 0) {
+        return MapleRuntime::CpuProfiler::GetInstance().StartCpuProfilerForFile() ? 1u : 0u;
+    }
+    return MapleRuntime::CpuProfiler::GetInstance().StopCpuProfilerForFile(static_cast<int>(fd)) ? 1u : 0u;
+}
+
+static uint64_t ApiHookDumpLog(uint64_t msgPtr, uint64_t, uint64_t, uint64_t)
+{
+    MapleRuntime::WriteLog(true, MapleRuntime::CJTHREAD, "%s", reinterpret_cast<const char*>(msgPtr));
+    return 0;
+}
+
+static uint64_t ApiHookSignalCOp(uint64_t subOp, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    switch (subOp) {
+        case 0:
+            return reinterpret_cast<uint64_t>(signal(static_cast<int>(a0), reinterpret_cast<sighandler_t>(a1)));
+        case 1:
+            return static_cast<uint64_t>(static_cast<int64_t>(sigprocmask(
+                static_cast<int>(a0), reinterpret_cast<const sigset_t*>(a1), reinterpret_cast<sigset_t*>(a2))));
+        case 2: {
+            int sig = static_cast<int>(a0);
+            if (sig == SIGPIPE) {
+                sigset_t set;
+                CHECK_SIGNAL_CALL(sigemptyset, (&set), "sigemptyset failed in AddHandlerToSignalStack");
+                CHECK_SIGNAL_CALL(sigaddset, (&set, SIGPIPE), "sigaddset failed in AddHandlerToSignalStack");
+                CHECK_SIGNAL_CALL(pthread_sigmask, (SIG_UNBLOCK, &set, nullptr),
+                                  "pthread_sigmask failed in AddHandlerToSignalStack");
+            }
+            MapleRuntime::SignalManager::AddHandlerToSignalStack(sig, reinterpret_cast<SignalAction*>(a1));
+            return 0;
+        }
+        case 3:
+            MapleRuntime::SignalManager::RemoveHandlerFromSignalStack(
+                static_cast<int>(a0), reinterpret_cast<bool (*)(int, siginfo_t*, void*)>(a1));
+            return 0;
+        default:
+            return 0;
+    }
+}
+
+static uint64_t ApiHookSemWait(uint64_t semPtr, uint64_t, uint64_t, uint64_t)
+{
+    reinterpret_cast<MapleRuntime::Semaphore*>(semPtr)->wait();
+    return 0;
+}
+
+static uint64_t ApiHookSemTryWait(uint64_t semPtr, uint64_t, uint64_t, uint64_t)
+{
+    return reinterpret_cast<MapleRuntime::Semaphore*>(semPtr)->trywait() ? 1u : 0u;
+}
+
+static uint64_t ApiHookInitCJLibFn(uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    return reinterpret_cast<uint64_t>(&MapleRuntime::MRT_CJLibInit);
+}
+
+static uint64_t ApiHookInitInterpreter(uint64_t paramPtr, uint64_t, uint64_t, uint64_t)
+{
+#ifdef INTERPRETER_ENABLED
+    if (MapleRuntime::Runtime::CurrentRef() == nullptr) {
+        LOG(RTLOG_ERROR, "Cangjie runtime should be initialized before interpreter initialization.");
+        return static_cast<uint64_t>(static_cast<int64_t>(E_STATE));
+    }
+    const auto* param = reinterpret_cast<const struct InterpreterParam*>(paramPtr);
+#if defined(GENERAL_ASAN_SUPPORT_INTERFACE)
+    MapleRuntime::Sanitizer::AsanRead(param, sizeof(struct InterpreterParam));
+#endif
+    return static_cast<uint64_t>(static_cast<int64_t>(MapleRuntime::InitInterpreter(*param)));
+#else
+    (void)paramPtr;
+    return static_cast<uint64_t>(static_cast<int64_t>(E_FAILED));
+#endif
+}
+
+// Same order as `API_HOOK_*` constants in `packages/rt_api/src/rt_live_api.cj`.
+static const CoreApiHook g_apiHooks[] = {
+    ApiHookLogError,        ApiHookInitStart,       ApiHookInitFinish,     ApiHookFiniRun,
+    ApiHookIsCurrSched,     ApiHookInitUISched,     ApiHookRunUISched,     ApiHookGetScheduler,
+    ApiHookSubmitTask,      ApiHookTaskWaitEnter,   ApiHookTaskWaitExit,   ApiHookTaskFreePending,
+    ApiHookCreateCJThread,  ApiHookCJThreadOp,      ApiHookSchedCtrl,      ApiHookNetPollAdd,
+    ApiHookNetPollDel,      ApiHookLoaderOp,        ApiHookRegStackCb,     ApiHookRegArkVM,
+    ApiHookTsdOp,           ApiHookSignalStackOp,   ApiHookReleaseFreeHeap,ApiHookDemangle,
+    ApiHookDumpHeap,        ApiHookForceGC,         ApiHookBlockingSyscall,ApiHookSetGCThreshold,
+    ApiHookCpuProf,         ApiHookDumpLog,         ApiHookSignalCOp,      ApiHookSemWait,
+    ApiHookSemTryWait,      ApiHookInitCJLibFn,     ApiHookInitInterpreter,
+};
+static_assert(sizeof(g_apiHooks) / sizeof(g_apiHooks[0]) == 35, "keep in step with rt_live_api.cj");
+
+__attribute__((constructor)) static void InstallCoreApiHooks()
+{
+    cj_api_set_hooks(g_apiHooks);
+}
+
+#endif // !CJCJ_SELFHOST_CORE_API
 
 CANGJIE_RT_API_DECLS_END

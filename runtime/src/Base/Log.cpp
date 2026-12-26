@@ -19,6 +19,7 @@
 #include "os/Path.h"
 #include "securec.h"
 #include "Base/LogFile.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "RuntimeConfig.h"
 namespace MapleRuntime {
 namespace {
@@ -123,6 +124,9 @@ void ATraceSetCounter(const char* name, int64_t value)
 
 bool IsHaveCommandInjection(const CString& logPath)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    return _CN6rt_api24rtApiHasCommandInjectionHm(reinterpret_cast<uint64_t>(logPath.Str()));
+#else
 #if defined(_WIN64)
     std::vector<const char*> injectionChar = { "|", ";", "&", "$", ">", "<", "`", "!", "\n" };
 #else
@@ -134,6 +138,7 @@ bool IsHaveCommandInjection(const CString& logPath)
         }
     }
     return false;
+#endif
 }
 
 void Logger::GetLogPath(const char* env, CString& logPath)
@@ -224,13 +229,24 @@ bool Logger::InitLog()
     return true;
 }
 
-RTLogLevel Logger::GetMinimumLogLevel() const { return minimumLogLevel; }
+RTLogLevel Logger::GetMinimumLogLevel() const
+{
+#ifdef CJCJ_SELFHOST_CORE_API
+    return static_cast<RTLogLevel>(_CN6rt_api19rtApiLogGetMinLevelHv());
+#else
+    return minimumLogLevel;
+#endif
+}
 
 void Logger::SetMinimumLogLevel(RTLogLevel level)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    minimumLogLevel = static_cast<RTLogLevel>(_CN6rt_api19rtApiLogSetMinLevelHi(static_cast<int32_t>(level)));
+#else
     if (level < minimumLogLevel) {
         minimumLogLevel = level;
     }
+#endif
 }
 
 bool Logger::MaybeRotate(size_t curPos, size_t maxSize, FILE* file)
@@ -256,9 +272,14 @@ void WriteStr(int fd, const char* str, bool notInSigHandler)
             PRINT_INFO("%s", str);
         }
     } else {
+#ifdef CJCJ_SELFHOST_CORE_API
+        (void)_CN6rt_api12rtApiWriteFdHimm(fd, reinterpret_cast<uint64_t>(str),
+                                           _CN6rt_api12rtApiCStrLenHm(reinterpret_cast<uint64_t>(str)));
+#else
         if (write(fd, str, strlen(str)) == -1) {
             return;
         }
+#endif
     }
 }
 

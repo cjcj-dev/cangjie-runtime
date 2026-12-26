@@ -6,6 +6,7 @@
 
 
 #include "SysCall.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 
 #include <cstdlib>
 #include <unistd.h>
@@ -46,13 +47,19 @@ void* ReserveMemory(size_t bytes)
 // only support FUTEX_WAIT/FUTEX_WAKE
 int Futex(const volatile int* uaddr, int op, int val)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    return _CN6rt_api12rtApiOsFutexHmii(reinterpret_cast<uint64_t>(uaddr), op, val);
+#else
     return syscall(SYS_futex, uaddr, op, val, nullptr, nullptr, 0);
+#endif
 }
 #endif
 
 pid_t GetTid()
 {
-#if defined(__BIONIC__)
+#ifdef CJCJ_SELFHOST_CORE_API
+    return static_cast<pid_t>(_CN6rt_api13rtApiOsGetTidHv());
+#elif defined(__BIONIC__)
     return gettid();
 #elif defined(_WIN64)
     return GetCurrentThreadId();
@@ -67,7 +74,9 @@ pid_t GetTid()
 
 int GetPid()
 {
-#if defined(__BIONIC__) || defined(__APPLE__)
+#ifdef CJCJ_SELFHOST_CORE_API
+    return static_cast<int>(_CN6rt_api13rtApiOsGetPidHv());
+#elif defined(__BIONIC__) || defined(__APPLE__)
     return getpid();
 #elif defined(_WIN64)
     return GetCurrentProcessId();

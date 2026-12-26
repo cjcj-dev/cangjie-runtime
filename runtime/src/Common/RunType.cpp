@@ -6,6 +6,8 @@
 
 
 #include "RunType.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
+#include <cstddef>
 
 namespace MapleRuntime {
 // REMEMBER TO CHANGE NUM_OF_RUN_TYPES WHEN YOU ADD/REMOVE CONFIGS
@@ -85,6 +87,17 @@ uint32_t RunType::g_size2Idx[MAX_NUM_OF_RUN_TYPES] = { 0 }; // all zero-initiali
 // g_size2Idx[456 >> 3 - 1] == g_size2Idx[464 >> 3 - 1] == .. == g_size2Idx[504 >> 3 - 1]
 void RunType::InitRunTypeMap()
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    bool ok = _CN6rt_api19rtApiInitRunTypeMapHmmmjmj(
+        reinterpret_cast<uint64_t>(RunType::TYPES),
+        sizeof(RunType),
+        offsetof(RunType, size),
+        RunType::NUM_OF_RUN_TYPES,
+        reinterpret_cast<uint64_t>(RunType::g_size2Idx),
+        RunType::MAX_NUM_OF_RUN_TYPES);
+    MRT_ASSERT(ok, "init run config error");
+    (void)ok;
+#else
     constexpr uint32_t runSizeShift = 3;
     MRT_ASSERT(RunType::NUM_OF_RUN_TYPES <= RunType::MAX_NUM_OF_RUN_TYPES, "too many configs");
     uint32_t idx = RunType::NUM_OF_RUN_TYPES;
@@ -117,5 +130,6 @@ void RunType::InitRunTypeMap()
 
     MRT_ASSERT(RUNTYPE_SIZE_TO_RUN_IDX(RUN_ALLOC_LARGE_SIZE) + 1 == RunType::NUM_OF_RUN_TYPES,
                "run config inconsistent: large size");
+#endif
 }
 } // namespace MapleRuntime

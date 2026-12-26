@@ -6,11 +6,17 @@
 
 
 #include "Log.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "securec.h"
 
 namespace MapleRuntime {
 void MemorySet(uintptr_t dest, size_t size, int c, size_t count)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    CHECK_E(!_CN6rt_api11rtApiMemSetHmmim(static_cast<uint64_t>(dest), static_cast<uint64_t>(size), c,
+                                          static_cast<uint64_t>(count)),
+            "memset_s fail");
+#else
     uintptr_t destAddress = dest;
     while (size != 0) {
         size_t sizePerChunk = size > SECUREC_MEM_MAX_LEN ? SECUREC_MEM_MAX_LEN : size;
@@ -21,10 +27,16 @@ void MemorySet(uintptr_t dest, size_t size, int c, size_t count)
         count -= countPerChunk;
         destAddress += sizePerChunk;
     }
+#endif
 }
 
 void MemoryCopy(uintptr_t dest, size_t size, const uintptr_t src, size_t count)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    CHECK_E(!_CN6rt_api12rtApiMemCopyHmmmm(static_cast<uint64_t>(dest), static_cast<uint64_t>(size),
+                                           static_cast<uint64_t>(src), static_cast<uint64_t>(count)),
+            "memcpy_s fail");
+#else
     uintptr_t destAddress = dest;
     uintptr_t srcAddress = src;
     while (size != 0) {
@@ -38,6 +50,7 @@ void MemoryCopy(uintptr_t dest, size_t size, const uintptr_t src, size_t count)
         destAddress += sizePerChunk;
         srcAddress += sizePerChunk;
     }
+#endif
 }
 
 #if defined(ENABLE_BACKWARD_PTRAUTH_CFI) || defined(ENABLE_FORWARD_PTRAUTH_CFI)

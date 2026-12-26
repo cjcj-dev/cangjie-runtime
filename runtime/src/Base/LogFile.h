@@ -15,6 +15,7 @@
 #include "Base/Log.h"
 #include "Base/Macros.h"
 #include "Base/TimeUtils.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 #include "Heap/z/zStat.hpp"
 #include "Cangjie.h"
 #include "Interpreter/Options.h"
@@ -216,21 +217,55 @@ public:
             return true;
         }
 #endif
+#ifdef CJCJ_SELFHOST_CORE_API
+        return _CN6rt_api21rtApiLogFileIsEnabledHi(static_cast<int32_t>(type));
+#else
         return logFile[type].enableLog;
+#endif
     }
 
-    static void EnableLog(LogType type, bool key) { logFile[type].enableLog = key; }
+    static void EnableLog(LogType type, bool key)
+    {
+        logFile[type].enableLog = key;
+#ifdef CJCJ_SELFHOST_CORE_API
+        (void)_CN6rt_api22rtApiLogFileSetEnabledHib(static_cast<int32_t>(type), key);
+#endif
+    }
 
-    static size_t GetMaxFileSize(LogType type) { return logFile[type].maxFileSize; }
+    static size_t GetMaxFileSize(LogType type)
+    {
+#ifdef CJCJ_SELFHOST_CORE_API
+        return static_cast<size_t>(_CN6rt_api22rtApiLogFileGetMaxSizeHi(static_cast<int32_t>(type)));
+#else
+        return logFile[type].maxFileSize;
+#endif
+    }
 
-    static size_t GetCurPosLocation(LogType type) { return logFile[type].curPosLocation; }
+    static size_t GetCurPosLocation(LogType type)
+    {
+#ifdef CJCJ_SELFHOST_CORE_API
+        return static_cast<size_t>(_CN6rt_api21rtApiLogFileGetCurPosHi(static_cast<int32_t>(type)));
+#else
+        return logFile[type].curPosLocation;
+#endif
+    }
 
     static void SetCurPosLocation(LogType type, size_t curPos)
     {
         logFile[type].curPosLocation = curPos;
+#ifdef CJCJ_SELFHOST_CORE_API
+        (void)_CN6rt_api21rtApiLogFileSetCurPosHim(static_cast<int32_t>(type), static_cast<uint64_t>(curPos));
+#endif
     }
 
-    static RTLogLevel GetLogLevel() { return logLevel; }
+    static RTLogLevel GetLogLevel()
+    {
+#ifdef CJCJ_SELFHOST_CORE_API
+        return static_cast<RTLogLevel>(_CN6rt_api23rtApiLogFileGetLogLevelHv());
+#else
+        return logLevel;
+#endif
+    }
 
 private:
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)

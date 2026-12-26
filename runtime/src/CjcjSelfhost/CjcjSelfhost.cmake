@@ -525,7 +525,127 @@ set(CJCJ_SELFHOST_RT_API_EXPORTS
     "_CN6rt_api19rtApiDecActiveTasksHv"
     "_CN6rt_api14g_ctrlSlabAddrE"
     "_CN6rt_api14g_heapBaseAddrE"
-    "_CN6rt_api11g_heapBytesE")
+    "_CN6rt_api11g_heapBytesE"
+    # Wave 13 Track 7 (`rt_base_os.cj` + `rt_live_api.cj`): Base, Common, OS & Core Lifecycle API
+    "_CN6rt_api13rtApiOsGetPidHv"
+    "_CN6rt_api13rtApiOsGetTidHv"
+    "_CN6rt_api12rtApiOsFutexHmii"
+    "_CN6rt_api18rtApiTimeMonoNanosHv"
+    "_CN6rt_api19rtApiTimeMonoMicrosHv"
+    "_CN6rt_api19rtApiTimeMonoMillisHv"
+    "_CN6rt_api18rtApiTimeSleepNanoHm"
+    "_CN6rt_api11rtApiMemSetHmmim"
+    "_CN6rt_api12rtApiMemCopyHmmmm"
+    "_CN6rt_api13rtApiMapPagesHm"
+    "_CN6rt_api15rtApiUnmapPagesHmm"
+    "_CN6rt_api19rtApiInitRunTypeMapHmmmjmj"
+    "_CN6rt_api19rtApiSwsSynchronizeHmmmm"
+    "_CN6rt_api25rtApiOsInitProcessorCountHv"
+    "_CN6rt_api28rtApiOsInitialProcessorCountHv"
+    "_CN6rt_api23rtApiOsGetTotalRamBytesHv"
+    "_CN6rt_api21rtApiOsGetLoadAverageHmi"
+    "_CN6rt_api19rtApiOsPathBaseNameHmmm"
+    "_CN6rt_api12rtApiCStrLenHm"
+    "_CN6rt_api17rtApiCStrFindCharHmmhm"
+    "_CN6rt_api19rtApiCStrFindSubstrHmmmm"
+    "_CN6rt_api20rtApiCStrRFindSubstrHmmm"
+    "_CN6rt_api21rtApiCStrRemoveSpacesHmmm"
+    "_CN6rt_api16rtApiIsPosNumberHmm"
+    "_CN6rt_api13rtApiIsNumberHmm"
+    "_CN6rt_api21rtApiParseFlagFromEnvHm"
+    "_CN6rt_api20rtApiParseNumFromEnvHm"
+    "_CN6rt_api23rtApiParsePosNumFromEnvHm"
+    "_CN6rt_api21rtApiParseSizeFromEnvHm"
+    "_CN6rt_api21rtApiParseTimeFromEnvHm"
+    "_CN6rt_api18rtApiParseLogLevelHm"
+    "_CN6rt_api24rtApiHasCommandInjectionHm"
+    "_CN6rt_api12rtApiWriteFdHimm"
+    "_CN6rt_api19rtApiLogGetMinLevelHv"
+    "_CN6rt_api19rtApiLogSetMinLevelHi"
+    "_CN6rt_api21rtApiLogCheckMinLevelHi"
+    "_CN6rt_api21rtApiLogFileIsEnabledHi"
+    "_CN6rt_api22rtApiLogFileSetEnabledHib"
+    "_CN6rt_api22rtApiLogFileGetMaxSizeHi"
+    "_CN6rt_api22rtApiLogFileSetMaxSizeHim"
+    "_CN6rt_api21rtApiLogFileGetCurPosHi"
+    "_CN6rt_api21rtApiLogFileSetCurPosHim"
+    "_CN6rt_api23rtApiLogFileGetLogLevelHv"
+    "_CN6rt_api23rtApiLogFileSetLogLevelHi"
+    "_CN6rt_api20rtApiFormatPrettyU64Hmmm"
+    "_CN6rt_api26rtApiFormatPrettyOrderInfoHmmmm"
+    "_CN6rt_api30rtApiFormatPrettyOrderMathNanoHmmmm"
+    "_CN6rt_api15rtApiCmdArgsSetHim"
+    "_CN6rt_api15rtApiCmdArgsGetHv"
+    "_CN6rt_api17rtApiCmdArgsCountHv"
+    "_CN6rt_api16rtApiCmdArgsFreeHv"
+    "_CN6rt_api18rtApiTaskSlotAllocHmm"
+    "_CN6rt_api18rtApiTaskSlotGetFnHm"
+    "_CN6rt_api19rtApiTaskSlotGetArgHm"
+    "_CN6rt_api23rtApiTaskSlotGetPendingHm"
+    "_CN6rt_api23rtApiTaskSlotSetPendingHmm"
+    "_CN6rt_api21rtApiTaskSlotCompleteHmm"
+    "_CN6rt_api20rtApiCheckInitConfigHm"
+    "_CN6rt_api28rtApiLiveGetGCThresholdBytesHv")
+
+# Wave 13 Track 7: C symbol -> pure-Cangjie `rt_api` live bindings (`CJCJ_SELFHOST_CORE_API`).
+# Bound via zero-byte ELF `--defsym` aliases (same model as `CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS`).
+set(CJCJ_SELFHOST_RT_API_LIVE_BINDINGS
+    "SetRuntimeInitFlag:_CN6rt_api27rtApiLiveSetRuntimeInitFlagHv"
+    "SetRuntimeFiniFlag:_CN6rt_api27rtApiLiveSetRuntimeFiniFlagHv"
+    "MRT_CheckRuntimeFinished:_CN6rt_api26rtApiLiveIsRuntimeFinishedHv"
+    "NotifyRuntimeSchedulerReady:_CN6rt_api29rtApiLiveNotifySchedulerReadyHm"
+    "InitCJRuntime:_CN6rt_api22rtApiLiveInitCJRuntimeHm"
+    "InitCJInterpreter:_CN6rt_api26rtApiLiveInitCJInterpreterHm"
+    "FiniCJRuntime:_CN6rt_api22rtApiLiveFiniCJRuntimeHv"
+    "SetCJCommandLineArgs:_CN6rt_api29rtApiLiveSetCJCommandLineArgsHim"
+    "InitUIScheduler:_CN6rt_api24rtApiLiveInitUISchedulerHv"
+    "RunUIScheduler:_CN6rt_api23rtApiLiveRunUISchedulerHm"
+    "RunCJTask:_CN6rt_api18rtApiLiveRunCJTaskHmm"
+    "RunCJTaskToSchedule:_CN6rt_api28rtApiLiveRunCJTaskToScheduleHmmm"
+    "RunCJTaskWithLocal:_CN6rt_api27rtApiLiveRunCJTaskWithLocalHmmmi"
+    "GetTaskRet:_CN6rt_api19rtApiLiveGetTaskRetHmm"
+    "GetTaskRetWithTimeout:_CN6rt_api30rtApiLiveGetTaskRetWithTimeoutHmml"
+    "ReleaseHandle:_CN6rt_api22rtApiLiveReleaseHandleHm"
+    "CreateCJThread:_CN6rt_api23rtApiLiveCreateCJThreadHmmmi"
+    "SuspendCJThread:_CN6rt_api24rtApiLiveSuspendCJThreadHv"
+    "ResumeCJThread:_CN6rt_api23rtApiLiveResumeCJThreadHm"
+    "GetCJThreadState:_CN6rt_api25rtApiLiveGetCJThreadStateHm"
+    "GetCJThreadResult:_CN6rt_api26rtApiLiveGetCJThreadResultHm"
+    "DestoryCJThread:_CN6rt_api24rtApiLiveDestoryCJThreadHm"
+    "SuspendSchedule:_CN6rt_api24rtApiLiveSuspendScheduleHv"
+    "ResumeSchedule:_CN6rt_api23rtApiLiveResumeScheduleHv"
+    "AnyTask:_CN6rt_api16rtApiLiveAnyTaskHv"
+    "NetPollNotifyAdd:_CN6rt_api25rtApiLiveNetPollNotifyAddHiimm"
+    "NetPollNotifyDel:_CN6rt_api25rtApiLiveNetPollNotifyDelHim"
+    "LoadCJLibrary:_CN6rt_api22rtApiLiveLoadCJLibraryHm"
+    "LoadCJLibraryWithInit:_CN6rt_api30rtApiLiveLoadCJLibraryWithInitHm"
+    "InitCJLibrary:_CN6rt_api22rtApiLiveInitCJLibraryHm"
+    "FindCJSymbol:_CN6rt_api21rtApiLiveFindCJSymbolHmm"
+    "UnloadCJLibrary:_CN6rt_api24rtApiLiveUnloadCJLibraryHm"
+    "RegisterStackInfoCallbacks:_CN6rt_api35rtApiLiveRegisterStackInfoCallbacksHm"
+    "RegisterArkVMInRuntime:_CN6rt_api31rtApiLiveRegisterArkVMInRuntimeHm"
+    "CJThreadKeyCreate:_CN6rt_api26rtApiLiveCJThreadKeyCreateHmm"
+    "CJThreadSetspecific:_CN6rt_api28rtApiLiveCJThreadSetspecificHjm"
+    "CJThreadGetspecific:_CN6rt_api28rtApiLiveCJThreadGetspecificHj"
+    "AddHandlerToSignalStack:_CN6rt_api32rtApiLiveAddHandlerToSignalStackHim"
+    "RemoveHandlerFromSignalStack:_CN6rt_api37rtApiLiveRemoveHandlerFromSignalStackHim"
+    "CJ_MCC_ReleaseFreeHeap:_CN6rt_api24rtApiLiveReleaseFreeHeapHm"
+    "CJ_MRT_DemangleHandle:_CN6rt_api23rtApiLiveDemangleHandleHm"
+    "CJ_MRT_DumpHeapSnapshot:_CN6rt_api25rtApiLiveDumpHeapSnapshotHi"
+    "CJ_MRT_ForceFullGC:_CN6rt_api20rtApiLiveForceFullGCHv"
+    "CJ_MRT_EnterBlockingSyscall:_CN6rt_api29rtApiLiveEnterBlockingSyscallHv"
+    "CJ_MRT_ExitBlockingSyscall:_CN6rt_api28rtApiLiveExitBlockingSyscallHv"
+    "MRT_DumpLog:_CN6rt_api16rtApiLiveDumpLogHm"
+    "MCC_SetGCThreshold:_CN6rt_api23rtApiLiveSetGCThresholdHm"
+    "CJ_MCC_SetGCThreshold:_CN6rt_api23rtApiLiveSetGCThresholdHm"
+    "MCC_StartCpuProfiling:_CN6rt_api26rtApiLiveStartCpuProfilingHv"
+    "MCC_StopCpuProfiling:_CN6rt_api25rtApiLiveStopCpuProfilingHi"
+    "CJ_MCC_SignalKill:_CN6rt_api19rtApiLiveSignalKillHii"
+    "CJ_MCC_SignalRaise:_CN6rt_api20rtApiLiveSignalRaiseHi"
+    "CJ_MCC_SignalRegister:_CN6rt_api23rtApiLiveSignalRegisterHim"
+    "CJ_MCC_SignalProcMask:_CN6rt_api23rtApiLiveSignalProcMaskHimm"
+    "CJ_MCC_AddSignalHandler:_CN6rt_api25rtApiLiveAddSignalHandlerHim"
+    "CJ_MCC_RemoveSignalHandler:_CN6rt_api28rtApiLiveRemoveSignalHandlerHim")
 
 set(CJCJ_SELFHOST_RT_DIAG_EXPORTS
     "_CN7rt_diag12diagDumpHeapHi"
@@ -634,6 +754,16 @@ function(cjcj_selfhost_configure)
     endforeach()
     list(APPEND _ld_flags -u cj_sync_set_hooks)
     string(APPEND _keep_lines "cj_sync_set_hooks\n")
+    if (CJCJ_SELFHOST_CORE_API)
+        foreach(_entry IN LISTS CJCJ_SELFHOST_RT_API_LIVE_BINDINGS)
+            string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
+            string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
+            list(APPEND _ld_flags -u "${_cj_sym}" --defsym "${_c_sym}=${_cj_sym}")
+            string(APPEND _keep_lines "${_cj_sym}\n${_c_sym}\n")
+        endforeach()
+        list(APPEND _ld_flags -u cj_api_set_hooks)
+        string(APPEND _keep_lines "cj_api_set_hooks\n")
+    endif()
     foreach(_sym IN LISTS CJCJ_SELFHOST_EXTENDED_RT_OBJ_EXPORTS CJCJ_SELFHOST_RT_SYNC_EXPORTS
                           CJCJ_SELFHOST_RT_LOADER_EXPORTS CJCJ_SELFHOST_RT_EH_EXPORTS
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
@@ -876,6 +1006,13 @@ function(cjcj_selfhost_configure)
                    "cjc=${_cjc_path} ld=${_cjcj_ld} objcopy=${_cjcj_objcopy} cjcj-runtime=${CJCJ_RUNTIME_DIR}")
 endfunction()
 
+option(CJCJ_SELFHOST_CORE_API
+    "Cut over Base/Common/OS/CangjieRuntimeApi/Log/leaf CompilerCalls to pure-Cangjie rt_api" ON)
+if (NOT CJCJ_SELFHOST_RUNTIME)
+    set(CJCJ_SELFHOST_CORE_API OFF CACHE BOOL
+        "Cut over Base/Common/OS/CangjieRuntimeApi/Log/leaf CompilerCalls to pure-Cangjie rt_api" FORCE)
+endif()
+
 cjcj_selfhost_configure()
 if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
@@ -883,6 +1020,9 @@ if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_SYNC=1)
     if (CJCJ_SELFHOST_DIAG)
         add_compile_definitions(CJCJ_SELFHOST_DIAG=1)
+    endif()
+    if (CJCJ_SELFHOST_CORE_API)
+        add_compile_definitions(CJCJ_SELFHOST_CORE_API=1)
     endif()
 endif()
 

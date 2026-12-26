@@ -6,7 +6,9 @@
 
 
 #include "os/Path.h"
+#include "CjcjSelfhost/CoreApiBridge.h"
 
+#include <climits>
 #include <libgen.h>
 namespace MapleRuntime {
 namespace Os {
@@ -15,6 +17,13 @@ CString Path::GetBaseName(const char* path)
     if (path == nullptr) {
         return nullptr;
     }
+#ifdef CJCJ_SELFHOST_CORE_API
+    char buf[PATH_MAX + 1];
+    if (_CN6rt_api19rtApiOsPathBaseNameHmmm(
+            reinterpret_cast<uint64_t>(path), reinterpret_cast<uint64_t>(buf), sizeof(buf)) >= 0) {
+        return CString(buf);
+    }
+#endif
     // POSIX basename() may overwrite its argument (and some libcs return a
     // pointer into that buffer). Copy first so callers' CString / literals stay intact.
     CString copy(path);

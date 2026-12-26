@@ -6,6 +6,9 @@
 
 
 #include "CString.h"
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+#include "CjcjSelfhost/CoreApiBridge.h"
+#endif
 
 #include <libgen.h>
 
@@ -281,19 +284,36 @@ CString& CString::Insert(size_t index, const char* addStr)
 int CString::Find(const char* subStr, size_t begin) const
 {
     PRINT_ERROR_RETURN_IF(begin >= length, -1, "CString::Find input parameter error");
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<int>(_CN6rt_api19rtApiCStrFindSubstrHmmmm(
+        reinterpret_cast<uint64_t>(str), static_cast<uint64_t>(length),
+        reinterpret_cast<uint64_t>(subStr), static_cast<uint64_t>(begin)));
+#else
     char* ret = strstr(str + begin, subStr);
     return ret != nullptr ? ret - str : -1;
+#endif
 }
 
 int CString::Find(const char chr, size_t begin) const
 {
     PRINT_ERROR_RETURN_IF(begin >= length, -1, "CString::Find input parameter error");
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<int>(_CN6rt_api17rtApiCStrFindCharHmmhm(
+        reinterpret_cast<uint64_t>(str), static_cast<uint64_t>(length),
+        static_cast<uint8_t>(chr), static_cast<uint64_t>(begin)));
+#else
     char* ret = strchr(str + begin, chr);
     return ret != nullptr ? ret - str : -1;
+#endif
 }
 
 int CString::RFind(const char* subStr) const
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<int>(_CN6rt_api20rtApiCStrRFindSubstrHmmm(
+        reinterpret_cast<uint64_t>(str), static_cast<uint64_t>(length),
+        reinterpret_cast<uint64_t>(subStr)));
+#else
     int index = -1;
     int ret = Find(subStr);
     while (ret != -1) {
@@ -304,6 +324,7 @@ int CString::RFind(const char* subStr) const
         ret = Find(subStr, ret + strlen(subStr));
     }
     return index;
+#endif
 }
 
 CString CString::SubStr(size_t index, size_t len) const
@@ -326,11 +347,17 @@ CString CString::SubStr(size_t index) const
 
 CString CString::RemoveBlankSpace() const
 {
-    size_t index = 0;
     CString noBlankSpaceStr(this->Str());
     if (length == 0) {
         return noBlankSpaceStr;
     }
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    noBlankSpaceStr.length = static_cast<size_t>(_CN6rt_api21rtApiCStrRemoveSpacesHmmm(
+        reinterpret_cast<uint64_t>(str), static_cast<uint64_t>(length),
+        reinterpret_cast<uint64_t>(noBlankSpaceStr.str)));
+    return noBlankSpaceStr;
+#else
+    size_t index = 0;
     for (size_t i = 0; i < length; i++) {
         if (str[i] != ' ') {
             noBlankSpaceStr.str[index++] = str[i];
@@ -339,6 +366,7 @@ CString CString::RemoveBlankSpace() const
     noBlankSpaceStr.str[index] = '\0';
     noBlankSpaceStr.length = index;
     return noBlankSpaceStr;
+#endif
 }
 
 void CString::Replace(size_t pos, CString cStr)
@@ -401,6 +429,9 @@ CString CString::FormatString(const char* format, ...)
 
 size_t CString::ParseSizeFromEnv(const CString& env)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<size_t>(_CN6rt_api21rtApiParseSizeFromEnvHm(reinterpret_cast<uint64_t>(env.Str())));
+#else
     size_t tempSize = 0;
     CString noBlankStr = env.RemoveBlankSpace();
     size_t len = noBlankStr.Length();
@@ -429,10 +460,14 @@ size_t CString::ParseSizeFromEnv(const CString& env)
         return 0;
     }
     return tempSize;
+#endif
 }
 
 uint64_t CString::ParseTimeFromEnv(const CString& env)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return _CN6rt_api21rtApiParseTimeFromEnvHm(reinterpret_cast<uint64_t>(env.Str()));
+#else
     uint64_t tempTime = 0;
     CString noBlankStr = env.RemoveBlankSpace();
     size_t len = noBlankStr.Length();
@@ -468,10 +503,14 @@ uint64_t CString::ParseTimeFromEnv(const CString& env)
     }
 
     return tempTime;
+#endif
 }
 
 int CString::ParseNumFromEnv(const CString& env)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<int>(_CN6rt_api20rtApiParseNumFromEnvHm(reinterpret_cast<uint64_t>(env.Str())));
+#else
     int temp = 0;
     CString noBlankStr = env.RemoveBlankSpace();
     if (IsNumber(noBlankStr)) {
@@ -481,10 +520,14 @@ int CString::ParseNumFromEnv(const CString& env)
     }
 
     return temp;
+#endif
 }
 
 size_t CString::ParsePosNumFromEnv(const CString& env)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return static_cast<size_t>(_CN6rt_api23rtApiParsePosNumFromEnvHm(reinterpret_cast<uint64_t>(env.Str())));
+#else
     size_t temp = 0;
     CString noBlankStr = env.RemoveBlankSpace();
     if (IsPosNumber(noBlankStr)) {
@@ -494,14 +537,25 @@ size_t CString::ParsePosNumFromEnv(const CString& env)
     }
 
     return temp;
+#endif
 }
 
 // If `s` is "1" or "true" or "TRUE", return true.
 // Otherwise return false.
-bool CString::ParseFlagFromEnv(const CString& s) { return s == "1" || s == "true" || s == "TRUE"; }
+bool CString::ParseFlagFromEnv(const CString& s)
+{
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return _CN6rt_api21rtApiParseFlagFromEnvHm(reinterpret_cast<uint64_t>(s.Str()));
+#else
+    return s == "1" || s == "true" || s == "TRUE";
+#endif
+}
 
 bool CString::IsPosNumber(const CString& s)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return _CN6rt_api16rtApiIsPosNumberHmm(reinterpret_cast<uint64_t>(s.Str()), static_cast<uint64_t>(s.Length()));
+#else
     if (s.Length() == 0 || s == "+" || s == "0") {
         return false;
     }
@@ -517,10 +571,14 @@ bool CString::IsPosNumber(const CString& s)
         }
     }
     return true;
+#endif
 }
 
 bool CString::IsNumber(const CString& s)
 {
+#if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
+    return _CN6rt_api13rtApiIsNumberHmm(reinterpret_cast<uint64_t>(s.Str()), static_cast<uint64_t>(s.Length()));
+#else
     if (s.Length() == 0) {
         return false;
     }
@@ -536,5 +594,6 @@ bool CString::IsNumber(const CString& s)
         }
     }
     return true;
+#endif
 }
 } // namespace MapleRuntime

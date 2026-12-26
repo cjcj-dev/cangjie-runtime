@@ -60,10 +60,13 @@ void LogFile::SetFlagWithEnv(const char* env, LogType type)
         if (logFile[type].file == nullptr) {
             PRINT_ERROR("open log file %s failed. msg: %s\n", logPath.Str(), strerror(errno));
         } else {
-            logFile[type].enableLog = true;
+            EnableLog(type, true);
             size_t size = Logger::GetLogFileSize();
             if (size != 0) {
                 logFile[type].maxFileSize = size;
+#ifdef CJCJ_SELFHOST_CORE_API
+                (void)_CN6rt_api22rtApiLogFileSetMaxSizeHim(static_cast<int32_t>(type), static_cast<uint64_t>(size));
+#endif
             }
         }
     }
@@ -124,9 +127,12 @@ void LogFile::OpenLogFiles()
 void LogFile::CloseLogFiles()
 {
     for (int i = 0; i < LOG_TYPE_NUMBER; ++i) {
-        if (logFile[i].enableLog) {
-            logFile[i].enableLog = false;
-            fclose(logFile[i].file);
+        if (LogIsEnabled(static_cast<LogType>(i))) {
+            EnableLog(static_cast<LogType>(i), false);
+            if (logFile[i].file != nullptr) {
+                fclose(logFile[i].file);
+                logFile[i].file = nullptr;
+            }
         }
     }
 }
@@ -226,7 +232,9 @@ void WriteLog(bool addPrefix, LogType type, const char* format, ...) noexcept
     va_end(args);
 }
 
+#ifndef CJCJ_SELFHOST_CORE_API // cjcj-runtime rt_api rtApiLiveDumpLog provides MRT_DumpLog
 extern "C" void MRT_DumpLog(const char* message) { VLOG_CJTHREAD("%s", message); }
+#endif // !CJCJ_SELFHOST_CORE_API
 
 // Orders of magnitudes.  Note: The upperbound of uint64_t is 16E (16 * (1024 ^ 6))
 const char* ORDERS_OF_MAGNITUDE[] = { "", "K", "M", "G", "T", "P", "E" };
@@ -239,6 +247,11 @@ constexpr int NUM_DIGITS_PER_SEGMENT = 3;
 
 CString Pretty(uint64_t number) noexcept
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    char buf[64];
+    (void)_CN6rt_api20rtApiFormatPrettyU64Hmmm(number, reinterpret_cast<uint64_t>(buf), sizeof(buf));
+    return CString(buf);
+#else
     CString orig = CString(number);
     int pos = static_cast<int>(orig.Length()) - NUM_DIGITS_PER_SEGMENT;
     while (pos > 0) {
@@ -246,11 +259,18 @@ CString Pretty(uint64_t number) noexcept
         pos -= NUM_DIGITS_PER_SEGMENT;
     }
     return orig;
+#endif
 }
 
 // Useful for informatic units, such as KiB, MiB, GiB, ...
 CString PrettyOrderInfo(uint64_t number, const char* unit)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    char buf[64];
+    (void)_CN6rt_api26rtApiFormatPrettyOrderInfoHmmmm(
+        number, reinterpret_cast<uint64_t>(unit), reinterpret_cast<uint64_t>(buf), sizeof(buf));
+    return CString(buf);
+#else
     size_t order = 0;
     const uint64_t factor = 1024;
 
@@ -263,11 +283,18 @@ CString PrettyOrderInfo(uint64_t number, const char* unit)
     const char* infix = order > 0 ? "i" : ""; // 1KiB = 1024B, but there is no "1iB"
 
     return CString(number) + prefix + infix + unit;
+#endif
 }
 
 // Useful for scientific units where number is in nanos: ns, us, ms, s
 CString PrettyOrderMathNano(uint64_t number, const char* unit)
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    char buf[64];
+    (void)_CN6rt_api30rtApiFormatPrettyOrderMathNanoHmmmm(
+        number, reinterpret_cast<uint64_t>(unit), reinterpret_cast<uint64_t>(buf), sizeof(buf));
+    return CString(buf);
+#else
     size_t order = 0;
     const uint64_t factor = 1000; // show in us if under 10ms
 
@@ -282,6 +309,7 @@ CString PrettyOrderMathNano(uint64_t number, const char* unit)
     }
 
     return CString(number) + prefix + unit;
+#endif
 }
 
 #if defined(MRT_DEBUG) && (MRT_DEBUG == 1)
@@ -302,6 +330,22 @@ long GetEnv(const char* envName, long defaultValue)
 
 RTLogLevel InitLogLevel()
 {
+#ifdef CJCJ_SELFHOST_CORE_API
+    const char* rawEnv = std::getenv("MRT_LOG_LEVEL");
+    int32_t parsed = _CN6rt_api18rtApiParseLogLevelHm(reinterpret_cast<uint64_t>(rawEnv));
+    RTLogLevel lvl = RTLOG_ERROR;
+    if (parsed == -1) {
+        LOG(RTLOG_ERROR, "Unsupported in MRT_LOG_LEVEL length. Valid length must be 1."
+                    " Valid MRT_LOG_LEVEL must be in ['v', 'd', 'i', 'w', 'e', 'f' 's'].\n");
+    } else if (parsed == -2) {
+        LOG(RTLOG_ERROR, "Unsupported in MRT_LOG_LEVEL. Valid MRT_LOG_LEVEL must be in"
+                    "['v', 'd', 'i', 'w', 'e', 'f' 's'].\n");
+    } else {
+        lvl = static_cast<RTLogLevel>(parsed);
+    }
+    (void)_CN6rt_api23rtApiLogFileSetLogLevelHi(static_cast<int32_t>(lvl));
+    return lvl;
+#else
     auto env = CString(std::getenv("MRT_LOG_LEVEL"));
     // ⛔ IsEmpty(), not Str() == nullptr (see CString.cpp:27-35). This is the site where the
     // dead guard was observable: unset MRT_LOG_LEVEL reached the length check below, so every
@@ -338,6 +382,7 @@ RTLogLevel InitLogLevel()
                         "['v', 'd', 'i', 'w', 'e', 'f' 's'].\n");
     }
     return RTLOG_ERROR;
+#endif
 }
 
 } // namespace MapleRuntime
