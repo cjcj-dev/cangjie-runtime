@@ -221,6 +221,11 @@ void* MethodInfo::MemoryAlloc(size_t cnt, size_t size)
 
 void MethodInfo::MemoryFree(void* ptr)
 {
+    // `rt_loader/src/type_layout.cj` copies method metadata by offset.
+    static_assert(sizeof(MethodInfo) == 64 && offsetof(MethodInfo, name) == 0 &&
+        offsetof(MethodInfo, actualParametersCnt) == 12 && offsetof(MethodInfo, declaringTi) == 40 &&
+        offsetof(MethodInfo, actualParameterInfos) == 48 && offsetof(MethodInfo, genericParameterInfos) == 56,
+        "MethodInfo offsets");
     if (ptr != nullptr) {
         free(ptr);
         ptr = nullptr;

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <cstddef>
 #include <new>
 
 #include "TypeInfoManager.h"
@@ -25,7 +26,46 @@
 extern "C" uint64_t _CN9rt_loader13tiRangesBuildHmmm(uint64_t src, uint64_t count, uint64_t dst);
 #endif
 
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" {
+uint64_t _CN9rt_loader10tiTypeSizeHm(uint64_t ti);
+uint64_t _CN9rt_loader11tiLayoutAddHmmjm(uint64_t state, uint64_t ti, uint32_t index, uint64_t field);
+uint64_t _CN9rt_loader12tiLayoutArgsHmmjm(uint64_t state, uint64_t ti, uint32_t count, uint64_t args);
+uint64_t _CN9rt_loader14tiLayoutFinishHmmj(uint64_t state, uint64_t ti, uint32_t syncPayload);
+uint32_t _CN9rt_loader12tiGcTibSlotsHm(uint64_t ti);
+uint64_t _CN9rt_loader12tiGcTibBuildHmm(uint64_t ti, uint64_t bits);
+uint32_t _CN9rt_loader9tiKeyHashHjmj(uint32_t templateUuid, uint64_t ids, uint32_t count);
+uint32_t _CN9rt_loader13tiKeyIdsEqualHmmj(uint64_t lhs, uint64_t rhs, uint32_t count);
+uint64_t _CN9rt_loader16tiMethodInfoCopyHmmm(uint64_t dst, uint64_t src, uint64_t declaringTi);
+uint64_t _CN9rt_loader20tiParameterInfosCopyHmmm(uint64_t dst, uint64_t src, uint64_t infos);
+}
+#endif
+
 namespace MapleRuntime {
+#ifdef CJCJ_SELFHOST_LOADER
+namespace {
+// State of one `FillOffsets` walk, shared with `rt_loader/src/type_layout.cj`.
+struct TypeLayoutState {
+    U32 offset = 0;
+    U32 align = 1; // If the field is empty, align is 1.
+    U32 hasRefField = 0;
+};
+static_assert(offsetof(TypeLayoutState, offset) == 0 && offsetof(TypeLayoutState, align) == 4 &&
+    offsetof(TypeLayoutState, hasRefField) == 8, "TypeLayoutState offsets");
+static_assert(sizeof(MethodInfo) == 64 && sizeof(ParameterInfo) == 32, "method metadata sizes");
+static_assert(sizeof(TypeInfo*) == 8 && sizeof(U32) == 4, "type layout units");
+
+// `type_layout.cj` reports failures as values with the top bit set.
+constexpr uint64_t TYPE_LAYOUT_ERROR = 1ULL << 63;
+
+void CheckTypeLayout(uint64_t result)
+{
+    if (UNLIKELY(result >= TYPE_LAYOUT_ERROR)) {
+        LOG(RTLOG_FATAL, "TypeInfoManager::GetTypeSize no type matched type: %d", static_cast<I8>(result));
+    }
+}
+} // namespace
+#else
 void TypeGCInfo::FillTypeGCInfo(TypeInfo* ti, CString &gcTibStr, U32 &curSize)
 {
     U32 ptrSize = sizeof(void*);
@@ -82,26 +122,39 @@ CString TypeGCInfo::GetGCTibStr(TypeInfo* ti)
     }
     return gcTibStr;
 }
+#endif // CJCJ_SELFHOST_LOADER
 
 void TypeInfoManager::GenericTiDesc::ResolveKey()
 {
     auto& manager = TypeInfoManager::GetTypeInfoManager();
     templateUUID = manager.GetTypeTemplateUUID(tt);
+#ifndef CJCJ_SELFHOST_LOADER
     hash = 31U + templateUUID;
+#endif
     if (argSize > inlineUUIDs.size()) {
         extraUUIDs.resize(argSize);
     }
     U32* ids = extraUUIDs.empty() ? inlineUUIDs.data() : extraUUIDs.data();
     for (U32 i = 0; i < argSize; ++i) {
         ids[i] = args[i]->GetUUIDInReadScope();
+#ifndef CJCJ_SELFHOST_LOADER
         hash = 31U * hash + ids[i];
+#endif
     }
+#ifdef CJCJ_SELFHOST_LOADER
+    hash = _CN9rt_loader9tiKeyHashHjmj(templateUUID, reinterpret_cast<uint64_t>(ids), argSize);
+#endif
 }
 
 bool TypeInfoManager::GenericTiDesc::operator==(const GenericTiDesc& other) const
 {
     return hash == other.hash && templateUUID == other.templateUUID && argSize == other.argSize &&
+#ifdef CJCJ_SELFHOST_LOADER
+           _CN9rt_loader13tiKeyIdsEqualHmmj(reinterpret_cast<uint64_t>(ArgUUIDs()),
+               reinterpret_cast<uint64_t>(other.ArgUUIDs()), argSize) != 0;
+#else
            std::equal(ArgUUIDs(), ArgUUIDs() + argSize, other.ArgUUIDs());
+#endif
 }
 
 static ImmortalWrapper<TypeInfoManager> typeInfoManager;
@@ -270,6 +323,7 @@ void TypeInfoManager::AddTypeInfo(TypeInfo* ti)
     (void)ResolveTypeInfoUUID(ti);
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 void TypeInfoManager::CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src)
 {
     // NeedRefresh is class-only: the super slot here is never an array component.
@@ -282,6 +336,7 @@ void TypeInfoManager::CopyLayoutExceptUUID(TypeInfo* dst, TypeInfo* src)
     dst->superTypeInfo = src->superTypeInfo;
     dst->flag = src->flag;
 }
+#endif // CJCJ_SELFHOST_LOADER
 
 void TypeInfoManager::BindAliasNoLock(TypeInfo* alias, TypeInfo* canonical)
 {
@@ -1371,6 +1426,10 @@ void TypeInfoManager::CopyParameterInfos(MethodInfo* ttMethodInfo, MethodInfo* t
         return;
     }
     uintptr_t paramInfosAddr = Allocate(sizeof(ParameterInfo) * actualParamNum);
+#ifdef CJCJ_SELFHOST_LOADER
+    _CN9rt_loader20tiParameterInfosCopyHmmm(reinterpret_cast<uint64_t>(tiMethodInfo),
+        reinterpret_cast<uint64_t>(ttMethodInfo), paramInfosAddr);
+#else
     Uptr ttParamInfoStart = ttMethodInfo->GetActualParameterInfos();
     MapleRuntime::MemoryCopy(paramInfosAddr, sizeof(ParameterInfo) * actualParamNum,
         ttParamInfoStart, sizeof(ParameterInfo) * actualParamNum);
@@ -1381,16 +1440,22 @@ void TypeInfoManager::CopyParameterInfos(MethodInfo* ttMethodInfo, MethodInfo* t
         ParameterInfo* tiParamInfo = tiMethodInfo->GetActualParameterInfo(paraIdx, true);
         tiParamInfo->SetName(ttParamInfo->GetName());
     }
+#endif
 }
 
 // Helper method to copy method information
 void TypeInfoManager::CopyMethodInfo(MethodInfo* ttMethodInfo, MethodInfo* tiMethodInfo, TypeInfo* ti)
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    _CN9rt_loader16tiMethodInfoCopyHmmm(reinterpret_cast<uint64_t>(tiMethodInfo),
+        reinterpret_cast<uint64_t>(ttMethodInfo), reinterpret_cast<uint64_t>(ti));
+#else
     MapleRuntime::MemoryCopy(reinterpret_cast<uintptr_t>(tiMethodInfo), sizeof(MethodInfo),
         reinterpret_cast<uintptr_t>(ttMethodInfo), sizeof(MethodInfo));
     tiMethodInfo->SetDeclaringTypeInfo(ti);
     tiMethodInfo->SetMethodName(ttMethodInfo->GetMethodName());
     tiMethodInfo->SetGenericParameterInfos(reinterpret_cast<Uptr>(ttMethodInfo->GetGenericParameterInfos()));
+#endif
     CopyParameterInfos(ttMethodInfo, tiMethodInfo);
 }
 
@@ -1600,6 +1665,31 @@ void TypeInfoManager::AddMTable(TypeTemplate* tt, TypeInfo* newTypeInfo, U32 arg
         }, tt);
 }
 
+#ifdef CJCJ_SELFHOST_LOADER
+void TypeInfoManager::CalculateGCTib(TypeInfo* typeInfo)
+{
+    const auto ti = reinterpret_cast<uint64_t>(typeInfo);
+    const U32 slots = _CN9rt_loader12tiGcTibSlotsHm(ti);
+    GCTib gcTib;
+#ifndef __arm__
+    constexpr U32 bitmapWordLength = 64;
+    if (slots < bitmapWordLength) {
+        U64 value = 0;
+        CheckTypeLayout(_CN9rt_loader12tiGcTibBuildHmm(ti, reinterpret_cast<uint64_t>(&value)));
+        gcTib.tag = value | (static_cast<U64>(1) << (bitmapWordLength - 1));
+        typeInfo->SetGCTib(gcTib);
+        return;
+    }
+#endif
+    // One `StdGCTib` bitmap byte describes 8 slots.
+    const U32 num = static_cast<U32>((static_cast<U64>(slots) + 7) / 8);
+    auto* stdGCTib = reinterpret_cast<StdGCTib*>(Allocate(sizeof(U32) + sizeof(U8) * num));
+    stdGCTib->nBitmapWords = num;
+    CheckTypeLayout(_CN9rt_loader12tiGcTibBuildHmm(ti, reinterpret_cast<uint64_t>(stdGCTib->bitmapWords)));
+    gcTib.gctib = stdGCTib;
+    typeInfo->SetGCTib(gcTib);
+}
+#else
 #ifdef __arm__
 void TypeInfoManager::CalculateGCTib(TypeInfo* typeInfo)
 {
@@ -1676,7 +1766,27 @@ void TypeInfoManager::CalculateGCTib(TypeInfo* typeInfo)
     }
 }
 #endif
+#endif // CJCJ_SELFHOST_LOADER
 
+#ifdef CJCJ_SELFHOST_LOADER
+void TypeInfoManager::FillOffsets(TypeInfo* newTypeInfo, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
+{
+    TypeLayoutState layout;
+    const auto state = reinterpret_cast<uint64_t>(&layout);
+    const auto ti = reinterpret_cast<uint64_t>(newTypeInfo);
+    (void)newTypeInfo->GetFieldOffsets(); // checks that the offset table exists
+    if (tt->IsTuple() || tt->IsFunc()) {
+        CheckTypeLayout(_CN9rt_loader12tiLayoutArgsHmmjm(state, ti, argSize, reinterpret_cast<uint64_t>(args)));
+    } else {
+        U32 fieldNum = tt->GetFieldNum();
+        for (U32 fieldIdx = 0; fieldIdx < fieldNum; ++fieldIdx) {
+            TypeInfo* fieldTi = tt->GetFieldType(static_cast<U16>(fieldIdx), argSize, args);
+            CheckTypeLayout(_CN9rt_loader11tiLayoutAddHmmjm(state, ti, fieldIdx, reinterpret_cast<uint64_t>(fieldTi)));
+        }
+    }
+    _CN9rt_loader14tiLayoutFinishHmmj(state, ti, CJFuture::SYNC_OBJECT_SIZE - 8); // the size of sync object payload
+}
+#else
 void TypeInfoManager::FillOffsets(TypeInfo* newTypeInfo, TypeTemplate* tt, U32 argSize, TypeInfo* args[])
 {
     U32 instanceSize = 0;
@@ -1735,7 +1845,16 @@ void TypeInfoManager::FillOffsets(TypeInfo* newTypeInfo, TypeTemplate* tt, U32 a
         newTypeInfo->SetInstanceSize(instanceSize);
     }
 }
+#endif // CJCJ_SELFHOST_LOADER
 
+#ifdef CJCJ_SELFHOST_LOADER
+U32 TypeInfoManager::GetTypeSize(TypeInfo* ti)
+{
+    const uint64_t size = _CN9rt_loader10tiTypeSizeHm(reinterpret_cast<uint64_t>(ti));
+    CheckTypeLayout(size);
+    return static_cast<U32>(size);
+}
+#else
 U32 TypeInfoManager::GetTypeSize(TypeInfo* ti)
 {
     I8 type = ti->GetType();
@@ -1825,6 +1944,7 @@ U32 TypeInfoManager::GetTypeSize(TypeInfo* ti)
     }
     return 0;
 }
+#endif // CJCJ_SELFHOST_LOADER
 
 uintptr_t TypeInfoManager::Allocate(size_t size)
 {

@@ -32,6 +32,14 @@ uint32_t _CN9rt_loader25cjFileMetaSectionsContainHmmm(uint64_t sectionsAddr, uin
 }
 #endif
 
+#ifdef CJCJ_SELFHOST_LOADER
+extern "C" {
+uint32_t _CN9rt_loader21cjFileGlobalInitCountHm(uint64_t metaAddr);
+uint32_t _CN9rt_loader20cjFileGlobalInitCopyHmm(uint64_t metaAddr, uint64_t outAddr);
+uint32_t _CN9rt_loader17cjFileMergeConfigHjjjj(uint32_t current, uint32_t flag, uint32_t undef, uint32_t off);
+}
+#endif
+
 namespace MapleRuntime {
 #if defined(__LP64__)
 // `rt_loader/src/cj_file_header.cj` writes `CJFileMeta` and reads `CJFileHeaderV2` by offset.
@@ -258,6 +266,34 @@ void CJFile::LoadCJFileMeta()
             static_cast<unsigned>(flags.hasStackPointerMap));
     }
 #endif
+#ifdef CJCJ_SELFHOST_LOADER
+    // `rt_loader/src/cj_file_access.cj` reads `cJFileMeta` of a `CJFile` and merges the settings by value.
+    static_assert(offsetof(CJFile, cJFileMeta) == 448, "CJFile::cJFileMeta offset");
+    static_assert(static_cast<uint32_t>(StackPtrMapConfig::UNDEF) == 0 &&
+        static_cast<uint32_t>(StackPtrMapConfig::STACK_PTR_MAP_OFF) == 1 &&
+        static_cast<uint32_t>(StackPtrMapConfig::STACK_PTR_MAP_ON) == 2, "StackPtrMapConfig values");
+    static_assert(static_cast<uint32_t>(StackGrowConfig::STACK_GROW_OFF) == 0 &&
+        static_cast<uint32_t>(StackGrowConfig::STACK_GROW_ON) == 1 &&
+        static_cast<uint32_t>(StackGrowConfig::UNDEF) == 2, "StackGrowConfig values");
+    constexpr uint32_t configConflict = 0xFFFFFFFFU;
+    auto& stackPtrMap = CangjieRuntime::stackPtrMapConfig;
+    const uint32_t mergedPtrMap = _CN9rt_loader17cjFileMergeConfigHjjjj(static_cast<uint32_t>(stackPtrMap), flags.hasStackPointerMap,
+        static_cast<uint32_t>(StackPtrMapConfig::UNDEF), static_cast<uint32_t>(StackPtrMapConfig::STACK_PTR_MAP_OFF));
+    if (mergedPtrMap == configConflict) {
+        LOG(RTLOG_FATAL, "The stackmap config is inconsistent for file %s: hasStackPointerMap: %u, runtime: %u",
+            GetBaseName().Str(), static_cast<unsigned>(flags.hasStackPointerMap),
+            static_cast<unsigned>(stackPtrMap == StackPtrMapConfig::STACK_PTR_MAP_ON));
+    }
+    auto& stackGrow = CangjieRuntime::stackGrowConfig;
+    const uint32_t mergedGrow = _CN9rt_loader17cjFileMergeConfigHjjjj(static_cast<uint32_t>(stackGrow), flags.stackGrowConfig,
+        static_cast<uint32_t>(StackGrowConfig::UNDEF), static_cast<uint32_t>(StackGrowConfig::STACK_GROW_OFF));
+    if (mergedGrow == configConflict) {
+        LOG(RTLOG_FATAL, "The stack growth config is inconsistent for file %s: file: %u, runtime: %u",
+            GetBaseName().Str(), static_cast<unsigned>(flags.stackGrowConfig), static_cast<unsigned>(stackGrow));
+    }
+    stackPtrMap = static_cast<StackPtrMapConfig>(mergedPtrMap);
+    stackGrow = static_cast<StackGrowConfig>(mergedGrow);
+#else
     const auto fileStackPtrMap = flags.hasStackPointerMap == 0 ? StackPtrMapConfig::STACK_PTR_MAP_OFF
                                                                : StackPtrMapConfig::STACK_PTR_MAP_ON;
 #ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
@@ -286,6 +322,7 @@ void CJFile::LoadCJFileMeta()
     if (stackGrow == StackGrowConfig::UNDEF) {
         stackGrow = fileStackGrow;
     }
+#endif // CJCJ_SELFHOST_LOADER
 }
 
 Uptr CJFile::GetFileMetaAddr() const { return cJFileMetaBegin; }
@@ -309,6 +346,14 @@ bool CJFile::IsAddrInCJFile(Uptr addr) const
 
 void CJFile::GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const
 {
+#ifdef CJCJ_SELFHOST_LOADER
+    const auto meta = reinterpret_cast<uint64_t>(&GetCJFileMeta());
+    const size_t first = globalInitFuncs.size();
+    const uint32_t count = _CN9rt_loader21cjFileGlobalInitCountHm(meta);
+    globalInitFuncs.resize(first + count);
+    const uint32_t copied = _CN9rt_loader20cjFileGlobalInitCopyHmm(meta, reinterpret_cast<uint64_t>(globalInitFuncs.data() + first));
+    CHECK_DETAIL(copied == count, "global init func could not be null");
+#else
     const CJFileMeta& cFileMeta = GetCJFileMeta();
     Uptr* globalInitPtr = cFileMeta.globalInitFuncTbl.globalInitFuncBasePtr;
     size_t sectionSize = cFileMeta.globalInitFuncTbl.globalInitFuncTotalSize;
@@ -318,8 +363,10 @@ void CJFile::GetGlobalInitFunc(std::vector<Uptr> &globalInitFuncs) const
         CHECK_DETAIL(func != 0, "global init func could not be null");
         globalInitFuncs.emplace_back(func);
     }
+#endif
 }
 
+#ifndef CJCJ_SELFHOST_LOADER
 Uptr CJFile::GetPackageInfoBase()
 {
     return cJFileMeta.packageInfoTbl.packageInfoBasePtr;
@@ -383,6 +430,7 @@ U32 CJFile::GetTypeExtTotalSize()
 {
     return cJFileMeta.typeExtTbl.typeExtTotalSize;
 }
+#endif // CJCJ_SELFHOST_LOADER
 
 CString CJFile::GetSDKVersion() const
 {

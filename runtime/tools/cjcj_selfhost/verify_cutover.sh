@@ -757,6 +757,46 @@ test "${full_alias}" -eq "${#RT_LOADER_FULL_PAIRS[@]}"
 test "${full_on_calls}" -eq "${#RT_LOADER_FULL_LEAVES[@]}"
 test "${full_off_calls}" -eq 0
 
+echo "=== [1a-loader-layout] Live CJFile accessors and runtime type layout cutover ==="
+mapfile -t RT_LOADER_LAYOUT_PAIRS < <(full_table CJCJ_SELFHOST_RT_LOADER_LAYOUT_BINDINGS)
+mapfile -t RT_LOADER_LAYOUT_LEAVES < <(full_table CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES)
+layout_syms() {
+    { find "$1/src/Loader" -name '*.cpp.o' -print0
+      find "$1/src/CMakeFiles" -name 'TypeInfoManager.cpp.o' -print0; } |
+        xargs -0 nm "$2" | awk 'NF {print $NF}' | sort -u
+}
+for side in on off; do
+    side_build="${ON_BUILD}"; [[ "${side}" == off ]] && side_build="${OFF_BUILD}"
+    layout_syms "${side_build}" --defined-only > "${WORK_DIR}/${side}_layout.syms"
+    layout_syms "${side_build}" --undefined-only > "${WORK_DIR}/${side}_layout.undef"
+done
+layout_on_cpp=0; layout_off_cpp=0; layout_alias=0; layout_on_calls=0; layout_off_calls=0
+for pair in "${RT_LOADER_LAYOUT_PAIRS[@]}"; do
+    legacy="${pair%%:*}"; cj_sym="${pair##*:}"
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/on_layout.syms"  && layout_on_cpp=$((layout_on_cpp+1)) || true
+    /usr/bin/grep -qx "${legacy}" "${WORK_DIR}/off_layout.syms" && layout_off_cpp=$((layout_off_cpp+1)) || true
+    a_cj=$(awk -v s="${cj_sym}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    a_lg=$(awk -v s="${legacy}" '$1==s {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+    [[ -n "${a_cj}" && "${a_cj}" == "${a_lg}" ]] && layout_alias=$((layout_alias+1)) || true
+done
+for leaf in "${RT_LOADER_LAYOUT_LEAVES[@]}"; do
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/on_layout.undef"  && layout_on_calls=$((layout_on_calls+1)) || true
+    /usr/bin/grep -qx "${leaf}" "${WORK_DIR}/off_layout.undef" && layout_off_calls=$((layout_off_calls+1)) || true
+done
+layout_on_gci=$(/usr/bin/grep -c '^_ZN12MapleRuntime10TypeGCInfo' "${WORK_DIR}/on_layout.syms" || true)
+layout_off_gci=$(/usr/bin/grep -c '^_ZN12MapleRuntime10TypeGCInfo' "${WORK_DIR}/off_layout.syms" || true)
+echo "  C++ definitions: ON=${layout_on_cpp} OFF=${layout_off_cpp}; ON names at rt_loader addresses=${layout_alias}/${#RT_LOADER_LAYOUT_PAIRS[@]}"
+echo "  leaves referenced by C++ objects: ON=${layout_on_calls}/${#RT_LOADER_LAYOUT_LEAVES[@]} OFF=${layout_off_calls}; TypeGCInfo definitions ON=${layout_on_gci} OFF=${layout_off_gci}"
+test "${#RT_LOADER_LAYOUT_PAIRS[@]}" -eq 15
+test "${#RT_LOADER_LAYOUT_LEAVES[@]}" -eq 13
+test "${layout_on_cpp}" -eq 0
+test "${layout_off_cpp}" -eq "${#RT_LOADER_LAYOUT_PAIRS[@]}"
+test "${layout_alias}" -eq "${#RT_LOADER_LAYOUT_PAIRS[@]}"
+test "${layout_on_calls}" -eq "${#RT_LOADER_LAYOUT_LEAVES[@]}"
+test "${layout_off_calls}" -eq 0
+test "${layout_on_gci}" -eq 0
+test "${layout_off_gci}" -ge 3
+
 echo "=== [1b] Disassembly proof of pure-Cangjie exports inside ON libcangjie-runtime.so ==="
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN6rt_obj16rtObjGetObjClassHPu>:/,/^$/'
 "${OBJDUMP}" -d "${ON_SO}" | awk '/<_CN9rt_loader25loaderGetTypeInfoModifierHPu>:/{p=1;n=0} p{if(++n<=25) print} /^$/{if(p) p=0}'

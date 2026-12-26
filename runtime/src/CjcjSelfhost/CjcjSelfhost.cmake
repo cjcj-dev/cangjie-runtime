@@ -357,6 +357,41 @@ set(CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES
     _CN9rt_loader11typeExtNextHm
     _CN9rt_loader11tiNameBuildHmjmm)
 
+# CJCJ_SELFHOST_LOADER also covers `rt_loader/src/type_layout.cj` and `cj_file_access.cj`: size, field layout, GC
+# bitmap, generic key and metadata copies of runtime-created types, and the `CJFile` table accessors.
+set(CJCJ_SELFHOST_RT_LOADER_LAYOUT_BINDINGS
+    "_ZN12MapleRuntime6CJFile18GetPackageInfoBaseEv:_CN9rt_loader21cjFilePackageInfoBaseHm"
+    "_ZN12MapleRuntime6CJFile23GetPackageInfoTotalSizeEv:_CN9rt_loader21cjFilePackageInfoSizeHm"
+    "_ZN12MapleRuntime6CJFile20GetExtensionDataBaseEv:_CN9rt_loader23cjFileExtensionDataBaseHm"
+    "_ZN12MapleRuntime6CJFile20GetExtensionDataSizeEv:_CN9rt_loader23cjFileExtensionDataSizeHm"
+    "_ZN12MapleRuntime6CJFile26GetInnerTypeExtensionsBaseEv:_CN9rt_loader29cjFileInnerTypeExtensionsBaseHm"
+    "_ZN12MapleRuntime6CJFile26GetInnerTypeExtensionsSizeEv:_CN9rt_loader29cjFileInnerTypeExtensionsSizeHm"
+    "_ZN12MapleRuntime6CJFile26GetOuterTypeExtensionsBaseEv:_CN9rt_loader29cjFileOuterTypeExtensionsBaseHm"
+    "_ZN12MapleRuntime6CJFile26GetOuterTypeExtensionsSizeEv:_CN9rt_loader29cjFileOuterTypeExtensionsSizeHm"
+    "_ZN12MapleRuntime6CJFile15GetStaticGIBaseEv:_CN9rt_loader18cjFileStaticGIBaseHm"
+    "_ZN12MapleRuntime6CJFile15GetStaticGISizeEv:_CN9rt_loader18cjFileStaticGISizeHm"
+    "_ZN12MapleRuntime6CJFile15GetTypeInfoBaseEv:_CN9rt_loader18cjFileTypeInfoBaseHm"
+    "_ZN12MapleRuntime6CJFile20GetTypeInfoTotalSizeEv:_CN9rt_loader18cjFileTypeInfoSizeHm"
+    "_ZN12MapleRuntime6CJFile14GetTypeExtBaseEv:_CN9rt_loader17cjFileTypeExtBaseHm"
+    "_ZN12MapleRuntime6CJFile19GetTypeExtTotalSizeEv:_CN9rt_loader17cjFileTypeExtSizeHm"
+    "_ZN12MapleRuntime15TypeInfoManager20CopyLayoutExceptUUIDEPNS_8TypeInfoES2_:_CN9rt_loader22tiCopyLayoutExceptUuidHmmm")
+
+# `type_layout.cj` and `cj_file_access.cj` functions the remaining C++ code calls by their Cangjie name.
+set(CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES
+    _CN9rt_loader10tiTypeSizeHm
+    _CN9rt_loader11tiLayoutAddHmmjm
+    _CN9rt_loader12tiLayoutArgsHmmjm
+    _CN9rt_loader14tiLayoutFinishHmmj
+    _CN9rt_loader12tiGcTibSlotsHm
+    _CN9rt_loader12tiGcTibBuildHmm
+    _CN9rt_loader9tiKeyHashHjmj
+    _CN9rt_loader13tiKeyIdsEqualHmmj
+    _CN9rt_loader16tiMethodInfoCopyHmmm
+    _CN9rt_loader20tiParameterInfosCopyHmmm
+    _CN9rt_loader21cjFileGlobalInitCountHm
+    _CN9rt_loader20cjFileGlobalInitCopyHmm
+    _CN9rt_loader17cjFileMergeConfigHjjjj)
+
 # CJCJ_SELFHOST_LOADER_ELF: provide the generic `TypeInfo` interning fast map, the `TypeInfo` residence
 # ranges and the `CJFile` metadata section parsing from pure-Cangjie `rt_loader`
 # (`type_info_fast_map.cj`, `cj_file_header.cj`) and compile out the C++ bodies. Only meaningful with
@@ -1184,8 +1219,9 @@ function(cjcj_selfhost_configure)
 
     set(_object_model_bindings)
     if (CJCJ_SELFHOST_LOADER)
-        set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS} ${CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS})
-        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES)
+        set(_object_model_bindings ${CJCJ_SELFHOST_RT_OBJECT_MODEL_BINDINGS} ${CJCJ_SELFHOST_RT_LOADER_FULL_BINDINGS}
+            ${CJCJ_SELFHOST_RT_LOADER_LAYOUT_BINDINGS})
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES CJCJ_SELFHOST_RT_LOADER_LAYOUT_LEAVES)
             list(APPEND _ld_flags -u "${_sym}")
             string(APPEND _keep_lines "${_sym}\n")
         endforeach()
