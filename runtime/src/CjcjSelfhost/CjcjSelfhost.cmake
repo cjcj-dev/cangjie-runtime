@@ -608,7 +608,8 @@ set(CJCJ_SELFHOST_RT_LOADER_EXPORTS
     "_CN9rt_loader22funcDescDecodeAtOffsetHmjPhl"
     "_CN9rt_loader13strPoolDecodeHmmPhl")
 
-# C++ frame, unwind and catch entry points that `rt_eh` (`frame_unwind.cj`) defines when
+# C++ frame, unwind and catch entry points that `rt_eh` (`frame_unwind.cj`,
+# `exception_throw.cj`, `stack_stream.cj`) defines when
 # CJCJ_SELFHOST_EH_FRAME is on. The C++ definitions are then not compiled.
 set(CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS
     "_ZNK12MapleRuntime12MachineFrame14IsN2CStubFrameEv:_CN5rt_eh12ehFrameIsN2CHm"
@@ -641,11 +642,28 @@ set(CJCJ_SELFHOST_RT_EH_FRAME_BINDINGS
     "_ZN12MapleRuntime11EHStackInfo16FillInStackTraceEv:_CN5rt_eh11ehWalkThrowHm"
     "_ZN12MapleRuntime14PrintStackInfo16FillInStackTraceEv:_CN5rt_eh11ehWalkPrintHm"
     "_ZN12MapleRuntime16StackFrameStream28CheckTopUnwindContextAndInitERNS_13UnwindContextE:_CN5rt_eh11ehStreamTopHmm"
-    "_ZNK12MapleRuntime9StackInfo29ExtractLiteFrameInfoFromStackERSt6vectorImSaImEEm:_CN5rt_eh12ehLiteFramesHmmm")
+    "_ZNK12MapleRuntime9StackInfo29ExtractLiteFrameInfoFromStackERSt6vectorImSaImEEm:_CN5rt_eh12ehLiteFramesHmmm"
+    "_ZN12MapleRuntime16StackFrameStream5StartEv:_CN5rt_eh13ehStreamStartHm"
+    "_ZN12MapleRuntime16StackFrameStream4NextEv:_CN5rt_eh12ehStreamNextHm"
+    "_ZN12MapleRuntime16StackFrameStream6RebaseEl:_CN5rt_eh14ehStreamRebaseHmm"
+    "_ZN12MapleRuntime16StackFrameStream17UpdateRegisterMapERKNS_9FrameInfoE:_CN5rt_eh17ehStreamUpdateMapHmm"
+    "_ZNK12MapleRuntime16StackFrameStream18CheckRegisterRootsEv:_CN5rt_eh18ehStreamCheckRootsHm"
+    "_ZNK12MapleRuntime16StackFrameStream29GetAnchorFAFromMutatorContextEv:_CN5rt_eh20ehStreamThreadAnchorHm"
+    "_ZN12MapleRuntime9StackInfo18ProcessOnIterationERKNS_9FrameInfoE:_CN5rt_eh18ehStackOnIterationHmm"
+    "_ZN12MapleRuntime9StackInfo28GetStackTraceByLiteFrameInfoEmmmRNS_17StackTraceElementE:_CN5rt_eh14ehDescribeLiteHmmmm"
+    "_ZN12MapleRuntime9StackInfo29GetStackTraceByLiteFrameInfosERKSt6vectorImSaImEERS1_INS_17StackTraceElementESaIS6_EE:_CN5rt_eh20ehDescribeLiteFramesHmm"
+    "_ZN12MapleRuntime16ExceptionManager22ThrowImplicitExceptionENS0_21ImplicitExceptionTypeE:_CN5rt_eh15ehRaiseImplicitHh"
+    "_ZN12MapleRuntime16ExceptionManager11OutOfMemoryEv:_CN5rt_eh13ehOutOfMemoryHm"
+    "_ZN12MapleRuntime16ExceptionManager22LocalRegionOutOfMemoryEv:_CN5rt_eh24ehLocalRegionOutOfMemoryHm"
+    "_ZN12MapleRuntime16ExceptionManager13StackOverflowEjPv:_CN5rt_eh15ehStackOverflowHjm"
+    "_ZN12MapleRuntime16ExceptionManager28IncompatiblePackageExpectionENS_7CStringE:_CN5rt_eh21ehIncompatiblePackageHm"
+    "_ZN12MapleRuntime16ExceptionManager13DumpExceptionEv:_CN5rt_eh15ehDumpExceptionHm"
+    "MCC_ThrowStackOverflowError:_CN5rt_eh20ehThrowStackOverflowHj")
 
 set(CJCJ_SELFHOST_RT_EH_EXPORTS
     "_CN5rt_eh16ehBindFrameTableHm"
     "_CN5rt_eh10ehDispatchHmm"
+    "_CN5rt_eh15ehThrowRequiredHm"
     "_CN5rt_eh10ehDemangleHmmmmmm"
     "_CN5rt_eh18ehGetThreadWrapperHv"
     "_CN5rt_eh13ehRecordThrowHm"

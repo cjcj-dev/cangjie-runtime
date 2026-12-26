@@ -21,10 +21,13 @@
 #include "Interpreter/InterpreterSpecific.h"
 #include "Loader/ElfUnloadQuiescence.h"
 #include "Mutator/Mutator.h"
+#include "ExceptionManager.h"
 #include "StackManager.h"
+#include "StackMap/StackMap.h"
 #include "UnwindStack/EhStackInfo.h"
 #include "UnwindStack/PrintStackInfo.h"
 #include "UnwindStack/StackInfo.h"
+#include "UnwindStack/StackMetadataHelper.h"
 
 #ifndef INTERPRETER_ENABLED
 #error "rt_eh frame classification expects the interpreter address range"
@@ -94,6 +97,34 @@ struct EhFrameTable {
     EhHook pendingWrapper;
     EhHook growLite;
     EhHook interpreterLite;
+    EhHook recordManaged;
+    EhHook recordStub;
+    EhHook recordCalleeSaved;
+    EhHook checkRoots;
+    EhHook pushElement;
+    EhHook popElement;
+    EhHook metaOpen;
+    EhHook metaBind;
+    EhHook metaLine;
+    EhHook metaNames;
+    EhHook metaClose;
+    EhHook metaInterpreter;
+    EhHook badLiteSize;
+    EhHook raiser;
+    EhHook setStackGrow;
+    EhHook callRaiser;
+    EhHook setMessage;
+    EhHook oomDump;
+    EhHook recordLite;
+    EhHook guardExpand;
+    EhHook adjustedSize;
+    EhHook sofReentered;
+    EhHook dumpLock;
+    EhHook dumpLine;
+    EhHook dumpFrame;
+    EhHook traceOpen;
+    EhHook traceClose;
+    EhHook noPending;
 };
 
 enum class EhReport : uint64_t {
@@ -251,6 +282,125 @@ uint64_t InterpreterLiteHook(uint64_t lite, uint64_t frameInfo)
     frames.push_back(INTERPRETED_FRAME_FDESC);
     return 0;
 }
+
+// Null when the frame has no stack map entry; the caller then has nothing to record or check.
+uint64_t* FrameDescriptor(const FrameInfo& frame)
+{
+    return const_cast<uint64_t*>(reinterpret_cast<const uint64_t*>(StackMapBuilder::GetFrameDescriptor(frame)));
+}
+
+StackMapBuilder FrameStackMap(const FrameInfo& frame, uint64_t* descriptor)
+{
+    return StackMapBuilder(reinterpret_cast<uintptr_t>(frame.GetStartProc()),
+                           reinterpret_cast<uintptr_t>(frame.mFrame.GetIP()),
+                           reinterpret_cast<uintptr_t>(frame.mFrame.GetFA()), descriptor);
+}
+
+uint64_t RecordManagedHook(uint64_t map, uint64_t frameInfo)
+{
+    const auto& frame = *reinterpret_cast<FrameInfo*>(frameInfo);
+    auto& registers = *reinterpret_cast<RegSlotsMap*>(map);
+    uint64_t* descriptor = FrameDescriptor(frame);
+    if (descriptor == nullptr) {
+        registers = RegSlotsMap();
+        return 0;
+    }
+    FrameStackMap(frame, descriptor).Build<StackPtrMap>().RecordCalleeSaved(registers);
+    registers.allRegistersSaved = false;
+    return 0;
+}
+
+uint64_t RecordStubHook(uint64_t map, uint64_t fa)
+{
+    RegRoot::RecordStubAllRegister(*reinterpret_cast<RegSlotsMap*>(map), fa);
+    return 0;
+}
+
+uint64_t RecordCalleeSavedHook(uint64_t map, uint64_t fa)
+{
+    RegRoot::RecordStubCalleeSaved(*reinterpret_cast<RegSlotsMap*>(map), fa);
+    return 0;
+}
+
+uint64_t CheckRootsHook(uint64_t frameInfo, uint64_t)
+{
+    const auto& frame = *reinterpret_cast<FrameInfo*>(frameInfo);
+    uint64_t* descriptor = FrameDescriptor(frame);
+    if (descriptor == nullptr) { return 0; }
+    HeapReferenceMap roots = FrameStackMap(frame, descriptor).Build<HeapReferenceMap>(true);
+    if (roots.IsValid() && roots.HasRegisterRoots()) {
+        LOG(RTLOG_FATAL, "GC register root at ordinary statepoint, start ip: %p frame pc: %p",
+            reinterpret_cast<const void*>(frame.GetStartProc()), reinterpret_cast<const void*>(frame.mFrame.GetIP()));
+    }
+    return 0;
+}
+
+uint64_t PushElementHook(uint64_t elements, uint64_t)
+{
+    return reinterpret_cast<uint64_t>(&reinterpret_cast<std::vector<StackTraceElement>*>(elements)->emplace_back());
+}
+
+uint64_t PopElementHook(uint64_t elements, uint64_t)
+{
+    reinterpret_cast<std::vector<StackTraceElement>*>(elements)->pop_back();
+    return 0;
+}
+
+// The names and line of one lite frame, open between MetaOpenHook and MetaCloseHook.
+struct FrameMetadata {
+    uint64_t ip;
+    uint64_t startPC;
+    std::unique_ptr<StackMetadataHelper> helper;
+};
+
+uint64_t MetaOpenHook(uint64_t ip, uint64_t startPC)
+{
+    return reinterpret_cast<uint64_t>(new FrameMetadata{ ip, startPC, nullptr });
+}
+
+uint64_t MetaBindHook(uint64_t metadata, uint64_t funcDesc)
+{
+    auto* meta = reinterpret_cast<FrameMetadata*>(metadata);
+    meta->helper = std::make_unique<StackMetadataHelper>(reinterpret_cast<uint32_t*>(meta->ip),
+        reinterpret_cast<uint32_t*>(meta->startPC), reinterpret_cast<uint64_t*>(funcDesc));
+    meta->helper->GetMangleNameHelper()->Demangle();
+    return meta->helper->IsNeedFiltExceptionCreationLayer() ? 1 : 0;
+}
+
+uint64_t MetaLineHook(uint64_t metadata, uint64_t)
+{
+    return reinterpret_cast<FrameMetadata*>(metadata)->helper->GetLineNumber();
+}
+
+uint64_t MetaNamesHook(uint64_t metadata, uint64_t element)
+{
+    const StackMetadataHelper& helper = *reinterpret_cast<FrameMetadata*>(metadata)->helper;
+    auto& ste = *reinterpret_cast<StackTraceElement*>(element);
+    ste.methodName = helper.GetMangleNameHelper()->GetMethodName();
+    ste.className = helper.GetMangleNameHelper()->GetPackClassName();
+    ste.fileName = helper.GetFilePathAndName();
+    return 0;
+}
+
+uint64_t MetaCloseHook(uint64_t metadata, uint64_t)
+{
+    delete reinterpret_cast<FrameMetadata*>(metadata);
+    return 0;
+}
+
+uint64_t MetaInterpreterHook(uint64_t metadata, uint64_t element)
+{
+    const auto* meta = reinterpret_cast<FrameMetadata*>(metadata);
+    FillInterpretedFrameDesc(meta->ip, meta->startPC, *reinterpret_cast<StackTraceElement*>(element));
+    return 0;
+}
+
+uint64_t BadLiteSizeHook(uint64_t rest, uint64_t)
+{
+    LOG(RTLOG_FATAL, "liteFrameInfos ends with %zu bytes that are neither a frame nor a SofStackFlag.",
+        static_cast<size_t>(rest));
+    return 0;
+}
 } // namespace
 
 // rt_eh walks metadata without a scope object, which is sound only while it has no state.
@@ -320,6 +470,19 @@ struct EhLayoutCheck {
         static_assert(offsetof(StackFrameStream, topContext) == 24);
         static_assert(offsetof(StackFrameStream, current) == 40);
 
+        static_assert(offsetof(StackFrameStream, updateMap) == 33);
+        static_assert(offsetof(StackFrameStream, done) == 136);
+        static_assert(offsetof(StackFrameStream, regSlotsMap) == 144);
+        static_assert(offsetof(StackFrameStream, recordedFrames) == 456);
+        static_assert(offsetof(StackFrameStream, recordedFramePointers) == 464);
+        static_assert(offsetof(StackFrameStream, recordedIndex) == 472);
+        static_assert(sizeof(RegSlotsMap) == 312 && REGISTERS_COUNT == 33);
+        static_assert(offsetof(RegSlotsMap, allRegistersSaved) == 0);
+        static_assert(offsetof(RegSlotsMap, addrMap) == 8);
+        static_assert(offsetof(RegSlotsMap, isRecorded) == 272);
+        static_assert(sizeof(CString) == 24);
+        static_assert(sizeof(StackTraceElement) == 80 && offsetof(StackTraceElement, lineNumber) == 72);
+
         static_assert(offsetof(StackInfo, n2cCount) == 8);
         static_assert(offsetof(StackInfo, processingOwner) == 488);
         static_assert(offsetof(StackInfo, stack) == 496);
@@ -337,8 +500,12 @@ struct EhLayoutCheck {
         static_assert(offsetof(ExceptionWrapper, exceptionType) == 48);
         static_assert(sizeof(ExceptionWrapper::ExceptionType) == 4);
         static_assert(offsetof(ExceptionWrapper, topManagedPC) == 120);
+        static_assert(offsetof(ExceptionWrapper, throwingOOME) == 24);
+        static_assert(offsetof(ExceptionWrapper, liteFrameInfos) == 80);
+        static_assert(offsetof(ExceptionWrapper, message) == 104);
+        static_assert(offsetof(ExceptionWrapper, messageLength) == 112);
     }
-    static_assert(sizeof(EhFrameTable) == 328);
+    static_assert(sizeof(EhFrameTable) == 552);
     static_assert(offsetof(EhFrameTable, exclusiveFull) == 8);
     static_assert(offsetof(EhFrameTable, exclusive) == 16);
     static_assert(offsetof(EhFrameTable, c2n) == 32);
@@ -372,6 +539,34 @@ struct EhLayoutCheck {
     static_assert(offsetof(EhFrameTable, pendingWrapper) == 304);
     static_assert(offsetof(EhFrameTable, growLite) == 312);
     static_assert(offsetof(EhFrameTable, interpreterLite) == 320);
+    static_assert(offsetof(EhFrameTable, recordManaged) == 328);
+    static_assert(offsetof(EhFrameTable, recordStub) == 336);
+    static_assert(offsetof(EhFrameTable, recordCalleeSaved) == 344);
+    static_assert(offsetof(EhFrameTable, checkRoots) == 352);
+    static_assert(offsetof(EhFrameTable, pushElement) == 360);
+    static_assert(offsetof(EhFrameTable, popElement) == 368);
+    static_assert(offsetof(EhFrameTable, metaOpen) == 376);
+    static_assert(offsetof(EhFrameTable, metaBind) == 384);
+    static_assert(offsetof(EhFrameTable, metaLine) == 392);
+    static_assert(offsetof(EhFrameTable, metaNames) == 400);
+    static_assert(offsetof(EhFrameTable, metaClose) == 408);
+    static_assert(offsetof(EhFrameTable, metaInterpreter) == 416);
+    static_assert(offsetof(EhFrameTable, badLiteSize) == 424);
+    static_assert(offsetof(EhFrameTable, raiser) == 432);
+    static_assert(offsetof(EhFrameTable, setStackGrow) == 440);
+    static_assert(offsetof(EhFrameTable, callRaiser) == 448);
+    static_assert(offsetof(EhFrameTable, setMessage) == 456);
+    static_assert(offsetof(EhFrameTable, oomDump) == 464);
+    static_assert(offsetof(EhFrameTable, recordLite) == 472);
+    static_assert(offsetof(EhFrameTable, guardExpand) == 480);
+    static_assert(offsetof(EhFrameTable, adjustedSize) == 488);
+    static_assert(offsetof(EhFrameTable, sofReentered) == 496);
+    static_assert(offsetof(EhFrameTable, dumpLock) == 504);
+    static_assert(offsetof(EhFrameTable, dumpLine) == 512);
+    static_assert(offsetof(EhFrameTable, dumpFrame) == 520);
+    static_assert(offsetof(EhFrameTable, traceOpen) == 528);
+    static_assert(offsetof(EhFrameTable, traceClose) == 536);
+    static_assert(offsetof(EhFrameTable, noPending) == 544);
 };
 #pragma clang diagnostic pop
 
@@ -386,7 +581,15 @@ static_assert(static_cast<int>(FrameType::INTERPRETER) == 10 && static_cast<int>
               static_cast<int>(FrameType::RETURN_SAFEPOINT) == 14);
 static_assert(static_cast<int>(UnwindContextStatus::RELIABLE) == 1 &&
               static_cast<int>(UnwindContextStatus::RISKY) == 2);
-static_assert(static_cast<int>(ExceptionWrapper::ExceptionType::UNKNOWN) == 0);
+static_assert(static_cast<int>(ExceptionWrapper::ExceptionType::UNKNOWN) == 0 &&
+              static_cast<int>(ExceptionWrapper::ExceptionType::OUT_OF_MEMORY) == 1 &&
+              static_cast<int>(ExceptionWrapper::ExceptionType::STACK_OVERFLOW) == 2 &&
+              static_cast<int>(ExceptionWrapper::ExceptionType::INCOMPATIBILE_PACKAGE) == 4 &&
+              static_cast<int>(ExceptionWrapper::ExceptionType::LOCAL_REGION_OUT_OF_MEMORY) == 5);
+static_assert(ExceptionManager::OOM == 0 && ExceptionManager::SOF == 1 && ExceptionManager::OOMR == 2 &&
+              ExceptionManager::INCOMP == 3 && ExceptionManager::LOCAL_REGION_OOM == 4);
+static_assert(static_cast<int>(SofStackFlag::TOP_FOLDED) == 1 && static_cast<int>(SofStackFlag::BOTTOM_FOLDED) == 2);
+static_assert(INTERPRETED_FRAME_FDESC == 0);
 
 // rt_eh reads a `std::vector` as {begin, end, ...}. The members are private, so check an instance.
 static void CheckVectorLayout()
@@ -440,6 +643,34 @@ void BindEhFrameTable()
         PendingWrapperHook,
         GrowLiteHook,
         InterpreterLiteHook,
+        RecordManagedHook,
+        RecordStubHook,
+        RecordCalleeSavedHook,
+        CheckRootsHook,
+        PushElementHook,
+        PopElementHook,
+        MetaOpenHook,
+        MetaBindHook,
+        MetaLineHook,
+        MetaNamesHook,
+        MetaCloseHook,
+        MetaInterpreterHook,
+        BadLiteSizeHook,
+        EhRaiseServices::Raiser,
+        EhRaiseServices::SetStackGrow,
+        EhRaiseServices::CallRaiser,
+        EhRaiseServices::SetMessage,
+        EhRaiseServices::OomDump,
+        EhRaiseServices::RecordLite,
+        EhRaiseServices::GuardExpand,
+        EhRaiseServices::AdjustedSize,
+        EhRaiseServices::SofReentered,
+        EhRaiseServices::DumpLock,
+        EhRaiseServices::DumpLine,
+        EhRaiseServices::DumpFrame,
+        EhRaiseServices::TraceOpen,
+        EhRaiseServices::TraceClose,
+        EhRaiseServices::NoPending,
     };
     _CN5rt_eh16ehBindFrameTableHm(reinterpret_cast<uint64_t>(&table));
 }

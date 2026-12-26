@@ -20,6 +20,27 @@ using ExceptionRaiser = void (*)(int, void*);
 #if defined(__OHOS__) && (__OHOS__ == 1)
 using ExceptionCallbackFunc = void(*)();
 #endif
+#ifdef CJCJ_SELFHOST_EH_FRAME
+// What `rt_eh/src/stack_stream.cj` needs from C++ to raise and report an exception.
+struct EhRaiseServices {
+    static uint64_t Raiser(uint64_t, uint64_t);
+    static uint64_t SetStackGrow(uint64_t, uint64_t);
+    static uint64_t CallRaiser(uint64_t, uint64_t);
+    static uint64_t SetMessage(uint64_t, uint64_t);
+    static uint64_t OomDump(uint64_t, uint64_t);
+    static uint64_t RecordLite(uint64_t, uint64_t);
+    static uint64_t GuardExpand(uint64_t, uint64_t);
+    static uint64_t AdjustedSize(uint64_t, uint64_t);
+    static uint64_t SofReentered(uint64_t, uint64_t);
+    static uint64_t DumpLock(uint64_t, uint64_t);
+    static uint64_t DumpLine(uint64_t, uint64_t);
+    static uint64_t DumpFrame(uint64_t, uint64_t);
+    static uint64_t TraceOpen(uint64_t, uint64_t);
+    static uint64_t TraceClose(uint64_t, uint64_t);
+    static uint64_t NoPending(uint64_t, uint64_t);
+};
+#endif
+
 class ExceptionManager {
 public:
     ExceptionManager() {}
@@ -115,6 +136,9 @@ public:
 #endif
 
 private:
+#ifdef CJCJ_SELFHOST_EH_FRAME
+    friend struct EhRaiseServices;
+#endif
 #if defined(_WIN64)
     static constexpr uint32_t COMPENSATE_SIZE = 16;
 #elif defined(__x86_64__)

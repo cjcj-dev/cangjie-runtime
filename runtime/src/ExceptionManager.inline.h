@@ -15,6 +15,10 @@
 #include "Mutator/MutatorManager.h"
 #include "schedule.h"
 
+#ifdef CJCJ_SELFHOST_EH_FRAME
+extern "C" uint64_t _CN5rt_eh15ehThrowRequiredHm(uint64_t message);
+#endif
+
 namespace MapleRuntime {
 inline ExceptionRef ExceptionManager::GetPendingException()
 {
@@ -45,8 +49,12 @@ inline bool ExceptionManager::HasFatalException()
 
 inline void ExceptionManager::CheckAndThrowPendingException(const CString& msg)
 {
+#ifdef CJCJ_SELFHOST_EH_FRAME
+    _CN5rt_eh15ehThrowRequiredHm(reinterpret_cast<uint64_t>(msg.Str()));
+#else
     CHECK_DETAIL(ExceptionManager::HasPendingException(), "%s, but there is no pending exception.", msg.Str());
     ExceptionManager::ThrowPendingException();
+#endif
 }
 
 inline void ExceptionManager::CheckAndDumpException()

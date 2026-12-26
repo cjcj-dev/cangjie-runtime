@@ -797,6 +797,7 @@ extern "C" uint32_t MCC_GetExceptionTypeID() { return ExceptionManager::GetExcep
 extern "C" void MCC_EndCatch(){};
 #endif // CJCJ_SELFHOST_LOADER_EH_LEAF
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/stack_stream.cj`
 extern "C" MRT_OPTIONAL_DISABLE_TAIL_CALL void MCC_ThrowStackOverflowError(uint32_t size = 0)
 {
     void* ip = __builtin_return_address(0);
@@ -811,6 +812,7 @@ extern "C" MRT_OPTIONAL_DISABLE_TAIL_CALL void MCC_ThrowStackOverflowError(uint3
     // Preserve a signed managed LR: EHFrameInfo keeps it signed until authentication.
     ExceptionManager::StackOverflow(size, ip);
 }
+#endif
 
 #if !defined(_WIN64) && !defined(CJCJ_SELFHOST_CORE_API) // cjcj-runtime rt_api provides signal leaf entrypoints
 extern "C" sighandler_t CJ_MCC_SignalRegister(int sig, sighandler_t handler)

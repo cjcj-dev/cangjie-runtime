@@ -57,7 +57,6 @@ void InitPtrAuthRAMod(FrameInfo& callerFrameInfo, FrameInfo& calleeFrameInfo)
 }
 #endif
 
-#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 void StackFrameStream::CheckTopUnwindContextAndInit(UnwindContext& uwContext)
 {
     if (topContext == nullptr) {
@@ -95,9 +94,7 @@ void StackFrameStream::CheckTopUnwindContextAndInit(UnwindContext& uwContext)
         : uwContext.GetUnwindContextStatus();
 #endif
 }
-#endif
 
-#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/frame_unwind.cj`
 void StackFrameStream::AnalyseAndSetFrameType(UnwindContext& uwContext)
 {
     FrameInfo& frameInfo = uwContext.frameInfo;
@@ -190,7 +187,6 @@ bool StackFrameStream::IsN2CContext(const UnwindContext& uwContext) const
         return false;
     }
 }
-#endif
 
 uint32_t* StackFrameStream::GetAnchorFAFromMutatorContext() const
 {
@@ -351,7 +347,6 @@ void StackInfo::ProcessOnIteration(const FrameInfo& frame)
     }
 }
 
-#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 void StackInfo::ExtractLiteFrameInfoFromStack(std::vector<uint64_t>& liteFrameInfos, size_t steps) const
 {
     ElfUnloadQuiescence::ReadScope metadataReader;
@@ -395,7 +390,6 @@ void StackInfo::ExtractLiteFrameInfoFromStack(std::vector<uint64_t>& liteFrameIn
         count++;
     }
 }
-#endif
 
 void StackInfo::GetStackTraceByLiteFrameInfos(const std::vector<uint64_t>& liteFrameInfos,
                                               std::vector<StackTraceElement>& stackTrace)

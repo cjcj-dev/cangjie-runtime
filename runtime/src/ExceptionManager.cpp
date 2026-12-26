@@ -25,6 +25,7 @@
 #include "Heap/z/zDriverPort.hpp"
 #include "Inspector/CjHeapData.h"
 namespace MapleRuntime {
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/stack_stream.cj`
 namespace {
 // This native caller owns the inhibition until its managed raiser returns.
 // A throw/catch must not consume an enclosing N2C's inhibition instead.
@@ -36,6 +37,7 @@ public:
     ScopedRaiserStackGrow& operator=(const ScopedRaiserStackGrow&) = delete;
 };
 } // namespace
+#endif
 
 std::mutex ExceptionManager::gUncaughtExceptionHandlerMtx;
 #if defined(__OHOS__) && (__OHOS__ == 1)
@@ -54,6 +56,7 @@ ExceptionCallbackFunc ExceptionManager::GetExceptionCallback()
 }
 #endif
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/stack_stream.cj`
 void ExceptionManager::OutOfMemory()
 {
     ExceptionWrapper& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
@@ -222,6 +225,8 @@ MRT_OPTIONAL_DISABLE_TAIL_CALL void ExceptionManager::IncompatiblePackageExpecti
     MRT_ThrowPendingException();
 }
 
+#endif
+
 #if defined(__OHOS__) && (__OHOS__ == 1)
 void ExceptionManager::RegisterUncaughtExceptionHandler(const CJUncaughtExceptionInfo& handler)
 {
@@ -263,6 +268,7 @@ void ExceptionManager::AndroidDefaultUncaughtTask(const char* summary, const CJE
 }
 #endif
 
+#ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/stack_stream.cj`
 void ExceptionManager::DumpException()
 {
     ExceptionWrapper& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
@@ -401,6 +407,7 @@ void ExceptionManager::ThrowImplicitException(ImplicitExceptionType type)
     ExecuteCangjieStub(reinterpret_cast<void*>(static_cast<intptr_t>(type)), 0, 0, reinterpret_cast<void*>(func),
         reinterpret_cast<void*>(threadData), 0);
 }
+#endif
 
 #ifndef CJCJ_SELFHOST_EH_FRAME // `rt_eh/src/exception_throw.cj`
 void ExceptionManager::ThrowException(const ExceptionRef& exception)
@@ -451,6 +458,141 @@ void* ExceptionManager::BeginCatch(ExceptionWrapper* mExceptionWrapper __attribu
     ExceptionRef thrown = eWrapper.GetExceptionRef();
     eWrapper.SetExceptionRef(nullptr);
     return thrown;
+}
+#endif
+#ifdef CJCJ_SELFHOST_EH_FRAME
+uint64_t EhRaiseServices::Raiser(uint64_t, uint64_t)
+{
+    ExceptionRaiser raiser = Runtime::Current().GetExceptionManager().GetExceptionRaiser();
+    if (raiser == nullptr) {
+        LOG(RTLOG_FATAL, "Cangjie initialization failed, implicit exception is nullptr.");
+    }
+    return reinterpret_cast<uint64_t>(raiser);
+}
+
+uint64_t EhRaiseServices::SetStackGrow(uint64_t enable, uint64_t)
+{
+    MRT_SetStackGrow(enable != 0);
+    return 0;
+}
+
+uint64_t EhRaiseServices::CallRaiser(uint64_t type, uint64_t message)
+{
+    void* text = message == 0 ? nullptr : reinterpret_cast<CString*>(message)->GetStr();
+    ExceptionRaiser raiser = Runtime::Current().GetExceptionManager().GetExceptionRaiser();
+    ExecuteCangjieStub(reinterpret_cast<void*>(type), text, 0, reinterpret_cast<void*>(raiser),
+        reinterpret_cast<void*>(MRT_GetThreadLocalData()), 0);
+    return 0;
+}
+
+uint64_t EhRaiseServices::SetMessage(uint64_t wrapper, uint64_t message)
+{
+    const char* text = message == 0 ? nullptr : reinterpret_cast<CString*>(message)->Str();
+    reinterpret_cast<ExceptionWrapper*>(wrapper)->SetExceptionMessage(text, text == nullptr ? 0 : strlen(text));
+    return 0;
+}
+
+uint64_t EhRaiseServices::OomDump(uint64_t, uint64_t)
+{
+    CString value = CString(GetRuntimeConfigValue("cjHeapDumpOnOOM")).RemoveBlankSpace();
+    if (value.Str() != nullptr && strcmp(value.Str(), "on") == 0) {
+        Heap::GetHeap().DumpHeap(HeapDumpKind::OOM);
+    }
+    return 0;
+}
+
+uint64_t EhRaiseServices::RecordLite(uint64_t frames, uint64_t)
+{
+    StackManager::RecordLiteFrameInfos(*reinterpret_cast<std::vector<uint64_t>*>(frames));
+    return 0;
+}
+
+uint64_t EhRaiseServices::GuardExpand(uint64_t, uint64_t)
+{
+    Mutator::GetMutator()->StackGuardExpand();
+    return 0;
+}
+
+uint64_t EhRaiseServices::AdjustedSize(uint64_t size, uint64_t)
+{
+#if defined(__x86_64__)
+    return CangjieRuntime::stackGrowConfig == StackGrowConfig::STACK_GROW_ON ? size : ExceptionManager::COMPENSATE_SIZE;
+#else
+    return size;
+#endif
+}
+
+uint64_t EhRaiseServices::SofReentered(uint64_t firstPC, uint64_t pc)
+{
+    LOG(RTLOG_FATAL,
+        "stack overflow re-entered while one is already being thrown (first pc %p, this pc %p): "
+        "stack-overflow recovery did not run",
+        reinterpret_cast<void*>(firstPC), reinterpret_cast<void*>(pc));
+    return 0;
+}
+
+// Returns whether a handler for uncaught exceptions is registered.
+uint64_t EhRaiseServices::DumpLock(uint64_t lock, uint64_t)
+{
+    if (lock == 0) {
+        ExceptionManager::gUncaughtExceptionHandlerMtx.unlock();
+        return 0;
+    }
+    ExceptionManager::gUncaughtExceptionHandlerMtx.lock();
+    return Runtime::Current().GetExceptionManager().GetUncaughtExceptionHandler().uncaughtTask ? 1 : 0;
+}
+
+uint64_t EhRaiseServices::DumpLine(uint64_t line, uint64_t argument)
+{
+    switch (line) {
+        case 0:
+            LOG(RTLOG_ERROR, "An exception has occurred:\n");
+            break;
+        case 1:
+            LOG(RTLOG_ERROR, "Stacetrace is empty.");
+            break;
+        case 2: {
+            MangleNameHelper helper(reinterpret_cast<MObject*>(argument)->GetTypeInfo()->GetName());
+            LOG(RTLOG_ERROR, "%s", CString(helper.GetSimpleClassName()).Str());
+            break;
+        }
+        case 3:
+            LOG(RTLOG_ERROR, ": ");
+            LOG(RTLOG_ERROR, "%s", reinterpret_cast<const char*>(argument));
+            break;
+        case 4:
+            LOG(RTLOG_ERROR, "\n");
+            break;
+        default:
+            LOG(RTLOG_ERROR, "\t ... Some frames are not displayed ...\n");
+            break;
+    }
+    return 0;
+}
+
+uint64_t EhRaiseServices::DumpFrame(uint64_t element, uint64_t)
+{
+    const auto& ste = *reinterpret_cast<StackTraceElement*>(element);
+    LOG(RTLOG_ERROR, "\t at %s%s%s(%s:%ld)\n", ste.className.Str(), ste.className.Length() > 0 ? "." : "",
+        ste.methodName.Str(), ste.fileName.Str(), ste.lineNumber);
+    return 0;
+}
+
+uint64_t EhRaiseServices::TraceOpen(uint64_t, uint64_t)
+{
+    return reinterpret_cast<uint64_t>(new std::vector<StackTraceElement>());
+}
+
+uint64_t EhRaiseServices::TraceClose(uint64_t trace, uint64_t)
+{
+    delete reinterpret_cast<std::vector<StackTraceElement>*>(trace);
+    return 0;
+}
+
+uint64_t EhRaiseServices::NoPending(uint64_t message, uint64_t)
+{
+    LOG(RTLOG_FATAL, "%s, but there is no pending exception.", reinterpret_cast<const char*>(message));
+    return 0;
 }
 #endif
 } // namespace MapleRuntime
