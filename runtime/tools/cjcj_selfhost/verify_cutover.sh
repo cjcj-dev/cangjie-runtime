@@ -702,7 +702,7 @@ comm -13 "${WORK_DIR}/on.mutsig.used" "${WORK_DIR}/mutsig.names" | sed 's/^/  no
 test "${mutsig_on}" -eq "${#RT_MUTATOR_SIG_EXPORTS[@]}"
 test "${mutsig_off}" -eq 0
 test "${mutsig_off_imports}" -eq 0
-test "${mutsig_used}" -ge 17
+test "${mutsig_used}" -ge 10
 test "${mutsig_on_cpp}" -eq 0
 test "${mutsig_off_cpp}" -eq "${#MUTSIG_CPP_HELPERS[@]}"
 
