@@ -135,6 +135,17 @@ RT_SYNC_LIVE_PAIRS=(
     MCC_MultiConditionMonitorNotifyAll:_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm
     CJ_MCC_MultiConditionMonitorNotifyAll:_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm
     MRT_Sleep:_CN7rt_sync13syncLiveSleepHl
+    MRT_SetCJThreadName:_CN7rt_sync21syncLiveSetThreadNameHmmm
+    CJ_MRT_SetCJThreadName:_CN7rt_sync21syncLiveSetThreadNameHmmm
+    MRT_GetCJThreadId:_CN7rt_sync19syncLiveGetThreadIdHm
+    CJ_MRT_GetCJThreadId:_CN7rt_sync19syncLiveGetThreadIdHm
+    MRT_GetCJThreadState:_CN7rt_sync22syncLiveGetThreadStateHm
+    CJ_MRT_GetCJThreadState:_CN7rt_sync22syncLiveGetThreadStateHm
+    MRT_GetCurrentCJThread:_CN7rt_sync21syncLiveCurrentThreadHv
+    CJ_MRT_GetCurrentCJThread:_CN7rt_sync21syncLiveCurrentThreadHv
+    MRT_ThreadWait:_CN7rt_sync18syncLiveThreadWaitHv
+    MRT_ThreadResumeAndWait:_CN7rt_sync27syncLiveThreadResumeAndWaitHm
+    MRT_ThreadReady:_CN7rt_sync19syncLiveThreadReadyHm
 )
 # New ON-only dynamic symbols of the live sync layer.
 RT_SYNC_LIVE_EXPORTS=(
@@ -163,6 +174,14 @@ RT_SYNC_LIVE_EXPORTS=(
     _CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm
     _CN7rt_sync31syncLiveWaitQueueForMonitorInitHm
     CJCJ_SyncFutureNodeIsComplete
+    _CN7rt_sync18syncLiveRetireDeadHv
+    _CN7rt_sync21syncLiveSetThreadNameHmmm
+    _CN7rt_sync19syncLiveGetThreadIdHm
+    _CN7rt_sync22syncLiveGetThreadStateHm
+    _CN7rt_sync21syncLiveCurrentThreadHv
+    _CN7rt_sync18syncLiveThreadWaitHv
+    _CN7rt_sync27syncLiveThreadResumeAndWaitHm
+    _CN7rt_sync19syncLiveThreadReadyHm
     CJCJ_SyncMutexFullyUnlock
     CJCJ_SyncSetSaferegionHooks
     CJCJ_SyncSetRefResolveHook
@@ -420,7 +439,7 @@ done
 echo "=== [1a-sync] Live sync cutover: Sync.cpp.o / CjTimer.cpp.o vs rt_sync ==="
 sync_syms() {
     local objs
-    objs=$(find "$1" \( -name 'Sync.cpp.o' -o -name 'CjTimer.cpp.o' \) -path '*CMakeFiles*')
+    objs=$(find "$1" \( -name 'Sync.cpp.o' -o -name 'SyncGcGlue.cpp.o' -o -name 'CjTimer.cpp.o' \) -path '*CMakeFiles*')
     # shellcheck disable=SC2086
     nm --defined-only -g ${objs} | awk 'NF==3 {print $3}' | sort -u
 }
@@ -440,6 +459,15 @@ echo "  C++ definitions: ON=${sync_on_cpp} OFF=${sync_off_cpp}; ON names at rt_s
 test "${sync_on_cpp}" -eq 0
 test "${sync_off_cpp}" -eq "${#RT_SYNC_LIVE_PAIRS[@]}"
 test "${sync_alias}" -eq "${#RT_SYNC_LIVE_PAIRS[@]}"
+sync_tu_on=$(find "${ON_BUILD}" -name 'Sync.cpp.o' -path '*CMakeFiles*' | wc -l)
+sync_tu_off=$(find "${OFF_BUILD}" -name 'Sync.cpp.o' -path '*CMakeFiles*' | wc -l)
+retire_cj=$(awk '$1=="_CN7rt_sync18syncLiveRetireDeadHv" {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+retire_c=$(awk '$1=="CJCJ_SyncRetireDead" {print $2; exit}' "${WORK_DIR}/on.symtab.addrs")
+echo "  Sync.cpp.o: ON=${sync_tu_on} OFF=${sync_tu_off}; CJCJ_SyncRetireDead=${retire_c} rt_sync=${retire_cj}"
+if [[ "${ON_HAS_SELFHOST_SCHED}" -ge 1 ]]; then test "${sync_tu_on}" -eq 0; fi
+test "${sync_tu_off}" -eq 1
+test -n "${retire_cj}"
+test "${retire_c}" = "${retire_cj}"
 
 echo "=== [1a-mutsig] Live signal/mutator cutover: Signal and Mutator objects vs rt_api ==="
 # Demangled C++ helpers whose definitions the ON build compiles out.

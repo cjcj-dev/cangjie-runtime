@@ -41,11 +41,6 @@ static_assert(sizeof(std::atomic<NativeMutexWait*>) == sizeof(NativeMutexWait*))
 static_assert(alignof(std::atomic<NativeMutexWait*>) == alignof(NativeMutexWait*));
 static_assert(sizeof(std::atomic<NativeWaitSet*>) == sizeof(NativeWaitSet*));
 static_assert(alignof(std::atomic<NativeWaitSet*>) == alignof(NativeWaitSet*));
-#if defined(CJCJ_SELFHOST_SCHED)
-static_assert(offsetof(NativeWaitSet, wq) == 0, "rt_sync direct rt_sched calls assume wq at offset 0");
-static_assert(offsetof(NativeMutexWait, sema) == 0, "rt_sync direct rt_sched calls assume sema at offset 0");
-static_assert(offsetof(NativeMutexWait, busy) == 96, "rt_sync direct rt_sched calls assume busy at offset 96");
-#endif
 
 template<typename T>
 static T CastToT(const void* ptr)
@@ -90,22 +85,14 @@ static void LinkMutexWait(NativeMutexWait* n)
 template<typename WaitSet>
 static void DestroyWaitSet(WaitSet* n)
 {
-#if defined(CJCJ_SELFHOST_SCHED)
-    WaitqueueDelete(&n->wq);
-#else
     pthread_mutex_destroy(&n->wq.mutex);
-#endif
     n->object.release(&*g_syncWeakStorage);
     delete n;
 }
 
 static void DestroyMutexWait(NativeMutexWait* n)
 {
-#if defined(CJCJ_SELFHOST_SCHED)
-    SemaDelete(&n->sema);
-#else
     pthread_mutex_destroy(&n->sema.queue.mutex);
-#endif
     n->object.release(&*g_syncWeakStorage);
     delete n;
 }
@@ -1013,10 +1000,8 @@ void MCC_MultiConditionMonitorNotifyAll(const void* ptr __attribute__((unused)),
 bool CJCJ_SyncFutureNodeIsComplete(void* node);
 bool CJCJ_SyncMutexFullyUnlock(void* mutex);
 void cj_sync_set_hooks(const void* table);
-#if !defined(CJCJ_SELFHOST_SCHED)
 uint64_t CJCJ_SyncHookSleep(uint64_t ns, uint64_t, uint64_t);
 uint64_t CJCJ_SyncHookResched(uint64_t, uint64_t, uint64_t);
-#endif
 bool MRT_EnterSaferegion(bool updateUnwindContext);
 bool MRT_LeaveSaferegion();
 using SyncPairHook = uint64_t (*)(uint64_t, uint64_t);
@@ -1137,21 +1122,12 @@ static uint64_t HookReport(uint64_t what, uint64_t, uint64_t)
 }
 
 // Same order as the HOOK_* constants in sync_live.cj.
-// Under CJCJ_SELFHOST_SCHED=1, rt_sync calls pure-Cangjie rt_sched directly
-// for all 12 scheduler/timer/sema/waitqueue operations; those hook slots are
-// null to fail closed if any path attempted a C++ scheduler callback.
+// CJCJ_SELFHOST_SCHED builds SyncGcGlue.cpp instead of this file.
 static const SyncHook g_syncHooks[] = {
-#if defined(CJCJ_SELFHOST_SCHED)
-    nullptr,            nullptr,           HookGetMutexWait,  nullptr,             nullptr,         HookWaitSetOwner,
-    nullptr,            HookWaitSetBusyAdd, HookBorrowWaitSet, HookAllocWaitSet,   HookReturnWaitSet, nullptr,
-    nullptr,            nullptr,           nullptr,           nullptr,             HookLoadRef,     HookPinMutex,
-    HookPinnedMutex,    HookUnpinMutex,    nullptr,           nullptr,             HookReport,
-#else
     HookThreadId,       HookCanSpin,       HookGetMutexWait,  HookSemAcquire,      HookSemRelease,  HookWaitSetOwner,
     HookMicros,         HookWaitSetBusyAdd, HookBorrowWaitSet, HookAllocWaitSet,   HookReturnWaitSet, HookFuturePark,
     HookMonitorPark,    HookWakeOne,       HookWakeAll,       HookWaiters,         HookLoadRef,     HookPinMutex,
     HookPinnedMutex,    HookUnpinMutex,    CJCJ_SyncHookSleep, CJCJ_SyncHookResched, HookReport,
-#endif
 };
 static_assert(sizeof(g_syncHooks) / sizeof(g_syncHooks[0]) == 23, "keep in step with sync_live.cj");
 

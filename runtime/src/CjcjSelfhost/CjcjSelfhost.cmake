@@ -371,6 +371,22 @@ set(CJCJ_SELFHOST_RT_SYNC_LIVE_BINDINGS
     "CJCJ_SyncSetSaferegionHooks:_CN7rt_sync22syncSetSaferegionHooksHFCmmmEY2_m"
     "CJCJ_SyncSetRefResolveHook:_CN7rt_sync21syncSetRefResolveHookHFCmmmEm")
 
+# C symbol -> `sync_store.cj` / `sync_thread.cj` entry. Together with the list
+# above these replace Sync.cpp, which CJCJ_SELFHOST_SCHED=ON does not compile.
+set(CJCJ_SELFHOST_RT_SYNC_SCHED_BINDINGS
+    "CJCJ_SyncRetireDead:_CN7rt_sync18syncLiveRetireDeadHv"
+    "MRT_SetCJThreadName:_CN7rt_sync21syncLiveSetThreadNameHmmm"
+    "CJ_MRT_SetCJThreadName:_CN7rt_sync21syncLiveSetThreadNameHmmm"
+    "MRT_GetCJThreadId:_CN7rt_sync19syncLiveGetThreadIdHm"
+    "CJ_MRT_GetCJThreadId:_CN7rt_sync19syncLiveGetThreadIdHm"
+    "MRT_GetCJThreadState:_CN7rt_sync22syncLiveGetThreadStateHm"
+    "CJ_MRT_GetCJThreadState:_CN7rt_sync22syncLiveGetThreadStateHm"
+    "MRT_GetCurrentCJThread:_CN7rt_sync21syncLiveCurrentThreadHv"
+    "CJ_MRT_GetCurrentCJThread:_CN7rt_sync21syncLiveCurrentThreadHv"
+    "MRT_ThreadWait:_CN7rt_sync18syncLiveThreadWaitHv"
+    "MRT_ThreadResumeAndWait:_CN7rt_sync27syncLiveThreadResumeAndWaitHm"
+    "MRT_ThreadReady:_CN7rt_sync19syncLiveThreadReadyHm")
+
 # Zero-byte ELF --defsym bindings for pure-Cangjie M:N CJThread scheduler,
 # netpoll, timer wheel, waitqueue/sema, and POSIX signal stack (`rt_sched` + `rt_asm`).
 # Active when CJCJ_SELFHOST_SCHED=ON (replaces libcangjie-thread.a, CjTimer.cpp, SignalStack.cpp).
@@ -1035,7 +1051,7 @@ function(cjcj_selfhost_configure)
         string(APPEND _keep_lines "cj_api_set_hooks\n")
     endif()
     if (CJCJ_SELFHOST_SCHED)
-        foreach(_entry IN LISTS CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS)
+        foreach(_entry IN LISTS CJCJ_SELFHOST_RT_SCHED_LIVE_BINDINGS CJCJ_SELFHOST_RT_SYNC_SCHED_BINDINGS)
             string(REGEX REPLACE ":.*$" "" _c_sym "${_entry}")
             string(REGEX REPLACE "^[^:]+:" "" _cj_sym "${_entry}")
             list(APPEND _ld_flags -u "${_cj_sym}" --defsym "${_c_sym}=${_cj_sym}")

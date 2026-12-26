@@ -4,7 +4,10 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-set(SRC_LIST
-    "Sync.cpp"
-)
+if (CJCJ_SELFHOST_SCHED)
+    # cjcj-runtime rt_sync replaces Sync.cpp; only GC reference access stays in C++.
+    set(SRC_LIST "SyncGcGlue.cpp")
+else()
+    set(SRC_LIST "Sync.cpp")
+endif()
 add_library(Sync STATIC ${SRC_LIST})
