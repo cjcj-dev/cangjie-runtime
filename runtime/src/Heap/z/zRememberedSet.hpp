@@ -94,7 +94,7 @@ public:
         bool next(BitMap::idx_t* index)
         {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-            const uint64_t next = CJCJ_ZRememberedSetLiveNext(_bm->raw_map(), _bm->size(), _pos);
+            const uint64_t next = CJCJ_ZRememberedSetLiveNext(_bm->raw_map(), _end, _pos);
             if (next >= _end) {
                 _pos = _end;
                 return false;

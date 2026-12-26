@@ -114,8 +114,11 @@ inline bool ZLiveMap::get(ZGenerationId id, BitMap::idx_t index) const
 inline bool ZLiveMap::set(ZGenerationId id, BitMap::idx_t index, bool finalizable, bool& inc_live)
 {
 #if defined(CJCJ_SELFHOST_ZGC_HEAP)
-    if (_bitmap.size() == 0) {
-        const_cast<ZLiveMap*>(this)->initialize_bitmap();
+    if (!is_marked(id)) {
+        // First object to be marked during this cycle. The reset allocates the
+        // bitmap and zeroes the live counters under the seqnum claim, so it
+        // stays native.
+        reset(id);
     }
     uint8_t inc = 0;
     const bool result = CJCJ_ZLiveMapLiveSet(raw_bitmap(), raw_bitmap_bits(), raw_seqnum(),

@@ -53,12 +53,6 @@ const MarkStripe* MarkStripeSet::At(size_t stripeId) const
 MarkStackEntry MarkStripeStack::Pop()
 {
     CHECK_DETAIL(!IsEmpty(), "cannot pop from an empty mark stripe stack");
-#if defined(CJCJ_SELFHOST_ZGC_HEAP)
-    uint64_t raw = 0;
-    CHECK_DETAIL(CJCJ_ZMarkStackPopRaw(reinterpret_cast<uint64_t>(this), &raw),
-                 "failed to pop mark stack entry");
-    return MarkStackEntry::FromRaw(raw);
-#else
     constexpr size_t lookahead = 2;
     if (top > lookahead) {
         const auto& next = entries(this)[top - 1 - lookahead];
@@ -67,6 +61,12 @@ MarkStackEntry MarkStripeStack::Pop()
             __builtin_prefetch(reinterpret_cast<const void*>(untype(address)));
         }
     }
+#if defined(CJCJ_SELFHOST_ZGC_HEAP)
+    uint64_t raw = 0;
+    CHECK_DETAIL(CJCJ_ZMarkStackPopRaw(reinterpret_cast<uint64_t>(this), &raw),
+                 "failed to pop mark stack entry");
+    return MarkStackEntry::FromRaw(raw);
+#else
     return entries(this)[--top];
 #endif
 }
