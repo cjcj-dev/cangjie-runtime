@@ -7,6 +7,29 @@
 
 #ifndef MRT_CJ_ALLOC_DATA_H
 #define MRT_CJ_ALLOC_DATA_H
+
+#ifdef CJCJ_SELFHOST_DIAG
+
+#include "Common/TypeDef.h"
+
+namespace MapleRuntime {
+class CjAllocData {
+public:
+    static CjAllocData* GetCjAllocData()
+    {
+        static CjAllocData instance;
+        return &instance;
+    }
+    static void SetCjAllocData() {}
+    bool IsRecording() const { return false; }
+    void SetRecording(bool) {}
+    void RecordAllocNodes(const TypeInfo*, MSize) {}
+    void DeleteCjAllocData() {}
+};
+} // namespace MapleRuntime
+
+#else
+
 #include "UnwindStack/GcStackInfo.h"
 #include "CjHeapData.h"
 #include "HeapSnapshotJsonSerializer.h"
@@ -78,4 +101,5 @@ private:
     std::stack<FrameInfo* > frames;
 };
 } // namespace MapleRuntime
+#endif // CJCJ_SELFHOST_DIAG
 #endif

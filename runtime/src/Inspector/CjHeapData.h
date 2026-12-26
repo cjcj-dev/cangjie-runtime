@@ -8,6 +8,28 @@
 #ifndef MRT_CJ_HEAP_DATA_H
 #define MRT_CJ_HEAP_DATA_H
 
+#ifdef CJCJ_SELFHOST_DIAG
+
+#include <cstdint>
+#include <deque>
+#include <stack>
+
+extern "C" bool _CN7rt_diag12diagDumpHeapHi(int fd);
+
+namespace MapleRuntime {
+class CjHeapData {
+public:
+    using u1 = uint8_t;
+    using u4 = uint32_t;
+    using CjHeapDataStringId = uint64_t;
+    CjHeapData() = default;
+    explicit CjHeapData(bool) {}
+    bool DumpHeap(int fd = -1) { return _CN7rt_diag12diagDumpHeapHi(fd); }
+};
+} // namespace MapleRuntime
+
+#else
+
 #include <Common/BaseObject.h>
 #include <Common/StackType.h>
 #include <map>
@@ -219,4 +241,5 @@ public:
     SerializedIdWrapper serializedIdWrapper;
 };
 } // namespace MapleRuntime
+#endif // CJCJ_SELFHOST_DIAG
 #endif

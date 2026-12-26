@@ -4,7 +4,9 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-if (OHOS_FLAG MATCHES 0)
+if (CJCJ_SELFHOST_DIAG)
+set(SRC_LIST "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/DiagPlaceholder.cpp")
+elseif (OHOS_FLAG MATCHES 0)
 set(SRC_LIST "CjHeapData.cpp")
 else ()
 set(SRC_LIST

@@ -551,6 +551,17 @@ if (MRT_PAIRED_FUSED_LOOKUP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE
     add_compile_definitions("$<$<CONFIG:Release>:MRT_PAIRED_FUSED_LOOKUP_RELEASE>")
 endif()
 
+set(_cjcj_selfhost_diag_default ON)
+if (SANITIZER_SUPPORT_FLAG MATCHES 1 OR GWPASAN_SUPPORT_FLAG MATCHES 1)
+    set(_cjcj_selfhost_diag_default OFF)
+endif()
+option(CJCJ_SELFHOST_DIAG
+    "Use the pure-Cangjie rt_diag package for Inspector, CpuProfiler, and Sanitizer cutover"
+    ${_cjcj_selfhost_diag_default})
+if (SANITIZER_SUPPORT_FLAG MATCHES 1 OR GWPASAN_SUPPORT_FLAG MATCHES 1)
+    set(CJCJ_SELFHOST_DIAG OFF CACHE BOOL
+        "Use the pure-Cangjie rt_diag package for Inspector, CpuProfiler, and Sanitizer cutover" FORCE)
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/src/CjcjSelfhost/CjcjSelfhost.cmake)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -7,6 +7,20 @@
 
 #ifndef MRT_CJ_HEAP_DATA_IDE_H
 #define MRT_CJ_HEAP_DATA_IDE_H
+
+#ifdef CJCJ_SELFHOST_DIAG
+
+#include "Inspector/CjHeapData.h"
+
+namespace MapleRuntime {
+class CjHeapDataForIDE : public CjHeapData {
+public:
+    bool Serialize() { return false; }
+};
+} // namespace MapleRuntime
+
+#else
+
 #include <fstream>
 #include <climits>
 #include <sstream>
@@ -53,4 +67,5 @@ private:
     u4 stringIdx = 0;
 };
 }
+#endif // CJCJ_SELFHOST_DIAG
 #endif

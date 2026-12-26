@@ -7,9 +7,18 @@
 
 #ifndef INSPECTOR_PROFILERAGENTIMPL_H
 #define INSPECTOR_PROFILERAGENTIMPL_H
+#ifdef CJCJ_SELFHOST_DIAG
+#include <functional>
+#include <string>
+namespace MapleRuntime {
+using SendMsgCB = std::function<void(const std::string& message)>;
+inline void ProfilerAgentImpl(const std::string&, SendMsgCB) {}
+}
+#else
 namespace MapleRuntime {
 using SendMsgCB = std::function<void(const std::string& message)>;
 void ProfilerAgentImpl(const std::string &message, SendMsgCB sendMsg);
 }
+#endif // CJCJ_SELFHOST_DIAG
 
 #endif

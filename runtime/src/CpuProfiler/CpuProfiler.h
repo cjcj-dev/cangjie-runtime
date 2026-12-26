@@ -8,6 +8,40 @@
 #ifndef MRT_CPU_PROFILER_H
 #define MRT_CPU_PROFILER_H
 
+#ifdef CJCJ_SELFHOST_DIAG
+
+#include <cstdint>
+#include <vector>
+#include "Common/StackType.h"
+
+extern "C" bool _CN7rt_diag21diagStartCpuProfilingHv();
+extern "C" bool _CN7rt_diag20diagStopCpuProfilingHi(int fd);
+
+namespace MapleRuntime {
+class SamplesRecord {
+public:
+    void Post(uint64_t, std::vector<uint64_t>&, std::vector<FrameType>&, std::vector<uint32_t>&) {}
+};
+
+class CpuProfiler {
+public:
+    static CpuProfiler& GetInstance()
+    {
+        static CpuProfiler instance;
+        return instance;
+    }
+    bool StartCpuProfilerForFile() { return _CN7rt_diag21diagStartCpuProfilingHv(); }
+    bool StopCpuProfilerForFile(const int fd) { return _CN7rt_diag20diagStopCpuProfilingHi(fd); }
+    SamplesRecord& GetGenerator() { return generator; }
+    void TryStopSampling() {}
+
+private:
+    SamplesRecord generator;
+};
+} // namespace MapleRuntime
+
+#else
+
 #include <thread>
 #include "Base/ImmortalWrapper.h"
 #include "SamplesRecord.h"
@@ -35,4 +69,5 @@ private:
     std::thread tid;
 };
 } // namespace MapleRuntime
+#endif // CJCJ_SELFHOST_DIAG
 #endif // MRT_CPU_PROFILER_H

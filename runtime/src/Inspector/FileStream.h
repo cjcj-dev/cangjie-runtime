@@ -8,6 +8,18 @@
 #ifndef MRT_FILE_STREAM_H
 #define MRT_FILE_STREAM_H
 
+#ifdef CJCJ_SELFHOST_DIAG
+
+#include <cstdint>
+
+namespace MapleRuntime {
+enum MsgType : uint32_t { DUMPHEAPSNAPSHOT = 0, ALLOCATION, HEAPUSAGE, DISABLE, END, STATSUPDATE };
+class HeapProfilerStream {};
+class StreamWriter {};
+}
+
+#else
+
 #include <cstdint>
 #include <fstream>
 #include <iosfwd>
@@ -142,4 +154,5 @@ private:
     int current_ {0};
 };
 }
+#endif // CJCJ_SELFHOST_DIAG
 #endif

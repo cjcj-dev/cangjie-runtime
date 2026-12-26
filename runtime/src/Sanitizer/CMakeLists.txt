@@ -8,7 +8,9 @@ set(COMMON_SRC_LIST
         "SanitizerSymbols.cpp"
 )
 
-if (ASAN_SUPPORT_FLAG)
+if (CJCJ_SELFHOST_DIAG)
+    add_library(Sanitizer STATIC "${CMAKE_SOURCE_DIR}/src/CjcjSelfhost/DiagPlaceholder.cpp")
+elseif (ASAN_SUPPORT_FLAG)
     add_library(Sanitizer STATIC ${COMMON_SRC_LIST} "AddressSanitizer/AsanInterface.cpp")
 elseif (TSAN_SUPPORT_FLAG)
     add_library(Sanitizer STATIC ${COMMON_SRC_LIST} "ThreadSanitizer/TsanInterface.cpp")

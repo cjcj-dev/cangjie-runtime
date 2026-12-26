@@ -4,7 +4,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-# CJCJ_SELFHOST_RUNTIME: compile all 11 pure-Cangjie native cjcj-runtime
+# CJCJ_SELFHOST_RUNTIME: compile all 12 pure-Cangjie native cjcj-runtime
 # packages with `cjc --freestanding --target=<triple> -O2`, emit their `.cjo`
 # metadata, and link their direct Pure-Cangjie ABI exports (`_CN6rt_obj*`,
 # `_CN7rt_sync*`, `_CN9rt_loader*`, `_CN5rt_eh*`, `_CN6rt_zgc*`,
@@ -18,10 +18,11 @@
 #        checkout are present):
 #       - Exports canonical Pure-Cangjie ABI symbols `_CN6rt_obj*` (14 rtObj*
 #         + 11 leaf helpers) + `modules/rt_obj.cjo`.
-#       - Folds in ALL 11 native pure-Cangjie packages (`rt_asm` with
+#       - Folds in ALL 12 native pure-Cangjie packages (`rt_asm` with
 #         `x86_64.S`/`aarch64.S`, `rt_sys`, `rt_mem`, `rt_obj`, `rt_loader`,
-#         `rt_zgc`, `rt_sched`, `rt_zgc_cycle`, `rt_sync`, `rt_eh`, `rt_api`)
-#         and stages all 11 `.cjo` modules.
+#         `rt_zgc`, `rt_sched`, `rt_zgc_cycle`, `rt_sync`, `rt_eh`, `rt_api`,
+#         `rt_diag`)
+#         and stages all 12 `.cjo` modules.
 #       - Compiles out the replaced C++ TypeInfo, Loader, StackMap, and EH leaf
 #         definitions under `CJCJ_SELFHOST_TYPEINFO_LEAF=1` and
 #         `CJCJ_SELFHOST_LOADER_EH_LEAF=1`.
@@ -170,6 +171,16 @@ else()
     endif()
     set(CJCJ_SELFHOST_RUNTIME "${_cjcj_explicit_bool}" CACHE BOOL
         "Link pure-Cangjie cjcj-runtime ABI exports into libcangjie-runtime" FORCE)
+endif()
+
+if (NOT CJCJ_SELFHOST_RUNTIME)
+    set(CJCJ_SELFHOST_DIAG OFF CACHE BOOL
+        "Use the pure-Cangjie rt_diag package for Inspector, CpuProfiler, and Sanitizer cutover" FORCE)
+elseif (SANITIZER_SUPPORT_FLAG MATCHES 1 OR GWPASAN_SUPPORT_FLAG MATCHES 1)
+    # The sanitizer runtimes own compiler hooks and TLS state.  Keep those C++
+    # implementations intact for ASan/TSan/HWASan/GWPASan builds.
+    set(CJCJ_SELFHOST_DIAG OFF CACHE BOOL
+        "Use the pure-Cangjie rt_diag package for Inspector, CpuProfiler, and Sanitizer cutover" FORCE)
 endif()
 
 # Canonical Pure-Cangjie ABI export table (`<legacy_CJ_MCC_name>:<pure_cj_mangled_sym>`).
@@ -516,6 +527,14 @@ set(CJCJ_SELFHOST_RT_API_EXPORTS
     "_CN6rt_api14g_heapBaseAddrE"
     "_CN6rt_api11g_heapBytesE")
 
+set(CJCJ_SELFHOST_RT_DIAG_EXPORTS
+    "_CN7rt_diag12diagDumpHeapHi"
+    "_CN7rt_diag21diagStartCpuProfilingHv"
+    "_CN7rt_diag20diagStopCpuProfilingHi"
+    "_CN7rt_diag18diagIsCpuProfilingHv"
+    "_CN7rt_diag15g_diagProfilingE"
+    "_CN7rt_diag16g_diagBufferAddrE")
+
 set(CJCJ_SELFHOST_RT_OBJ_STUBS
     "_CGP6rt_objiiHv"
     "_CGP6rt_objilHv"
@@ -532,6 +551,8 @@ set(CJCJ_SELFHOST_EXTENDED_STUBS
     "_CGP7rt_synciiHv" "_CGP7rt_syncilHv" "_CGP7rt_syncifHv"
     "_CGP5rt_ehiiHv" "_CGP5rt_ehilHv" "_CGP5rt_ehifHv"
     "_CGP6rt_apiiiHv" "_CGP6rt_apiilHv" "_CGP6rt_apiifHv")
+list(APPEND CJCJ_SELFHOST_EXTENDED_STUBS
+    "_CGP7rt_diagiiHv" "_CGP7rt_diagilHv" "_CGP7rt_diagifHv" "_CGP7rt_diagir2Hv")
 
 function(cjcj_selfhost_configure)
     if (NOT CJCJ_SELFHOST_RUNTIME)
@@ -555,7 +576,7 @@ function(cjcj_selfhost_configure)
     _cjcj_resolve_rt_dir(_resolved_rt_dir)
     set(CJCJ_RUNTIME_DIR "${_resolved_rt_dir}" CACHE PATH "cjcj-runtime checkout" FORCE)
 
-    foreach(_pkg rt_asm rt_sys rt_mem rt_obj rt_loader rt_zgc rt_sched rt_zgc_cycle rt_sync rt_eh rt_api)
+    foreach(_pkg rt_asm rt_sys rt_mem rt_obj rt_loader rt_zgc rt_sched rt_zgc_cycle rt_sync rt_eh rt_api rt_diag)
         if (NOT IS_DIRECTORY "${CJCJ_RUNTIME_DIR}/packages/${_pkg}")
             message(FATAL_ERROR "CJCJ_RUNTIME_DIR='${CJCJ_RUNTIME_DIR}' has no packages/${_pkg}. "
                 "Pass -DCJCJ_SELFHOST_RUNTIME=OFF for the C++-only runtime")
@@ -617,6 +638,7 @@ function(cjcj_selfhost_configure)
                           CJCJ_SELFHOST_RT_LOADER_EXPORTS CJCJ_SELFHOST_RT_EH_EXPORTS
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
                           CJCJ_SELFHOST_RT_SCHED_EXPORTS CJCJ_SELFHOST_RT_API_EXPORTS
+                          CJCJ_SELFHOST_RT_DIAG_EXPORTS
                           CJCJ_SELFHOST_EXTENDED_STUBS)
         list(APPEND _ld_flags -u "${_sym}")
         string(APPEND _keep_lines "${_sym}\n")
@@ -672,9 +694,9 @@ function(cjcj_selfhost_configure)
         COMMENT "Assembling freestanding package lifecycle stubs (${_cjcj_target_arch}: cjcj_abi_bridge.S)"
         VERBATIM)
 
-    # Full 11-package native pure-Cangjie ABI fold-in:
+    # Full 12-package native pure-Cangjie ABI fold-in:
         #   rt_asm (+ x86_64.S / aarch64.S) -> rt_sys -> rt_mem -> rt_obj -> rt_loader
-        #   -> rt_zgc -> rt_sched -> rt_zgc_cycle -> rt_sync -> rt_eh -> rt_api
+        #   -> rt_zgc -> rt_sched -> rt_zgc_cycle -> rt_sync -> rt_eh -> rt_api -> rt_diag
         file(GLOB _rt_asm_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_asm/src/*.cj")
         file(GLOB _rt_sys_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sys/src/*.cj")
         file(GLOB _rt_mem_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_mem/src/*.cj")
@@ -683,6 +705,7 @@ function(cjcj_selfhost_configure)
         file(GLOB _rt_sync_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_sync/src/*.cj")
         file(GLOB _rt_eh_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_eh/src/*.cj")
         file(GLOB _rt_api_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_api/src/*.cj")
+        file(GLOB _rt_diag_srcs "${CJCJ_RUNTIME_DIR}/packages/rt_diag/src/*.cj")
         set(_rt_obj_srcs
             "${CJCJ_RUNTIME_DIR}/packages/rt_obj/object_header.cj"
             "${CJCJ_RUNTIME_DIR}/packages/rt_obj/stackmap.cj"
@@ -799,6 +822,14 @@ function(cjcj_selfhost_configure)
             WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_api_srcs} "${_out}/rt_sched.cjo" "${_out}/rt_zgc.cjo" "${_out}/rt_obj.cjo" "${_out}/rt_mem.cjo" "${_out}/rt_sys.cjo" "${_out}/rt_asm.cjo"
             COMMENT "cjc --freestanding -O2: cjcj-runtime rt_api" VERBATIM)
 
+        add_custom_command(
+            OUTPUT "${_out}/librt_diag.a" "${_out}/rt_diag.cjo" "${_mod_out}/rt_diag.cjo" "${_stage_mod_out}/rt_diag.cjo"
+            COMMAND ${_cjc} -p "${CJCJ_RUNTIME_DIR}/packages/rt_diag/src" --import-path "${_out}" --output-type=staticlib -o "${_out}/librt_diag.a"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_diag.cjo" "${_mod_out}/rt_diag.cjo"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_out}/rt_diag.cjo" "${_stage_mod_out}/rt_diag.cjo"
+            WORKING_DIRECTORY "${_out}" DEPENDS ${_rt_diag_srcs} "${_out}/rt_sys.cjo" "${_out}/rt_mem.cjo"
+            COMMENT "cjc --freestanding -O2: cjcj-runtime rt_diag" VERBATIM)
+
         set(_all_cjos
             "${_mod_out}/rt_asm.cjo" "${_stage_mod_out}/rt_asm.cjo"
             "${_mod_out}/rt_sys.cjo" "${_stage_mod_out}/rt_sys.cjo"
@@ -810,7 +841,8 @@ function(cjcj_selfhost_configure)
             "${_mod_out}/rt_zgc_cycle.cjo" "${_stage_mod_out}/rt_zgc_cycle.cjo"
             "${_mod_out}/rt_sync.cjo" "${_stage_mod_out}/rt_sync.cjo"
             "${_mod_out}/rt_eh.cjo" "${_stage_mod_out}/rt_eh.cjo"
-            "${_mod_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo")
+            "${_mod_out}/rt_api.cjo" "${_stage_mod_out}/rt_api.cjo"
+            "${_mod_out}/rt_diag.cjo" "${_stage_mod_out}/rt_diag.cjo")
 
         add_custom_command(
             OUTPUT "${_out}/cjcj_selfhost_merged.o"
@@ -819,7 +851,7 @@ function(cjcj_selfhost_configure)
                 "${_out}/librt_api.a" "${_out}/librt_eh.a" "${_out}/librt_sync.a"
                 "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
                 "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
-                "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+                "${_out}/librt_sys.a" "${_out}/librt_asm.a" "${_out}/librt_diag.a"
                 --end-group
                 "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o"
                 -o "${_out}/cjcj_selfhost_merged.o"
@@ -829,9 +861,9 @@ function(cjcj_selfhost_configure)
             DEPENDS "${_out}/librt_api.a" "${_out}/librt_eh.a" "${_out}/librt_sync.a"
                     "${_out}/librt_zgc_cycle.a" "${_out}/librt_sched.a" "${_out}/librt_zgc.a"
                     "${_out}/librt_loader.a" "${_out}/librt_obj.a" "${_out}/librt_mem.a"
-                    "${_out}/librt_sys.a" "${_out}/librt_asm.a"
+                    "${_out}/librt_sys.a" "${_out}/librt_asm.a" "${_out}/librt_diag.a"
                     "${_rt_asm_o}" "${_out}/cjcj_abi_bridge.o" "${_keep_file}" ${_all_cjos}
-            COMMENT "Linking 11-package pure-Cangjie ABI runtime object (${_cjcj_target_arch}: cjcj_selfhost_merged.o)"
+            COMMENT "Linking 12-package pure-Cangjie ABI runtime object (${_cjcj_target_arch}: cjcj_selfhost_merged.o)"
             VERBATIM)
 
     set(_objs "${_out}/cjcj_selfhost_merged.o")
@@ -849,6 +881,9 @@ if (CJCJ_SELFHOST_RUNTIME)
     add_compile_definitions(CJCJ_SELFHOST_TYPEINFO_LEAF=1)
     add_compile_definitions(CJCJ_SELFHOST_LOADER_EH_LEAF=1)
     add_compile_definitions(CJCJ_SELFHOST_SYNC=1)
+    if (CJCJ_SELFHOST_DIAG)
+        add_compile_definitions(CJCJ_SELFHOST_DIAG=1)
+    endif()
 endif()
 
 # Attach the pure-Cangjie objects to a runtime library target.
