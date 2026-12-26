@@ -10,6 +10,7 @@
 
 #include <pthread.h>
 #include <atomic>
+#include <cstddef>
 #include "queue.h"
 #include "list.h"
 #include "cjthread.h"
@@ -133,6 +134,13 @@ struct Processor {
     unsigned long long endThreadId;
     struct TraceBuf *traceBuf;                   /* processor local trace buffer */
 };
+
+// Keep the mixed-runtime ABI honest on every C++ build.  In particular,
+// cjthreadNext follows the 4-byte localHandoffs field; it is not at +0x10.
+static_assert(offsetof(Processor, processorId) == 0, "Processor.processorId ABI");
+static_assert(offsetof(Processor, localHandoffs) == 4, "Processor.localHandoffs ABI");
+static_assert(offsetof(Processor, cjthreadNext) == 8, "Processor.cjthreadNext ABI");
+static_assert(offsetof(Processor, schedule) == 16, "Processor.schedule ABI");
 
 /**
  * @brief processor info structure
