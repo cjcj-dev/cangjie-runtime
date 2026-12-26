@@ -793,11 +793,16 @@ function(cjcj_selfhost_configure)
                           CJCJ_SELFHOST_RT_ZGC_EXPORTS CJCJ_SELFHOST_RT_ZGC_CYCLE_EXPORTS
                           CJCJ_SELFHOST_RT_SCHED_EXPORTS CJCJ_SELFHOST_RT_API_EXPORTS
                           CJCJ_SELFHOST_RT_DIAG_EXPORTS
-                         CJCJ_SELFHOST_RT_MUTATOR_SIG_EXPORTS
                           CJCJ_SELFHOST_EXTENDED_STUBS)
         list(APPEND _ld_flags -u "${_sym}")
         string(APPEND _keep_lines "${_sym}\n")
     endforeach()
+    if (CJCJ_SELFHOST_MUTATOR_SIG)
+        foreach(_sym IN LISTS CJCJ_SELFHOST_RT_MUTATOR_SIG_EXPORTS)
+            list(APPEND _ld_flags -u "${_sym}")
+            string(APPEND _keep_lines "${_sym}\n")
+        endforeach()
+    endif()
 
     file(WRITE "${_keep_file}" "${_keep_lines}")
 

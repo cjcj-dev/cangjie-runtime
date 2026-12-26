@@ -202,6 +202,7 @@ void SignalStack::RemoveHandler(bool (*fn)(int, siginfo_t*, void*))
 // interrupted thread, with their own mask, before the unhandled-fatal branch.
 static bool CallChainedHandler(int signal, siginfo_t* info, void* context)
 {
+    if (signal <= 0 || signal >= _NSIG) { return false; }
     auto& action = SignalStack::GetStacks()[signal].sigAction;
 #ifdef CJCJ_SELFHOST_MUTATOR_SIG
     // RT_SIG_CHAIN_* bits: 0 none, 1 ignored, 2 call, 4 siginfo, 8 reset the action first.
