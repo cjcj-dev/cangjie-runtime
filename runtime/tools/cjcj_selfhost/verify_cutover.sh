@@ -87,6 +87,12 @@ CUT_PAIRS=(
     "CJ_MCC_EndCatch:_CN5rt_eh10ehEndCatchHv"
     "__ccc_personality_v0:_CN5rt_eh15ehPersonalityV0Hv"
 )
+TYPEINFO_LEAF_NAMES=(
+    loaderTypeInfoIsSubType
+    loaderTypeInfoGetMTable
+    loaderTypeInfoGetMethodOuterTI
+    loaderTypeInfoGetMTableAndOuterTI
+)
 RT_OBJ_HELPERS=(
     _CN6rt_obj25stateWordBitsTypeInfoAddrHm
     _CN6rt_obj19typeKindIsInterfaceHa
@@ -411,6 +417,17 @@ test "${on_eh}" -eq "${#RT_EH_EXPORTS[@]}"
 test "${off_eh}" -eq 0
 test "${on_stubs}" -eq "${#PKG_STUBS[@]}"
 test "${off_stubs}" -eq 0
+
+echo "=== [1a-typeinfo] Pure rt_loader TypeInfo/ExtensionData leaves are present in the source cutover ==="
+TYPEINFO_SOURCE="${CJCJ_RT_DIR}/packages/rt_loader/src/type_info.cj"
+test -f "${TYPEINFO_SOURCE}"
+typeinfo_source_hits=0
+for leaf in "${TYPEINFO_LEAF_NAMES[@]}"; do
+    /usr/bin/grep -q "public func ${leaf}" "${TYPEINFO_SOURCE}"
+    typeinfo_source_hits=$((typeinfo_source_hits + 1))
+done
+echo "  rt_loader/type_info.cj leaves=${typeinfo_source_hits}/${#TYPEINFO_LEAF_NAMES[@]}"
+test "${typeinfo_source_hits}" -eq "${#TYPEINFO_LEAF_NAMES[@]}"
 
 # Internal C++ Loader / StackMap / EH leaf object ownership checks (ON vs OFF).
 on_eh_cpp_dec=0
