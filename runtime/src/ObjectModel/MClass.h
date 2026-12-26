@@ -950,6 +950,7 @@ private:
 };
 
 class EnumCtorInfo {
+    friend struct RtLoaderLayoutCheck;
 public:
     const char* GetName() { return name.GetDataRef(); }
     FuncPtr* GetCtorFn() const { return enumCtorFn; }
@@ -975,6 +976,7 @@ struct EnumDebugInfo {
 };
 
 class EnumInfo {
+    friend struct RtLoaderLayoutCheck;
 public:
     inline U32 GetModifier() const { return enumDebugInfo.modifier; }
     inline U32 GetNumOfEnumCtor() const { return enumDebugInfo.enumCtorInfoCnt; }
@@ -1012,6 +1014,7 @@ private:
 };
 
 class TypeTemplate {
+    friend struct RtLoaderLayoutCheck;
 public:
     inline bool IsRawArray() const;
     inline bool IsVArray() const;

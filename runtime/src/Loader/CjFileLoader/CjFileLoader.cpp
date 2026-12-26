@@ -30,7 +30,7 @@
 extern "C" {
 uint32_t _CN9rt_loader15pkgIsSubPackageHmm(uint64_t parentName, uint64_t childName);
 uint64_t _CN9rt_loader14extRelativeRefHm(uint64_t slotAddr);
-uint64_t _CN9rt_loader11typeExtNextHm(uint64_t recordAddr);
+uint64_t _CN9rt_loader11typeExtNextHmm(uint64_t recordAddr, uint64_t endAddr);
 }
 #endif
 
@@ -38,6 +38,28 @@ namespace MapleRuntime {
 #ifdef CJCJ_SELFHOST_LOADER
 static_assert(offsetof(TypeExt, size) == 12, "TypeExt::size offset"); // `typeExtNext`
 #endif
+static_assert(sizeof(TypeExt) == 16, "TypeExt size"); // `typeExtNext`, `NextTypeExt`
+
+// Address of the record after `current`, or 0 when `current` is malformed. Compilers do not pad the last record to
+// the 16-byte alignment, so the result is capped at `typeExtEnd`.
+static Uptr NextTypeExt(Uptr current, Uptr typeExtEnd)
+{
+#ifdef CJCJ_SELFHOST_LOADER
+    return static_cast<Uptr>(_CN9rt_loader11typeExtNextHmm(current, typeExtEnd));
+#else
+    constexpr U32 typeExtAlign = 16u;
+    if (current >= typeExtEnd || typeExtEnd - current < sizeof(TypeExt)) {
+        return 0;
+    }
+    const U32 size = reinterpret_cast<const TypeExt*>(current)->size;
+    if (size < sizeof(TypeExt) || size > UINT32_MAX - (typeExtAlign - 1) ||
+        size > typeExtEnd - current) {
+        return 0;
+    }
+    const Uptr next = current + MRT_ALIGN(size, typeExtAlign);
+    return (next <= current || next > typeExtEnd) ? typeExtEnd : next;
+#endif
+}
 
 void CJFileLoader::Fini()
 {
@@ -267,13 +289,13 @@ void CJFileLoader::RegisterTypeExt(BaseFile* baseFile)
     Uptr typeExtEnd = typeExtBase + baseFile->GetTypeExtTotalSize();
     while (typeExtBase < typeExtEnd) {
         TypeExt* typeExt = reinterpret_cast<TypeExt*>(typeExtBase);
-#ifdef CJCJ_SELFHOST_LOADER
-        typeExtBase = _CN9rt_loader11typeExtNextHm(typeExtBase);
-#else
-        constexpr uint32_t typeExtAlign = 16u;
-        uint32_t sizeAlign = MRT_ALIGN(typeExt->size, typeExtAlign);
-        typeExtBase += sizeAlign;
-#endif
+        const Uptr next = NextTypeExt(typeExtBase, typeExtEnd);
+        if (next == 0) {
+            LOG(RTLOG_ERROR, "RegisterTypeExt: malformed TypeExt record at %p, table end %p",
+                reinterpret_cast<void*>(typeExtBase), reinterpret_cast<void*>(typeExtEnd));
+            break;
+        }
+        typeExtBase = next;
         typeExts.emplace(reinterpret_cast<void*>(typeExt->ti), typeExt);
     }
 }

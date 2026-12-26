@@ -354,7 +354,7 @@ set(CJCJ_SELFHOST_RT_LOADER_FULL_LEAVES
     _CN9rt_loader18extSameRootPackageHmm
     _CN9rt_loader15pkgIsSubPackageHmm
     _CN9rt_loader14extRelativeRefHm
-    _CN9rt_loader11typeExtNextHm
+    _CN9rt_loader11typeExtNextHmm
     _CN9rt_loader11tiNameBuildHmjmm)
 
 # CJCJ_SELFHOST_LOADER also covers `rt_loader/src/type_layout.cj` and `cj_file_access.cj`: size, field layout, GC

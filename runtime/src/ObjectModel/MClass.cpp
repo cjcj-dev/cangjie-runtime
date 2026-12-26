@@ -64,6 +64,12 @@ static_assert(static_cast<U8>(TypeKind::TYPE_KIND_BOOL) == 2 && static_cast<U8>(
     static_cast<U8>(TypeKind::TYPE_KIND_RAWARRAY) == 130, "TypeKind values");
 static_assert(MODIFIER_ENUM_KIND0 == 0x2000 && MODIFIER_ENUM_KIND2 == 0x8000, "enum kind modifiers");
 static_assert(sizeof(TypeInfo) == 96 && sizeof(EnumCtorInfo) == 16, "TypeInfo and EnumCtorInfo sizes");
+struct RtLoaderLayoutCheck {
+    static_assert(offsetof(TypeTemplate, name) == 0 && offsetof(TypeTemplate, type) == 8, "TypeTemplate offsets");
+    static_assert(offsetof(EnumInfo, enumDebugInfo) == 0 && offsetof(EnumDebugInfo, enumCtorInfos) == 0 &&
+        offsetof(EnumDebugInfo, modifier) == 8 && offsetof(EnumDebugInfo, enumCtorInfoCnt) == 12, "EnumInfo offsets");
+    static_assert(offsetof(EnumCtorInfo, typeInfo) == 8, "EnumCtorInfo::typeInfo offset");
+};
 
 namespace {
 // Arguments the extensions of `type` are resolved with.
