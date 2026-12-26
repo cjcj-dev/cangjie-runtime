@@ -38,6 +38,7 @@ struct EhRaiseServices {
     static uint64_t TraceOpen(uint64_t, uint64_t);
     static uint64_t TraceClose(uint64_t, uint64_t);
     static uint64_t NoPending(uint64_t, uint64_t);
+    static uint64_t DispatchUncaught(uint64_t, uint64_t);
 };
 #endif
 

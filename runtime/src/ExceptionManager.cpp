@@ -5,6 +5,8 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 #include <cerrno>
 #include <cinttypes>
+#include <new>
+#include <string>
 #include "RuntimeConfig.h"
 #ifndef _WIN64
 #include <sys/wait.h>
@@ -580,12 +582,53 @@ uint64_t EhRaiseServices::DumpFrame(uint64_t element, uint64_t)
 
 uint64_t EhRaiseServices::TraceOpen(uint64_t, uint64_t)
 {
-    return reinterpret_cast<uint64_t>(new std::vector<StackTraceElement>());
+    auto* trace = new (std::nothrow) std::vector<StackTraceElement>();
+    return reinterpret_cast<uint64_t>(trace);
 }
 
 uint64_t EhRaiseServices::TraceClose(uint64_t trace, uint64_t)
 {
     delete reinterpret_cast<std::vector<StackTraceElement>*>(trace);
+    return 0;
+}
+
+uint64_t EhRaiseServices::DispatchUncaught(uint64_t, uint64_t trace)
+{
+    auto handler = Runtime::Current().GetExceptionManager().GetUncaughtExceptionHandler().uncaughtTask;
+    if (!handler) {
+        return 0;
+    }
+
+    auto& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
+    MObject* exceptionObject = eWrapper.GetExceptionRef();
+    MangleNameHelper helper(exceptionObject->GetTypeInfo()->GetName());
+    CString clsName(helper.GetSimpleClassName());
+    CString exceptionMsg(eWrapper.GetExceptionMessage());
+    CString exceptionStack;
+    if (trace != 0) {
+        const auto* stackTrace = reinterpret_cast<const std::vector<StackTraceElement>*>(trace);
+        for (const auto& ste : *stackTrace) {
+            exceptionStack += "\t at ";
+            exceptionStack += ste.className.Str();
+            exceptionStack += (ste.className.Length() > 0 ? "." : "");
+            exceptionStack += ste.methodName.Str();
+            exceptionStack += "(";
+            exceptionStack += ste.fileName.Str();
+            exceptionStack += ":";
+            exceptionStack += std::to_string(ste.lineNumber).c_str();
+            exceptionStack += ")\n";
+        }
+    }
+
+    const char* summary = "Uncaught exception was found.";
+    CJErrorObject errObj = { clsName.Str(), exceptionMsg.Str(), exceptionStack.Str() };
+    // ClearInfo clears the throwing-SOF marker; recover the guard first so the handler
+    // cannot observe an expanded guard after the marker has been cleared.
+    if (eWrapper.IsThrowingSOFE()) {
+        Mutator::GetMutator()->StackGuardRecover();
+    }
+    eWrapper.ClearInfo();
+    handler(summary, errObj);
     return 0;
 }
 

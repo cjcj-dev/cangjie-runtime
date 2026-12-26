@@ -125,6 +125,7 @@ struct EhFrameTable {
     EhHook traceOpen;
     EhHook traceClose;
     EhHook noPending;
+    EhHook dispatchUncaught;
 };
 
 enum class EhReport : uint64_t {
@@ -505,7 +506,7 @@ struct EhLayoutCheck {
         static_assert(offsetof(ExceptionWrapper, message) == 104);
         static_assert(offsetof(ExceptionWrapper, messageLength) == 112);
     }
-    static_assert(sizeof(EhFrameTable) == 552);
+    static_assert(sizeof(EhFrameTable) == 560);
     static_assert(offsetof(EhFrameTable, exclusiveFull) == 8);
     static_assert(offsetof(EhFrameTable, exclusive) == 16);
     static_assert(offsetof(EhFrameTable, c2n) == 32);
@@ -567,6 +568,7 @@ struct EhLayoutCheck {
     static_assert(offsetof(EhFrameTable, traceOpen) == 528);
     static_assert(offsetof(EhFrameTable, traceClose) == 536);
     static_assert(offsetof(EhFrameTable, noPending) == 544);
+    static_assert(offsetof(EhFrameTable, dispatchUncaught) == 552);
 };
 #pragma clang diagnostic pop
 
@@ -671,6 +673,7 @@ void BindEhFrameTable()
         EhRaiseServices::TraceOpen,
         EhRaiseServices::TraceClose,
         EhRaiseServices::NoPending,
+        EhRaiseServices::DispatchUncaught,
     };
     _CN5rt_eh16ehBindFrameTableHm(reinterpret_cast<uint64_t>(&table));
 }
