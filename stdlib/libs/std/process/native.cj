@@ -290,8 +290,8 @@ func nativeRemoveEnv(name: CString): Int32 {
     return ret
 }
 
-// std.process needs its own binding to the runtime symbol also declared in std.core.
-@When[backend == "cjnative"]
+// The wasm runtime exposes argv through its C entry point.
+@When[backend != "cjnative" || os == "WASI" || arch == "wasm32"]
 @FastNative
 foreign func CJ_MRT_GetCommandLineArgs(): CPointer<CPointer<UInt8>> // cjlint-ignore !G.FUN.03
 

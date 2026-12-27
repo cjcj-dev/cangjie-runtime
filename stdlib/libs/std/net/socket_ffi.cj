@@ -38,7 +38,7 @@ internal func checkDatagramSingleSendSize(payloadSize: Int64, maxDatagramSize: I
     }
 }
 /**
- * CJ_SockCreate domain
+ * SocketRuntime.create domain
  */
 const AF_INET: Int16 = 2
 @When[os != "Windows" && os != "macOS" && os != "iOS"]
@@ -59,7 +59,7 @@ const AF_UNIX: Int16 = 1
 const AF_INET6: Int16 = 30
 
 /**
- * CJ_SockCreate type
+ * SocketRuntime.create type
  */
 let SOCKET_STREAM: Int32 = 1
 let SOCKET_DGRAM: Int32 = 2
@@ -260,38 +260,12 @@ struct SockKeepAliveCfgS {
     }
 }
 
-foreign {
-    func CJ_SockErrnoGet(): Int32
-
-    func CJ_SockKeepAliveSet(sock: Int64, cfg: CPointer<SockKeepAliveCfgS>): Int32
-
-    func CJ_SockOptionSet(sock: Int64, level: Int32, optname: Int32, optval: CPointer<Unit>, oplen: Int32): Int32
-
-    func CJ_SockOptionGet(
-        sock: Int64,
-        level: Int32,
-        optname: Int32,
-        optval: CPointer<Unit>,
-        oplen: CPointer<Int32>
-    ): Int32
-
-    func CJ_SOCKET_GetErrMessage(errno: Int32): CString
-
-    func CJ_GetOptionInt(sock: Int64, level: Int32, optname: Int32): Int32
-
-    func CJ_SetOptionInt(sock: Int64, level: Int32, optname: Int32, optval: Int32): Int32
-    // raw socket
-    func CJ_RawAddressCreate(arr: CPointer<Byte>, size: UInt32): CPointer<SockAddr>
-
-    func CJ_RawAddressLenGet(addrPtr: CPointer<SockAddr>): UInt32
-
-    func CJ_RawAddressDestroy(addrPtr: CPointer<SockAddr>): Unit
-}
+foreign func CJ_SOCKET_GetErrMessage(errno: Int32): CString
 
 func getAddrPointer(addr: Array<Byte>): (CPointerHandle<Byte>, CPointer<SockAddr>) {
     unsafe {
         let handle = acquireArrayRawData(addr)
-        let addrPtr = CJ_RawAddressCreate(handle.pointer, UInt32(addr.size))
+        let addrPtr = SocketRuntime.rawAddressCreate(handle.pointer, UInt32(addr.size))
         if (addrPtr.isNull()) {
             releaseArrayRawData(handle)
             throw SocketException("Failed to allocate memory.")
@@ -303,14 +277,14 @@ func getAddrPointer(addr: Array<Byte>): (CPointerHandle<Byte>, CPointer<SockAddr
 func releaseAddrPointer(handle: CPointerHandle<Byte>, addrPtr: CPointer<SockAddr>): Unit {
     unsafe {
         releaseArrayRawData(handle)
-        CJ_RawAddressDestroy(addrPtr)
+        SocketRuntime.rawAddressDestroy(addrPtr)
     }
 }
 
 /**
  * Copy the source/peer address written by the kernel into the private buffer
  * held by `addrPtr` back into the caller's array.
- * `CJ_RawAddressCreate` only copies the array contents into a private buffer
+ * `SocketRuntime.rawAddressCreate` only copies the array contents into a private buffer
  * (copy-in). Syscalls that report an address back (recvfrom/accept) write it
  * into that private buffer, so without this copy-out step the caller would
  * always observe all-zero bytes. Must be invoked after the syscall and before

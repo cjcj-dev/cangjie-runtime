@@ -15,41 +15,8 @@
 #include <sys/types.h>
 #endif
 
-#include <stdbool.h>
 #include <stdlib.h>
-#include "securec.h"
-#include "utils.h"
-
-#ifdef __linux__
-#include <errno.h>
-
-// Use the AIO handle parser so the descriptor layout stays private to the runtime.
-enum { SOCK_HANDLE_CONNECTION = 2 };
-extern int CJ_SockHandleParse(long long sock, int expect, unsigned int* netType, int* fd);
-extern void CJ_SockErrnoSet(int err);
-
-// SocketHolder keeps the descriptor live. Let the caller release the array
-// before waiting for readiness instead of spinning with a pinned buffer.
-int32_t CJ_SOCKET_TcpRecvNonBlock(int64_t sock, uint8_t* buf, uint32_t len)
-{
-    unsigned int netType;
-    int fd;
-    if (CJ_SockHandleParse(sock, SOCK_HANDLE_CONNECTION, &netType, &fd) != 0) {
-        return -1;
-    }
-    ssize_t count;
-    do {
-        count = recv(fd, buf, len, MSG_DONTWAIT);
-    } while (count < 0 && errno == EINTR);
-    if (count < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            return -2; // TCP_WOULD_BLOCK
-        }
-        CJ_SockErrnoSet(errno);
-    }
-    return (int32_t)count;
-}
-#endif
+#include <string.h>
 
 #define BUF_SIZE 200
 
@@ -89,58 +56,7 @@ extern char* CJ_SOCKET_GetErrMessage(int n)
 }
 #endif
 
-extern int32_t CJ_GetOptionInt(int64_t sock, int32_t level, int32_t optname)
-{
-    int32_t optval = 0; // windows may update bytes only partially leaving garbage so we have to pass 0 here
-    int optlen = (int)sizeof(optval);
-    int32_t ret = CJ_SockOptionGet(sock, level, optname, &optval, &optlen);
-    if (ret != 0) {
-        return -1;
-    }
-    return optval;
-}
-
-extern int32_t CJ_SetOptionInt(int64_t sock, int32_t level, int32_t optname, int32_t optval)
-{
-    int optlen = (int)sizeof(optval);
-    int32_t ret = CJ_SockOptionSet(sock, level, optname, &optval, optlen);
-    return ret;
-}
-
 extern struct sockaddr* CJ_SOCKET_GetAddrFromAddrinfo(const struct addrinfo* info)
 {
     return info->ai_addr;
-}
-
-extern struct SockAddr* CJ_RawAddressCreate(struct sockaddr_storage* arr, socklen_t size)
-{
-    struct SockAddr* sockaddr = malloc(sizeof(struct SockAddr));
-    if (sockaddr == NULL) {
-        return NULL;
-    }
-    sockaddr->sockaddr = malloc(size);
-    if (sockaddr->sockaddr == NULL) {
-        free(sockaddr);
-        return NULL;
-    }
-    memcpy_s(sockaddr->sockaddr, size, arr, size);
-    sockaddr->addrLen = size;
-    return sockaddr;
-}
-
-extern socklen_t CJ_RawAddressLenGet(struct SockAddr* addrPtr)
-{
-    return addrPtr->addrLen;
-}
-
-extern void CJ_RawAddressDestroy(struct SockAddr* addrPtr)
-{
-    if (addrPtr != NULL) {
-        if (addrPtr->sockaddr != NULL) {
-            free(addrPtr->sockaddr);
-            addrPtr->sockaddr = NULL;
-        }
-        free(addrPtr);
-    }
-    return;
 }

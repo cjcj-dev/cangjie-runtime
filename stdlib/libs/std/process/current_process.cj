@@ -8,6 +8,9 @@
 
 package std.process
 
+@When[backend == "cjnative" && os != "WASI" && arch != "wasm32"]
+import rt_api.rtApiCmdArgsGet
+
 import std.collection.*
 import std.fs.*
 import std.io.*
@@ -22,6 +25,9 @@ let mtx: Mutex = Mutex()
 @When[backend == "cjnative"]
 func getCommandLineArgsFromRuntime(): CPointer<CPointer<UInt8>> {
     unsafe {
+        @When[backend == "cjnative" && os != "WASI" && arch != "wasm32"]
+        let argv = CPointer<CPointer<UInt8>>(CPointer<UInt8>() + Int64(rtApiCmdArgsGet()))
+        @When[backend != "cjnative" || os == "WASI" || arch == "wasm32"]
         let argv = CJ_MRT_GetCommandLineArgs()
         return if (argv.isNull()) {
             argv

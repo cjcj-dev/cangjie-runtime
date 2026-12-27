@@ -9,16 +9,9 @@ if(TRIPLE MATCHES "^wasm32-(wasip[23])$")
     return()
 endif()
 
-if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-    file(
-        GLOB
-        net_ffi_src
-        utils.c
-        socket_buffer.c)
-endif()
-
+# Native socket buffers and I/O live in rt_net. Only DNS and error formatting need C.
 set(libname cangjie-std-netFFI)
-add_library(${libname}-objs OBJECT ${net_ffi_src})
+add_library(${libname}-objs OBJECT utils.c)
 target_compile_options(${libname}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 
 string(TOLOWER ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND} output_cj_lib_dir)

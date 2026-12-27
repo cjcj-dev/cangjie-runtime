@@ -50,10 +50,11 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
                 throw e
             }
             try {
+                let remotePtr = CPointer<SockAddr>(inout cRemote)
                 match (timeout) {
-                    case None => CJ_MRT_SockConnect(handle, cLocal, inout cRemote)
-                    case Some(timeout) => CJ_MRT_SockConnectTimeout(handle, cLocal, inout cRemote,
-                        toDopraTimeout(timeout))
+                    case None => SocketRuntime.connect(handle, cLocal, remotePtr)
+                    case Some(timeout) =>
+                        SocketRuntime.connectTimeout(handle, cLocal, remotePtr, toDopraTimeout(timeout))
                 }
             } finally {
                 cRemote.free()
@@ -88,7 +89,7 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
     }
 
     public override func disconnect(): Unit {
-        let rc = unsafe { CJ_MRT_SockDisconnect(handle, isIPv6) }
+        let rc = unsafe { SocketRuntime.disconnect(handle, isIPv6) }
         if (rc != 0) {
             throw SocketException("Socket disconnect() failed.")
         }
@@ -111,7 +112,7 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
             cLocal.write(SockAddr(address))
 
             let newHandle = try {
-                CJ_MRT_SockBind(handle, cLocal, backlogSize ?? -1)
+                SocketRuntime.bind(handle, cLocal, backlogSize ?? -1)
             } finally {
                 if (cLocal.isNotNull()) {
                     let buffer = cLocal.read()
@@ -136,9 +137,10 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         var address = ensureAddress()
 
         unsafe {
+            let addrPtr = CPointer<SockAddr>(inout address)
             let accepted = match (timeout) {
-                case Some(timeout) => CJ_MRT_SockAcceptTimeout(handle, inout address, toDopraTimeout(timeout))
-                case None => CJ_MRT_SockAccept(handle, inout address)
+                case Some(timeout) => SocketRuntime.acceptTimeout(handle, addrPtr, toDopraTimeout(timeout))
+                case None => SocketRuntime.accept(handle, addrPtr)
             }
 
             if (accepted == -1) {
@@ -172,7 +174,7 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
     public open override func shutdown(): Unit {
         // we don't need special synchronization here because nether shutdown
         // nor dispose are never invoked concurrently
-        unsafe { CJ_MRT_SockShutdown(handle) }
+        unsafe { SocketRuntime.shutdown(handle) }
     }
 
     public override func detectLocalAddress(): ?SocketAddress {
@@ -208,12 +210,12 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         }
         length32.write((Int32(valueLength.read())))
 
-        let rc = CJ_SockOptionGet(handle, level, option, value, length32)
+        let rc = SocketRuntime.optionGet(handle, level, option, value, length32)
         valueLength.write(UIntNative(length32.read()))
         LibC.free(length32)
 
         if (rc != 0) {
-            let message = formatError(CJ_SockErrnoGet())
+            let message = formatError(SocketRuntime.errnoGet())
             throw SocketException("Failed to get socket option '${option}': ${message}.")
         }
     }
@@ -230,9 +232,9 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         value: CPointer<Unit>,
         valueLength: UIntNative
     ): Unit {
-        let rc = CJ_SockOptionSet(handle, level, option, value, Int32(valueLength))
+        let rc = SocketRuntime.optionSet(handle, level, option, value, Int32(valueLength))
         if (rc != 0) {
-            let message = formatError(CJ_SockErrnoGet())
+            let message = formatError(SocketRuntime.errnoGet())
             throw SocketException("Failed to set socket option '${option}': ${message}.")
         }
     }
@@ -248,9 +250,9 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         option: Int32
     ): IntNative {
         unsafe {
-            let rc = IntNative(CJ_GetOptionInt(handle, level, option))
+            let rc = IntNative(SocketRuntime.getOptionInt(handle, level, option))
             if (rc == -1) {
-                let message = formatError(CJ_SockErrnoGet())
+                let message = formatError(SocketRuntime.errnoGet())
                 throw SocketException("Failed to get socket option '${option}': ${message}.")
             }
             return rc
@@ -269,9 +271,9 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         value: IntNative
     ): Unit {
         unsafe {
-            let rc = CJ_SetOptionInt(handle, level, option, Int32(value))
+            let rc = SocketRuntime.setOptionInt(handle, level, option, Int32(value))
             if (rc != 0) {
-                let message = formatError(CJ_SockErrnoGet())
+                let message = formatError(SocketRuntime.errnoGet())
                 throw SocketException("Failed to set socket option '${option}': ${message}.")
             }
         }
@@ -301,11 +303,11 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
                 throw SocketException("Failed to malloc SockKeepAliveCfgS.")
             }
             pConfig.write(cfg)
-            let retCode = CJ_SockKeepAliveSet(handle, pConfig)
+            let retCode = SocketRuntime.keepAliveSet(handle, pConfig)
             LibC.free(pConfig)
 
             if (retCode != 0) {
-                return CJ_SockErrnoGet()
+                return SocketRuntime.errnoGet()
             }
         }
 
@@ -349,7 +351,7 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
                 if (netName.value.isNull()) {
                     throw SocketException("MallocCString failed.")
                 }
-                let handle = CJ_MRT_SockCreate(domain.val, sockType.val, ProtocolType.Unspecified.val, netName.value)
+                let handle = SocketRuntime.create(domain.val, sockType.val, ProtocolType.Unspecified.val, netName.value)
                 if (handle == -1) {
                     socketProcessErrno(ErrnoLabel.CreateSock)
                 }
@@ -399,13 +401,13 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         unsafe {
             let handleTmp = handle
             let bufCp = acquireArrayRawData(buffer)
-            let written = CJ_MRT_SockSendNonBlock(handleTmp, bufCp.pointer + offset, UInt32(batchSize), 0)
+            let written = SocketRuntime.sendNonBlock(handleTmp, bufCp.pointer + offset, UInt32(batchSize), 0)
             releaseArrayRawData(bufCp)
 
             match {
                 case written > 0 => BytesTransferred(UInt32(written))
                 case written == 0 => throw SocketException("Failed to write: socket made no progress.")
-                case CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN => RetryAgain
+                case SocketRuntime.errnoGet() == ERRNO_SOCK_EAGAIN => RetryAgain
                 case _ => socketProcessErrno(ErrnoLabel.Write)
             }
         }
@@ -428,9 +430,9 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
                 }
 
                 let waitCode = match (deadline) {
-                    case None => CJ_MRT_SockWaitSend(handle)
+                    case None => SocketRuntime.waitSend(handle)
                     case Some(deadline) =>
-                        CJ_MRT_SockWaitSendTimeout(handle,
+                        SocketRuntime.waitSendTimeout(handle,
                             toDopraTimeout(remainingTimeout(deadline, ErrnoLabel.Write)))
                 }
 
@@ -462,13 +464,13 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             }
 
             let bufCp = acquireArrayRawData(buffer)
-            let result = CJ_MRT_SockRecvNonBlock(handleTmp, bufCp.pointer, UInt32(size), 0)
+            let result = SocketRuntime.recvNonBlock(handleTmp, bufCp.pointer, UInt32(size), 0)
             releaseArrayRawData(bufCp)
 
             match {
                 case result > 0 => DopraAsyncResult.BytesTransferred(UInt32(result))
                 case result == 0 => DopraAsyncResult.EOF
-                case CJ_SockErrnoGet() == ERRNO_SOCK_EAGAIN => DopraAsyncResult.RetryAgain
+                case SocketRuntime.errnoGet() == ERRNO_SOCK_EAGAIN => DopraAsyncResult.RetryAgain
                 case _ => socketProcessErrno(ErrnoLabel.Read)
             }
         }
@@ -489,9 +491,9 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
                     case RetryAgain => ()
                 }
                 let waitCode = match (deadline) {
-                    case None => CJ_MRT_SockWaitRecv(handle)
+                    case None => SocketRuntime.waitRecv(handle)
                     case Some(deadline) =>
-                        CJ_MRT_SockWaitRecvTimeout(handle,
+                        SocketRuntime.waitRecvTimeout(handle,
                             toDopraTimeout(remainingTimeout(deadline, ErrnoLabel.Read)))
                 }
 
@@ -519,7 +521,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 
     public override unsafe func dispose(): Unit {
         address?.free()
-        CJ_MRT_SockClose(handle)
+        SocketRuntime.close(handle)
         handle = -1
     }
 
@@ -535,10 +537,10 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 }
 
 class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
-    private let socketBufferPtr: CPointer<SocketBuffer>
+    private let socketBufferPtr: SocketBufferPtr
 
     private init(
-        socketBufferPtr: CPointer<SocketBuffer>,
+        socketBufferPtr: SocketBufferPtr,
         _handle: AtomicInt64
     ) {
         super(_handle)
@@ -547,7 +549,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
 
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
         // SEC-209 fix: one deadline for the whole write call, computed once by deadlineFrom.
-        // Retries of CJ_SOCKET_BufferWrite below get the remaining time of this deadline
+        // Retries of SocketBuffers.write below get the remaining time of this deadline
         // instead of a full fresh timeout, so a peer that drains data slowly cannot extend
         // a single write call indefinitely (Slowloris DoS). Duration.Zero keeps a
         // non-blocking attempt for every call: each retry either makes progress or throws.
@@ -567,7 +569,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
                 // bufCp.pointer copy to socketBufferPtr
-                copyLen = CJ_SOCKET_BufferWCopy(socketBufferPtr, bufCp.pointer + writeToBufferSize,
+                copyLen = SocketBuffers.copyIn(socketBufferPtr, bufCp.pointer + writeToBufferSize,
                     Int64(SOCK_WRITE_BUFFER_SIZE), Int32(bufferOnceSize))
                 releaseArrayRawData(bufCp)
             }
@@ -587,7 +589,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
                     remainingTimeoutNanos(deadline, ErrnoLabel.Write)
                 }
                 let writeLen = unsafe {
-                    CJ_SOCKET_BufferWrite(socketBufferPtr, UIntNative(bufferSentSize),
+                    SocketBuffers.write(socketBufferPtr, UIntNative(bufferSentSize),
                         Int32(bufferOnceSize - bufferSentSize), timeoutNano, 0)
                 }
                 if (writeLen == 0) {
@@ -602,7 +604,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
 
     public override func read(buffer: Array<UInt8>, timeout: ?Duration): ?Int64 {
         let timeoutNano = timeout?.toNanoseconds() ?? -1
-        let readLen: Int32 = unsafe { CJ_SOCKET_BufferRead(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, 0) } // offset 0
+        let readLen: Int32 = unsafe { SocketBuffers.read(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, 0) }
         if (readLen < 0) {
             socketProcessErrno(ErrnoLabel.Read)
         }
@@ -613,7 +615,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
                 // socketBufferPtr copy to bufCp.pointer
-                copyLen = CJ_SOCKET_BufferRCopy(socketBufferPtr, bufCp.pointer, buffer.size, readLen)
+                copyLen = SocketBuffers.copyOut(socketBufferPtr, bufCp.pointer, buffer.size, readLen)
                 releaseArrayRawData(bufCp)
             }
             if (copyLen == 0) {
@@ -630,7 +632,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         let buffer = try {
             createBuffer(h, net)
         } catch (e: Exception) {
-            unsafe { CJ_MRT_SockClose(h) }
+            unsafe { SocketRuntime.close(h) }
             throw e
         }
         return DopraOtherSocketImpl(buffer, AtomicInt64(h))
@@ -644,7 +646,8 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             var addr = SockAddr()
             try {
                 let timeoutNano = timeout?.toNanoseconds() ?? -1
-                let r = CJ_SOCKET_BufferRecvFrom(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, inout addr, 0)
+                let r = SocketBuffers.recvFrom(socketBufferPtr, 0, Int32(buffer.size), timeoutNano,
+                    CPointer<SockAddr>(inout addr), 0)
                 if (r < 0) {
                     socketProcessErrno(ErrnoLabel.Read)
                 }
@@ -662,7 +665,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             // socketBufferPtr copy to bufCp.pointer
             // MSG_TRUNC can report the original datagram size. Only its prefix was received.
             let copied = Int32(min(Int64(readLen), buffer.size))
-            copyLen = CJ_SOCKET_BufferRCopy(socketBufferPtr, bufCp.pointer, buffer.size, copied)
+            copyLen = SocketBuffers.copyOut(socketBufferPtr, bufCp.pointer, buffer.size, copied)
             releaseArrayRawData(bufCp)
             if (copyLen < 0) {
                 throw SocketException("Failed to receive data: socket copy error.")
@@ -680,7 +683,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
      */
     public override func send(buffer: Array<Byte>, timeout: ?Duration, destination: SocketAddress): Int64 {
         if (buffer.size == 0) {
-            // Reject an empty payload explicitly. Otherwise it reaches CJ_SOCKET_BufferWCopy,
+            // Reject an empty payload explicitly. Otherwise it reaches SocketBuffers.copyIn,
             // which returns 0 for an empty copy size, a value indistinguishable from a closed
             // socket, and would be misreported as "Socket is already closed".
             throw SocketException("Cannot send an empty payload to a datagram socket.")
@@ -689,7 +692,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         unsafe {
             let bufCp = acquireArrayRawData(buffer)
             // bufCp.pointer copy to socketBufferPtr
-            copyLen = CJ_SOCKET_BufferWCopy(socketBufferPtr, bufCp.pointer, Int64(SOCK_WRITE_BUFFER_SIZE),
+            copyLen = SocketBuffers.copyIn(socketBufferPtr, bufCp.pointer, Int64(SOCK_WRITE_BUFFER_SIZE),
                 Int32(buffer.size))
             releaseArrayRawData(bufCp)
         }
@@ -702,7 +705,8 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
                 var addr = SockAddr(destination)
 
                 let timeoutNano = timeout?.toNanoseconds() ?? -1
-                let r = CJ_SOCKET_BufferSendto(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, inout addr, 0)
+                let r = SocketBuffers.sendTo(socketBufferPtr, 0, Int32(buffer.size), timeoutNano,
+                    CPointer<SockAddr>(inout addr), 0)
                 addr.free()
                 r
             }
@@ -721,7 +725,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
 
     public override unsafe func dispose(): Unit {
         address?.free()
-        CJ_SOCKET_BufferClose(socketBufferPtr, handle) // does CJ_MRT_SockClose inside
+        SocketBuffers.close(socketBufferPtr, handle)
     }
 
     public static redef func create(
@@ -733,19 +737,19 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         let buffer = try {
             createBuffer(handle, net)
         } catch (e: Exception) {
-            unsafe { CJ_MRT_SockClose(handle) }
+            unsafe { SocketRuntime.close(handle) }
             throw e
         }
 
         return DopraOtherSocketImpl(buffer, AtomicInt64(handle))
     }
 
-    private static func createBuffer(handle: Int64, net: SocketNet): CPointer<SocketBuffer> {
+    private static func createBuffer(handle: Int64, net: SocketNet): SocketBufferPtr {
         // Both buffer sizes must be SOCK_WRITE_BUFFER_SIZE for UDP/UNIX:
         // - wBufSize: the stream write loop chunks payloads by SOCK_WRITE_BUFFER_SIZE
-        //   and CJ_SOCKET_BufferWCopy rejects copyLen larger than wBufSize.
+        //   and SocketBuffers.copyIn rejects copyLen larger than wBufSize.
         // - rBufSize: a 65536-byte datagram can now be sent as a single packet,
-        //   but CJ_SOCKET_ClampWindowSize caps each recv at rBufSize, and POSIX
+        //   but the buffer caps each recv at rBufSize, and POSIX
         //   recv silently discards the tail of a truncated datagram.
         let readBufferSize = match (net) {
             case TCP => SOCK_READ_BUFFER_SIZE
@@ -753,7 +757,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         }
         let writeBufferSize = SOCK_WRITE_BUFFER_SIZE
 
-        let buffer = unsafe { CJ_SOCKET_BufferInit(handle, readBufferSize, writeBufferSize) }
+        let buffer = unsafe { SocketBuffers.create(handle, readBufferSize, writeBufferSize) }
         if (buffer.isNull()) {
             throw SocketException("Failed to create socket buffer.")
         }
@@ -762,17 +766,9 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     }
 
     protected override func onHandleReplaced(newHandle: Int64): Unit {
-        // Replace ONLY the handle field, atomically. The previous implementation
-        // copied the whole SocketBuffer C struct (read -> set handle -> write
-        // back), which also rewrote the `count` REFCOUNT with a stale snapshot.
-        // SocketHolder allows a read{} session (receiveFrom: native
-        // CJ_SocketIncreaseRef, possibly blocked in recvfrom) to run concurrently
-        // with this write{} session (connect): an increment landing between the
-        // whole-struct read and write was silently discarded, so the reader's own
-        // CJ_SocketDecreaseRef then freed the SocketBuffer while this socket was
-        // still alive. Every subsequent operation was use-after-free and the
-        // process crashed with heap corruption (SIGSEGV/SIGABRT).
-        unsafe { CJ_SOCKET_BufferSetHandle(socketBufferPtr, newHandle) }
+        // A concurrent receiveFrom may hold a buffer reference. Atomically update
+        // only the handle so that a stale reference count cannot free the buffer.
+        unsafe { SocketBuffers.setHandle(socketBufferPtr, newHandle) }
     }
 }
 

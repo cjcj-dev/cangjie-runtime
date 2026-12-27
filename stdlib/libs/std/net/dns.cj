@@ -12,6 +12,9 @@ import std.binary.SwapEndianOrder
 import std.collection.HashSet
 import std.sort.sort
 
+@When[backend == "cjnative" && os == "Windows" && arch != "wasm32"]
+import rt_net.netSockWinInit
+
 const AI_PASSIVE: Int32 = 0x00000001i32
 const AI_ALL: Int32 = 0x00000100
 const DOMAIN_MAX_LEN = 255
@@ -59,15 +62,12 @@ func isDomainValid(domainStr: String): Bool {
     return true
 }
 
-@When[os == "Windows"]
-foreign func CJ_SockWinInit(): Unit
-
-@When[os == "Windows"]
+@When[backend == "cjnative" && os == "Windows" && arch != "wasm32"]
 func ensureWinsockInitialized(): Unit {
-    unsafe { CJ_SockWinInit() }
+    let _ = netSockWinInit()
 }
 
-@When[os != "Windows"]
+@When[backend != "cjnative" || os != "Windows" || arch == "wasm32"]
 func ensureWinsockInitialized(): Unit {}
 
 // Check whether the part is a hexadecimal number accepted by inet_aton,

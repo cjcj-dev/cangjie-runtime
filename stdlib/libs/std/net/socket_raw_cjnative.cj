@@ -115,7 +115,7 @@ public class RawSocket {
     public init(domain: SocketDomain, `type`: SocketType, protocol: ProtocolType) {
         unsafe {
             let cNet = LibC.mallocCString("raw")
-            var sockFd = CJ_MRT_SockCreate(domain.val, `type`.val, protocol.val, cNet)
+            var sockFd = SocketRuntime.create(domain.val, `type`.val, protocol.val, cNet)
             LibC.free(cNet)
             if (sockFd < 0) {
                 socketProcessErrno(ErrnoLabel.CreateSock)
@@ -150,7 +150,7 @@ public class RawSocket {
      */
     public func listen(backlog: Int32): Unit {
         throwIfClosed()
-        let sockFd = unsafe { CJ_MRT_SockListen(this.sockFd, backlog) }
+        let sockFd = unsafe { SocketRuntime.listen(this.sockFd, backlog) }
         if (sockFd < 0) {
             socketProcessErrno(ErrnoLabel.Listen)
         }
@@ -180,9 +180,9 @@ public class RawSocket {
         let remoteAddr = Array<Byte>(size, repeat: 0)
         let (handle, addrPtr) = getAddrPointer(remoteAddr)
         let sockFd = if (val < 0) {
-            unsafe { CJ_MRT_SockAccept(this.sockFd, addrPtr) }
+            unsafe { SocketRuntime.accept(this.sockFd, addrPtr) }
         } else {
-            unsafe { CJ_MRT_SockAcceptTimeout(this.sockFd, addrPtr, UInt64(val)) }
+            unsafe { SocketRuntime.acceptTimeout(this.sockFd, addrPtr, UInt64(val)) }
         }
         if (sockFd >= 0) {
             copyOutAddr(addrPtr, remoteAddr)
@@ -308,9 +308,9 @@ public class RawSocket {
      */
     public unsafe func setSocketOption(level: Int32, option: Int32, value: CPointer<Byte>, len: Int32): Unit {
         throwIfClosed()
-        let ret = CJ_SockOptionSet(this.sockFd, level, option, CPointer<Unit>(value), len)
+        let ret = SocketRuntime.optionSet(this.sockFd, level, option, CPointer<Unit>(value), len)
         if (ret != 0) {
-            let message = formatError(CJ_SockErrnoGet())
+            let message = formatError(SocketRuntime.errnoGet())
             throw SocketException("Failed to set socket option '${option}': ${message}.")
         }
     }
@@ -327,9 +327,9 @@ public class RawSocket {
      */
     public unsafe func getSocketOption(level: Int32, option: Int32, value: CPointer<Byte>, len: CPointer<Int32>): Unit {
         throwIfClosed()
-        let ret = CJ_SockOptionGet(this.sockFd, level, option, CPointer<Unit>(value), len)
+        let ret = SocketRuntime.optionGet(this.sockFd, level, option, CPointer<Unit>(value), len)
         if (ret != 0) {
-            let message = formatError(CJ_SockErrnoGet())
+            let message = formatError(SocketRuntime.errnoGet())
             throw SocketException("Failed to get socket option '${option}': ${message}.")
         }
     }
@@ -342,7 +342,7 @@ public class RawSocket {
 
     private func getLocalAddress(): RawAddress {
         throwIfClosed()
-        let addr = getAddress(this.sockFd, CJ_MRT_SockLocalAddrGet, "local")
+        let addr = getAddress(this.sockFd, local: true)
         let localAddr = unsafe { addr.toRawAddress() }
         unsafe { addr.free() }
         return localAddr
@@ -350,7 +350,7 @@ public class RawSocket {
 
     private func getPeerAddress(): RawAddress {
         throwIfClosed()
-        let addr = getAddress(this.sockFd, CJ_MRT_SockPeerAddrGet, "remote")
+        let addr = getAddress(this.sockFd, local: false)
         let peerAddr = unsafe { addr.toRawAddress() }
         unsafe { addr.free() }
         return peerAddr
@@ -367,7 +367,7 @@ class RawSocketImpl {
 
     func bind(addr: RawAddress): Unit {
         let (handle, addrPtr) = getAddrPointer(addr.addr)
-        let sockFd = unsafe { CJ_MRT_SockBind(this.sockFd, addrPtr, 0) }
+        let sockFd = unsafe { SocketRuntime.bind(this.sockFd, addrPtr, 0) }
         releaseAddrPointer(handle, addrPtr)
         if (sockFd < 0) {
             socketProcessErrno(ErrnoLabel.Bind)
@@ -379,9 +379,9 @@ class RawSocketImpl {
         let (handle, remotePtr) = getAddrPointer(addr.addr)
         let localPtr = CPointer<SockAddr>()
         let sockFd = if (timeout < 0) {
-            unsafe { CJ_MRT_SockConnect(this.sockFd, localPtr, remotePtr) }
+            unsafe { SocketRuntime.connect(this.sockFd, localPtr, remotePtr) }
         } else {
-            unsafe { CJ_MRT_SockConnectTimeout(this.sockFd, localPtr, remotePtr, UInt64(timeout)) }
+            unsafe { SocketRuntime.connectTimeout(this.sockFd, localPtr, remotePtr, UInt64(timeout)) }
         }
         releaseAddrPointer(handle, remotePtr)
         if (sockFd < 0) {
@@ -405,7 +405,7 @@ class RawSocketImpl {
             unsafe {
                 let (handle, addrPtr) = getAddrPointer(addr)
                 let bufCp = acquireArrayRawData(buffer)
-                sentSize = CJ_MRT_SockSendtoNonBlock(
+                sentSize = SocketRuntime.sendToNonBlock(
                     this.sockFd,
                     bufCp.pointer + totalSent,
                     UInt32(sizeToSend),
@@ -440,7 +440,7 @@ class RawSocketImpl {
             var writeResult: Int32 = 0
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
-                writeResult = CJ_MRT_SockSendNonBlock(
+                writeResult = SocketRuntime.sendNonBlock(
                     sockFd,
                     bufCp.pointer + bytesWritten,
                     UInt32(currentChunk),
@@ -472,7 +472,7 @@ class RawSocketImpl {
             unsafe {
                 let (handle, addrPtr) = getAddrPointer(addrArr)
                 let bufCp = acquireArrayRawData(buffer)
-                recvSize = CJ_MRT_SockRecvfromNonBlock(sockFd, bufCp.pointer, UInt32(buffer.size), flags, addrPtr)
+                recvSize = SocketRuntime.recvFromNonBlock(sockFd, bufCp.pointer, UInt32(buffer.size), flags, addrPtr)
                 releaseArrayRawData(bufCp)
                 if (recvSize >= 0) {
                     copyOutAddr(addrPtr, addrArr)
@@ -501,7 +501,7 @@ class RawSocketImpl {
         while (true) {
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
-                recvSize = CJ_MRT_SockRecvNonBlock(sockFd, bufCp.pointer, UInt32(buffer.size), flags)
+                recvSize = SocketRuntime.recvNonBlock(sockFd, bufCp.pointer, UInt32(buffer.size), flags)
                 releaseArrayRawData(bufCp)
                 if (recvSize > 0) {
                     break
@@ -517,7 +517,7 @@ class RawSocketImpl {
 
     func processSendResult(deadline: ?MonoTime): Unit {
         unsafe {
-            if (CJ_SockErrnoGet() != ERRNO_SOCK_EAGAIN) {
+            if (SocketRuntime.errnoGet() != ERRNO_SOCK_EAGAIN) {
                 socketProcessErrno(ErrnoLabel.Write)
             } else {
                 // Compute the remaining budget only after ruling out real socket errors, so a
@@ -525,9 +525,9 @@ class RawSocketImpl {
                 // ECONNRESET with a timeout exception.
                 let timeout = remainingTimeoutNanos(deadline, ErrnoLabel.Write)
                 let waitCode = if (timeout == -1) {
-                    CJ_MRT_SockWaitSend(this.sockFd)
+                    SocketRuntime.waitSend(this.sockFd)
                 } else {
-                    CJ_MRT_SockWaitSendTimeout(this.sockFd, UInt64(timeout))
+                    SocketRuntime.waitSendTimeout(this.sockFd, UInt64(timeout))
                 }
                 if (waitCode != 0) {
                     socketProcessErrno(ErrnoLabel.Write)
@@ -538,16 +538,16 @@ class RawSocketImpl {
 
     func processRecvResult(deadline: ?MonoTime): Unit {
         unsafe {
-            if (CJ_SockErrnoGet() != ERRNO_SOCK_EAGAIN) {
+            if (SocketRuntime.errnoGet() != ERRNO_SOCK_EAGAIN) {
                 socketProcessErrno(ErrnoLabel.Read)
             } else {
                 // Same as processSendResult: only compute the remaining budget for the EAGAIN
                 // wait, keeping real socket errors reported ahead of timeout exceptions.
                 let timeout = remainingTimeoutNanos(deadline, ErrnoLabel.Read)
                 let waitCode = if (timeout == -1) {
-                    CJ_MRT_SockWaitRecv(this.sockFd)
+                    SocketRuntime.waitRecv(this.sockFd)
                 } else {
-                    CJ_MRT_SockWaitRecvTimeout(this.sockFd, UInt64(timeout))
+                    SocketRuntime.waitRecvTimeout(this.sockFd, UInt64(timeout))
                 }
                 if (waitCode != 0) {
                     socketProcessErrno(ErrnoLabel.Read)
@@ -557,7 +557,7 @@ class RawSocketImpl {
     }
 
     func close(): Unit {
-        unsafe { CJ_MRT_SockClose(this.sockFd) }
+        unsafe { SocketRuntime.close(this.sockFd) }
     }
 }
 
@@ -565,7 +565,7 @@ class RawSocketImpl {
 class RawSocketImpl {
     var sockFd: Int64
     var isBound: Bool = false
-    protected var socketBufferPtr: CPointer<SocketBuffer> = CPointer<SocketBuffer>()
+    protected var socketBufferPtr: SocketBufferPtr = CPointer<Unit>()
     var bufferInitialized: AtomicBool = AtomicBool(false)
 
     init(sockFd: Int64) {
@@ -576,7 +576,7 @@ class RawSocketImpl {
         if (bufferInitialized.compareAndSwap(false, true)) {
             let readBufferSize = SOCK_READ_BUFFER_SIZE
             let writeBufferSize = SOCK_WRITE_BUFFER_SIZE
-            socketBufferPtr = unsafe { CJ_SOCKET_BufferInit(this.sockFd, readBufferSize, writeBufferSize) }
+            socketBufferPtr = unsafe { SocketBuffers.create(this.sockFd, readBufferSize, writeBufferSize) }
             if (socketBufferPtr.isNull()) {
                 throw SocketException("Failed to initialize socket read and write buffer.")
             }
@@ -585,7 +585,7 @@ class RawSocketImpl {
 
     func bind(addr: RawAddress): Unit {
         let (handle, addrPtr) = getAddrPointer(addr.addr)
-        let sockFd = unsafe { CJ_MRT_SockBind(this.sockFd, addrPtr, 0) }
+        let sockFd = unsafe { SocketRuntime.bind(this.sockFd, addrPtr, 0) }
         releaseAddrPointer(handle, addrPtr)
         if (sockFd < 0) {
             socketProcessErrno(ErrnoLabel.Bind)
@@ -621,9 +621,9 @@ class RawSocketImpl {
             (CPointerHandle<Byte>(), CPointer<SockAddr>())
         }
         let sockFd = if (timeout < 0) {
-            unsafe { CJ_MRT_SockConnect(this.sockFd, localPtr, remotePtr) }
+            unsafe { SocketRuntime.connect(this.sockFd, localPtr, remotePtr) }
         } else {
-            unsafe { CJ_MRT_SockConnectTimeout(this.sockFd, localPtr, remotePtr, UInt64(timeout)) }
+            unsafe { SocketRuntime.connectTimeout(this.sockFd, localPtr, remotePtr, UInt64(timeout)) }
         }
         if (!localPtr.isNull()) {
             releaseAddrPointer(localHd, localPtr)
@@ -641,7 +641,7 @@ class RawSocketImpl {
         unsafe {
             let bufCp = acquireArrayRawData(buffer)
             // bufCp.pointer copy to socketBufferPtr
-            copyLen = CJ_SOCKET_BufferWCopy(
+            copyLen = SocketBuffers.copyIn(
                 this.socketBufferPtr,
                 bufCp.pointer,
                 Int64(SOCK_WRITE_BUFFER_SIZE),
@@ -656,7 +656,7 @@ class RawSocketImpl {
         } else {
             unsafe {
                 let (handle, addrPtr) = getAddrPointer(addr)
-                let writeLen = CJ_SOCKET_BufferSendto(this.socketBufferPtr, 0, Int32(buffer.size), timeout, addrPtr,
+                let writeLen = SocketBuffers.sendTo(this.socketBufferPtr, 0, Int32(buffer.size), timeout, addrPtr,
                     flags)
                 releaseAddrPointer(handle, addrPtr)
                 if (writeLen < 0) {
@@ -670,7 +670,7 @@ class RawSocketImpl {
         let writeSize = buffer.size
         var writeToBufferSize: Int64 = 0
         bufferInit()
-        // SEC-209 fix: one deadline for the whole send call; retries of CJ_SOCKET_BufferWrite
+        // SEC-209 fix: one deadline for the whole send call; retries of SocketBuffers.write
         // below get the remaining time of this deadline instead of a full fresh timeout.
         // Duration.Zero keeps a non-blocking attempt for every call: each retry either makes
         // progress or throws, matching the previous per-call zero-timeout behavior.
@@ -681,7 +681,7 @@ class RawSocketImpl {
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
                 // bufCp.pointer copy to socketBufferPtr
-                copyLen = CJ_SOCKET_BufferWCopy(
+                copyLen = SocketBuffers.copyIn(
                     this.socketBufferPtr,
                     bufCp.pointer + writeToBufferSize,
                     Int64(SOCK_WRITE_BUFFER_SIZE),
@@ -699,7 +699,7 @@ class RawSocketImpl {
             while (bufferSentSize < bufferOnceSize) {
                 let timeoutNano = if (timeout == 0) { timeout } else { remainingTimeoutNanos(deadline, ErrnoLabel.Write) }
                 let writeLen = unsafe {
-                    CJ_SOCKET_BufferWrite(
+                    SocketBuffers.write(
                         this.socketBufferPtr,
                         UIntNative(bufferSentSize),
                         Int32(bufferOnceSize - bufferSentSize),
@@ -722,12 +722,12 @@ class RawSocketImpl {
         let (address, readLen) = unsafe {
             var addr = SockAddr()
             try {
-                let r = CJ_SOCKET_BufferRecvFrom(
+                let r = SocketBuffers.recvFrom(
                     this.socketBufferPtr,
                     0,
                     Int32(buffer.size),
                     timeout,
-                    inout addr,
+                    CPointer<SockAddr>(inout addr),
                     flags
                 )
                 if (r < 0) {
@@ -743,7 +743,7 @@ class RawSocketImpl {
         unsafe {
             let bufCp = acquireArrayRawData(buffer)
             // socketBufferPtr copy to bufCp.pointer
-            copyLen = CJ_SOCKET_BufferRCopy(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
+            copyLen = SocketBuffers.copyOut(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
             releaseArrayRawData(bufCp)
         }
         return (address, Int64(readLen))
@@ -751,7 +751,7 @@ class RawSocketImpl {
 
     func receive(buffer: Array<Byte>, flags: Int32, timeout: Int64): Int64 {
         bufferInit()
-        let readLen: Int32 = unsafe { CJ_SOCKET_BufferRead(this.socketBufferPtr, 0, Int32(buffer.size), timeout, flags) }
+        let readLen: Int32 = unsafe { SocketBuffers.read(this.socketBufferPtr, 0, Int32(buffer.size), timeout, flags) }
         if (readLen < 0) {
             socketProcessErrno(ErrnoLabel.Read)
         }
@@ -762,7 +762,7 @@ class RawSocketImpl {
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
                 // socketBufferPtr copy to bufCp.pointer
-                copyLen = CJ_SOCKET_BufferRCopy(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
+                copyLen = SocketBuffers.copyOut(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
                 releaseArrayRawData(bufCp)
             }
             if (copyLen == 0) {
@@ -780,8 +780,8 @@ class RawSocketImpl {
 
     func close(): Unit {
         match (socketBufferPtr.isNull()) {
-            case true => unsafe { CJ_MRT_SockClose(sockFd) }
-            case false => unsafe { CJ_SOCKET_BufferClose(socketBufferPtr, sockFd) } // does CJ_MRT_SockClose inside
+            case true => unsafe { SocketRuntime.close(sockFd) }
+            case false => unsafe { SocketBuffers.close(socketBufferPtr, sockFd) }
         }
     }
 }
@@ -795,10 +795,10 @@ func getSocketOptionInt32(sockFd: Int64, level: Int32, option: Int32): Int32 {
         }
         sockType.write(0)
         var len: Int32 = 4
-        let ret = CJ_SockOptionGet(sockFd, level, option, CPointer<Unit>(sockType), inout len)
+        let ret = SocketRuntime.optionGet(sockFd, level, option, CPointer<Unit>(sockType), CPointer<Int32>(inout len))
         if (ret != 0) {
             LibC.free(sockType)
-            let errno = CJ_SockErrnoGet()
+            let errno = SocketRuntime.errnoGet()
             let message = if (errno != 0) {
                 formatError(errno)
             } else {
