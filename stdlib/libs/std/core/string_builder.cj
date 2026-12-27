@@ -122,7 +122,12 @@ public class StringBuilder <: ToString {
      */
     @Frozen
     public func toString(): String {
-        return String(this.data[0..this.endIndex])
+        if (endIndex > Int64(UInt32.Max)) {
+            throw IllegalArgumentException("String size '${endIndex}' exceeds maximum allowed size '${UInt32.Max}'.")
+        }
+        // The builder owns a zero-based array. Appends only write beyond
+        // this snapshot, and reset and growth replace the backing storage.
+        return String(data.rawptr, 0u32, UInt32(endIndex))
     }
 
     @When[local_mode_api == "on"]
@@ -166,10 +171,15 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
-        var itemLen = Rune.utf8Size(r)
-        this.grow(itemLen)
-        var _ = Rune.intoUtf8Array(r, this.data, this.endIndex)
-        this.endIndex += itemLen
+        appendMultibyte(r)
+    }
+
+    @OverflowWrapping
+    private func appendMultibyte(r: Rune): Unit {
+        let itemLen = Rune.utf8Size(r)
+        grow(itemLen)
+        Rune.writeUtf8Unchecked(UInt32(r), data.rawptr, data.start + endIndex)
+        endIndex += itemLen
     }
 
     // Note: do not implement it by delegating to a same-named plain method — under an @local! receiver a same-named call resolves recursively to itself.
@@ -488,8 +498,22 @@ public class StringBuilder <: ToString {
     }
 
     @Frozen
+    @OverflowWrapping
     public func append(n: UInt8): Unit {
-        return this.append(UInt32(n))
+        let len: Int64 = if (n < 10) { 1 } else if (n < 100) { 2 } else { 3 }
+        grow(len)
+        let dest = data.start + endIndex
+        if (len == 1) {
+            arraySetUnchecked(data.rawptr, dest, b'0' + n)
+        } else {
+            let r = Int64(DIGITS100_STR.start) + Int64(n % 100) * 2
+            if (len == 3) {
+                arraySetUnchecked(data.rawptr, dest, b'0' + n / 100)
+            }
+            arraySetUnchecked(data.rawptr, dest + len - 2, arrayGetUnchecked(DIGITS100_STR.myData, r))
+            arraySetUnchecked(data.rawptr, dest + len - 1, arrayGetUnchecked(DIGITS100_STR.myData, r + 1))
+        }
+        endIndex += len
     }
 
     @Frozen
@@ -641,10 +665,15 @@ public class StringBuilder <: ToString {
         if (this.data.size - this.endIndex >= minCapacity) {
             return
         }
+        expand(minCapacity)
+    }
+
+    @OverflowWrapping
+    private func expand(minCapacity: Int64): Unit {
         let oldCapacity = this.data.size
-        var newCapacity = oldCapacity + (oldCapacity >> 1)
+        var newCapacity = oldCapacity * 2
         if (newCapacity < this.endIndex + minCapacity) {
-            newCapacity = this.endIndex + minCapacity + (oldCapacity >> 1)
+            newCapacity = this.endIndex + minCapacity
         }
         let newRaw = rawArrayAllocate<UInt8>(newCapacity)
         if (this.endIndex > 0) {
@@ -751,17 +780,24 @@ func writeDigits64(number: UInt64, endOffset: Int64, dst: RawArray<UInt8>): Unit
     }
     let digits = DIGITS100_STR.myData
     let dStart = Int64(DIGITS100_STR.start)
-    var next = endOffset - 1
+    // Split four digits off in one wide division. The two table lookups
+    // are independent of the next quotient and include leading zeros.
+    var next = endOffset
     var value = number
     while (value > 0xFFFF_FFFFu64) {
-        let q = value / 100u64
-        let r = Int64((value - q * 100u64) * 2u64) + dStart
+        let q = value / 10_000u64
+        let rem = UInt32(value - q * 10_000u64)
+        let high = rem / 100u32
+        let lo = dStart + Int64((rem - high * 100u32) * 2u32)
+        let hi = dStart + Int64(high * 2u32)
+        next -= 4
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, hi))
+        arraySetUnchecked(dst, next + 1, arrayGetUnchecked(digits, hi + 1))
+        arraySetUnchecked(dst, next + 2, arrayGetUnchecked(digits, lo))
+        arraySetUnchecked(dst, next + 3, arrayGetUnchecked(digits, lo + 1))
         value = q
-        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
-        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
-        next -= 2
     }
-    writeDigits32(UInt32(value), next + 1, dst)
+    writeDigits32(UInt32(value), next, dst)
 }
 
 @Frozen
@@ -805,17 +841,24 @@ exclave func writeDigits64Local(number: UInt64, endOffset: Int64, dst: RawArray<
     }
     let digits = DIGITS100_STR.myData
     let dStart = Int64(DIGITS100_STR.start)
-    var next = endOffset - 1
+    // Split four digits off in one wide division. The two table lookups
+    // are independent of the next quotient and include leading zeros.
+    var next = endOffset
     var value = number
     while (value > 0xFFFF_FFFFu64) {
-        let q = value / 100u64
-        let r = Int64((value - q * 100u64) * 2u64) + dStart
+        let q = value / 10_000u64
+        let rem = UInt32(value - q * 10_000u64)
+        let high = rem / 100u32
+        let lo = dStart + Int64((rem - high * 100u32) * 2u32)
+        let hi = dStart + Int64(high * 2u32)
+        next -= 4
+        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, hi))
+        arraySetUnchecked(dst, next + 1, arrayGetUnchecked(digits, hi + 1))
+        arraySetUnchecked(dst, next + 2, arrayGetUnchecked(digits, lo))
+        arraySetUnchecked(dst, next + 3, arrayGetUnchecked(digits, lo + 1))
         value = q
-        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
-        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
-        next -= 2
     }
-    writeDigits32Local(UInt32(value), next + 1, dst)
+    writeDigits32Local(UInt32(value), next, dst)
 }
 
 @Frozen

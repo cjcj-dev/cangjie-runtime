@@ -147,14 +147,13 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         //If the root node is full, split the root node.
         if (this.root.entrySize == MAX_ENTRY_SIZE) {
             //Create a node as the new root node after splitting. The original root node becomes the left node.
-            let newNode: Node<K, V> = Node<K, V>(Node<K, V>.nullNode())
+            let newNode = Node<K, V>(Node<K, V>.nullNode(), leaf: false)
             newNode.insertChild(0, this.root)
             this.root._parent = newNode
             splitNode(newNode, this.root, 0)
             this.root = newNode
         }
-        //Insert Node.
-        return inserEntry(this.root, TreeMapEntry<K, V>(key, value))
+        return insertEntry(key, value)
     }
 
     /**
@@ -179,8 +178,9 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      *
      * @since 0.43.1
      */
+    @Frozen
     public func remove(key: K): Option<V> {
-        if (this.isEmpty()) {
+        if (_size == 0) {
             return None
         }
         let sr = searchEntryFromRoot(key)
@@ -570,8 +570,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      */
     @Frozen
     public func iterator(): Iterator<(K, V)> {
-        let node = TreeMapEntryView(this, getFirstEntry())
-        return TreeMapIterator<K, V>(node)
+        return TreeMapIterator<K, V>(TreeMapEntryView(this, getFirstEntry()))
     }
 
     /**
@@ -734,11 +733,13 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Obtains the number of modification times. */
+    @Frozen
     func version(): Int64 {
         return this.modCount
     }
 
     /* Obtains the smallest node. */
+    @Frozen
     func getFirstEntry(): SearchResult<K, V> {
         if (this.root.isEmpty()) {
             return SearchResult<K, V>(-1, None)
@@ -765,67 +766,64 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     /* Query the node location. */
     @Frozen
     func searchEntry(node: ?Node<K, V>, key: K): SearchResult<K, V> {
-        if (let Some(node) <- node) {
-            var sr: SearchResult<K, V> = node.searchEntry(key)
-            return match (sr.replaceNode) {
-                case Some(_) => sr
-                case None =>
-                    if (node.isLeaf()) {
-                        sr
-                    } else {
-                        searchEntry(node.getChild(sr.index), key)
-                    }
+        var current = node
+        while (let Some(n) <- current) {
+            let sr = n.searchEntry(key)
+            if (sr.replaceNode.isSome() || n.isLeaf()) {
+                return sr
             }
+            current = n.getChild(sr.index)
         }
         return SearchResult<K, V>(-1, None)
     }
 
+    @Frozen
     func searchEntryFromRoot(key: K): SearchResult<K, V> {
         return searchEntry(this.root, key)
     }
 
-    /* Insert a node. */
+    // Descend through non-full nodes, splitting full children before entering them.
     @Frozen
-    func inserEntry(node: Node<K, V>, entry: TreeMapEntry<K, V>): Option<V> {
-        //Query the location to be inserted.
-        let sr: SearchResult<K, V> = node.searchEntry(entry.key)
-        match (sr.replaceNode) {
-            case Some(node) =>
-                let tmp = node.getEntry(sr.index).getOrThrow()
-                let oldValue = tmp.value
-                tmp.value = entry.value
+    private func insertEntry(key: K, value: V): Option<V> {
+        var node = root
+        while (true) {
+            let sr = node.searchEntry(key)
+            let index = sr.index
+            if (sr.replaceNode.isSome()) {
+                let item = node.entries[index]
+                let oldValue = item.value
+                node.entries[index] = TreeMapEntry<K, V>(item.key, value)
                 return oldValue
-            case None =>
-                //If the node is a leaf node, directly insert the node.
-                if (node.isLeaf()) {
-                    this._size++
-                    this.modCount++
-                    node.insertEntry(sr.index, entry)
-                    return None
+            }
+            if (node.isLeaf()) {
+                node.insertEntry(index, TreeMapEntry<K, V>(key, value))
+                _size++
+                modCount++
+                return None
+            }
+            var child = node.children[index]
+            if (child.entrySize == MAX_ENTRY_SIZE) {
+                splitNode(node, child, index)
+                let middle = node.entries[index]
+                if (key == middle.key) {
+                    let oldValue = middle.value
+                    node.entries[index] = TreeMapEntry<K, V>(middle.key, value)
+                    return oldValue
                 }
-                //Find the child node and determine whether to split it.
-                var childNode: Node<K, V> = node.getChild(sr.index).getOrThrow()
-                if (childNode.entrySize == MAX_ENTRY_SIZE) {
-                    splitNode(node, childNode, sr.index)
-                    let midEntry = node.getEntry(sr.index).getOrThrow()
-                    if (entry.key == midEntry.key) {
-                        let oldValue = midEntry.value
-                        midEntry.value = entry.value
-                        return oldValue
-                    }
-                    if (entry.key > midEntry.key) {
-                        childNode = node.getChild(sr.index + 1).getOrThrow()
-                    }
+                if (key > middle.key) {
+                    child = node.children[index + 1]
                 }
-                return inserEntry(childNode, entry)
+            }
+            node = child
         }
+        return None
     }
 
     /* Split a node. */
     @Frozen
     func splitNode(node: Node<K, V>, splitNode: Node<K, V>, index: Int64) {
         //Right node after splitting
-        var rightNode: Node<K, V> = Node<K, V>(node)
+        let rightNode = Node<K, V>(node, leaf: splitNode.isLeaf())
         //Distribute the element to the right node
         for (i in DEGREE..MAX_ENTRY_SIZE) {
             rightNode.entries.add(splitNode.entries[i])
@@ -845,8 +843,8 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
                 splitNode.children.remove(at: i)
             }
         }
-        //Raise the split element to the parent node.
-        node.insertEntry(midEntry)
+        // The promoted key separates children at index and index + 1.
+        node.insertEntry(index, midEntry)
         node.insertChild(index + 1, rightNode)
     }
 
@@ -865,6 +863,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         }
     }
 
+    @Frozen
     func deleteEntry(found: SearchResult<K, V>): Option<V> {
         let sr = findDeletionEntry(found)
         let curNode = sr.replaceNode.getOrThrow()
@@ -876,6 +875,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return oldValue
     }
 
+    @Frozen
     func findDeletionEntry(sr: SearchResult<K, V>): SearchResult<K, V> {
         let node = sr.replaceNode.getOrThrow()
         if (node.isLeaf()) {
@@ -885,15 +885,14 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         if (let Some(predecessorNode) <- predecessorResult.replaceNode) {
             let entry = node.getEntry(sr.index).getOrThrow()
             let predecessorEntry = predecessorNode.getEntry(predecessorResult.index).getOrThrow()
-            let key = entry.key
-            let value = entry.value
-            entry.reset(predecessorEntry.key, predecessorEntry.value)
-            predecessorEntry.reset(key, value)
+            node.entries[sr.index] = predecessorEntry
+            predecessorNode.entries[predecessorResult.index] = entry
             return predecessorResult
         }
         return sr
     }
 
+    @Frozen
     func rebalanceAfterDelete(node: Node<K, V>): Unit {
         var curNode = node
         while (curNode.entrySize < MIN_ENTRY_SIZE && curNode._parent.isSome()) {
@@ -901,6 +900,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         }
     }
 
+    @Frozen
     func rebalanceAfterDeleteStep(curNode: Node<K, V>): Node<K, V> {
         let parentResult = parentOf(curNode)
         let parent = parentResult.replaceNode.getOrThrow()
@@ -919,6 +919,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return parent
     }
 
+    @Frozen
     func borrowFromLeftSibling(curNode: Node<K, V>, parent: Node<K, V>, index: Int64): Bool {
         if (index == 0) {
             return false
@@ -928,8 +929,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
             return false
         }
         curNode.insertEntry(0, parent.getEntry(index - 1).getOrThrow())
-        parent.deleteEntry(index - 1)
-        parent.insertEntry(index - 1, leftSibling.getEntry(leftSibling.entrySize - 1).getOrThrow())
+        parent.entries[index - 1] = leftSibling.entries[leftSibling.entrySize - 1]
         if (!leftSibling.isLeaf()) {
             let child = leftSibling.getChild(leftSibling.entrySize).getOrThrow()
             curNode.insertChild(0, child)
@@ -940,6 +940,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return true
     }
 
+    @Frozen
     func borrowFromRightSibling(curNode: Node<K, V>, parent: Node<K, V>, index: Int64): Bool {
         if (index >= parent.childrenSize - 1) {
             return false
@@ -949,8 +950,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
             return false
         }
         curNode.insertEntry(curNode.entrySize, parent.getEntry(index).getOrThrow())
-        parent.deleteEntry(index)
-        parent.insertEntry(index, rightSibling.getEntry(0).getOrThrow())
+        parent.entries[index] = rightSibling.entries[0]
         if (!rightSibling.isLeaf()) {
             let child = rightSibling.getChild(0).getOrThrow()
             curNode.insertChild(curNode.entrySize, child)
@@ -961,6 +961,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return true
     }
 
+    @Frozen
     func mergeUnderflowNode(curNode: Node<K, V>, parent: Node<K, V>, index: Int64): Node<K, V> {
         if (index > 0) {
             return mergeWithLeftSibling(curNode, parent, index)
@@ -968,9 +969,10 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return mergeWithRightSibling(curNode, parent, index)
     }
 
+    @Frozen
     func mergeWithLeftSibling(curNode: Node<K, V>, parent: Node<K, V>, index: Int64): Node<K, V> {
         let leftSibling = parent.getChild(index - 1).getOrThrow()
-        leftSibling.insertEntry(parent.getEntry(index - 1).getOrThrow())
+        leftSibling.insertEntry(leftSibling.entrySize, parent.getEntry(index - 1).getOrThrow())
         for (i in 0..curNode.entrySize) {
             leftSibling.insertEntry(leftSibling.entrySize, curNode.getEntry(i).getOrThrow())
         }
@@ -986,9 +988,10 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
         return leftSibling
     }
 
+    @Frozen
     func mergeWithRightSibling(curNode: Node<K, V>, parent: Node<K, V>, index: Int64): Node<K, V> {
         let rightSibling = parent.getChild(index + 1).getOrThrow()
-        curNode.insertEntry(parent.getEntry(index).getOrThrow())
+        curNode.insertEntry(curNode.entrySize, parent.getEntry(index).getOrThrow())
         for (i in 0..rightSibling.entrySize) {
             curNode.insertEntry(curNode.entrySize, rightSibling.getEntry(i).getOrThrow())
         }
@@ -1008,6 +1011,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Search for the predecessor node. */
+    @Frozen
     func predecessor(sr: SearchResult<K, V>): SearchResult<K, V> {
         var curSr = sr
         var curNode = sr.replaceNode.getOrThrow()
@@ -1036,6 +1040,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Query the successor node. */
+    @Frozen
     func successor(sr: SearchResult<K, V>): SearchResult<K, V> {
         var curSr = sr
         var curNode = sr.replaceNode.getOrThrow()
@@ -1076,6 +1081,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     /* Find the parent node of a node. */
+    @Frozen
     func parentOf(node: Node<K, V>): SearchResult<K, V> {
         let parent = node._parent
         var index = 0
@@ -1230,7 +1236,7 @@ struct TreeMapEntryView<K, V> <: MapEntryView<K, V> where K <: Comparable<K> {
                 match (curNode.replaceNode) {
                     case Some(node) =>
                         let entry = node.getEntry(curNode.index).getOrThrow()
-                        entry.value = v.getOrThrow()
+                        node.entries[curNode.index] = TreeMapEntry<K, V>(entry.key, v.getOrThrow())
                     case None =>
                         map.add(key, v.getOrThrow())
                         curNode = this.map.searchEntryFromRoot(_key.getOrThrow())
@@ -1499,35 +1505,38 @@ class TreeMapValues<K, V> <: Collection<V> where K <: Comparable<K> {
  * @since 0.43.1
  */
 class TreeMapIterator<K, V> <: Iterator<(K, V)> where K <: Comparable<K> {
-    private var curNode: TreeMapEntryView<K, V>
+    private let source: TreeMap<K, V>
+    private let lockVersion: Int64
+    private var cursor: SearchResult<K, V>
 
-    /**
-     * Initialize the iterator and transfer the treemap.
-     *
-     * @param map the treemap to be transferred.
-     *
-     * @since 0.43.1
-     */
+    @Frozen
     public init(node: TreeMapEntryView<K, V>) {
-        this.curNode = node
+        source = node.map
+        lockVersion = node.lockVersion
+        cursor = node.curNode
     }
 
     /**
-     * Iterate over the nodes of the treemap. The return type is Option, which contains key and value.
+     * Returns the next entry in key order.
      *
-     * @return type is Option, which contains key and value.
-     *
-     * @throws ConcurrentModificationException if lockVersion is not equal to "this.data.version()".
-     *
+     * @throws ConcurrentModificationException if the tree was structurally modified.
      * @since 0.43.1
      */
     @Frozen
     public func next(): Option<(K, V)> {
-        checkVersion(curNode)
-        if (curNode.isSome()) {
-            let item = curNode
-            curNode = curNode.nextNode()
-            return (item.key, item.value.getOrThrow())
+        if (lockVersion != source.version()) {
+            throw ConcurrentModificationException()
+        }
+        if (let Some(node) <- cursor.replaceNode) {
+            let index = cursor.index
+            let item = node.entries[index]
+            // Most steps stay in the same leaf and need no tree traversal.
+            if (node.isLeaf() && index + 1 < node.entrySize) {
+                cursor = SearchResult<K, V>(index + 1, node)
+            } else {
+                cursor = source.successor(cursor)
+            }
+            return Some((item.key, item.value))
         }
         return None
     }
@@ -1542,88 +1551,65 @@ class Node<K, V> where K <: Comparable<K> {
         return None<Node<K, V>>
     }
 
-    init(parent: ?Node<K, V>) {
+    @Frozen
+    init(parent: ?Node<K, V>, leaf!: Bool = true) {
         this._parent = parent
-        this.entries = ArrayList<TreeMapEntry<K, V>>()
-        this.children = ArrayList<Node<K, V>>()
+        this.entries = ArrayList<TreeMapEntry<K, V>>(MAX_ENTRY_SIZE)
+        // Only internal nodes need child storage. A split preserves the node level.
+        this.children = ArrayList<Node<K, V>>(if (leaf) { 0 } else { MAX_CHILD_SIZE })
     }
 
+    @Frozen
     func isLeaf(): Bool {
         return this.children.size == 0
     }
 
+    @Frozen
     prop entrySize: Int64 {
         get() {
             this.entries.size
         }
     }
 
+    @Frozen
     prop childrenSize: Int64 {
         get() {
             this.children.size
         }
     }
 
+    @Frozen
     func quickEquals(that: Node<K, V>): Bool {
         refEq(this, that)
     }
 
+    @Frozen
     func isEmpty(): Bool {
         return entrySize == 0
     }
 
     @Frozen
     func searchEntry(key: K): SearchResult<K, V> {
-        if (entrySize == 0) {
-            return SearchResult(0, None)
-        }
         var begin: Int64 = 0
-        var end: Int64 = entrySize - 1
-        var mid: Int64 = 0
+        var end = entrySize
         while (begin < end) {
-            mid = begin + ((end - begin) >> 1)
-            let midKey: K = this.entries[mid].key
+            let mid = begin + ((end - begin) >> 1)
+            let midKey = entries[mid].key
             if (key == midKey) {
-                break
-            } else if (key > midKey) {
+                return SearchResult<K, V>(mid, this)
+            }
+            if (key > midKey) {
                 begin = mid + 1
             } else {
-                end = mid - 1
+                end = mid
             }
         }
-        return if (begin < end) {
-            SearchResult<K, V>(mid, this)
-        } else if (begin == end) {
-            let midKey: K = this.entries[begin].key
-            if (key == midKey) {
-                SearchResult<K, V>(begin, this)
-            } else if (key > midKey) {
-                SearchResult<K, V>(begin + 1, None)
-            } else {
-                SearchResult<K, V>(begin, None)
-            }
-        } else {
-            SearchResult<K, V>(begin, None)
-        }
-    }
-
-    func getEntry(index: Int64): Option<TreeMapEntry<K, V>> {
-        return entries.get(index)
+        return SearchResult<K, V>(begin, None)
     }
 
     @Frozen
-    func insertEntry(entry: TreeMapEntry<K, V>): Option<V> {
-        var sr = searchEntry(entry.key)
-        match (sr.replaceNode) {
-            case Some(v) =>
-                let tmp = v.entries[sr.index]
-                let oldValue = tmp.value
-                tmp.value = entry.value
-                return oldValue
-            case None =>
-                this.entries.add(entry, at: sr.index)
-                return Option<V>.None
-        }
+    func getEntry(index: Int64): Option<TreeMapEntry<K, V>> {
+        return entries.get(index)
     }
 
     @Frozen
@@ -1631,14 +1617,17 @@ class Node<K, V> where K <: Comparable<K> {
         this.entries.add(entry, at: index)
     }
 
+    @Frozen
     func deleteEntry(index: Int64): Unit {
         this.entries.remove(at: index)
     }
 
+    @Frozen
     func getChild(index: Int64): ?Node<K, V> {
         return this.children.get(index)
     }
 
+    @Frozen
     func deleteChild(index: Int64): Unit {
         this.children.remove(at: index)
     }
@@ -1671,32 +1660,15 @@ struct SearchResult<K, V> where K <: Comparable<K> {
     }
 }
 
-class TreeMapEntry<K, V> where K <: Comparable<K> {
-    private var _key: K
-    private var _value: V
+// Entries live inline in the node buffer. Updating a value preserves the
+// original key, even when the caller supplied an equivalent key instance.
+struct TreeMapEntry<K, V> where K <: Comparable<K> {
+    let key: K
+    let value: V
 
+    @Frozen
     init(key: K, value: V) {
-        this._key = key
-        this._value = value
-    }
-
-    prop key: K {
-        get() {
-            _key
-        }
-    }
-
-    mut prop value: V {
-        get() {
-            _value
-        }
-        set(v) {
-            this._value = v
-        }
-    }
-
-    func reset(key: K, value: V) {
-        this._key = key
-        this._value = value
+        this.key = key
+        this.value = value
     }
 }

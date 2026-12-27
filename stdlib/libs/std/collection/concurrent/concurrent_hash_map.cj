@@ -377,13 +377,22 @@ struct Bucket<K, V> where K <: Equatable<K> {
     }
 
     func copyEntryView(hash: Int64, key: K, fn: (entryView: MapEntryView<K, V>) -> Unit): (?V, ?Int64) {
-        let entries = match (refList()) {
-            case Some(es) => es
-            case None => KVList<K, V>()
+        if (let Some(entries) <- refList()) {
+            let (copyEntries, value, resize) = entries.copyEntryView(hash, key, fn)
+            atomic_ref_entries.store(copyEntries)
+            return (value, resize)
         }
-        let (copyEntries, value, resize) = entries.copyEntryView(hash, key, fn)
-        atomic_ref_entries.store(copyEntries)
-        return (value, resize)
+        // No snapshot was present. Invoke the callback under the stripe
+        // lock, allocating a first snapshot only if it inserts a value.
+        let view = ConcurrentHashMapEntryView<K, V>(key, None)
+        fn(view)
+        if (let Some(value) <- view.value) {
+            let entries = KVList<K, V>()
+            entries.appendUncheck((hash, key, value))
+            atomic_ref_entries.store(entries)
+            return (value, 1)
+        }
+        return (None, None)
     }
 
     /**
@@ -400,6 +409,7 @@ struct Bucket<K, V> where K <: Equatable<K> {
         }
     }
 
+    @Frozen
     func refList(): ?KVList<K, V> {
         return atomic_ref_entries.load()
     }
@@ -490,6 +500,16 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
         if (let Some(entries) <- buckets[index].refList()) {
             return entries.find(hash, key)
         }
+        // The initial table never had a predecessor. An empty bucket
+        // there is a definitive miss at the point of the atomic load.
+        if (version == 0) {
+            return None
+        }
+        return getFromPrevious(index, hash, key)
+    }
+
+    @OverflowWrapping
+    func getFromPrevious(index: Int64, hash: Int64, key: K): Option<V> {
         if (let Some(preHT) <- pre.load()) {
             return match (preHT.buckets[hash & (preHT.buckets.size - 1)].find(hash, key)) {
                 case FIND(v) => Some(v)
@@ -797,10 +817,13 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     @Frozen
     public func contains(key: K): Bool {
-        return match (get(key)) {
-            case None => false
-            case _ => true
+        let hash = key.hashCode()
+        let table = head.load()
+        let index = hash & (table.buckets.size - 1)
+        if (let Some(entries) <- table.buckets[index].refList()) {
+            return entries.contains(hash, key) >= 0
         }
+        return table.version != 0 && table.getFromPrevious(index, hash, key).isSome()
     }
 
     /**

@@ -65,6 +65,7 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
      * @return Size read into the buffer.
      * @throws IllegalArgumentException - If the `buffer` is empty.
      */
+    @OverflowWrapping
     public func read(buffer: Array<Byte>): Int64 {
         if (availLen == -1) {
             return 0
@@ -75,9 +76,28 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
             throw IllegalArgumentException("Invalid argument 'buffer': buffer size is 0.")
         }
 
+        if (len <= availLen) {
+            inBuf.copyTo(buffer, curPos, 0, len)
+            curPos += len
+            availLen -= len
+            return len
+        }
         var count = 0
         while (len > 0) {
             if (availLen == 0) {
+                // Bypass staging for whole buffers. Leave a partial tail to the
+                // usual refill so seekable inputs keep their read-ahead position.
+                if (len >= inBuf.size) {
+                    let size = len - len % inBuf.size
+                    let n = inputStream.read(buffer.slice(count, size))
+                    if (n <= 0) {
+                        availLen = -1
+                        break
+                    }
+                    count += n
+                    len -= n
+                    continue
+                }
                 fillInBuf()
                 if (availLen == -1) {
                     break
@@ -100,12 +120,12 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
         count
     }
 
+    @OverflowWrapping
     public func readByte(): ?Byte {
-        if (availLen == -1) {
-            return None
-        }
-
-        if (availLen == 0) {
+        if (availLen <= 0) {
+            if (availLen == -1) {
+                return None
+            }
             fillInBuf()
             if (availLen == -1) {
                 return None

@@ -48,62 +48,44 @@ public class StringReader<T> where T <: InputStream {
         return RunesIterator(this)
     }
 
-    private func readlnFromBuf(bas: ByteBuffer, haveCR_: Bool): (Bool, Bool) {
-        let input = inputBIS
-        let bytes = input.inBuf
-        let start = input.curPos
-        let available = input.availLen
-        var count = 0
-        var done = false
-        var haveCR = haveCR_
-        while (count < available) {
-            let char = bytes[start + count]
-            count++
-            match (char) {
-                case '\r' =>
-                    if (haveCR) {
-                        count--
-                        done = true
-                        break
-                    }
-                    haveCR = true
-                case '\n' =>
-                    done = true
-                    break
-                case _ =>
-                    if (haveCR) {
-                        count--
-                        done = true
-                        break
-                    }
-            }
-        }
-        bas.writeRange(bytes, start, count)
-        input.curPos = start + count
-        input.availLen = available - count
-        (done, haveCR)
-    }
-
     /**
      * @throws ContentFormatException if the format of the read data is incorrect.
      */
     @Frozen
     public func readln(): Option<String> {
         if (isFinished()) {
-            return Option<String>.None
+            return None
         }
-        let bas = ByteBuffer()
-        var haveCR = false
-        var done = false
-        while (!done && !isFinished()) {
-            (done, haveCR) = readlnFromBuf(bas, haveCR)
+        let input = inputBIS
+        let bytes = input.inBuf
+        var start = input.curPos
+        var count = scanBytes(bytes, start, input.availLen, b'\n', true)
+        if (count < input.availLen && (bytes[start + count] != b'\r' || count + 1 < input.availLen)) {
+            // The whole line is present. fromUtf8 makes the only copy, since
+            // the input buffer will be reused by the next refill.
+            let crlf = bytes[start + count] == b'\r' && bytes[start + count + 1] == b'\n'
+            updateInBufInfo(count + (if (crlf) { 2 } else { 1 }))
+            return decodeStringReaderSlice(bytes.slice(start, count))
         }
-        let bytes = bas.bytes()
-        var pos = bytes.size
-        while (pos > 0 && (bytes[pos - 1] == 0x0Au8 || bytes[pos - 1] == 0x0Du8)) {
-            pos--
+        let bas = ByteBuffer(count)
+        while (true) {
+            bas.writeRange(bytes, start, count)
+            updateInBufInfo(count)
+            if (input.availLen > 0) {
+                let cr = bytes[input.curPos] == b'\r'
+                updateInBufInfo(1)
+                if (cr && !isFinished() && bytes[input.curPos] == b'\n') {
+                    updateInBufInfo(1)
+                }
+                break
+            }
+            if (isFinished()) {
+                break
+            }
+            start = input.curPos
+            count = scanBytes(bytes, start, input.availLen, b'\n', true)
         }
-        return decodeStringReaderBytes(bytes.slice(0, pos))
+        return decodeStringReaderBytes(bas.bytes())
     }
 
     public func lines(): Iterator<String> {
@@ -116,6 +98,14 @@ public class StringReader<T> where T <: InputStream {
     public func readToEnd(): String {
         let input = inputBIS
         if (input.availLen <= 0) {
+            if (let Some(source) <- (input.inputStream as ByteBuffer)) {
+                if (source._length > 0 && source._length <= source.capacity - source.start) {
+                    let bytes = source.bytes()
+                    source.seek(End(0))
+                    input.availLen = -1
+                    return decodeStringReaderSlice(bytes)
+                }
+            }
             input.fillInBuf()
         }
         var count = input.availLen
@@ -139,6 +129,21 @@ public class StringReader<T> where T <: InputStream {
      * @throws ContentFormatException if the format of the read data is incorrect.
      */
     public func readUntil(v: Rune): Option<String> {
+        if (UInt32(v) < 128u32) {
+            if (isFinished()) {
+                return None
+            }
+            let input = inputBIS
+            let start = input.curPos
+            let target = Byte(UInt32(v))
+            let count = scanBytes(input.inBuf, start, input.availLen, target, false)
+            if (count < input.availLen && input.inBuf[start + count] == target) {
+                updateInBufInfo(count + 1)
+                return String.fromUtf8(input.inBuf.slice(start, count + 1))
+            }
+            // A multibyte rune or a refill needs the original validating reader.
+            return Some(readUntilToString({c: Rune => c == v}))
+        }
         return readUntil({c: Rune => return c == v})
     }
 
@@ -211,6 +216,48 @@ public class StringReader<T> where T <: InputStream {
             bas.write(utf8Array)
         }
         return String.fromUtf8(bas.bytes())
+    }
+}
+
+// For lines, find CR or LF. For readUntil, stop at the first non-ASCII
+// byte as well, so invalid UTF-8 still leaves the cursor on the failing rune.
+@OverflowWrapping
+private func scanBytes(bytes: Array<Byte>, start: Int64, count: Int64, target: Byte, line: Bool): Int64 {
+    let end = start + count
+    let ones = 0x0101010101010101u64
+    let mask = ones * UInt64(target)
+    var i = start
+    while (i + 8 <= end && i + 8 <= bytes.size) {
+        let word = unsafe {
+            UInt64(bytes.getUnchecked(i)) | (UInt64(bytes.getUnchecked(i + 1)) << 8) |
+            (UInt64(bytes.getUnchecked(i + 2)) << 16) | (UInt64(bytes.getUnchecked(i + 3)) << 24) |
+            (UInt64(bytes.getUnchecked(i + 4)) << 32) | (UInt64(bytes.getUnchecked(i + 5)) << 40) |
+            (UInt64(bytes.getUnchecked(i + 6)) << 48) | (UInt64(bytes.getUnchecked(i + 7)) << 56)
+        }
+        let x = word ^ mask
+        let cr = word ^ 0x0d0d0d0d0d0d0d0du64
+        let other = if (line) { (cr - ones) & !cr } else { word }
+        if (((((x - ones) & !x) | other) & 0x8080808080808080u64) != 0u64) {
+            break
+        }
+        i += 8
+    }
+    while (i < end) {
+        let c = bytes[i]
+        if (c == target || (if (line) { c == b'\r' } else { c >= HIGH_1_UInt8 })) {
+            break
+        }
+        i++
+    }
+    return i - start
+}
+
+private func decodeStringReaderSlice(bytes: Array<Byte>): String {
+    try {
+        return String.fromUtf8(bytes)
+    } catch (_: IllegalArgumentException) {
+        // The decoder reports absolute array offsets. Rebase only on error.
+        return decodeStringReaderBytes(bytes.clone())
     }
 }
 

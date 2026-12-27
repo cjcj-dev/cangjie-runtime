@@ -192,15 +192,24 @@ public class ArrayDeque<T> <: Deque<T> {
         return newArr
     }
 
+    @Frozen
     @OverflowWrapping
     public func clear(): Unit {
-        while (_head != _tail) {
-            unsafe { _data.setUnchecked(_head, zeroValue<T>()) }
-            _head = if (_head == _data.size - 1) {
-                0
-            } else {
-                _head + 1
+        let data = _data
+        let zero = unsafe { zeroValue<T>() }
+        let tail = _tail
+        // Zero each contiguous span without a wrap check per element.
+        var i = _head
+        if (i > tail) {
+            while (i < data.size) {
+                unsafe { data.setUnchecked(i, zero) }
+                i++
             }
+            i = 0
+        }
+        while (i < tail) {
+            unsafe { data.setUnchecked(i, zero) }
+            i++
         }
         _head = 0
         _tail = 0

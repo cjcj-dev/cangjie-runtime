@@ -19,6 +19,9 @@ package std.convert
 foreign func CJ_STRTOD(str: CString): CPointer<Float64>
 
 @FastNative
+foreign func CJ_STRTOF_LEN(ptr: CPointer<UInt8>, len: UIntNative, out: CPointer<Float32>): Int32
+
+@FastNative
 foreign func CJ_STRTOD_LEN(ptr: CPointer<UInt8>, len: UIntNative, out: CPointer<Float64>): Int32
 
 /**
@@ -199,6 +202,45 @@ func tryParseCompInt(rawData: Array<Byte>, startOffset: Int64, formatBaseNum: UI
     return (true, num)
 }
 
+// Caller guarantees eight available bytes. Byte loads work on unaligned slices too.
+// Validate all lanes together, then combine adjacent pairs, quads and octets.
+@Frozen
+@OverflowWrapping
+private func eightDigits(bytes: Array<Byte>, i: Int64): UInt64 {
+    let word = unsafe {
+        UInt64(bytes.getUnchecked(i)) | (UInt64(bytes.getUnchecked(i + 1)) << 8) |
+        (UInt64(bytes.getUnchecked(i + 2)) << 16) | (UInt64(bytes.getUnchecked(i + 3)) << 24) |
+        (UInt64(bytes.getUnchecked(i + 4)) << 32) | (UInt64(bytes.getUnchecked(i + 5)) << 40) |
+        (UInt64(bytes.getUnchecked(i + 6)) << 48) | (UInt64(bytes.getUnchecked(i + 7)) << 56)
+    }
+    let digits = word - 0x3030303030303030u64
+    if (((digits | (word + 0x4646464646464646u64)) & 0x8080808080808080u64) != 0u64) {
+        return UInt64.Max
+    }
+    let pairs = ((digits * 2561u64) >> 8) & 0x00ff00ff00ff00ffu64
+    let quads = ((pairs * 6553601u64) >> 16) & 0x0000ffff0000ffffu64
+    return (quads & 0xffffu64) * 10000u64 + (quads >> 32)
+}
+
+@OverflowWrapping
+private func parseHexPrefix(bytes: Array<Byte>, start: Int64, limit: UInt64): (Int32, UInt64) {
+    let n = bytes.size
+    if (n - start < 3 || n - start > 18 || (unsafe { bytes.getUnchecked(start + 1) } | 32u8) != b'x') {
+        return (2, 0u64)
+    }
+    var acc = 0u64
+    var i = start + 2
+    while (i < n) {
+        let digit = decodeDigit(unsafe { bytes.getUnchecked(i) })
+        if (digit >= 16u64) {
+            return (2, 0u64)
+        }
+        acc = (acc << 4) | digit
+        i++
+    }
+    return if (acc <= limit) { (0i32, acc) } else { (1i32, 0u64) }
+}
+
 @Frozen
 @OverflowWrapping
 func fastParseSignedCore(data: String, maxPos: UInt64, maxNeg: UInt64, maxDigits: Int64): (Int32, Int64) {
@@ -234,16 +276,27 @@ func fastParseSignedCore(data: String, maxPos: UInt64, maxNeg: UInt64, maxDigits
     }
     var acc: UInt64 = UInt64(d0)
     var i = pos + 1
-    while (i < n) {
-        let c = unsafe { bytes.getUnchecked(i) }
-        let d = c - b'0'
-        if (d > 9u8) {
-            if (c == b'_') {
+    if (len >= 8) {
+        acc = eightDigits(bytes, pos)
+        if (acc == UInt64.Max) {
+            return (2, 0)
+        }
+        i = pos + 8
+        if (len >= 16) {
+            let next = eightDigits(bytes, i)
+            if (next == UInt64.Max) {
                 return (2, 0)
             }
-            return (1, 0)
+            acc = acc * 100000000u64 + next
+            i += 8
         }
-        acc = acc * 10u64 + UInt64(d)
+    }
+    while (i < n) {
+        let digit = unsafe { bytes.getUnchecked(i) } - b'0'
+        if (digit > 9u8) {
+            return (2, 0)
+        }
+        acc = acc * 10u64 + UInt64(digit)
         i++
     }
     let limit = if (isNeg) { maxNeg } else { maxPos }
@@ -266,31 +319,45 @@ func fastParseUnsignedCore(data: String, maxVal: UInt64, maxDigits: Int64): (Int
     }
     let b0 = unsafe { bytes.getUnchecked(0) }
     let d0 = b0 - b'0'
-    if (d0 == 0u8) {
-        if (n == 1) {
-            return (0, 0u64)
+    if (d0 == 0u8 && n > 1) {
+        return parseHexPrefix(bytes, 0, maxVal)
+    }
+    if (d0 > 9u8 || n > maxDigits) {
+        return (2, 0u64)
+    }
+    var acc = UInt64(d0)
+    var i = 1
+    if (n >= 8) {
+        acc = eightDigits(bytes, 0)
+        if (acc == UInt64.Max) {
+            return (2, 0u64)
         }
-        return (2, 0u64)
-    }
-    if (d0 > 9u8) {
-        return (1, 0u64)
-    }
-    if (n > maxDigits) {
-        return (2, 0u64)
-    }
-    var acc: UInt64 = UInt64(d0)
-    var i: Int64 = 1
-    while (i < n) {
-        let c = unsafe { bytes.getUnchecked(i) }
-        let d = c - b'0'
-        if (d > 9u8) {
-            if (c == b'_') {
+        i = 8
+        if (n >= 16) {
+            let next = eightDigits(bytes, 8)
+            if (next == UInt64.Max) {
                 return (2, 0u64)
             }
-            return (1, 0u64)
+            acc = acc * 100000000u64 + next
+            i = 16
         }
-        acc = acc * 10u64 + UInt64(d)
+    }
+    // Check the twentieth digit separately before multiplying by ten.
+    let end = if (n == 20) { 19 } else { n }
+    while (i < end) {
+        let digit = unsafe { bytes.getUnchecked(i) } - b'0'
+        if (digit > 9u8) {
+            return (2, 0u64)
+        }
+        acc = acc * 10u64 + UInt64(digit)
         i++
+    }
+    if (end < n) {
+        let digit = unsafe { bytes.getUnchecked(end) } - b'0'
+        if (digit > 9u8 || acc > DECIMAL_OVERFLOW_LIMIT_UI64 || acc * 10u64 > UInt64.Max - UInt64(digit)) {
+            return (2, 0u64)
+        }
+        acc = acc * 10u64 + UInt64(digit)
     }
     if (acc > maxVal) {
         return (1, 0u64)
@@ -304,6 +371,10 @@ func parseSignedSlow(data: String, typeName: String, maxPos: UInt64, maxNeg: UIn
     let maxAbs = if (isNegative == 0) { maxNeg } else { maxPos }
     var (formatBaseNum, multmin, maxAbsVal): (UInt64, UInt64, UInt64) = (FOTMAT_BASE_NUM_UI64_10, maxAbs / 10u64, maxAbs)
     if (bytes.size - startOffset > 1 && unsafe { bytes.getUnchecked(startOffset) } == b'0') {
+        let (status, value) = parseHexPrefix(bytes, startOffset, maxAbs)
+        if (status == 0) {
+            return if (isNegative == 0) { Int64(-value) } else { Int64(value) }
+        }
         (formatBaseNum, multmin, maxAbsVal) = getBaseInfosFromPrefix(unsafe { bytes.getUnchecked(startOffset + 1) }, maxAbs)
     }
     let num: UInt64 = parseCompInt(bytes, startOffset, formatBaseNum, multmin, maxAbsVal)
@@ -913,6 +984,25 @@ extend Int64 <: Parsable<Int64> {
     @Frozen
     @OverflowWrapping
     public static func parse(data: String): Int64 {
+        // Short positive decimals need neither sign handling nor a range check.
+        let n = data.size
+        if (n > 0 && n < 8) {
+            let bytes = unsafe { data.rawData() }
+            let d = unsafe { bytes.getUnchecked(0) } - b'0'
+            if (d > 0u8 && d <= 9u8) {
+                var value = Int64(d)
+                var i = 1
+                while (i < n) {
+                    let digit = unsafe { bytes.getUnchecked(i) } - b'0'
+                    if (digit > 9u8) {
+                        return parseSignedSlow(data, "Int64", MAXVAL_I64, MAXABSVAL_I64)
+                    }
+                    value = value * 10 + Int64(digit)
+                    i++
+                }
+                return value
+            }
+        }
         let (status, val) = fastParseSignedCore(data, MAXVAL_I64, MAXABSVAL_I64, 19)
         if (status == 0) {
             return val
@@ -1033,7 +1123,7 @@ extend UInt64 <: Parsable<UInt64> {
     @Frozen
     @OverflowWrapping
     public static func parse(data: String): UInt64 {
-        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 19)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 20)
         if (status == 0) {
             return val
         }
@@ -1065,7 +1155,7 @@ extend UInt64 <: Parsable<UInt64> {
     @Frozen
     @OverflowWrapping
     public static func tryParse(data: String): Option<UInt64> {
-        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 19)
+        let (status, val) = fastParseUnsignedCore(data, MAXVAL_UI64, 20)
         if (status == 0) {
             return Some(val)
         }
@@ -1466,59 +1556,49 @@ func parseFloat64Core(data: String): (Int32, Float64) {
 
     var mantissa: UInt64 = 0u64
     var exp10: Int64 = 0
-    var sigDigits: Int64 = 0
-    var hasDigit = false
-    var truncated = false
-
-    while (p < end && unsafe { bytes.getUnchecked(p) } == b'0') {
-        hasDigit = true
-        p++
-    }
-    while (p < end) {
-        let c = unsafe { bytes.getUnchecked(p) }
-        if (c < b'0' || c > b'9') {
+    // Keep up to 19 digits exactly. Longer inputs use the original spelling so
+    // no discarded digit can change a halfway decision.
+    let first = p
+    while (p + 8 <= end && p - first <= 11) {
+        let block = eightDigits(bytes, p)
+        if (block == UInt64.Max) {
             break
         }
-        let d = c - b'0'
-        hasDigit = true
-        if (sigDigits < 19) {
-            mantissa = mantissa * 10u64 + UInt64(d)
-            sigDigits++
-        } else {
-            exp10++
-            if (d != 0u8) {
-                truncated = true
-            }
+        mantissa = mantissa * 100000000u64 + block
+        p += 8
+    }
+    while (p < end) {
+        let digit = unsafe { bytes.getUnchecked(p) } - b'0'
+        if (digit > 9u8) {
+            break
         }
+        mantissa = mantissa * 10u64 + UInt64(digit)
         p++
     }
+    var digits = p - first
     if (p < end && unsafe { bytes.getUnchecked(p) } == b'.') {
         p++
-        if (sigDigits == 0) {
-            while (p < end && unsafe { bytes.getUnchecked(p) } == b'0') {
-                hasDigit = true
-                exp10--
-                p++
-            }
-        }
-        while (p < end) {
-            let c = unsafe { bytes.getUnchecked(p) }
-            if (c < b'0' || c > b'9') {
+        let fraction = p
+        while (p + 8 <= end && p - first <= 12) {
+            let block = eightDigits(bytes, p)
+            if (block == UInt64.Max) {
                 break
             }
-            let d = c - b'0'
-            hasDigit = true
-            if (sigDigits < 19) {
-                mantissa = mantissa * 10u64 + UInt64(d)
-                sigDigits++
-                exp10--
-            } else if (d != 0u8) {
-                truncated = true
+            mantissa = mantissa * 100000000u64 + block
+            p += 8
+        }
+        while (p < end) {
+            let digit = unsafe { bytes.getUnchecked(p) } - b'0'
+            if (digit > 9u8) {
+                break
             }
+            mantissa = mantissa * 10u64 + UInt64(digit)
             p++
         }
+        exp10 = fraction - p
+        digits -= exp10
     }
-    if (!hasDigit) {
+    if (digits == 0) {
         return (2, 0.0)
     }
 
@@ -1568,7 +1648,9 @@ func parseFloat64Core(data: String): (Int32, Float64) {
         return (2, 0.0)
     }
 
-    if (truncated) {
+    // Wrapping accumulation above is intentional for longer input. Never
+    // convert the wrapped mantissa, even if its low bits happen to be zero.
+    if (digits > 19) {
         return parseFloatFromCffiBytes(bytes, start, end - start)
     }
     if (mantissa == 0u64) {
@@ -1679,10 +1761,42 @@ func tryParseFloat64(data: String): Option<Float64> {
     return None
 }
 
+// Rounding through binary64 is exact for binary32 unless the first rounding
+// lands on a binary32 midpoint. Near underflow the midpoint spacing changes.
+// Reparse those cases (and values near overflow) directly in the target type.
+@OverflowWrapping
+private func roundedFloat32(data: String, value: Float64): ?Float32 {
+    let bits = value.toBits() & 0x7fff_ffff_ffff_ffffu64
+    // [2^-126, Float32.Max] in binary64. The 29 discarded fraction bits
+    // are exactly 100...0 at a midpoint between adjacent normal values.
+    if (bits >= 0x3810_0000_0000_0000u64 && bits <= 0x47ef_ffff_e000_0000u64 &&
+        (bits & 0x1fff_ffffu64) != 0x1000_0000u64) {
+        return Float32(value)
+    }
+    if (bits == 0u64 || bits >= 0x7ff0_0000_0000_0000u64) {
+        return Float32(value)
+    }
+    let bytes = unsafe { data.rawData() }
+    var end = bytes.size
+    while (end > 0 && isAsciiWsByte(unsafe { bytes.getUnchecked(end - 1) })) {
+        end--
+    }
+    var result = 0.0f32
+    unsafe {
+        let handle = acquireArrayRawData(bytes)
+        let ok = CJ_STRTOF_LEN(handle.pointer, UIntNative(end), inout result)
+        releaseArrayRawData(handle)
+        if (ok != 0) {
+            return result
+        }
+    }
+    return None
+}
+
 func parseFloat32(data: String): Float32 {
     let (status, value) = parseFloat64Core(data)
     if (status == 0) {
-        return Float32.fromFloat64(value)
+        return roundedFloat32(data, value) ?? throwFloatParseError(2)
     }
     throwFloatParseError(status)
 }
@@ -1690,7 +1804,7 @@ func parseFloat32(data: String): Float32 {
 func tryParseFloat32(data: String): Option<Float32> {
     let (status, value) = parseFloat64Core(data)
     if (status == 0) {
-        return Some(Float32.fromFloat64(value))
+        return roundedFloat32(data, value)
     }
     return None
 }

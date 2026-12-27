@@ -22,7 +22,7 @@
 #define HAS_STRTOD_L 0
 #endif
 
-static double ParseDoubleCLocale(const char* str, char** endPtr)
+static double ParseCLocale(const char* str, char** endPtr, int single)
 {
 #if HAS_STRTOD_L
     static locale_t cLocale = NULL;
@@ -39,13 +39,13 @@ static double ParseDoubleCLocale(const char* str, char** endPtr)
     while (atomic_load(&localeInitState) == 1) {
     }
     if (cLocale != NULL) {
-        return strtod_l(str, endPtr, cLocale);
+        return single ? strtof_l(str, endPtr, cLocale) : strtod_l(str, endPtr, cLocale);
     }
 #endif
-    return strtod(str, endPtr);
+    return single ? strtof(str, endPtr) : strtod(str, endPtr);
 }
 
-extern int32_t CJ_STRTOD_LEN(const uint8_t* ptr, size_t len, double* out)
+static int32_t ParseNumber(const uint8_t* ptr, size_t len, void* out, int single)
 {
     if (ptr == NULL || out == NULL || len == 0) {
         return 0;
@@ -62,15 +62,29 @@ extern int32_t CJ_STRTOD_LEN(const uint8_t* ptr, size_t len, double* out)
     buf[len] = '\0';
 
     char* p = NULL;
-    double value = ParseDoubleCLocale(buf, &p);
+    double value = ParseCLocale(buf, &p, single);
     int32_t ok = (p != NULL && (size_t)(p - buf) == len) ? 1 : 0;
     if (buf != stackBuf) {
         free(buf);
     }
     if (ok) {
-        *out = value;
+        if (single) {
+            *(float*)out = (float)value;
+        } else {
+            *(double*)out = value;
+        }
     }
     return ok;
+}
+
+extern int32_t CJ_STRTOD_LEN(const uint8_t* ptr, size_t len, double* out)
+{
+    return ParseNumber(ptr, len, out, 0);
+}
+
+extern int32_t CJ_STRTOF_LEN(const uint8_t* ptr, size_t len, float* out)
+{
+    return ParseNumber(ptr, len, out, 1);
 }
 
 extern double* CJ_STRTOD(char* str)
@@ -79,7 +93,7 @@ extern double* CJ_STRTOD(char* str)
         return NULL;
     }
     char* p = NULL;
-    double value = ParseDoubleCLocale(str, &p);
+    double value = ParseCLocale(str, &p, 0);
     if (p == NULL || strlen(p) > 0) {
         return NULL;
     }

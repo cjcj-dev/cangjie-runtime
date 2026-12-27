@@ -68,11 +68,13 @@ extend Int64 <: Formattable {
      */
     @OverflowWrapping
     public func format(fmt: String): String {
-        var format = escapeControlCharacters(fmt)
-        if (!(Verify(fmt).verifyIntFormatArg())) {
-            throw IllegalArgumentException("Wrong format string '" + format + "' for 'Int' type.")
+        if (fmt.isEmpty()) {
+            return this.toString()
         }
-        var fs = parser(format)
+        if (!Verify(fmt).verifyIntFormatArg()) {
+            throw IllegalArgumentException("Wrong format string '" + escapeControlCharacters(fmt) + "' for 'Int' type.")
+        }
+        let fs = parser(fmt)
         return fs.fmtInteger(UInt64(this), signed)
     }
 }
@@ -150,11 +152,13 @@ extend UInt64 <: Formattable {
      */
     @OverflowWrapping
     public func format(fmt: String): String {
-        var format = escapeControlCharacters(fmt)
-        if (!(Verify(fmt).verifyIntFormatArg())) {
-            throw IllegalArgumentException("Wrong format string '" + format + "' for 'UInt' type.")
+        if (fmt.isEmpty()) {
+            return this.toString()
         }
-        var fs = parser(format)
+        if (!Verify(fmt).verifyIntFormatArg()) {
+            throw IllegalArgumentException("Wrong format string '" + escapeControlCharacters(fmt) + "' for 'UInt' type.")
+        }
+        let fs = parser(fmt)
         return fs.fmtInteger(UInt64(this), unsigned)
     }
 }
@@ -664,12 +668,6 @@ func toHexLower(n: UInt32): String {
 
 class FormatSpecifier {
 
-    /* Hexadecimal lowercase */
-    private let ldigits = "0123456789abcdef".toRuneArray()
-
-    /* Hexadecimal uppercase */
-    private let udigits = "0123456789ABCDEF".toRuneArray()
-
     /* flags */
     private let flags: Flags
 
@@ -712,85 +710,47 @@ class FormatSpecifier {
      */
     @OverflowWrapping
     func fmtInteger(arg: UInt64, isSigned: Bool): String {
-        var u: UInt64 = 0
-        var negative = isSigned && Int64(arg) < 0
-        /* Obtains the absolute value of the arg parameter. */
-        if (negative) {
-            var intVal = Int64(arg)
-            var s = "${intVal}"
-            s = s[1..]
-            u = UInt64.parse(s)
+        let negative = isSigned && Int64(arg) < 0
+        let magnitude = if (negative) { 0u64 - arg } else { arg }
+        let digits = match (specifier) {
+            case r'b' | r'B' => toRadixString(magnitude, 2, false)
+            case r'o' | r'O' => toRadixString(magnitude, 8, false)
+            case r'x' | r'X' => toRadixString(magnitude, 16, false)
+            case _ => magnitude.toString()
+        }
+        let sign = if (negative) { b'-' } else if (flags == Flags.Plus) { b'+' } else { 0u8 }
+        let prefix = flags == Flags.Sharp && specifier != r' '
+        let extra = (if (sign == 0u8) { 0 } else { 1 }) + (if (prefix) { 2 } else { 0 })
+        let minDigits = if (flags == Flags.Zero && precision == -1) { width - extra } else { precision }
+        let count = if (minDigits > digits.size) { minDigits } else { digits.size }
+        let body = count + extra
+        let size = if (width > body) { width } else { body }
+        if (size == digits.size && specifier != r'X') {
+            return digits
+        }
+        let bytes = Array<Byte>(size, repeat: b' ')
+        var pos = if (flags == Flags.Minus) { 0 } else { size - body }
+        if (sign != 0u8) {
+            bytes[pos] = sign
+            pos++
+        }
+        if (prefix) {
+            bytes[pos] = b'0'
+            bytes[pos + 1] = UInt8(UInt32(specifier))
+            pos += 2
+        }
+        let zeros = count - digits.size
+        bytes.slice(pos, zeros).fill(b'0')
+        pos += zeros
+        if (specifier == r'X') {
+            for (i in 0..digits.size) {
+                let c = digits[i]
+                bytes[pos + i] = if (c >= b'a') { c - 32u8 } else { c }
+            }
         } else {
-            u = arg
+            unsafe { digits.rawData() }.copyTo(bytes, 0, pos, digits.size)
         }
-        var val = convertNumberSystem(u)
-        var len = val.size
-        if (precision != -1) {
-            var tmp = ""
-            if (len < precision) {
-                var sp = precision - len
-                for (_ in 0..sp) {
-                    tmp = tmp + "0"
-                }
-                val = tmp + val
-            }
-        }
-        var prefix = ""
-        if (flags == Flags.Sharp) {
-            prefix = getPrefixFromSharp()
-        } else if ((flags == Flags.Plus) && !negative) {
-            prefix = "+"
-        } else if (flags == Flags.Zero) {
-            prefix = paddingZero(negative, len)
-        }
-        val = prefix + val
-        if (negative) {
-            val = "-" + val
-        }
-        val = writePadding(val)
-        return val
-    }
-
-    func convertNumberSystem(u: UInt64): String {
-        return match (specifier) {
-            case r'b' | r'B' => toBinaryString(u)
-            case r'o' | r'O' => toOctalString(u)
-            case r'x' => toHexString(u, false)
-            case r'X' => toHexString(u, true)
-            case r' ' => "${u}"
-            case _ => ""
-        }
-    }
-
-    func getPrefixFromSharp(): String {
-        return match (specifier) {
-            case r'b' => "0b"
-            case r'B' => "0B"
-            case r'o' => "0o"
-            case r'O' => "0O"
-            case r'x' => "0x"
-            case r'X' => "0X"
-            case _ => ""
-        }
-    }
-
-    func paddingZero(negative: Bool, len: Int64): String {
-        var sp = 0
-        if (precision == -1) {
-            var tmp = ""
-            if (negative) {
-                sp = width - len - 1
-            } else {
-                sp = width - len
-            }
-            if (sp > 0) {
-                for (_ in 0..sp) {
-                    tmp = tmp + "0"
-                }
-                return tmp
-            }
-        }
-        return ""
+        return unsafe { String.withRawData(bytes) }
     }
 
     /**
@@ -890,88 +850,6 @@ class FormatSpecifier {
             result = s
         }
         return result
-    }
-
-    /*
-     * Returns a string representation of the argument as an unsigned integer in base 2.
-     *
-     * @param u original number.
-     * @return binary string.
-     *
-     * @since 0.17.4
-     */
-    private func toBinaryString(u: UInt64): String {
-        var v: UInt64 = u
-        var str = ""
-        if (u > 0) {
-            while (v > 0) {
-                var a = Int8(v & 1)
-                var tmp = "${a}"
-                str = str + tmp
-                v = (v >> 1)
-            }
-            let temp = str.toRuneArray()
-            temp.reverse()
-            return String(temp)
-        } else {
-            return "0"
-        }
-    }
-
-    /*
-     * Returns a string representation of the argument as an unsigned integer in base 8.
-     *
-     * @param u original number.
-     * @return octal string.
-     *
-     * @since 0.17.4
-     */
-    private func toOctalString(u: UInt64): String {
-        if (u == 0) {
-            return "0"
-        }
-        var v: UInt64 = u
-        var str = ""
-        while (v != 0) {
-            var a = Int8(v & 7)
-            var tmp = "${a}"
-            str = str + tmp
-            v = (v >> 3)
-        }
-        let temp = str.toRuneArray()
-        temp.reverse()
-        return String(temp)
-    }
-
-    /*
-     * Returns a string representation of the argument as an unsigned integer in base 16.
-     *
-     * @param u original number.
-     * @param isUpper uppercase or not.
-     * @return hex string.
-     *
-     * @since 0.17.4
-     */
-    private func toHexString(u: UInt64, isUpper: Bool): String {
-        var v: UInt64 = u
-        if (u > 0) {
-            let sb = StringBuilder()
-            while (v > 0) {
-                var index = Int64(v & 0xF)
-                let a: Rune = if (isUpper) {
-                    udigits[index]
-                } else {
-                    ldigits[index]
-                }
-                sb.append(a)
-                v >>= 4
-            }
-            let temp = sb.toString().toRuneArray()
-            temp.reverse()
-            return String(temp)
-        } else {
-            return "0"
-        }
     }
 
     /*
@@ -1090,7 +968,57 @@ func finishFloatFormatFromBytes(
     }
     pos += zeroCount
     valRaw.copyTo(arr, 0, pos, valLen)
-    return unsafe { String.fromUtf8Unchecked(arr) }
+    return unsafe { String.withRawData(arr) }
+}
+
+// For p <= 4 the 53-bit significand times 5^p fits in a UInt64.
+// Shifting by 1075 - exponent - p then rounds the exact scaled value once.
+@OverflowWrapping
+private func formatFixed(bits: UInt64, shift: Int64, prec: Int64, negative: Bool, flag: Byte, width: Int64): String {
+    let factor: UInt64 = match (prec) {
+        case 0 => 1
+        case 1 => 5
+        case 2 => 25
+        case 3 => 125
+        case _ => 625
+    }
+    let scaled = ((bits & 0x000f_ffff_ffff_ffffu64) | (1u64 << 52)) * factor
+    var rounded = 0u64
+    if (shift < 64) {
+        rounded = scaled >> shift
+        let half = 1u64 << (shift - 1)
+        let rest = scaled & ((half << 1) - 1u64)
+        if (rest > half || (rest == half && (rounded & 1u64) != 0u64)) {
+            rounded++
+        }
+    }
+    let digits = rounded.toString()
+    let raw = unsafe { digits.rawData() }
+    if (prec == 0) {
+        return finishFloatFormatFromBytes(raw, raw.size, negative, flag, width)
+    }
+    let whole = if (raw.size > prec) { raw.size - prec } else { 1 }
+    let sign = negative || flag == b'+'
+    let body = whole + 1 + prec + (if (sign) { 1 } else { 0 })
+    let size = if (width > body) { width } else { body }
+    let out = Array<Byte>(size, repeat: b' ')
+    let start = if (flag == b'-') { 0 } else { size - body }
+    let dot = start + body - prec - 1
+    var pos = if (flag == b'0') { 0 } else { start }
+    if (sign) {
+        out[pos] = if (negative) { b'-' } else { b'+' }
+        pos++
+    }
+    out.slice(pos, dot - pos).fill(b'0')
+    out[dot] = b'.'
+    if (raw.size > prec) {
+        raw.copyTo(out, 0, dot - whole, whole)
+        raw.copyTo(out, whole, dot + 1, prec)
+    } else {
+        out.slice(dot + 1, prec - raw.size).fill(b'0')
+        raw.copyTo(out, 0, dot + 1 + prec - raw.size, raw.size)
+    }
+    return unsafe { String.withRawData(out) }
 }
 
 func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64, specByte: UInt8, isNaN: Bool): String {
@@ -1105,6 +1033,12 @@ func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64,
             negative = false
         }
         return finishFloatFormatFromBytes(valRaw, valLen, negative, flagByte, width)
+    }
+    if (specByte == b'f' && prec <= 4) {
+        let shift = 1075 - Int64((bits >> 52) & 0x7ffu64) - prec
+        if (shift > 0) {
+            return formatFixed(bits, shift, prec, negative, flagByte, width)
+        }
     }
     var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
     let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 512) }
@@ -1145,5 +1079,5 @@ func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64,
     for (i in 0..valLen) {
         arr[pos + i] = stackBuf[i]
     }
-    return unsafe { String.fromUtf8Unchecked(arr) }
+    return unsafe { String.withRawData(arr) }
 }

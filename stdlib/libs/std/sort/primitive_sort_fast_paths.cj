@@ -15,10 +15,11 @@ const PDQ_PARTIAL_INSERTION_LIMIT: Int64 = 8
 const PDQ_BLOCK_THRESHOLD: Int64 = 16
 const RADIX_THRESHOLD_32: Int64 = 256
 const RADIX_THRESHOLD_64: Int64 = 512
+const BYTE_RANGE_THRESHOLD: Int64 = 1024
 
 func tryPrimitiveUnstableSort<T>(data: Array<T>, descending: Bool): Bool where T <: Comparable<T> {
     if (let Some(concreteData) <- (data as Array<Int64>)) {
-        primitiveUnstableSortInt64(concreteData, descending)
+        primitiveSortInt64(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<Int32>)) {
@@ -34,11 +35,11 @@ func tryPrimitiveUnstableSort<T>(data: Array<T>, descending: Bool): Bool where T
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt64>)) {
-        primitiveUnstableSortUInt64(concreteData, descending)
+        primitiveSortUInt64(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt32>)) {
-        primitiveUnstableSortUInt32(concreteData, descending)
+        primitiveSortUInt32(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt8>)) {
@@ -73,12 +74,17 @@ func tryPrimitiveUnstableSort<T>(data: Array<T>, descending: Bool): Bool where T
         primitiveUnstableSortRune(concreteData, descending)
         return true
     }
+    if (let Some(strings) <- (data as Array<String>)) {
+        return tryStringPrefixSort(strings, descending)
+    }
     return false
 }
 
+// Equal integer values are bit-identical, so the shared integer paths
+// may use the same in-place small sorts in both modes.
 func tryPrimitiveStableSort<T>(data: Array<T>, descending: Bool): Bool where T <: Comparable<T> {
     if (let Some(concreteData) <- (data as Array<Int64>)) {
-        primitiveStableSortInt64(concreteData, descending)
+        primitiveSortInt64(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<Int32>)) {
@@ -94,11 +100,11 @@ func tryPrimitiveStableSort<T>(data: Array<T>, descending: Bool): Bool where T <
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt64>)) {
-        primitiveStableSortUInt64(concreteData, descending)
+        primitiveSortUInt64(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt32>)) {
-        primitiveStableSortUInt32(concreteData, descending)
+        primitiveSortUInt32(concreteData, descending)
         return true
     }
     if (let Some(concreteData) <- (data as Array<UInt8>)) {
@@ -133,7 +139,85 @@ func tryPrimitiveStableSort<T>(data: Array<T>, descending: Bool): Bool where T <
         primitiveStableSortRune(concreteData, descending)
         return true
     }
+    if (let Some(strings) <- (data as Array<String>)) {
+        return tryStringPrefixSort(strings, descending)
+    }
     return false
+}
+
+// A big-endian, zero-padded prefix preserves lexicographic order for
+// unequal prefixes. Ties (including embedded NULs) need full comparisons.
+@OverflowWrapping
+private func stringPrefix(s: String): UInt64 {
+    if (s.size >= 4) {
+        return (UInt64(s[0]) << 56) | (UInt64(s[1]) << 48) | (UInt64(s[2]) << 40) | (UInt64(s[3]) << 32)
+    }
+    var prefix = 0u64
+    for (i in 0..s.size) {
+        prefix |= UInt64(s[i]) << (56 - 8 * i)
+    }
+    return prefix
+}
+
+private func sortStringRun(data: Array<String>, descending: Bool): Unit {
+    if (descending) {
+        data.timSort({l: String, r: String => r.compare(l)})
+    } else {
+        data.timSort()
+    }
+}
+
+@OverflowWrapping
+private func tryStringPrefixSort(data: Array<String>, descending: Bool): Bool {
+    let n = data.size
+    if (n < RADIX_THRESHOLD_64 || n > Int64(UInt32.Max)) {
+        return false
+    }
+    if (checkOrderStable(data, descending)) {
+        return true
+    }
+    let first = stringPrefix(data[0])
+    if (first == stringPrefix(data[n / 2]) && first == stringPrefix(data[n - 1])) {
+        // A shared prefix offers little discrimination. Sort the original runs directly.
+        sortStringRun(data, descending)
+        return true
+    }
+    // Invert only the prefix for descending order. The low half orders
+    // ties by original index, preserving stability during permutation.
+    let mask = if (descending) { 0xFFFF_FFFF_0000_0000u64 } else { 0u64 }
+    let keys = Array<UInt64>(n, {i => (stringPrefix(data[i]) ^ mask) | UInt64(i)})
+    radixSortUInt64(keys, false)
+    // Follow permutation cycles in place. A consumed key points to its
+    // own slot, leaving the prefix intact for the tie scan.
+    for (i in 0..n) {
+        var src = Int64(keys[i] & 0xFFFF_FFFFu64)
+        if (src == i) {
+            continue
+        }
+        let saved = data[i]
+        var dst = i
+        while (src != i) {
+            data[dst] = data[src]
+            keys[dst] = (keys[dst] & 0xFFFF_FFFF_0000_0000u64) | UInt64(dst)
+            dst = src
+            src = Int64(keys[dst] & 0xFFFF_FFFFu64)
+        }
+        data[dst] = saved
+        keys[dst] = (keys[dst] & 0xFFFF_FFFF_0000_0000u64) | UInt64(dst)
+    }
+    var begin = 0
+    while (begin < n) {
+        var end = begin + 1
+        let prefix = keys[begin] >> 32
+        while (end < n && keys[end] >> 32 == prefix) {
+            end++
+        }
+        if (end > begin + 1) {
+            sortStringRun(data[begin..end], descending)
+        }
+        begin = end
+    }
+    return true
 }
 
 // ============================================================================
@@ -237,9 +321,38 @@ private func checkOrderStable<T>(data: Array<T>, descending: Bool): Bool where T
     return false
 }
 
+// Six layers, 19 comparisons. Use the first eight as a sorted prefix for
+// insertion sort so the same network also covers intermediate slice sizes.
+@OverflowWrapping
+private func sort8Asc<T>(data: Array<T>, b: Int64): Unit where T <: Comparable<T> {
+    sort2Asc(data, b, b + 2)
+    sort2Asc(data, b + 1, b + 3)
+    sort2Asc(data, b + 4, b + 6)
+    sort2Asc(data, b + 5, b + 7)
+    sort2Asc(data, b, b + 4)
+    sort2Asc(data, b + 1, b + 5)
+    sort2Asc(data, b + 2, b + 6)
+    sort2Asc(data, b + 3, b + 7)
+    sort2Asc(data, b, b + 1)
+    sort2Asc(data, b + 2, b + 3)
+    sort2Asc(data, b + 4, b + 5)
+    sort2Asc(data, b + 6, b + 7)
+    sort2Asc(data, b + 2, b + 4)
+    sort2Asc(data, b + 3, b + 5)
+    sort2Asc(data, b + 1, b + 4)
+    sort2Asc(data, b + 3, b + 6)
+    sort2Asc(data, b + 1, b + 2)
+    sort2Asc(data, b + 3, b + 4)
+    sort2Asc(data, b + 5, b + 6)
+}
+
 @OverflowWrapping
 private func insertionSortAsc<T>(data: Array<T>, begin: Int64, end: Int64): Unit where T <: Comparable<T> {
     var i = begin + 1
+    if (end - begin >= 7) {
+        sort8Asc(data, begin)
+        i = begin + 8
+    }
     while (i <= end) {
         let key = unsafe { data.getUnchecked(i) }
         var j = i - 1
@@ -1411,17 +1524,44 @@ private func mergeSortStableDesc<T>(data: Array<T>): Unit where T <: Comparable<
 // 8-bit LSD Radix Sort (stable & unstable, ascending & descending, size >= 256)
 // ============================================================================
 
+// If all keys share their upper bytes, count the low byte and emit the
+// original values in bucket order. Reject wider inputs before modifying data.
 @OverflowWrapping
-private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool): Unit {
-    if (stable) {
-        if (checkOrderStable(data, descending)) {
-            return
+private func tryByteRange<T>(data: Array<T>, descending: Bool, bits: (T) -> UInt64): Bool {
+    let high = bits(unsafe { data.getUnchecked(0) }) >> 8
+    if (bits(unsafe { data.getUnchecked(data.size / 2) }) >> 8 != high ||
+        bits(unsafe { data.getUnchecked(data.size - 1) }) >> 8 != high) {
+        return false
+    }
+    let counts = Array<Int64>(256, repeat: 0)
+    let values = Array<T>(256, repeat: unsafe { data.getUnchecked(0) })
+    for (i in 0..data.size) {
+        let v = unsafe { data.getUnchecked(i) }
+        let key = bits(v)
+        if (key >> 8 != high) {
+            return false
         }
-    } else {
-        if (checkOrderUnstable(data, descending)) {
-            return
+        let bucket = Int64(key & 255u64)
+        unsafe {
+            counts.setUnchecked(bucket, counts.getUnchecked(bucket) + 1)
+            values.setUnchecked(bucket, v)
         }
     }
+    var pos = 0
+    for (i in 0..256) {
+        let bucket = if (descending) { 255 - i } else { i }
+        let end = pos + counts[bucket]
+        let v = values[bucket]
+        while (pos < end) {
+            unsafe { data.setUnchecked(pos, v) }
+            pos++
+        }
+    }
+    return true
+}
+
+@OverflowWrapping
+private func radixSortInt64(data: Array<Int64>, descending: Bool): Unit {
     let n = data.size
     let xorMask: UInt64 = if (descending) { 0x7FFF_FFFF_FFFF_FFFFu64 } else { 0x8000_0000_0000_0000u64 }
     let counts = Array<Int64>(2048, repeat: 0)
@@ -1495,16 +1635,7 @@ private func radixSortInt64(data: Array<Int64>, descending: Bool, stable: Bool):
 }
 
 @OverflowWrapping
-private func radixSortUInt64(data: Array<UInt64>, descending: Bool, stable: Bool): Unit {
-    if (stable) {
-        if (checkOrderStable(data, descending)) {
-            return
-        }
-    } else {
-        if (checkOrderUnstable(data, descending)) {
-            return
-        }
-    }
+private func radixSortUInt64(data: Array<UInt64>, descending: Bool): Unit {
     let n = data.size
     let xorMask: UInt64 = if (descending) { 0xFFFF_FFFF_FFFF_FFFFu64 } else { 0u64 }
     let counts = Array<Int64>(2048, repeat: 0)
@@ -1653,16 +1784,7 @@ private func radixSortInt32(data: Array<Int32>, descending: Bool, stable: Bool):
 }
 
 @OverflowWrapping
-private func radixSortUInt32(data: Array<UInt32>, descending: Bool, stable: Bool): Unit {
-    if (stable) {
-        if (checkOrderStable(data, descending)) {
-            return
-        }
-    } else {
-        if (checkOrderUnstable(data, descending)) {
-            return
-        }
-    }
+private func radixSortUInt32(data: Array<UInt32>, descending: Bool): Unit {
     let n = data.size
     let xorMask: UInt32 = if (descending) { 0xFFFF_FFFFu32 } else { 0u32 }
     let counts = Array<Int64>(1024, repeat: 0)
@@ -1999,21 +2121,18 @@ private func primitiveStableSortInt32(data: Array<Int32>, descending: Bool): Uni
     }
 }
 
-private func primitiveUnstableSortInt64(data: Array<Int64>, descending: Bool): Unit {
+@OverflowWrapping
+private func primitiveSortInt64(data: Array<Int64>, descending: Bool): Unit {
     if (data.size >= RADIX_THRESHOLD_64) {
-        radixSortInt64(data, descending, false)
+        if (checkOrderUnstable(data, descending)) {
+            return
+        }
+        if (data.size >= BYTE_RANGE_THRESHOLD && tryByteRange(data, descending, {v: Int64 => UInt64(v)})) {
+            return
+        }
+        radixSortInt64(data, descending)
     } else {
         pdqSortPrimitive(data, descending)
-    }
-}
-
-private func primitiveStableSortInt64(data: Array<Int64>, descending: Bool): Unit {
-    if (data.size >= RADIX_THRESHOLD_64) {
-        radixSortInt64(data, descending, true)
-    } else if (descending) {
-        mergeSortStableDesc(data)
-    } else {
-        data.timSort()
     }
 }
 
@@ -2053,39 +2172,33 @@ private func primitiveStableSortUInt16(data: Array<UInt16>, descending: Bool): U
     }
 }
 
-private func primitiveUnstableSortUInt32(data: Array<UInt32>, descending: Bool): Unit {
+@OverflowWrapping
+private func primitiveSortUInt32(data: Array<UInt32>, descending: Bool): Unit {
     if (data.size >= RADIX_THRESHOLD_32) {
-        radixSortUInt32(data, descending, false)
+        if (checkOrderUnstable(data, descending)) {
+            return
+        }
+        if (data.size >= BYTE_RANGE_THRESHOLD && tryByteRange(data, descending, {v: UInt32 => UInt64(v)})) {
+            return
+        }
+        radixSortUInt32(data, descending)
     } else {
         pdqSortPrimitive(data, descending)
     }
 }
 
-private func primitiveStableSortUInt32(data: Array<UInt32>, descending: Bool): Unit {
-    if (data.size >= RADIX_THRESHOLD_32) {
-        radixSortUInt32(data, descending, true)
-    } else if (descending) {
-        mergeSortStableDesc(data)
-    } else {
-        data.timSort()
-    }
-}
-
-private func primitiveUnstableSortUInt64(data: Array<UInt64>, descending: Bool): Unit {
+@OverflowWrapping
+private func primitiveSortUInt64(data: Array<UInt64>, descending: Bool): Unit {
     if (data.size >= RADIX_THRESHOLD_64) {
-        radixSortUInt64(data, descending, false)
+        if (checkOrderUnstable(data, descending)) {
+            return
+        }
+        if (data.size >= BYTE_RANGE_THRESHOLD && tryByteRange(data, descending, {v: UInt64 => v})) {
+            return
+        }
+        radixSortUInt64(data, descending)
     } else {
         pdqSortPrimitive(data, descending)
-    }
-}
-
-private func primitiveStableSortUInt64(data: Array<UInt64>, descending: Bool): Unit {
-    if (data.size >= RADIX_THRESHOLD_64) {
-        radixSortUInt64(data, descending, true)
-    } else if (descending) {
-        mergeSortStableDesc(data)
-    } else {
-        data.timSort()
     }
 }
 
@@ -2133,15 +2246,68 @@ private func primitiveStableSortFloat16(data: Array<Float16>, descending: Bool):
     }
 }
 
+// Only for natural floating-point order. Keep the NaN payloads and
+// the relative order of both groups, even for mixed signed zeros.
+@OverflowWrapping
+private func groupNaNs<T>(data: Array<T>, descending: Bool): Array<T> where T <: Comparable<T> {
+    var count = 0
+    for (i in 0..data.size) {
+        let v = data[i]
+        if (v != v) {
+            count++
+        }
+    }
+    let n = data.size
+    if (count == n) {
+        return data[0..0]
+    }
+    // Buffer only the smaller group. Scan forwards when the other group
+    // moves left, backwards when it moves right to avoid clobbering input.
+    let saveNaNs = count <= n - count
+    let saved = Array<T>(if (saveNaNs) { count } else { n - count }, repeat: data[0])
+    if (descending == saveNaNs) {
+        var dst = n
+        var pos = saved.size
+        for (i in n - 1..=0 : -1) {
+            let v = data[i]
+            if ((v != v) == saveNaNs) {
+                pos--
+                saved[pos] = v
+            } else {
+                dst--
+                data[dst] = v
+            }
+        }
+        saved.copyTo(data, 0, 0, saved.size)
+    } else {
+        var dst = 0
+        var pos = 0
+        for (i in 0..n) {
+            let v = data[i]
+            if ((v != v) == saveNaNs) {
+                saved[pos] = v
+                pos++
+            } else {
+                data[dst] = v
+                dst++
+            }
+        }
+        saved.copyTo(data, 0, dst, saved.size)
+    }
+    return if (descending) { data[count..n] } else { data[0..n - count] }
+}
+
 private func primitiveUnstableSortFloat32(data: Array<Float32>, descending: Bool): Unit {
+    if (data.size >= RADIX_THRESHOLD_32 && checkOrderUnstable(data, descending)) {
+        return
+    }
     if (data.size >= RADIX_THRESHOLD_32 && tryRadixSortFloat32(data, descending, false)) {
         return
     }
     if (hasFloat32NaN(data)) {
-        if (descending) {
-            unstableSortArray(data, {l: Float32, r: Float32 => r.compare(l)})
-        } else {
-            unstableSortArray(data, {l: Float32, r: Float32 => l.compare(r)})
+        let numbers = groupNaNs(data, descending)
+        if (numbers.size > 1) {
+            primitiveUnstableSortFloat32(numbers, descending)
         }
         return
     }
@@ -2149,14 +2315,16 @@ private func primitiveUnstableSortFloat32(data: Array<Float32>, descending: Bool
 }
 
 private func primitiveStableSortFloat32(data: Array<Float32>, descending: Bool): Unit {
+    if (data.size >= RADIX_THRESHOLD_32 && checkOrderStable(data, descending)) {
+        return
+    }
     if (data.size >= RADIX_THRESHOLD_32 && tryRadixSortFloat32(data, descending, true)) {
         return
     }
     if (hasFloat32NaN(data)) {
-        if (descending) {
-            stableSortArray(data, {l: Float32, r: Float32 => r.compare(l)})
-        } else {
-            stableSortArray(data, {l: Float32, r: Float32 => l.compare(r)})
+        let numbers = groupNaNs(data, descending)
+        if (numbers.size > 1) {
+            primitiveStableSortFloat32(numbers, descending)
         }
         return
     }
@@ -2168,14 +2336,16 @@ private func primitiveStableSortFloat32(data: Array<Float32>, descending: Bool):
 }
 
 private func primitiveUnstableSortFloat64(data: Array<Float64>, descending: Bool): Unit {
+    if (data.size >= RADIX_THRESHOLD_64 && checkOrderUnstable(data, descending)) {
+        return
+    }
     if (data.size >= RADIX_THRESHOLD_64 && tryRadixSortFloat64(data, descending, false)) {
         return
     }
     if (hasFloat64NaN(data)) {
-        if (descending) {
-            unstableSortArray(data, {l: Float64, r: Float64 => r.compare(l)})
-        } else {
-            unstableSortArray(data, {l: Float64, r: Float64 => l.compare(r)})
+        let numbers = groupNaNs(data, descending)
+        if (numbers.size > 1) {
+            primitiveUnstableSortFloat64(numbers, descending)
         }
         return
     }
@@ -2183,14 +2353,16 @@ private func primitiveUnstableSortFloat64(data: Array<Float64>, descending: Bool
 }
 
 private func primitiveStableSortFloat64(data: Array<Float64>, descending: Bool): Unit {
+    if (data.size >= RADIX_THRESHOLD_64 && checkOrderStable(data, descending)) {
+        return
+    }
     if (data.size >= RADIX_THRESHOLD_64 && tryRadixSortFloat64(data, descending, true)) {
         return
     }
     if (hasFloat64NaN(data)) {
-        if (descending) {
-            stableSortArray(data, {l: Float64, r: Float64 => r.compare(l)})
-        } else {
-            stableSortArray(data, {l: Float64, r: Float64 => l.compare(r)})
+        let numbers = groupNaNs(data, descending)
+        if (numbers.size > 1) {
+            primitiveStableSortFloat64(numbers, descending)
         }
         return
     }

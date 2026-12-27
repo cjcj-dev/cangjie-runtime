@@ -155,6 +155,7 @@ public class ByteBuffer <: IOStream & Seekable {
      * @returns read byte.
      * @throws IllegalArgumentException - If the buffer is empty.
      */
+    @Frozen
     public func readByte(): ?Byte {
         if (_length == 0) {
             return None
@@ -206,16 +207,16 @@ public class ByteBuffer <: IOStream & Seekable {
      *
      * @params v - The byte to write.
      */
+    @Frozen
     @OverflowWrapping
     public func writeByte(v: Byte): Unit {
-        reserve(1)
-        if (_length >= 0) {
-            myData[start + _length] = v
-            _length++
-        } else {
-            myData[start] = v
-            _length = 1
+        let length = if (_length >= 0) { _length } else { 0 }
+        let pos = start + length
+        if (pos >= myData.size) {
+            reserve(1)
         }
+        myData[pos] = v
+        _length = length + 1
     }
 
     public func setLength(length: Int64): Unit {

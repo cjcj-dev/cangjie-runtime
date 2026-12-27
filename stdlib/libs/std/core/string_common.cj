@@ -164,22 +164,12 @@ func checkUtf8Of3BytesWithoutException(arr: RawArray<UInt8>, startIndex: Int64, 
     let byte1 = arrayGetUnchecked<UInt8>(arr, startIndex)
     let byte2 = arrayGetUnchecked<UInt8>(arr, startIndex + 1)
     let byte3 = arrayGetUnchecked<UInt8>(arr, startIndex + 2)
-    // ensure b2 and b3 start with 0b10
-    if ((byte2 & 0xc0) != 0x80 || (byte3 & 0xc0) != 0x80) {
+    // Check both continuation prefixes together, then exclude overlong
+    // encodings and surrogates.
+    if ((((byte2 ^ 0x80) | (byte3 ^ 0x80)) & 0xc0) != 0) {
         return false
     }
- 
-    // when the first equals E0, second byte cannot less then A0
-    if ((byte1 & 0b1111) == 0 && (byte2 & 0b00100000) == 0) {
-        return false
-    }
- 
-    // Unicode does not have any characters in the range D800-DFFF
-    if ((byte1 & 0b1111) == 0b1101 && (byte2 & 0b00100000) != 0) {
-        return false
-    }
- 
-    true
+    return (byte1 != 0xe0 || byte2 >= 0xa0) && (byte1 != 0xed || byte2 < 0xa0)
 }
 
 /**
@@ -268,26 +258,11 @@ func checkUtf8Of4BytesWithoutException(arr: RawArray<UInt8>, startIndex: Int64, 
     let byte2 = arrayGetUnchecked<UInt8>(arr, startIndex + 1)
     let byte3 = arrayGetUnchecked<UInt8>(arr, startIndex + 2)
     let byte4 = arrayGetUnchecked<UInt8>(arr, startIndex + 3)
-    if ((byte2 & 0xc0) != 0x80 || (byte3 & 0xc0) != 0x80 || (byte4 & 0xc0) != 0x80) {
+    let invalid = (byte2 ^ 0x80) | (byte3 ^ 0x80) | (byte4 ^ 0x80)
+    if ((invalid & 0xc0) != 0 || byte1 > 0xf4) {
         return false
     }
- 
-    // byte 1 cannot bigger then 0xF4
-    if ((byte1 & 0b111) > 0b100) {
-        return false
-    }
- 
-    // in the range of U+10000..U+3FFFF, when b1 equals 0xF0, b2 should not less then 0x90
-    if ((byte1 & 0b111) == 0 && (byte2 & 0b00110000) == 0) {
-        return false
-    }
- 
-    // in the range of U+100000..U10FFFF, when b1 equals 0xF4, b2 no bigger then 8F
-    if ((byte1 & 0b111) == 0b100 && (byte2 & 0b00110000) != 0) {
-        return false
-    }
- 
-    true
+    return (byte1 != 0xf0 || byte2 >= 0x90) && (byte1 != 0xf4 || byte2 < 0x90)
 }
 
 /**

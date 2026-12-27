@@ -232,23 +232,29 @@ extend Rune {
     public static func intoUtf8Array(c: Rune, arr: Array<UInt8>, index: Int64): Int64 {
         var ch = UInt32(c)
         checkIndexValid(c, arr, index)
+        writeUtf8Unchecked(ch, arr.rawptr, arr.start + index)
+    }
+
+    // The caller has validated the scalar and reserved enough space.
+    @OverflowWrapping
+    static func writeUtf8Unchecked(ch: UInt32, arr: RawArray<UInt8>, index: Int64): Int64 {
         if (ch <= UTF8_1_MAX) {
-            arr[index] = UInt8(ch)
+            arraySetUnchecked(arr, index, UInt8(ch))
             1
         } else if (ch <= UTF8_2_MAX) {
-            arr[index] = UInt8(((ch >> SHIFT_6) & LOW_5_MASK) | HIGH_2_MASK)
-            arr[index + 1] = UInt8(((ch) & LOW_6_MASK) | HIGH_1_MASK)
+            arraySetUnchecked(arr, index, UInt8(((ch >> SHIFT_6) & LOW_5_MASK) | HIGH_2_MASK))
+            arraySetUnchecked(arr, index + 1, UInt8(((ch) & LOW_6_MASK) | HIGH_1_MASK))
             2
         } else if (ch <= UTF8_3_MAX) {
-            arr[index] = UInt8(((ch >> SHIFT_12) & LOW_4_MASK) | HIGH_3_MASK)
-            arr[index + 1] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
-            arr[index + 2] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
+            arraySetUnchecked(arr, index, UInt8(((ch >> SHIFT_12) & LOW_4_MASK) | HIGH_3_MASK))
+            arraySetUnchecked(arr, index + 1, UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK))
+            arraySetUnchecked(arr, index + 2, UInt8((ch & LOW_6_MASK) | HIGH_1_MASK))
             3
         } else if (ch <= UTF8_4_MAX) {
-            arr[index] = UInt8(((ch >> SHIFT_18) & LOW_3_MASK) | HIGH_4_MASK)
-            arr[index + 1] = UInt8(((ch >> SHIFT_12) & LOW_6_MASK) | HIGH_1_MASK)
-            arr[index + 2] = UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK)
-            arr[index + 3] = UInt8((ch & LOW_6_MASK) | HIGH_1_MASK)
+            arraySetUnchecked(arr, index, UInt8(((ch >> SHIFT_18) & LOW_3_MASK) | HIGH_4_MASK))
+            arraySetUnchecked(arr, index + 1, UInt8(((ch >> SHIFT_12) & LOW_6_MASK) | HIGH_1_MASK))
+            arraySetUnchecked(arr, index + 2, UInt8(((ch >> SHIFT_6) & LOW_6_MASK) | HIGH_1_MASK))
+            arraySetUnchecked(arr, index + 3, UInt8((ch & LOW_6_MASK) | HIGH_1_MASK))
             4
         } else {
             throw IllegalArgumentException("Invalid Unicode scalar value: code point exceeds U+10FFFF.")
@@ -303,7 +309,7 @@ extend Rune {
         } else {
             throw IllegalArgumentException("Invalid Unicode scalar value: code point exceeds U+10FFFF.")
         }
-        if (lengthOfCharBytes + index > arrSize) {
+        if (index > arrSize || lengthOfCharBytes > arrSize - index) {
             throw IllegalArgumentException(
                 "Rune requires '${lengthOfCharBytes}' bytes for UTF-8 encoding, but array has only '${arrSize - index}' bytes available from index '${index}'.")
         }
