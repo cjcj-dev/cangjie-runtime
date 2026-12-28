@@ -325,12 +325,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result.add(transform(slot.key))
             }
             i++
@@ -351,12 +351,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key)) {
                 result.add(slot.key)
             }
             i++
@@ -377,12 +377,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 match (transform(slot.key)) {
                     case Some(v) => result.add(v)
                     case None => ()
@@ -404,12 +404,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 action(slot.key)
             }
             i++
@@ -428,12 +428,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return true
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && !predicate(slot.key)) {
+            if ((slot.hash & 1) != 0 && !predicate(slot.key)) {
                 return false
             }
             i++
@@ -453,12 +453,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return false
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key)) {
                 return true
             }
             i++
@@ -492,12 +492,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.key)
             }
             i++
@@ -517,21 +517,21 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return None<T>
         }
-        let slotsArr = myMap.slots
+        let slotsArr = myMap.slots.entries
         let len = slotsArr.size
         var i = 0
         var result: T = unsafe { zeroValue<T>() }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
             i++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = slot.key
                 break
             }
         }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.key)
             }
             i++

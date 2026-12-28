@@ -82,7 +82,7 @@ func testBasicAndBoundaryCapacities(): Unit {
     }
     check(threwNegSize, "negative size throws IllegalArgumentException")
 
-    for (cap in [0, 1, 7, 8, 14, 15, 16, 32]) {
+    for (cap in [0, 1, 2, 7, 8, 14, 15, 16, 32, 10000]) {
         let m = HashMap<Int64, Int64>(cap)
         check(m.isEmpty(), "cap=${cap} starts empty")
         for (i in 0..(cap + 5)) {
@@ -681,6 +681,72 @@ func testIteratorRemoveAfterExhaustion(): Unit {
     check(m.size == 3 && m[1] == 10 && m[2] == 20 && m[3] == 30, "P1-1 map untouched after exhausted remove")
 }
 
+func testFingerprintAndLongProbes(): Unit {
+    // Both hashes mix to bucket 1023 at capacity 1024 and differ only in bit 40.
+    // A fingerprint match alone must not invoke user equality.
+    let m = HashMap<ReentrantMutKey, Int64>(700)
+    let first = ReentrantMutKey(0, 37396)
+    m.add(first, 0)
+    let alias = ReentrantMutKey(1, -3995604361252417260, onEq: Some({ => throw Exception("unexpected equality") }))
+    check(m.get(alias).isNone(), "different full hashes")
+    m.add(alias, 1)
+    alias.onEq = None
+    for (i in 2..600) {
+        m.add(ReentrantMutKey(i, 37396), i)
+    }
+    // The cluster wraps and exceeds the largest distance that fits in one byte.
+    check(m.remove(first) == Some(0), "long probe head")
+    check(m.remove(alias) == Some(1), "long probe alias")
+    let it = m.iterator()
+    let seen = Array<Bool>(600, repeat: false)
+    while (let Some((k, v)) <- it.next()) {
+        check(!seen[v] && k.id == v, "long probe duplicate")
+        seen[v] = true
+        if (v % 3 == 0) {
+            check(it.remove().getOrThrow()[1] == v, "remove from long cluster")
+        }
+    }
+    let copy = m.clone()
+    for (i in 2..600) {
+        let key = ReentrantMutKey(i, 37396)
+        check(seen[i] && m.contains(key) == (i % 3 != 0), "long probe survivor")
+        if (i % 3 == 0) {
+            copy.entryView(key).value = Some(i)
+        }
+    }
+    check(copy.size == 598 && m.size == 399, "independent holes after clone")
+    m.reserve(2000)
+    for (i in 2..600) {
+        let key = ReentrantMutKey(i, 37396)
+        check(copy.get(key) == Some(i) && m.contains(key) == (i % 3 != 0), "rehash with holes")
+    }
+}
+
+func testViewVersions(): Unit {
+    let m = HashMap<Int64, Int64>([(1, 10)])
+    let keys: EquatableCollection<Int64> = m.keys()
+    let values = m.values()
+    let keyIt = keys.iterator()
+    let valueIt = values.iterator()
+    let it = m.iterator()
+    let entry = m.entryView(1)
+    m.reserve(1)
+    m[1] = 99
+    check(it.next().getOrThrow()[1] == 99 && valueIt.next() == Some(99), "overwrite keeps iterators live")
+    check(keyIt.next() == Some(1) && entry.value == Some(99), "overwrite keeps views live")
+    m.reserve(10000)
+    var caught = 0
+    try { let _ = it.remove() } catch (_: ConcurrentModificationException) { caught++ }
+    try { let _ = keyIt.next() } catch (_: ConcurrentModificationException) { caught++ }
+    try { let _ = valueIt.next() } catch (_: ConcurrentModificationException) { caught++ }
+    try { let _ = entry.key } catch (_: ConcurrentModificationException) { caught++ }
+    m.clear()
+    let empty = m.iterator()
+    m.clear()
+    try { let _ = empty.next() } catch (_: ConcurrentModificationException) { caught++ }
+    check(caught == 5 && keys.isEmpty() && values.isEmpty(), "stale iterators and live collections")
+}
+
 main(): Int64 {
     testBasicAndBoundaryCapacities()
     testCrudEntryViewAndViews()
@@ -695,6 +761,8 @@ main(): Int64 {
     testPutWithoutResizeOverflowAndEmpty()
     testReentrantInPlaceUpdateFreshReads()
     testIteratorRemoveAfterExhaustion()
-    println("TEST_HASHMAP_SWISS PASS all=13")
+    testFingerprintAndLongProbes()
+    testViewVersions()
+    println("TEST_HASHMAP_SWISS PASS all=15")
     return 0
 }

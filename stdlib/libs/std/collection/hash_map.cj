@@ -15,8 +15,8 @@ package std.collection
 
 // Flat open-addressed HashMap constants.
 // Slot hash encoding:
-//   0        : EMPTY
-//   non-zero : Knuth Fibonacci mixed hash with bit 0 set (top bits select home bucket via >> (shift & 63u64))
+//   even     : unused, or a one-based free list link shifted left by one
+//   odd      : Knuth Fibonacci mixed hash with bit 0 set (top bits select home bucket via >> (shift & 63u64))
 const HASHMAP_MIN_CAPACITY: Int64 = 8
 const HASHMAP_MAX_CAPACITY: Int64 = 4611686018427387904
 const HASHMAP_MAX_LOAD_LIMIT: Int64 = 3458764513820540928
@@ -32,7 +32,7 @@ func mixHash(hashCode: Int64): Int64 {
 @Frozen
 @OverflowWrapping
 func shiftForCap(cap: Int64): UInt64 {
-    // cap is a power of 2 >= 4; compute 64 - log2(cap).
+    // cap is a power of 2 >= 8; compute 64 - log2(cap).
     var s: UInt64 = 64u64
     var c = cap
     if (c >= (1 << 32)) { s -= 32u64; c >>= 32 }
@@ -94,19 +94,284 @@ struct HashMapSlot<K, V> {
         value = v
     }
 
+    // Unused entries never retain keys or values.
     @Frozen
-    init() {
-        hash = 0
+    init(next!: Int64 = 0) {
+        hash = next << 1
         key = unsafe { zeroValue<K>() }
         value = unsafe { zeroValue<V>() }
     }
 
     @When[local_mode_api == "on"]
     @Frozen
-    exclave init(this @local!) {
-        hash = 0
+    exclave init(this @local!, next!: Int64 = 0) {
+        hash = next << 1
         key = unsafe { zeroValue2<K>() }
         value = unsafe { zeroValue2<V>() }
+    }
+}
+
+// Narrow buckets store a 24-bit entry position and an 8-bit probe distance.
+// Larger tables use two words for the position and recover distances from hashes.
+const HASHMAP_NARROW_LIMIT: Int64 = 1 << 24
+const HASHMAP_LONG_PROBE: Int64 = 255
+
+@Frozen
+@OverflowWrapping
+func packedBucket(pos: Int64, distance: Int64): UInt32 {
+    let d = if (distance < HASHMAP_LONG_PROBE) { distance } else { HASHMAP_LONG_PROBE }
+    return UInt32((d << 24) | pos)
+}
+
+// Only ctrl determines occupancy. A mixed hash is odd, so its low byte
+// supplies seven fingerprint bits and can never match the empty byte (0).
+// Occupied buckets index a separate entry pool. This keeps probes compact
+// and lets iterators scan entries directly, without following bucket indices.
+class HashMapTable<K, V> {
+    let buckets: Array<UInt32>
+    let ctrl: Array<UInt8>
+    let entries: Array<HashMapSlot<K, V>>
+    let size: Int64
+    let shift: UInt64
+
+    // One-based head of the free list. With no holes, count is the next position.
+    var free: Int64 = 0
+
+    @Frozen
+    init(cap: Int64) {
+        size = cap
+        shift = shiftForCap(cap)
+        // A two-word index at this capacity would overflow Int64.
+        if (cap == HASHMAP_MAX_CAPACITY) {
+            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+        }
+        let words = if (cap > HASHMAP_NARROW_LIMIT) { cap * 2 } else { cap }
+        buckets = Array<UInt32>(words, repeat: 0)
+        ctrl = Array<UInt8>(cap, repeat: 0)
+        let n = maxLoadForCap(cap)
+        entries = Array<HashMapSlot<K, V>>(n, repeat: HashMapSlot<K, V>())
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    exclave init(this @local!, cap: Int64) {
+        size = cap
+        shift = shiftForCap(cap)
+        // A two-word index at this capacity would overflow Int64.
+        if (cap == HASHMAP_MAX_CAPACITY) {
+            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+        }
+        let words = if (cap > HASHMAP_NARROW_LIMIT) { cap * 2 } else { cap }
+        buckets = Array<UInt32>(words, repeat: 0) @local!
+        ctrl = Array<UInt8>(cap, repeat: 0) @local!
+        let n = maxLoadForCap(cap)
+        entries = Array<HashMapSlot<K, V>>(n, repeat: HashMapSlot<K, V>() @local!) @local!
+    }
+
+    @Frozen
+    init(other: HashMapTable<K, V>) {
+        size = other.size
+        shift = other.shift
+        free = other.free
+        ctrl = other.ctrl.clone()
+        buckets = other.buckets.clone()
+        entries = other.entries.clone()
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    exclave init(this @local!, other: HashMapTable<K, V> @local!) {
+        size = other.size
+        shift = other.shift
+        free = other.free
+        ctrl = other.ctrl.clone()
+        buckets = other.buckets.clone()
+        entries = other.entries.clone()
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    exclave init(this @local?, other: HashMapTable<K, V> @local?) {
+        size = other.size
+        shift = other.shift
+        free = other.free
+        ctrl = other.ctrl.clone()
+        buckets = other.buckets.clone()
+        entries = other.entries.clone()
+    }
+
+    @Frozen
+    @OverflowWrapping
+    func position(idx: Int64): Int64 {
+        let word = Int64(unsafe { buckets.getUnchecked(idx) })
+        if (size <= HASHMAP_NARROW_LIMIT) {
+            return word & (HASHMAP_NARROW_LIMIT - 1)
+        }
+        return word | (Int64(unsafe { buckets.getUnchecked(size + idx) }) << 32)
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    func position(this @local?, idx: Int64): Int64 {
+        let word = Int64(unsafe { buckets.getUnchecked(idx) })
+        if (size <= HASHMAP_NARROW_LIMIT) {
+            return word & (HASHMAP_NARROW_LIMIT - 1)
+        }
+        return word | (Int64(unsafe { buckets.getUnchecked(size + idx) }) << 32)
+    }
+
+    // The caller holds a valid entry position and its cached hash. Locate
+    // its bucket without calling user hashCode or equality a second time.
+    @Frozen
+    @OverflowWrapping
+    func bucketFor(pos: Int64, h: Int64): Int64 {
+        let mask = size - 1
+        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        while (true) {
+            if (unsafe { ctrl.getUnchecked(idx) } == UInt8(h & 255) && position(idx) == pos) {
+                return idx
+            }
+            idx = (idx + 1) & mask
+        }
+        return idx
+    }
+
+    @When[local_mode_api == "on"]
+    // The caller holds a valid entry position and its cached hash. Locate
+    // its bucket without calling user hashCode or equality a second time.
+    @Frozen
+    @OverflowWrapping
+    func bucketFor(this @local?, pos: Int64, h: Int64): Int64 {
+        let mask = size - 1
+        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        while (true) {
+            if (unsafe { ctrl.getUnchecked(idx) } == UInt8(h & 255) && position(idx) == pos) {
+                return idx
+            }
+            idx = (idx + 1) & mask
+        }
+        return idx
+    }
+
+    @Frozen
+    @OverflowWrapping
+    func writeIndex(idx: Int64, pos: Int64, h: Int64, distance: Int64): Unit {
+        unsafe {
+            ctrl.setUnchecked(idx, UInt8(h & 255))
+            if (size <= HASHMAP_NARROW_LIMIT) {
+                buckets.setUnchecked(idx, packedBucket(pos, distance))
+            } else {
+                buckets.setUnchecked(idx, UInt32(pos & 0xffffffff))
+                buckets.setUnchecked(size + idx, UInt32(pos >> 32))
+            }
+        }
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    exclave func writeIndex(this @local!, idx: Int64, pos: Int64, h: Int64, distance: Int64): Unit {
+        unsafe {
+            ctrl.setUnchecked(idx, UInt8(h & 255))
+            if (size <= HASHMAP_NARROW_LIMIT) {
+                buckets.setUnchecked(idx, packedBucket(pos, distance))
+            } else {
+                buckets.setUnchecked(idx, UInt32(pos & 0xffffffff))
+                buckets.setUnchecked(size + idx, UInt32(pos >> 32))
+            }
+        }
+    }
+
+    @Frozen
+    @OverflowWrapping
+    func insert(idx: Int64, slot: HashMapSlot<K, V>, count: Int64): Unit {
+        var pos = count
+        if (free != 0) {
+            pos = free - 1
+            free = unsafe { entries.getUnchecked(pos).hash >> 1 }
+        }
+        let home = Int64(UInt64(slot.hash) >> (shift & 63u64))
+        writeIndex(idx, pos, slot.hash, (idx - home) & (size - 1))
+        unsafe { entries.setUnchecked(pos, slot) }
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    exclave func insert(this @local!, idx: Int64, slot: HashMapSlot<K, V> @local!, count: Int64): Unit {
+        var pos = count
+        if (free != 0) {
+            pos = free - 1
+            free = unsafe { entries.getUnchecked(pos).hash >> 1 }
+        }
+        let home = Int64(UInt64(slot.hash) >> (shift & 63u64))
+        writeIndex(idx, pos, slot.hash, (idx - home) & (size - 1))
+        unsafe { entries.setUnchecked(pos, slot) }
+    }
+
+    // Backward-shift deletion moves only index words and control bytes.
+    // A bucket can fill the hole iff its probe path crossed the hole.
+    // Saturated distances are reconstructed exactly, even across wraparound.
+    @Frozen
+    @OverflowWrapping
+    func erase(idx: Int64): Unit {
+        let pos = position(idx)
+        unsafe { entries.setUnchecked(pos, HashMapSlot<K, V>(next: free)) }
+        free = pos + 1
+        let mask = size - 1
+        var hole = idx
+        var cur = (hole + 1) & mask
+        while (true) {
+            let tag = unsafe { ctrl.getUnchecked(cur) }
+            if (tag == 0) {
+                unsafe { ctrl.setUnchecked(hole, 0) }
+                return
+            }
+            let next = position(cur)
+            var distance = Int64(unsafe { buckets.getUnchecked(cur) }) >> 24
+            if (size > HASHMAP_NARROW_LIMIT || distance == HASHMAP_LONG_PROBE) {
+                let h = unsafe { entries.getUnchecked(next).hash }
+                distance = (cur - Int64(UInt64(h) >> (shift & 63u64))) & mask
+            }
+            let gap = (cur - hole) & mask
+            if (distance >= gap) {
+                writeIndex(hole, next, Int64(tag), distance - gap)
+                hole = cur
+            }
+            cur = (cur + 1) & mask
+        }
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    exclave func erase(this @local!, idx: Int64): Unit {
+        let pos = position(idx)
+        unsafe { entries.setUnchecked(pos, HashMapSlot<K, V>(next: free) @local!) }
+        free = pos + 1
+        let mask = size - 1
+        var hole = idx
+        var cur = (hole + 1) & mask
+        while (true) {
+            let tag = unsafe { ctrl.getUnchecked(cur) }
+            if (tag == 0) {
+                unsafe { ctrl.setUnchecked(hole, 0) }
+                return
+            }
+            let next = position(cur)
+            var distance = Int64(unsafe { buckets.getUnchecked(cur) }) >> 24
+            if (size > HASHMAP_NARROW_LIMIT || distance == HASHMAP_LONG_PROBE) {
+                let h = unsafe { entries.getUnchecked(next).hash }
+                distance = (cur - Int64(UInt64(h) >> (shift & 63u64))) & mask
+            }
+            let gap = (cur - hole) & mask
+            if (distance >= gap) {
+                writeIndex(hole, next, Int64(tag), distance - gap)
+                hole = cur
+            }
+            cur = (cur + 1) & mask
+        }
     }
 }
 
@@ -119,7 +384,7 @@ class HashMapKeyIterator<K, V> <: Iterator<K> where K <: Hashable & Equatable<K>
     @Frozen
     init(map: HashMap<K, V>) {
         data = map
-        slotsArr = map.slots
+        slotsArr = map.slots.entries
         lockVersion = map.modCount
         index = 0
     }
@@ -136,7 +401,7 @@ class HashMapKeyIterator<K, V> <: Iterator<K> where K <: Hashable & Equatable<K>
         while (i < len) {
             let slot = unsafe { arr.getUnchecked(i) }
             i++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 index = i
                 return Some(slot.key)
             }
@@ -155,7 +420,7 @@ class HashMapValueIterator<K, V> <: Iterator<V> where K <: Hashable & Equatable<
     @Frozen
     init(map: HashMap<K, V>) {
         data = map
-        slotsArr = map.slots
+        slotsArr = map.slots.entries
         lockVersion = map.modCount
         index = 0
     }
@@ -172,7 +437,7 @@ class HashMapValueIterator<K, V> <: Iterator<V> where K <: Hashable & Equatable<
         while (i < len) {
             let slot = unsafe { arr.getUnchecked(i) }
             i++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 index = i
                 return Some(slot.value)
             }
@@ -230,13 +495,13 @@ class HashMapKeys<K, V> <: EquatableCollection<K> where K <: Hashable & Equatabl
             return Array<K>()
         }
         let keys = Array<K>(n, repeat: unsafe { zeroValue<K>() })
-        let slotsArr = map.slots
+        let slotsArr = map.slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 unsafe { keys.setUnchecked(index, slot.key) }
                 index++
             }
@@ -284,13 +549,13 @@ class HashMapValues<K, V> <: Collection<V> where K <: Hashable & Equatable<K> {
             return Array<V>()
         }
         let values = Array<V>(n, repeat: unsafe { zeroValue<V>() })
-        let slotsArr = map.slots
+        let slotsArr = map.slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 unsafe { values.setUnchecked(index, slot.value) }
                 index++
             }
@@ -356,7 +621,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
                     throw ConcurrentModificationException()
                 }
                 if (!_isAbsent) {
-                    map.removeAtSlot(slotIndex)
+                    map.removeEntry(slotIndex, mixedHash)
                     lockVersion = map.version()
                     slotIndex = -1
                     _isAbsent = true
@@ -423,7 +688,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         return if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.getUnchecked(slotIndex) }
+            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
             slot.value
         }
     }
@@ -436,7 +701,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.getUnchecked(slotIndex) }
+            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
             slot.value
         }
     }
@@ -449,7 +714,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.getUnchecked(slotIndex) }
+            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
             slot.value
         }
     }
@@ -464,8 +729,8 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
             lockVersion = map.modCount
             _isAbsent = false
         } else {
-            let slot = unsafe { map.slots.getUnchecked(slotIndex) }
-            unsafe { map.slots.setUnchecked(slotIndex, HashMapSlot<K, V>(slot.hash, slot.key, v)) }
+            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
+            unsafe { map.slots.entries.setUnchecked(slotIndex, HashMapSlot<K, V>(slot.hash, slot.key, v)) }
         }
     }
 }
@@ -552,14 +817,11 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     /* Maximum live entries allowed before doubling (75% of slots.size). */
     var threshold: Int64 = 0
 
-    /* Right-shift (64 - log2(slots.size)) for Knuth Fibonacci top-bits bucket indexing. */
-    var shift: UInt64 = 64u64
-
     /* Structural modification counter for fail-fast iterators and entry views. */
     var modCount: Int64 = 0
 
-    /* Flat power-of-two slot array (0 when unallocated, else >= 4). */
-    var slots: Array<HashMapSlot<K, V>>
+    /* The index and its entries are replaced together on growth. */
+    var slots: HashMapTable<K, V>
 
     /**
      * Initializes an empty HashMap with lazy backing allocation.
@@ -568,12 +830,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
      */
     @Frozen
     public init() {
-        slots = Array<HashMapSlot<K, V>>()
+        slots = HashMapTable<K, V>(0)
     }
     @Frozen
     @When[local_mode_api == "on"]
     public exclave init(this @local!) {
-        slots = Array<HashMapSlot<K, V>>() @local!
+        slots = HashMapTable<K, V>(0) @local!
     }
 
     /**
@@ -585,17 +847,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     public init(elements: Collection<(K, V)>) {
         let cap = tableSizeForCapacity(elements.size)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>()
+            slots = HashMapTable<K, V>(0)
         } else if (let Some(other) <- (elements as HashMap<K, V>) && other.slots.size == cap) {
             // The source table already has the size a rebuild would pick, so its slots are valid as they are.
-            slots = other.slots.clone()
+            slots = HashMapTable<K, V>(other.slots)
             count = other.count
             threshold = other.threshold
-            shift = other.shift
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
+            slots = HashMapTable<K, V>(cap)
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
             for (i in elements) {
                 putWithoutResize(i[0], i[1])
             }
@@ -608,11 +868,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             case arr: Array<(K, V)> =>
                 let cap = tableSizeForCapacity(arr.size)
                 if (cap == 0) {
-                    slots = Array<HashMapSlot<K, V>>() @local!
+                    slots = HashMapTable<K, V>(0) @local!
                 } else {
-                    slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+                    slots = HashMapTable<K, V>(cap) @local!
                     threshold = maxLoadForCap(cap)
-                    shift = shiftForCap(cap)
                     var i: Int64 = 0
                     while (i < arr.size) {
                         let pair: (K, V) @local! = arr[i]
@@ -624,11 +883,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                 let listSize: Int64 = list.mySize
                 let cap = tableSizeForCapacity(listSize)
                 if (cap == 0) {
-                    slots = Array<HashMapSlot<K, V>>() @local!
+                    slots = HashMapTable<K, V>(0) @local!
                 } else {
-                    slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+                    slots = HashMapTable<K, V>(cap) @local!
                     threshold = maxLoadForCap(cap)
-                    shift = shiftForCap(cap)
                     var i: Int64 = 0
                     while (i < listSize) {
                         let pair: (K, V) @local! = list.myData[i]
@@ -640,11 +898,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                 let src: Array<(K, V)> @local! = elements.toArray()
                 let cap = tableSizeForCapacity(src.size)
                 if (cap == 0) {
-                    slots = Array<HashMapSlot<K, V>>() @local!
+                    slots = HashMapTable<K, V>(0) @local!
                 } else {
-                    slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+                    slots = HashMapTable<K, V>(cap) @local!
                     threshold = maxLoadForCap(cap)
-                    shift = shiftForCap(cap)
                     var i: Int64 = 0
                     while (i < src.size) {
                         let pair: (K, V) @local! = src[i]
@@ -660,10 +917,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     public exclave init(this @local?, elements: Collection<(K, V)> @local?) {
         match (elements) {
             case map: HashMap<K, V> =>
-                slots = map.slots.clone()
+                slots = HashMapTable<K, V>(map.slots)
                 count = map.count
                 threshold = map.threshold
-                shift = map.shift
                 modCount = map.modCount
             case _ =>
                 throw IllegalArgumentException("Unsupported collection type for @local? HashMap init.")
@@ -679,11 +935,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     public init(elements: Array<(K, V)>) {
         let cap = tableSizeForCapacity(elements.size)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>()
+            slots = HashMapTable<K, V>(0)
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
+            slots = HashMapTable<K, V>(cap)
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
             for (i in elements) {
                 putWithoutResize(i[0], i[1])
             }
@@ -694,11 +949,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     public exclave init(this @local!, elements: Array<(K, V)> @local!) {
         let cap = tableSizeForCapacity(elements.size)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>() @local!
+            slots = HashMapTable<K, V>(0) @local!
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
             for ((k, v) in elements) {
                 add(k, v)
             }
@@ -725,11 +979,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let cap = tableSizeForCapacity(capacity)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>()
+            slots = HashMapTable<K, V>(0)
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
+            slots = HashMapTable<K, V>(cap)
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
         }
     }
     @Frozen
@@ -740,22 +993,20 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let cap = tableSizeForCapacity(capacity)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>() @local!
+            slots = HashMapTable<K, V>(0) @local!
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
         }
     }
 
     @Frozen
     @When[local_mode_api == "on"]
-    private exclave init(this @local!, slots: Array<HashMapSlot<K, V>> @local!,
-                         count: Int64, threshold: Int64, shift: UInt64, modCount: Int64) {
+    private exclave init(this @local!, slots: HashMapTable<K, V> @local!,
+                         count: Int64, threshold: Int64, modCount: Int64) {
         this.slots = slots
         this.count = count
         this.threshold = threshold
-        this.shift = shift
         this.modCount = modCount
     }
 
@@ -772,11 +1023,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let cap = tableSizeForCapacity(size)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>()
+            slots = HashMapTable<K, V>(0)
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
+            slots = HashMapTable<K, V>(cap)
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
             for (i in 0..size) {
                 let element: (K, V) = initElement(i)
                 add(element[0], element[1])
@@ -791,11 +1041,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let cap = tableSizeForCapacity(size)
         if (cap == 0) {
-            slots = Array<HashMapSlot<K, V>>() @local!
+            slots = HashMapTable<K, V>(0) @local!
         } else {
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
             for (i in 0..size) {
                 let element: (K, V) @local! = initElement(i)
                 add(element[0], element[1])
@@ -814,12 +1063,11 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     private init(other: HashMap<K, V>) {
         if (other.slots.size == 0) {
-            slots = Array<HashMapSlot<K, V>>()
+            slots = HashMapTable<K, V>(0)
         } else {
-            slots = other.slots.clone()
+            slots = HashMapTable<K, V>(other.slots)
             count = other.count
             threshold = other.threshold
-            shift = other.shift
         }
     }
 
@@ -838,16 +1086,32 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let buckets = slotsArr.buckets
+        let entries = slotsArr.entries
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            // Both reads depend only on idx. Keep the payload load behind
+            // the fingerprint test, including on collisions.
+            let word = unsafe { buckets.getUnchecked(idx) }
+            let tag = unsafe { ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = if (slotsArr.size <= HASHMAP_NARROW_LIMIT) {
+                Int64(word) & (HASHMAP_NARROW_LIMIT - 1)
+            } else {
+                slotsArr.position(idx)
+            }
+            let slot = unsafe { entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount == savedMod) {
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { entries.getUnchecked(pos) }
                         return Some(fresh.value)
                     }
                     return Some(slot.value)
@@ -868,16 +1132,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     return None
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount == savedMod) {
-                            let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                            let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                             return Some(fresh.value)
                         }
                         return Some(slot.value)
@@ -902,12 +1172,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 return slot.value
             }
@@ -925,12 +1201,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 return Some(slot.value)
             }
@@ -941,9 +1223,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
 
     @Frozen
     private func allocateInitial(cap: Int64): Unit {
-        slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>())
+        slots = HashMapTable<K, V>(cap)
         threshold = maxLoadForCap(cap)
-        shift = shiftForCap(cap)
     }
 
     /**
@@ -961,27 +1242,43 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        let home = Int64(UInt64(h) >> (shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let home = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         var idx = home
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     return addGrowAndInsert(h, key, value)
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+                if (slotsArr.free == 0 && slotsArr.size <= HASHMAP_NARROW_LIMIT) {
+                    // A new entry can be appended without reading any existing payload.
+                    unsafe {
+                        ctrl.setUnchecked(idx, UInt8(h & 255))
+                        slotsArr.buckets.setUnchecked(idx, packedBucket(count, (idx - home) & mask))
+                        slotsArr.entries.setUnchecked(count, HashMapSlot<K, V>(h, key, value))
+                    }
+                } else {
+                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                }
                 count++
                 modCount++
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount != savedMod) {
                         return addReentrant(h, key, value)
                     }
-                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                     let oldValue: Option<V> = Some(fresh.value)
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
+                    unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
                     return oldValue
                 }
                 if (modCount != savedMod) {
@@ -996,23 +1293,25 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         return Option<V>.None
     }
 
+    // Both keys have the same full hash. Keep the home bucket metadata
+    // intact and move its former payload to the newly allocated entry.
     @Frozen
     @OverflowWrapping
-    private func tryHomeSwapInsert(slotsArr: Array<HashMapSlot<K, V>>, mask: Int64, idx: Int64,
+    private func tryHomeSwapInsert(slotsArr: HashMapTable<K, V>, mask: Int64, idx: Int64,
                                    h: Int64, key: K, value: V): Bool {
         let nextIdx = (idx + 1) & mask
-        let nextSlot = unsafe { slotsArr.getUnchecked(nextIdx) }
-        if (nextSlot.hash != 0) {
+        if (unsafe { slotsArr.ctrl.getUnchecked(nextIdx) } != 0) {
             return false
         }
         if (count >= threshold) {
             addGrowAndInsert(h, key, value)
             return true
         }
-        let currentSlot = unsafe { slotsArr.getUnchecked(idx) }
+        let pos = slotsArr.position(idx)
+        let currentSlot = unsafe { slotsArr.entries.getUnchecked(pos) }
         unsafe {
-            slotsArr.setUnchecked(nextIdx, currentSlot)
-            slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value))
+            slotsArr.insert(nextIdx, currentSlot, count)
+            slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, key, value))
         }
         count++
         modCount++
@@ -1045,27 +1344,33 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            let home = Int64(UInt64(h) >> (shift & 63u64))
+            let home = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             var idx = home
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     if (count >= threshold) {
                         return addGrowAndInsert(h, key, value)
                     }
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
                     count++
                     modCount++
                     return Option<V>.None
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount != savedMod) {
                             break
                         }
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                         let oldValue: Option<V> = Some(fresh.value)
-                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
+                        unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
                         return oldValue
                     }
                     if (modCount != savedMod) {
@@ -1086,16 +1391,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(lookupKey.hashCode())
         if (slots.size == 0) {
             let cap = HASHMAP_MIN_CAPACITY
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
         }
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     let oldCap = slotsArr.size
                     if (oldCap >= HASHMAP_MAX_CAPACITY) {
@@ -1109,14 +1413,20 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value) @local!) }
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
                 count++
                 modCount++
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && lookupKey == slot.key) {
                 let oldValue: Option<V> @local! = Option<V>.Some(slot.value) @local!
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value) @local!) }
+                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
                 return oldValue
             }
             idx = (idx + 1) & mask
@@ -1139,22 +1449,28 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     return addGrowAndInsert(h, key, value)
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
                 count++
                 modCount++
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount == savedMod) {
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                         return Some(fresh.value)
                     }
                     return Some(slot.value)
@@ -1178,22 +1494,28 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     if (count >= threshold) {
                         return addGrowAndInsert(h, key, value)
                     }
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
                     count++
                     modCount++
                     return Option<V>.None
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount == savedMod) {
-                            let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                            let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                             return Some(fresh.value)
                         }
                         return Some(slot.value)
@@ -1223,20 +1545,26 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount != savedMod) {
                         return replaceReentrant(h, key, value)
                     }
-                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                     let oldValue: Option<V> = Some(fresh.value)
-                    unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
+                    unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
                     return oldValue
                 }
                 if (modCount != savedMod) {
@@ -1255,20 +1583,26 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     return Option<V>.None
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount != savedMod) {
                             break
                         }
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                         let oldValue: Option<V> = Some(fresh.value)
-                        unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, fresh.key, value)) }
+                        unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
                         return oldValue
                     }
                     if (modCount != savedMod) {
@@ -1290,21 +1624,27 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     addGrowAndInsert(h, key, value)
                     return
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
                 count++
                 modCount++
                 return
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value)) }
+                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value)) }
                 return
             }
             idx = (idx + 1) & mask
@@ -1319,16 +1659,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(lookupKey.hashCode())
         if (slots.size == 0) {
             let cap = HASHMAP_MIN_CAPACITY
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
         }
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     let oldCap = slotsArr.size
                     if (oldCap >= HASHMAP_MAX_CAPACITY) {
@@ -1342,13 +1681,19 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     insertAbsentFresh(h, key, value)
                     return
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value) @local!) }
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
                 count++
                 modCount++
                 return
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && lookupKey == slot.key) {
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value) @local!) }
+                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
                 return
             }
             idx = (idx + 1) & mask
@@ -1371,18 +1716,24 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     return HashMapEntryView<K, V>(true, key, h, -1, this)
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount != savedMod) {
                             break
                         }
-                        return HashMapEntryView<K, V>(false, key, h, idx, this)
+                        return HashMapEntryView<K, V>(false, key, h, pos, this)
                     }
                     if (modCount != savedMod) {
                         break
@@ -1449,16 +1800,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(lookupKey.hashCode())
         if (slots.size == 0) {
             let cap = HASHMAP_MIN_CAPACITY
-            slots = Array<HashMapSlot<K, V>>(cap, repeat: HashMapSlot<K, V>() @local!) @local!
+            slots = HashMapTable<K, V>(cap) @local!
             threshold = maxLoadForCap(cap)
-            shift = shiftForCap(cap)
         }
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 if (count >= threshold) {
                     let oldCap = slotsArr.size
                     if (oldCap >= HASHMAP_MAX_CAPACITY) {
@@ -1472,11 +1822,17 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value) @local!) }
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
                 count++
                 modCount++
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && lookupKey == slot.key) {
                 let existing: Option<V> @local! = Option<V>.Some(slot.value) @local!
                 return existing
@@ -1497,15 +1853,21 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(lookupKey.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && lookupKey == slot.key) {
                 let oldValue: Option<V> @local! = Option<V>.Some(slot.value) @local!
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, slot.key, value) @local!) }
+                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
                 return oldValue
             }
             idx = (idx + 1) & mask
@@ -1528,18 +1890,24 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount != savedMod) {
                         return removeReentrant(h, key)
                     }
-                    let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                     let removedVal = fresh.value
                     removeAtSlot(idx)
                     return Some(removedVal)
@@ -1560,18 +1928,24 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     return None
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         if (modCount != savedMod) {
                             break
                         }
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                         let removedVal = fresh.value
                         removeAtSlot(idx)
                         return Some(removedVal)
@@ -1596,12 +1970,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return Option<V>.None
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 let removedVal: V @local! = slot.value
                 removeAtSlot(idx)
@@ -1637,38 +2017,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots
-        let cap = slotsArr.size
-        let mask = cap - 1
-        // Start immediately after an empty slot so no cluster wraps across the traversal boundary.
-        var start = 0
-        while (start < cap) {
-            let s0 = unsafe { slotsArr.getUnchecked(start) }
-            if (s0.hash == 0) {
-                break
-            }
-            start++
-        }
+        let entries = slots.entries
         var lockVersion = modCount
-        var step = 1
-        while (step < cap) {
-            let idx = (start + step) & mask
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
-                step++
-                continue
+        var i = 0
+        while (i < entries.size) {
+            let slot = unsafe { entries.getUnchecked(i) }
+            if ((slot.hash & 1) != 0) {
+                let shouldRemove = predicate(slot.key, slot.value)
+                if (lockVersion != modCount) {
+                    throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+                }
+                if (shouldRemove) {
+                    removeEntry(i, slot.hash)
+                    lockVersion = modCount
+                }
             }
-            let shouldRemove = predicate(slot.key, slot.value)
-            if (lockVersion != modCount) {
-                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
-            }
-            if (shouldRemove) {
-                removeAtSlot(idx)
-                lockVersion = modCount
-                // A later unvisited slot may have shifted into idx; re-check idx on next iteration.
-            } else {
-                step++
-            }
+            i++
         }
     }
     @Frozen
@@ -1678,36 +2042,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots
-        let cap = slotsArr.size
-        let mask = cap - 1
-        var start = 0
-        while (start < cap) {
-            let s0 = unsafe { slotsArr.getUnchecked(start) }
-            if (s0.hash == 0) {
-                break
-            }
-            start++
-        }
+        let entries = slots.entries
         var lockVersion = modCount
-        var step = 1
-        while (step < cap) {
-            let idx = (start + step) & mask
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
-                step++
-                continue
+        var i = 0
+        while (i < entries.size) {
+            let slot = unsafe { entries.getUnchecked(i) }
+            if ((slot.hash & 1) != 0) {
+                let shouldRemove = predicate(slot.key, slot.value)
+                if (lockVersion != modCount) {
+                    throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+                }
+                if (shouldRemove) {
+                    removeEntry(i, slot.hash)
+                    lockVersion = modCount
+                }
             }
-            let shouldRemove = predicate(slot.key, slot.value)
-            if (lockVersion != modCount) {
-                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
-            }
-            if (shouldRemove) {
-                removeAtSlot(idx)
-                lockVersion = modCount
-            } else {
-                step++
-            }
+            i++
         }
     }
 
@@ -1720,17 +2070,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     public func clear(): Unit {
         if (count > 0) {
-            let slotsArr = slots
-            let cap = slotsArr.size
-            let emptySlot = HashMapSlot<K, V>()
-            var i = 0
-            while (i < cap) {
-                let slot = unsafe { slotsArr.getUnchecked(i) }
-                if (slot.hash != 0) {
-                    unsafe { slotsArr.setUnchecked(i, emptySlot) }
-                }
-                i++
-            }
+            slots.ctrl.fill(0)
+            slots.entries.fill(HashMapSlot<K, V>())
+            slots.free = 0
             count = 0
         }
         modCount++
@@ -1740,17 +2082,9 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @When[local_mode_api == "on"]
     public exclave func clear(this @local!) {
         if (count > 0) {
-            let slotsArr = slots
-            let cap = slotsArr.size
-            let emptySlot: HashMapSlot<K, V> @local! = HashMapSlot<K, V>() @local!
-            var i = 0
-            while (i < cap) {
-                let slot = unsafe { slotsArr.getUnchecked(i) }
-                if (slot.hash != 0) {
-                    unsafe { slotsArr.setUnchecked(i, emptySlot) }
-                }
-                i++
-            }
+            slots.ctrl.fill(0)
+            slots.entries.fill(HashMapSlot<K, V>() @local!)
+            slots.free = 0
             count = 0
         }
         modCount++
@@ -1841,12 +2175,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return false
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     return true
@@ -1867,12 +2207,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             let savedMod = modCount
             let slotsArr = slots
             let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (shift & 63u64))
+            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
             while (true) {
-                let slot = unsafe { slotsArr.getUnchecked(idx) }
-                if (slot.hash == 0) {
+                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+                if (tag == 0) {
                     return false
                 }
+                if (tag != UInt8(h & 255)) {
+                    idx = (idx + 1) & mask
+                    continue
+                }
+                let pos = slotsArr.position(idx)
+                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
                 if (slot.hash == h) {
                     if (key == slot.key) {
                         return true
@@ -1897,12 +2243,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 return false
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 return true
             }
@@ -1918,8 +2270,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func clone(this @local!): HashMap<K, V> @local! {
-        let newSlots: Array<HashMapSlot<K, V>> @local! = slots.clone()
-        HashMap<K, V>(newSlots, count, threshold, shift, modCount)
+        let newSlots: HashMapTable<K, V> @local! = HashMapTable<K, V>(slots) @local!
+        HashMap<K, V>(newSlots, count, threshold, modCount)
     }
 
     @Frozen
@@ -1959,12 +2311,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 newMap.putWithoutResize(slot.key, transform(slot.key, slot.value))
             }
             i++
@@ -1980,12 +2332,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let nv: R @local! = transform(slot.key, slot.value)
                 newMap.putWithoutResize(slot.key, nv)
             }
@@ -2001,12 +2353,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 newMap.putWithoutResize(slot.key, transform(slot.value))
             }
             i++
@@ -2022,12 +2374,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let nv: R @local! = transform(slot.value)
                 newMap.putWithoutResize(slot.key, nv)
             }
@@ -2043,12 +2395,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
                 newMap.putWithoutResize(slot.key, slot.value)
             }
             i++
@@ -2064,12 +2416,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
                 newMap.putWithoutResize(slot.key, slot.value)
             }
             i++
@@ -2084,12 +2436,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 action(slot.key, slot.value)
             }
             i++
@@ -2102,12 +2454,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 action(slot.key, slot.value)
             }
             i++
@@ -2120,12 +2472,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && !predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && !predicate(slot.key, slot.value)) {
                 return false
             }
             i++
@@ -2139,12 +2491,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && !predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && !predicate(slot.key, slot.value)) {
                 return false
             }
             i++
@@ -2158,12 +2510,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return false
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
                 return true
             }
             i++
@@ -2177,12 +2529,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return false
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
                 return true
             }
             i++
@@ -2202,12 +2554,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0 && predicate(slot.key, slot.value)) {
+            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
                 return false
             }
             i++
@@ -2222,12 +2574,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return result
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.key, slot.value)
             }
             i++
@@ -2243,12 +2595,12 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return result
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.key, slot.value)
             }
             i++
@@ -2262,21 +2614,21 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return None<V>
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         var result = unsafe { zeroValue<V>() }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
             i++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = slot.value
                 break
             }
         }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.value)
             }
             i++
@@ -2291,21 +2643,21 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return Option<V>.None
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var i = 0
         var result: V @local! = unsafe { zeroValue2<V>() }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
             i++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = slot.value
                 break
             }
         }
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 result = operation(result, slot.value)
             }
             i++
@@ -2323,16 +2675,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let slotsArr = slots
         let mask = slotsArr.size - 1
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 throw NoneValueException("Value does not exist.")
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h) {
                 if (key == slot.key) {
                     if (modCount == savedMod) {
-                        let fresh = unsafe { slotsArr.getUnchecked(idx) }
+                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
                         return fresh.value
                     }
                     return slot.value
@@ -2358,12 +2716,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 throw NoneValueException("Value does not exist!\n")
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 return slot.value
             }
@@ -2381,12 +2745,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let h = mixHash(key.hashCode())
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
+            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
+            if (tag == 0) {
                 throw NoneValueException("Value does not exist!\n")
             }
+            if (tag != UInt8(h & 255)) {
+                idx = (idx + 1) & mask
+                continue
+            }
+            let pos = slotsArr.position(idx)
+            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
             if (slot.hash == h && key == slot.key) {
                 return slot.value
             }
@@ -2467,13 +2837,13 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             return Array<(K, V)>()
         }
         let arr = Array<(K, V)>(n, repeat: unsafe { (zeroValue<K>(), zeroValue<V>()) })
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 unsafe { arr.setUnchecked(index, (slot.key, slot.value)) }
                 index++
             }
@@ -2491,13 +2861,13 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (n == 0) {
             return arr
         }
-        let slotsArr = slots
+        let slotsArr = slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let pair: (K, V) @local! = (slot.key, slot.value)
                 arr[index] = pair
                 index++
@@ -2514,36 +2884,39 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             "call it on the @local! form.")
     }
 
-    // Rehashes into a fresh slot array of newCap (power of 2 >= 4) using cached slot.hash (zero key.hashCode() calls!).
+    // Compact live entries and rebuild the index in one pass using cached hashes.
     @Frozen
     @OverflowWrapping
     private func rehash(newCap: Int64): Unit {
-        let newSlots = Array<HashMapSlot<K, V>>(newCap, repeat: HashMapSlot<K, V>())
+        let newSlots = HashMapTable<K, V>(newCap)
         let newMask = newCap - 1
-        let newShift = shiftForCap(newCap)
-        let oldSlots = slots
-        let oldCap = oldSlots.size
-        if (oldCap > 0 && count > 0) {
-            var i = 0
-            while (i < oldCap) {
-                let slot = unsafe { oldSlots.getUnchecked(i) }
-                if (slot.hash != 0) {
-                    var idx = Int64(UInt64(slot.hash) >> (newShift & 63u64))
-                    while (true) {
-                        let dst = unsafe { newSlots.getUnchecked(idx) }
-                        if (dst.hash == 0) {
-                            unsafe { newSlots.setUnchecked(idx, slot) }
-                            break
-                        }
-                        idx = (idx + 1) & newMask
-                    }
+        let newShift = newSlots.shift
+        let entries = slots.entries
+        var pos: Int64 = 0
+        var i: Int64 = 0
+        while (pos < count) {
+            let slot = unsafe { entries.getUnchecked(i) }
+            if ((slot.hash & 1) != 0) {
+                let home = Int64(UInt64(slot.hash) >> (newShift & 63u64))
+                var idx = home
+                while (unsafe { newSlots.ctrl.getUnchecked(idx) } != 0) {
+                    idx = (idx + 1) & newMask
                 }
-                i++
+                if (newCap <= HASHMAP_NARROW_LIMIT) {
+                    unsafe {
+                        newSlots.ctrl.setUnchecked(idx, UInt8(slot.hash & 255))
+                        newSlots.buckets.setUnchecked(idx, packedBucket(pos, (idx - home) & newMask))
+                    }
+                } else {
+                    newSlots.writeIndex(idx, pos, slot.hash, (idx - home) & newMask)
+                }
+                unsafe { newSlots.entries.setUnchecked(pos, slot) }
+                pos++
             }
+            i++
         }
         slots = newSlots
         threshold = maxLoadForCap(newCap)
-        shift = newShift
         modCount++
     }
 
@@ -2551,33 +2924,28 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private exclave func rehash(this @local!, newCap: Int64): Unit {
-        let newSlots: Array<HashMapSlot<K, V>> @local! =
-            Array<HashMapSlot<K, V>>(newCap, repeat: HashMapSlot<K, V>() @local!) @local!
+        let newSlots: HashMapTable<K, V> @local! = HashMapTable<K, V>(newCap) @local!
         let newMask = newCap - 1
-        let newShift = shiftForCap(newCap)
-        let oldSlots = slots
-        let oldCap = oldSlots.size
-        if (oldCap > 0 && count > 0) {
-            var i = 0
-            while (i < oldCap) {
-                let slot = unsafe { oldSlots.getUnchecked(i) }
-                if (slot.hash != 0) {
-                    var idx = Int64(UInt64(slot.hash) >> (newShift & 63u64))
-                    while (true) {
-                        let dst = unsafe { newSlots.getUnchecked(idx) }
-                        if (dst.hash == 0) {
-                            unsafe { newSlots.setUnchecked(idx, slot) }
-                            break
-                        }
-                        idx = (idx + 1) & newMask
-                    }
+        let newShift = newSlots.shift
+        let entries = slots.entries
+        var pos: Int64 = 0
+        var i: Int64 = 0
+        while (pos < count) {
+            let slot = unsafe { entries.getUnchecked(i) }
+            if ((slot.hash & 1) != 0) {
+                let home = Int64(UInt64(slot.hash) >> (newShift & 63u64))
+                var idx = home
+                while (unsafe { newSlots.ctrl.getUnchecked(idx) } != 0) {
+                    idx = (idx + 1) & newMask
                 }
-                i++
+                newSlots.writeIndex(idx, pos, slot.hash, (idx - home) & newMask)
+                unsafe { newSlots.entries.setUnchecked(pos, slot) }
+                pos++
             }
+            i++
         }
         slots = newSlots
         threshold = maxLoadForCap(newCap)
-        shift = newShift
         modCount++
     }
 
@@ -2585,8 +2953,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     func compactClone(): HashMap<K, V> {
-        let oldSlots = slots
-        if (oldSlots.size == tableSizeForCapacity(count)) {
+        let oldSlots = slots.entries
+        if (slots.size == tableSizeForCapacity(count)) {
             return HashMap<K, V>(this)
         }
         let copy = HashMap<K, V>(count)
@@ -2594,7 +2962,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             var i = 0
             while (i < oldSlots.size) {
                 let slot = unsafe { oldSlots.getUnchecked(i) }
-                if (slot.hash != 0) {
+                if ((slot.hash & 1) != 0) {
                     copy.insertAbsentFresh(slot.hash, slot.key, slot.value)
                 }
                 i++
@@ -2608,14 +2976,13 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     private func insertAbsentFresh(h: Int64, key: K, value: V): Int64 {
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value)) }
+            if (unsafe { slotsArr.ctrl.getUnchecked(idx) } == 0) {
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
                 count++
                 modCount++
-                return idx
+                return slotsArr.position(idx)
             }
             idx = (idx + 1) & mask
         }
@@ -2628,11 +2995,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     private exclave func insertAbsentFresh(this @local!, h: Int64, key: K @local!, value: V @local!): Unit {
         let slotsArr = slots
         let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
+        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
         while (true) {
-            let slot = unsafe { slotsArr.getUnchecked(idx) }
-            if (slot.hash == 0) {
-                unsafe { slotsArr.setUnchecked(idx, HashMapSlot<K, V>(h, key, value) @local!) }
+            if (unsafe { slotsArr.ctrl.getUnchecked(idx) } == 0) {
+                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
                 count++
                 modCount++
                 return
@@ -2662,27 +3028,25 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         return insertAbsentFresh(h, key, value)
     }
 
+    // Iterators and views track stable entry positions, even when a cluster wraps.
+    @Frozen
+    @OverflowWrapping
+    func removeEntry(pos: Int64, h: Int64): Unit {
+        removeAtSlot(slots.bucketFor(pos, h))
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    private exclave func removeEntry(this @local!, pos: Int64, h: Int64): Unit {
+        removeAtSlot(slots.bucketFor(pos, h))
+    }
+
     // Backward-shift deletion (Knuth Algorithm R): preserves probe invariants with zero tombstones.
     @Frozen
     @OverflowWrapping
     func removeAtSlot(slotIdx: Int64): Unit {
-        let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var hole = slotIdx
-        var cur = (hole + 1) & mask
-        while (true) {
-            let nextSlot = unsafe { slotsArr.getUnchecked(cur) }
-            if (nextSlot.hash == 0) {
-                unsafe { slotsArr.setUnchecked(hole, HashMapSlot<K, V>()) }
-                break
-            }
-            let home = Int64(UInt64(nextSlot.hash) >> (shift & 63u64))
-            if (((hole - home) & mask) < ((cur - home) & mask)) {
-                unsafe { slotsArr.setUnchecked(hole, nextSlot) }
-                hole = cur
-            }
-            cur = (cur + 1) & mask
-        }
+        slots.erase(slotIdx)
         count--
         modCount++
     }
@@ -2691,23 +3055,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private exclave func removeAtSlot(this @local!, slotIdx: Int64): Unit {
-        let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var hole = slotIdx
-        var cur = (hole + 1) & mask
-        while (true) {
-            let nextSlot = unsafe { slotsArr.getUnchecked(cur) }
-            if (nextSlot.hash == 0) {
-                unsafe { slotsArr.setUnchecked(hole, HashMapSlot<K, V>() @local!) }
-                break
-            }
-            let home = Int64(UInt64(nextSlot.hash) >> (shift & 63u64))
-            if (((hole - home) & mask) < ((cur - home) & mask)) {
-                unsafe { slotsArr.setUnchecked(hole, nextSlot) }
-                hole = cur
-            }
-            cur = (cur + 1) & mask
-        }
+        slots.erase(slotIdx)
         count--
         modCount++
     }
@@ -2889,13 +3237,13 @@ class HashMapKeysLocal<K, V> <: EquatableCollection<K> where K <: Hashable & Equ
         if (n == 0) {
             return arr
         }
-        let slotsArr = map.slots
+        let slotsArr = map.slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let e: K @local! = slot.key
                 arr[index] = e
                 index++
@@ -2948,12 +3296,12 @@ class HashMapKeysIteratorLocal<K, V> <: Iterator<K> where K <: Hashable & Equata
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots
+        let slotsArr = data.slots.entries
         let len = slotsArr.size
         while (pos < len) {
             let slot = unsafe { slotsArr.getUnchecked(pos) }
             pos++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let k: K @local! = slot.key
                 return Option<K>.Some(k) @local!
             }
@@ -2968,12 +3316,12 @@ class HashMapKeysIteratorLocal<K, V> <: Iterator<K> where K <: Hashable & Equata
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots
+        let slotsArr = data.slots.entries
         let len = slotsArr.size
         while (pos < len) {
             let slot = unsafe { slotsArr.getUnchecked(pos) }
             pos++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let k: K @local? = slot.key
                 let r: Option<K> @local? = Option<K>.Some(k)
                 return r
@@ -3043,13 +3391,13 @@ class HashMapValuesLocal<K, V> <: Collection<V> where K <: Hashable & Equatable<
         if (n == 0) {
             return arr
         }
-        let slotsArr = map.slots
+        let slotsArr = map.slots.entries
         let len = slotsArr.size
         var index = 0
         var i = 0
         while (i < len) {
             let slot = unsafe { slotsArr.getUnchecked(i) }
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let e: V @local! = slot.value
                 arr[index] = e
                 index++
@@ -3102,12 +3450,12 @@ class HashMapValuesIteratorLocal<K, V> <: Iterator<V> where K <: Hashable & Equa
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots
+        let slotsArr = data.slots.entries
         let len = slotsArr.size
         while (pos < len) {
             let slot = unsafe { slotsArr.getUnchecked(pos) }
             pos++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let v: V @local! = slot.value
                 return Option<V>.Some(v) @local!
             }
@@ -3122,12 +3470,12 @@ class HashMapValuesIteratorLocal<K, V> <: Iterator<V> where K <: Hashable & Equa
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots
+        let slotsArr = data.slots.entries
         let len = slotsArr.size
         while (pos < len) {
             let slot = unsafe { slotsArr.getUnchecked(pos) }
             pos++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 let v: V @local? = slot.value
                 let r: Option<V> @local? = Option<V>.Some(v)
                 return r
@@ -3139,13 +3487,11 @@ class HashMapValuesIteratorLocal<K, V> <: Iterator<V> where K <: Hashable & Equa
 
 public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equatable<K> {
     private var lockVersion: Int64
-    private let startOffset: Int64
     private var offset: Int64
     private var remaining: Int64
     private var lastIdx: Int64
     private let data: HashMap<K, V>
     private let slotsArr: Array<HashMapSlot<K, V>>
-    private var isRemoved: Bool
 
     /**
      * Initialize the iterator and transfer the hashmap.
@@ -3154,85 +3500,31 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
      */
     @Frozen
     public init(map: HashMap<K, V>) {
-        isRemoved = true
         data = map
-        let arr = map.slots
-        slotsArr = arr
+        slotsArr = map.slots.entries
         lockVersion = map.version()
-        let cnt = map.count
-        remaining = cnt
-        if (cnt == 0) {
-            startOffset = 0
-            offset = arr.size
-        } else {
-            let cap = arr.size
-            var start = 0
-            while (start < cap) {
-                let s0 = unsafe { arr.getUnchecked(start) }
-                if (s0.hash == 0) {
-                    break
-                }
-                start++
-            }
-            startOffset = start
-            offset = 1
-        }
+        remaining = map.count
+        offset = 0
         lastIdx = -1
     }
     @Frozen
     @When[local_mode_api == "on"]
     public exclave init(this @local!, map: HashMap<K, V> @local!) {
-        isRemoved = true
         data = map
-        let arr = map.slots
-        slotsArr = arr
+        slotsArr = map.slots.entries
         lockVersion = map.version()
-        let cnt = map.count
-        remaining = cnt
-        if (cnt == 0) {
-            startOffset = 0
-            offset = arr.size
-        } else {
-            let cap = arr.size
-            var start = 0
-            while (start < cap) {
-                let s0 = unsafe { arr.getUnchecked(start) }
-                if (s0.hash == 0) {
-                    break
-                }
-                start++
-            }
-            startOffset = start
-            offset = 1
-        }
+        remaining = map.count
+        offset = 0
         lastIdx = -1
     }
     @Frozen
     @When[local_mode_api == "on"]
     public exclave init(this @local?, map: HashMap<K, V> @local?) {
-        isRemoved = true
         data = map
-        let arr = map.slots
-        slotsArr = arr
+        slotsArr = map.slots.entries
         lockVersion = map.version()
-        let cnt = map.count
-        remaining = cnt
-        if (cnt == 0) {
-            startOffset = 0
-            offset = arr.size
-        } else {
-            let cap = arr.size
-            var start = 0
-            while (start < cap) {
-                let s0 = unsafe { arr.getUnchecked(start) }
-                if (s0.hash == 0) {
-                    break
-                }
-                start++
-            }
-            startOffset = start
-            offset = 1
-        }
+        remaining = map.count
+        offset = 0
         lastIdx = -1
     }
 
@@ -3249,29 +3541,24 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
-            isRemoved = true
             lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
         let cap = arr.size
-        let mask = cap - 1
         var s = offset
         while (s < cap) {
-            let idx = (startOffset + s) & mask
-            let slot = unsafe { arr.getUnchecked(idx) }
+            let slot = unsafe { arr.getUnchecked(s) }
             s++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 offset = s
                 remaining--
-                lastIdx = idx
-                isRemoved = false
+                lastIdx = s - 1
                 return Some((slot.key, slot.value))
             }
         }
         offset = cap
         remaining = 0
-        isRemoved = true
         lastIdx = -1
         return Option<(K, V)>.None
     }
@@ -3283,29 +3570,24 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
-            isRemoved = true
             lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
         let cap = arr.size
-        let mask = cap - 1
         var s = offset
         while (s < cap) {
-            let idx = (startOffset + s) & mask
-            let slot = unsafe { arr.getUnchecked(idx) }
+            let slot = unsafe { arr.getUnchecked(s) }
             s++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 offset = s
                 remaining--
-                lastIdx = idx
-                isRemoved = false
+                lastIdx = s - 1
                 return Option<(K, V)>.Some((slot.key, slot.value))
             }
         }
         offset = cap
         remaining = 0
-        isRemoved = true
         lastIdx = -1
         return Option<(K, V)>.None
     }
@@ -3317,29 +3599,24 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             throw ConcurrentModificationException()
         }
         if (remaining <= 0) {
-            isRemoved = true
             lastIdx = -1
             return Option<(K, V)>.None
         }
         let arr = slotsArr
         let cap = arr.size
-        let mask = cap - 1
         var s = offset
         while (s < cap) {
-            let idx = (startOffset + s) & mask
-            let slot = unsafe { arr.getUnchecked(idx) }
+            let slot = unsafe { arr.getUnchecked(s) }
             s++
-            if (slot.hash != 0) {
+            if ((slot.hash & 1) != 0) {
                 offset = s
                 remaining--
-                lastIdx = idx
-                isRemoved = false
+                lastIdx = s - 1
                 return Some((slot.key, slot.value))
             }
         }
         offset = cap
         remaining = 0
-        isRemoved = true
         lastIdx = -1
         return Option<(K, V)>.None
     }
@@ -3355,18 +3632,16 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
         if (lockVersion != data.modCount) {
             throw ConcurrentModificationException()
         }
-        if (isRemoved || data.count <= 0 || lastIdx < 0 || lastIdx >= slotsArr.size) {
+        if (data.count <= 0 || lastIdx < 0 || lastIdx >= slotsArr.size) {
             return None<(K, V)>
         }
         let slot = unsafe { slotsArr.getUnchecked(lastIdx) }
-        if (slot.hash == 0) {
+        if ((slot.hash & 1) == 0) {
             return None<(K, V)>
         }
-        data.removeAtSlot(lastIdx)
-        // Because traversal starts after an empty slot (startOffset), any slot shifted into
-        // lastIdx by backward-shift deletion came strictly from a later unvisited step.
-        offset--
-        isRemoved = true
+        // Only bucket indices shift. Unvisited entries keep their positions.
+        data.removeEntry(lastIdx, slot.hash)
+        lastIdx = -1
         lockVersion = data.modCount
         return Some((slot.key, slot.value))
     }
