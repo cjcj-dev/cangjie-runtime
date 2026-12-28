@@ -102,7 +102,13 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
 
     func flushOutBuf(): Unit {
         if (curPos > 0) {
-            outputStream.write(outBuf.slice(0, curPos))
+            // A full buffer already has the exact length required by write().
+            // Keep the partial-buffer view only where the interface needs it.
+            if (curPos == outBuf.size) {
+                outputStream.write(outBuf)
+            } else {
+                outputStream.write(outBuf.slice(0, curPos))
+            }
             curPos = 0
         }
     }
