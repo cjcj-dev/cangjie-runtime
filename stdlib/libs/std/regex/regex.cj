@@ -64,6 +64,9 @@ private func wordByte(b: Byte): Bool {
     return (b | 0x20) - b'a' <= 25 || b - b'0' <= 9 || b == b'_'
 }
 
+// Keep the scalar word and suffix scans bounded on the single-match path.
+private const SHORT_SUBJECT_LIMIT = 64
+
 struct BytePattern {
     // An empty prefix denotes a word run. Literal prefixes optionally end in a
     // repeated word byte (zero means absent) or a single non-newline byte.
@@ -101,6 +104,19 @@ struct BytePattern {
             }
         }
         return BytePattern(pattern[..length], repeatByte, dot)
+    }
+
+    // For a single search, use String's substring probe to skip near misses
+    // without testing every byte of the prefix at every candidate.
+    func first(input: String): ?Position {
+        if (prefix.isEmpty()) {
+            return next(input, 0)
+        }
+        let start = input.indexOf(prefix) ?? return None
+        if (dot || repeatByte != 0) {
+            return next(input, start)
+        }
+        return Position(start, start + prefix.size)
     }
 
     @OverflowWrapping
@@ -282,6 +298,9 @@ public class Regex {
      * @return Bool indicates the check result
      */
     public func matches(input: String): Bool {
+        if (input.size <= SHORT_SUBJECT_LIMIT && let Some(scanner) <- bytePattern) {
+            return scanner.first(input).isSome()
+        }
         let length = UIntNative(input.size)
         let rc = unsafe {
             let subject = acquireArrayRawData(input.rawData())
@@ -356,7 +375,11 @@ public class Regex {
      * @return Option<MatchData> indicates the match.
      */
     public func find(input: String, group!: Bool = false): Option<MatchData> {
-        return findFrom(input, 0, group: group)
+        if (input.size <= SHORT_SUBJECT_LIMIT && let Some(scanner) <- bytePattern) {
+            let pos = scanner.first(input) ?? return None
+            return MatchData(input, pos, 1, regex: if (group) { Some(this) } else { None })
+        }
+        return findAt(input, 0, group, false)
     }
 
     func findFrom(input: String, offset: Int64, group!: Bool): Option<MatchData> {
@@ -385,6 +408,10 @@ public class Regex {
             }
             return MatchData(input, Position(span.start, span.end), rc, regex: None)
         }
+        return findGroups(input, length, start, anchored)
+    }
+
+    private func findGroups(input: String, length: UIntNative, start: UIntNative, anchored: Bool): Option<MatchData> {
         var ovec = VArray<UIntNative, $128>({_: Int64 => 0})
         let rc = unsafe {
             let subject = acquireArrayRawData(input.rawData())

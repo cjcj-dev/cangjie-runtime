@@ -11,6 +11,28 @@ import std.unittest.*
 @Test
 class RegexWave2 {
     @TestCase
+    func shortMatchesAgreeWithPcre2(): Unit {
+        for (pattern in [#"\w+"#, "a", "ab*", "aa*", "ab.", "aba", "aab*", "aaaaaaaaaaaaaaab"]) {
+            let regex = Regex(pattern, [])
+            let reference = Regex("(?:" + pattern + ")", [])
+            for (input in ["", "é", "--ab\n", "ab🙂", "a\0aba", "a" * 64, "b" * 62 + "ab", "a" * 65]) {
+                @Assert(regex.matches(input), reference.matches(input))
+                for (group in [false, true]) {
+                    let actual = regex.find(input, group: group)
+                    let expected = reference.find(input, group: group)
+                    @Assert(actual.isSome(), expected.isSome())
+                    if (let Some(md) <- actual) {
+                        let pos = expected.getOrThrow().matchPosition()
+                        @Assert(md.matchPosition(0).start, pos.start)
+                        @Assert(md.matchPosition().end, pos.end)
+                        @Assert(md.groupCount(), 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @TestCase
     func byteScansAgreeWithPcre2(): Unit {
         let input = ("!" + "éABA_123-abbb\nab🙂a\0aab,aba" * 100)[1..]
         for (pattern in [#"\w+"#, "a", "ab*", "aa*", "ab.", "aba", "aab*", "ab.*", "a*"]) {

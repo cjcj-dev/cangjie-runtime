@@ -24,6 +24,7 @@ typedef struct {
 } CompileResult;
 
 void CJ_REGEX_Compile(const unsigned char*, size_t, uint32_t, CompileResult*);
+RegexHandle* CJ_REGEX_TryCompileCached(const unsigned char*, size_t, uint32_t);
 pcre2_match_data* CJ_REGEX_CreateMatchData(const RegexHandle*);
 int64_t CJ_REGEX_Match(RegexHandle*, const unsigned char*, PCRE2_SIZE, PCRE2_SIZE, pcre2_match_data*);
 void CJ_REGEX_FreeCode(RegexHandle*);
@@ -280,6 +281,19 @@ static void CheckOneShotAndFallback(void)
 
 static void CheckCacheEviction(void)
 {
+    // These two keys occupy distinct global slots with the same low four bits.
+    RegexHandle* first = Compile("a", 0);
+    RegexHandle* second = Compile("q", 0);
+    RegexHandle* hit = CJ_REGEX_TryCompileCached((const unsigned char*)"a", 1, 0);
+    Check(hit == first, "thread-local probe retains both hot slots");
+    Check(CJ_REGEX_TryCompileCached((const unsigned char*)"a", 1, PCRE2_CASELESS) == NULL,
+        "last-key probe distinguishes flags");
+    Check(CJ_REGEX_TryCompileCached((const unsigned char*)"a\0(", 3, 0) == NULL,
+        "embedded NUL goes through the CString-compatible compile path");
+    CJ_REGEX_FreeCode(hit);
+    CJ_REGEX_FreeCode(first);
+    CJ_REGEX_FreeCode(second);
+
     // These keys collide under the direct-mapped cache hash.
     RegexHandle* old = Compile("a", 0);
     RegexHandle* different = Compile("!", 0);

@@ -44,7 +44,7 @@
 #define CJ_REGEX_BATCH_SIZE (64)
 #define CJ_REGEX_JIT_MIN_LENGTH (512)
 #define CJ_REGEX_CACHE_SLOTS (64)
-#define CJ_REGEX_TLS_CACHE_SLOTS (16)
+#define CJ_REGEX_CACHE_STRIPES (8)
 #define CJ_REGEX_CACHE_PATTERN_LIMIT (256)
 #define CJ_REGEX_CACHE_CODE_LIMIT (4096)
 #define CJ_REGEX_TLS_OVEC_INIT (32)
@@ -100,6 +100,7 @@ typedef struct {
     pcre2_match_data* matchData;
     uint32_t ovecCount;
     CacheEntry* compileCache;
+    size_t lastIndex;
 } MatchContext;
 
 static CacheEntry compileCache[CJ_REGEX_CACHE_SLOTS];
@@ -107,20 +108,35 @@ static CacheEntry compileCache[CJ_REGEX_CACHE_SLOTS];
 extern void CJ_REGEX_FreeCode(RegexHandle* handle);
 
 #ifdef _WIN32
-static SRWLOCK compileCacheLock = SRWLOCK_INIT;
+static SRWLOCK compileCacheLocks[CJ_REGEX_CACHE_STRIPES] = {SRWLOCK_INIT};
 static SRWLOCK jitLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE jitChanged = CONDITION_VARIABLE_INIT;
-static void LockCompileCache(void) { AcquireSRWLockExclusive(&compileCacheLock); }
-static void UnlockCompileCache(void) { ReleaseSRWLockExclusive(&compileCacheLock); }
+static void LockCompileCache(size_t index)
+{
+    AcquireSRWLockExclusive(&compileCacheLocks[index % CJ_REGEX_CACHE_STRIPES]);
+}
+static void UnlockCompileCache(size_t index)
+{
+    ReleaseSRWLockExclusive(&compileCacheLocks[index % CJ_REGEX_CACHE_STRIPES]);
+}
 #elif defined(__wasm__) && !defined(__wasm_atomics__)
-static void LockCompileCache(void) {}
-static void UnlockCompileCache(void) {}
+static void LockCompileCache(size_t index) { (void)index; }
+static void UnlockCompileCache(size_t index) { (void)index; }
 #else
-static pthread_mutex_t compileCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t compileCacheLocks[CJ_REGEX_CACHE_STRIPES] = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER
+};
 static pthread_mutex_t jitLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t jitChanged = PTHREAD_COND_INITIALIZER;
-static void LockCompileCache(void) { pthread_mutex_lock(&compileCacheLock); }
-static void UnlockCompileCache(void) { pthread_mutex_unlock(&compileCacheLock); }
+static void LockCompileCache(size_t index)
+{
+    pthread_mutex_lock(&compileCacheLocks[index % CJ_REGEX_CACHE_STRIPES]);
+}
+static void UnlockCompileCache(size_t index)
+{
+    pthread_mutex_unlock(&compileCacheLocks[index % CJ_REGEX_CACHE_STRIPES]);
+}
 #endif
 
 static unsigned char WaitForJit(const RegexHandle* handle)
@@ -175,7 +191,7 @@ static void PublishJitState(RegexHandle* handle, JitState state)
 static void FreeMatchContext(MatchContext* state)
 {
     if (state->compileCache != NULL) {
-        for (size_t i = 0; i < CJ_REGEX_TLS_CACHE_SLOTS; ++i) {
+        for (size_t i = 0; i < CJ_REGEX_CACHE_SLOTS; ++i) {
             if (state->compileCache[i].handle != NULL) {
                 CJ_REGEX_FreeCode(state->compileCache[i].handle);
             }
@@ -426,11 +442,6 @@ static size_t GlobalCacheIndex(uint32_t hash)
     return (hash ^ (hash >> 16)) % CJ_REGEX_CACHE_SLOTS;
 }
 
-static size_t TlsCacheIndex(size_t globalIndex)
-{
-    return globalIndex & (CJ_REGEX_TLS_CACHE_SLOTS - 1);
-}
-
 static RegexHandle* GetCachedCode(const CacheEntry* entry, const unsigned char* pattern, size_t length,
     uint32_t options)
 {
@@ -444,7 +455,7 @@ static RegexHandle* GetCachedCode(const CacheEntry* entry, const unsigned char* 
     return NULL;
 }
 
-static void StoreTlsCompileCache(size_t tlsIndex, const unsigned char* pattern, size_t length,
+static void StoreTlsCompileCache(size_t index, const unsigned char* pattern, size_t length,
     uint32_t options, RegexHandle* handle)
 {
     MatchContext* state = GetThreadState();
@@ -452,12 +463,13 @@ static void StoreTlsCompileCache(size_t tlsIndex, const unsigned char* pattern, 
         return;
     }
     if (state->compileCache == NULL) {
-        state->compileCache = calloc(CJ_REGEX_TLS_CACHE_SLOTS, sizeof(CacheEntry));
+        state->compileCache = calloc(CJ_REGEX_CACHE_SLOTS, sizeof(CacheEntry));
         if (state->compileCache == NULL) {
             return;
         }
     }
-    CacheEntry* entry = &state->compileCache[tlsIndex];
+    state->lastIndex = index;
+    CacheEntry* entry = &state->compileCache[index];
     RegexHandle* old = entry->handle;
     memcpy(entry->pattern, pattern, length);
     entry->length = length;
@@ -479,12 +491,16 @@ extern RegexHandle* CJ_REGEX_TryCompileCached(const unsigned char* pattern, size
     }
     if (length == 0) {
         pattern = (const unsigned char*)"";
-    } else if (memchr(pattern, 0, length) != NULL) {
-        return NULL;
     }
-    uint32_t hash = HashPattern(pattern, length, options);
-    size_t tlsIndex = TlsCacheIndex(GlobalCacheIndex(hash));
-    return GetCachedCode(&state->compileCache[tlsIndex], pattern, length, options);
+    // Stored keys never contain NUL. A full comparison therefore misses such
+    // inputs and leaves CString truncation to CJ_REGEX_Compile.
+    RegexHandle* hit = GetCachedCode(&state->compileCache[state->lastIndex], pattern, length, options);
+    if (hit != NULL) {
+        return hit;
+    }
+    size_t index = GlobalCacheIndex(HashPattern(pattern, length, options));
+    state->lastIndex = index;
+    return GetCachedCode(&state->compileCache[index], pattern, length, options);
 }
 
 extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32_t options, CompileResult* result)
@@ -502,25 +518,24 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
     }
 
     CacheEntry* entry = NULL;
-    size_t tlsIndex = 0;
+    size_t index = 0;
     if (length <= CJ_REGEX_CACHE_PATTERN_LIMIT) {
         uint32_t hash = HashPattern(pattern, length, options);
-        size_t globalIndex = GlobalCacheIndex(hash);
-        tlsIndex = TlsCacheIndex(globalIndex);
+        index = GlobalCacheIndex(hash);
         MatchContext* tlsState = GetExistingThreadState();
         if (tlsState != NULL && tlsState->compileCache != NULL) {
-            result->re = GetCachedCode(&tlsState->compileCache[tlsIndex], pattern, length, options);
+            result->re = GetCachedCode(&tlsState->compileCache[index], pattern, length, options);
             if (result->re != NULL) {
                 result->errorCode = 0;
                 return;
             }
         }
-        entry = &compileCache[globalIndex];
-        LockCompileCache();
+        entry = &compileCache[index];
+        LockCompileCache(index);
         result->re = GetCachedCode(entry, pattern, length, options);
-        UnlockCompileCache();
+        UnlockCompileCache(index);
         if (result->re != NULL) {
-            StoreTlsCompileCache(tlsIndex, pattern, length, options, result->re);
+            StoreTlsCompileCache(index, pattern, length, options, result->re);
             result->errorCode = 0;
             return;
         }
@@ -567,7 +582,7 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
         codeSize > CJ_REGEX_CACHE_CODE_LIMIT) {
         return;
     }
-    LockCompileCache();
+    LockCompileCache(index);
     RegexHandle* cached = GetCachedCode(entry, pattern, length, options);
     RegexHandle* release = handle;
     if (cached != NULL) {
@@ -580,8 +595,8 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
         atomic_fetch_add_explicit(&handle->refs, 1, memory_order_relaxed);
         entry->handle = handle;
     }
-    UnlockCompileCache();
-    StoreTlsCompileCache(tlsIndex, pattern, length, options, result->re);
+    UnlockCompileCache(index);
+    StoreTlsCompileCache(index, pattern, length, options, result->re);
     CJ_REGEX_FreeCode(release);
 }
 

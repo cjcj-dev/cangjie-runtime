@@ -1049,7 +1049,7 @@ public class ArrayList<T> <: List<T> {
             newData[j] = myData[i]
             j--
         }
-        return ArrayList<T>(newData)
+        return ArrayList<T>(newData, newData.size)
     }
 
     /**
@@ -1072,7 +1072,7 @@ public class ArrayList<T> <: List<T> {
 
         var newData: Array<T> = Array<T>(newSize, repeat: unsafe { zeroValue<T>() })
         myData.copyTo(newData, 0, 0, newSize)
-        return ArrayList<T>(newData)
+        return ArrayList<T>(newData, newData.size)
     }
     @When[local_mode_api == "on"]
     public exclave func take(this @local!, count: Int64): ArrayList<T> @local! {
@@ -1104,7 +1104,7 @@ public class ArrayList<T> <: List<T> {
         }
         if (count == 0) {
             var newData: Array<T> = myData.clone()
-            return ArrayList<T>(newData)
+            return ArrayList<T>(newData, newData.size)
         }
         if (mySize - count <= 0) {
             return ArrayList<T>()
@@ -1112,7 +1112,7 @@ public class ArrayList<T> <: List<T> {
 
         var newData: Array<T> = Array<T>(mySize - count, repeat: unsafe { zeroValue<T>() })
         myData.copyTo(newData, count, 0, mySize - count)
-        return ArrayList<T>(newData)
+        return ArrayList<T>(newData, newData.size)
     }
     @When[local_mode_api == "on"]
     public exclave func skip(this @local!, count: Int64): ArrayList<T> @local! {
@@ -1203,7 +1203,7 @@ public class ArrayList<T> <: List<T> {
             }
             newData[i] = mapped
         }
-        return ArrayList<R>(newData)
+        return ArrayList<R>(newData, newData.size)
     }
     @When[local_mode_api == "on"]
     public exclave func map<R>(this @local!, transform: ((T @local!) -> R @local!) @local?): ArrayList<R> @local! {
@@ -1364,7 +1364,7 @@ public class ArrayList<T> <: List<T> {
     public func intersperse(separator: T): ArrayList<T> {
         if (mySize < 2) {
             var newData: Array<T> = myData.clone()
-            return ArrayList<T>(newData)
+            return ArrayList<T>(newData, newData.size)
         }
         let newSize: Int64 = 2 * mySize - 1
         var newData: Array<T> = Array<T>(newSize, repeat: unsafe { zeroValue<T>() })
@@ -1373,7 +1373,7 @@ public class ArrayList<T> <: List<T> {
             newData[2 * i + 1] = separator
         }
         newData[newSize - 1] = myData[mySize - 1]
-        return ArrayList<T>(newData)
+        return ArrayList<T>(newData, newData.size)
     }
     @When[local_mode_api == "on"]
     public exclave func intersperse(this @local!, separator: T @local!): ArrayList<T> @local! {

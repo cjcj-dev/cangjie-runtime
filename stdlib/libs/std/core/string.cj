@@ -2820,13 +2820,8 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
 
         let newLen = this.size * count
         let newData = rawArrayAllocate<Byte>(newLen)
-        rawArrayInitByValue(newData, newLen, 0)
-        var itemStart: Int64 = 0
-        let byteSize: Int64 = size
-        for (_ in 0..count) {
-            intrinsicBuiltInCopyTo<UInt8>(this.myData, newData, Int64(this.start), itemStart, byteSize)
-            itemStart += byteSize
-        }
+        intrinsicBuiltInCopyTo<UInt8>(myData, newData, Int64(start), 0, size)
+        repeatUtf8Prefix(newData, size, newLen)
         return String(newData, 0, UInt32(newLen))
     }
     @Frozen
@@ -4450,6 +4445,19 @@ func utf8RuneSize(arr: RawArray<UInt8>, start: Int64, length: Int64): Int64 {
         pos++
     }
     return length - contTotal
+}
+
+// The first unit is already encoded. Each non-overlapping copy doubles the
+// initialized prefix or fills the remaining whole units on the last iteration.
+@Frozen
+@When[backend == "cjnative"]
+func repeatUtf8Prefix(bytes: RawArray<UInt8>, width: Int64, size: Int64): Unit {
+    var used = width
+    while (used < size) {
+        let count = min(used, size - used)
+        intrinsicBuiltInCopyTo<UInt8>(bytes, bytes, 0, used, count)
+        used += count
+    }
 }
 
 @When[backend == "cjnative"]

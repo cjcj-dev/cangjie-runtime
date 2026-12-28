@@ -40,6 +40,42 @@ private class ResizingKey <: Hashable & Equatable<ResizingKey> {
 @Test
 class StdlibHotPaths {
     @TestCase
+    func bulkListResultsOwnTheirStorage(): Unit {
+        let source = ArrayList<String>(["a", "b", "c"])
+        for (result in [source.take(2), source.skip(0), source.skip(1), source.step(2),
+                        source.map { s => s }, source.intersperse("-")]) {
+            let first = result[0]
+            result[0] = "changed"
+            @Assert(source[0], "a")
+            @Assert(source[1], "b")
+            result[0] = first
+            result.add("new")
+            @Assert(source.size, 3)
+        }
+        @Assert(source.step(2).toArray(), ["a", "c"])
+        @Assert(source.intersperse("-").toArray(), ["a", "-", "b", "-", "c"])
+    }
+
+    @TestCase
+    func repeatAndAppendKeepSnapshots(): Unit {
+        for (r in [r'x', r'é', r'中', r'🙂']) {
+            let unit = ("!" + r.toString())[1..]
+            for (n in [0, 1, 2, 3, 7, 16, 17, 65]) {
+                var expected = ""
+                for (_ in 0..n) {
+                    expected += unit
+                }
+                let builder = StringBuilder(r, n)
+                let snapshot = builder.toString()
+                builder.append(builder)
+                @Assert(snapshot, expected)
+                @Assert(builder.toString(), expected + expected)
+                @Assert(unit * n, expected)
+            }
+        }
+    }
+
+    @TestCase
     func listAppendAndRemoveInvalidateIterators(): Unit {
         let list = ArrayList<String>(0)
         let empty = list.iterator()

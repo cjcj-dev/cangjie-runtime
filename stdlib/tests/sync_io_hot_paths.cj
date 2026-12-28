@@ -116,6 +116,21 @@ private func checkStringReader(): Unit {
     println("PASS StringReader chunking, line endings, EOF and UTF-8")
 }
 
+private func checkBufferedSeek(): Unit {
+    let source = ByteBuffer("abcdef".toArray())
+    let input = BufferedInputStream(source, 4)
+    check(input.readByte() == Some(b'a') && source.position == 4, "read ahead three bytes")
+    check(input.position == 1 && input.remainLength == 5, "logical position with unread data")
+    expectThrows<IOException>({ => input.seek(Current(-2)); () }, "seek before logical start")
+    check(input.position == 1 && input.readByte() == Some(b'b'), "failed seek preserves unread data")
+    check(input.seek(Current(1)) == 3 && input.readByte() == Some(b'd'), "seek relative to logical cursor")
+    check(input.seek(Current(-2)) == 2 && input.readByte() == Some(b'c'), "backward seek with unread data")
+    check(input.read(Array<Byte>(4, repeat: 0)) == 3 && input.readByte().isNone(), "reach EOF")
+    check(input.position == 6 && input.remainLength == 0, "EOF has no unread bytes")
+    check(input.seek(Current(-1)) == 5 && input.readByte() == Some(b'f'), "relative seek clears EOF")
+    println("PASS BufferedInputStream relative seek, failed seek and EOF")
+}
+
 private func checkByteBuffer(): Unit {
     let buffer = ByteBuffer(2)
     buffer.write([11, 22, 33])
@@ -187,6 +202,7 @@ main(args: Array<String>): Int64 {
             checkMonitors()
         case "reader" => checkStringReader()
         case "buffer" =>
+            checkBufferedSeek()
             checkByteBuffer()
             checkLocalByteBuffer()
         case _ => return 2

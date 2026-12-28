@@ -53,14 +53,16 @@ public class StringBuilder <: ToString {
         if (n < 0) {
             throw IllegalArgumentException("Invalid argument 'n': must be non-negative, got ${n}.")
         }
-        var bytesSize = Rune.utf8Size(r)
-        let capacity = bytesSize * n + defaultCapacity
-        this.data = Array<UInt8>(capacity, repeat: 0)
-        var itemLen = 0
-        for (_ in 0..n) {
-            itemLen += Rune.intoUtf8Array(r, this.data, itemLen)
+        let width = Rune.utf8Size(r)
+        let size = width * n
+        let capacity = size + defaultCapacity
+        let bytes = rawArrayAllocate<UInt8>(capacity)
+        if (n > 0) {
+            Rune.writeUtf8Unchecked(UInt32(r), bytes, 0)
+            repeatUtf8Prefix(bytes, width, size)
         }
-        this.endIndex = itemLen
+        this.data = Array<UInt8>(bytes, 0, capacity)
+        this.endIndex = size
     }
 
     @Frozen
