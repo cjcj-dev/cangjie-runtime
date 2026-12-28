@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include "file_system.h"
+#include "../../checked_buffer.h"
 
 enum FILE_TIME_TYPE { CREATION, LAST_ACCESS, LAST_WRITE };
 
@@ -174,11 +175,10 @@ static wchar_t* GetWPath(const char* cstr)
     }
 
     length += 1;
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (NULL == wstr) {
         return NULL;
     }
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, -1, wstr, length);
     return wstr;
 }
@@ -186,7 +186,7 @@ static wchar_t* GetWPath(const char* cstr)
 static wchar_t* GetWPathEndWithStar(const char* cstr)
 {
     char namebuf[MAX_PATH_LEN];
-    if (snprintf_s(namebuf, MAX_PATH_LEN, MAX_PATH_LEN - 1, "%s\\*", cstr) < 0) {
+    if (CJStdFormat(namebuf, MAX_PATH_LEN, "%s\\*", cstr) < 0) {
         return NULL;
     }
 
@@ -288,11 +288,10 @@ static wchar_t* Char2Widechar(const char* cstr)
     if (length == 0) {
         return NULL;
     }
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (NULL == wstr) {
         return NULL;
     }
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, -1, wstr, length);
     return wstr;
 }
@@ -304,11 +303,10 @@ static char* Wchar2Char(const wchar_t* wstr)
         return NULL;
     }
     len += 1;
-    char* cstr = (char*)malloc(sizeof(char) * len);
+    char* cstr = (char*)calloc((size_t)len, sizeof(char));
     if (cstr == NULL) {
         return NULL;
     }
-    (void)memset_s(cstr, len * sizeof(char), 0, len * sizeof(char));
     WideCharToMultiByte(CP_UTF8, 0, wstr, -1, cstr, len, NULL, NULL);
     return cstr;
 }
@@ -1402,7 +1400,7 @@ extern HANDLE CJ_FS_CreateTempFile(char* path)
         free(wPath);
         return NULL;
     }
-    if (memcpy_s(path, strlen(path), cPath, strlen(cPath)) != EOK) {
+    if (!CJStdCopy(path, strlen(path), cPath, strlen(cPath))) {
         free(cPath);
         DeleteFileW(wPath);
         free(wPath);

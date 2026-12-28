@@ -13,8 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "securec.h"
-
 extern int32_t CJ_OS_Close(int32_t fd)
 {
     return close(fd);

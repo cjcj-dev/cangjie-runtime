@@ -6,19 +6,19 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "securec.h"
+#include "../../checked_buffer.h"
 #include "process_ffi_unix.h"
 
 #define EXPAND_MUL (2)
 #define MAX_PATH_LEN (4096)
 #define BUF_LEN (4096)
-#ifndef __android__
-#define CHAR_MAX (255)
-#endif
 
 typedef struct EnvListNode {
     char* env;
@@ -54,7 +54,7 @@ static char* ExpandStr(char* strDest, size_t oldsize, size_t newsize)
         return NULL;
     }
 
-    if (memcpy_s(buffer, newsize, strDest, oldsize) != EOK) {
+    if (!CJStdCopy(buffer, newsize, strDest, oldsize)) {
         free(buffer);
         return NULL;
     }
@@ -87,7 +87,7 @@ static char* ReadUntil(FILE* fp, int32_t tag, size_t* readLen)
         if (c == tag) {
             break;
         }
-        if (c == EOF || c < 0 || c > CHAR_MAX) {
+        if (c == EOF || c < 0 || c > UCHAR_MAX) {
             free(buffer);
             return NULL;
         }
@@ -109,7 +109,7 @@ static char* ReadUntil(FILE* fp, int32_t tag, size_t* readLen)
 static char** GetEnvironmentSnapshot(int32_t pid)
 {
     char filename[MAX_PATH_LEN] = {0};
-    if (sprintf_s(filename, MAX_PATH_LEN, "/proc/%d/environ", pid) < 0) {
+    if (CJStdFormat(filename, MAX_PATH_LEN, "/proc/%d/environ", pid) < 0) {
         return NULL;
     }
 
@@ -180,7 +180,7 @@ static char** GetEnvironment(int32_t pid)
 static char* GetWorkingDirectory(int32_t pid)
 {
     char filename[MAX_PATH_LEN] = {0};
-    if (sprintf_s(filename, MAX_PATH_LEN, "/proc/%d/cwd", pid) < 0) {
+    if (CJStdFormat(filename, MAX_PATH_LEN, "/proc/%d/cwd", pid) < 0) {
         return NULL;
     }
 
@@ -204,7 +204,7 @@ static char* GetWorkingDirectory(int32_t pid)
 static char* GetProcessCmdline(int32_t pid, size_t* cmdLen)
 {
     char filename[MAX_PATH_LEN] = {0};
-    if (sprintf_s(filename, MAX_PATH_LEN, "/proc/%d/cmdline", pid) < 0) {
+    if (CJStdFormat(filename, MAX_PATH_LEN, "/proc/%d/cmdline", pid) < 0) {
         return NULL;
     }
 
@@ -242,7 +242,7 @@ static char* GetCommand(char* cmdInfo, size_t cmdLen)
         return NULL;
     }
 
-    if (memcpy_s(command, index + 1, cmdInfo, index + 1) != EOK) {
+    if (!CJStdCopy(command, index + 1, cmdInfo, index + 1)) {
         free(command);
         return NULL;
     }
@@ -287,7 +287,7 @@ static char** GetArguments(char* cmdInfo, size_t cmdLen)
             }
 
             arguments[argIndex] = arg;
-            if (memcpy_s(arg, (right - left) + 1, cmdInfo + left, (right - left) + 1) != EOK) {
+            if (!CJStdCopy(arg, (right - left) + 1, cmdInfo + left, (right - left) + 1)) {
                 FreeTwoDimensionalArray(arguments);
                 return NULL;
             }
@@ -319,46 +319,13 @@ static char** GetCommandLine(char* command, char** arguments)
         return NULL;
     }
 
-    for (size_t i = 0; i < (argCount + 1); i++) {
-        if (i == 0) {
-            char* cmd = (char*)calloc(strlen(command) + 1, sizeof(char));
-            if (cmd == NULL) {
-                FreeTwoDimensionalArray(commandLine);
-                return NULL;
-            }
-
-            commandLine[i] = cmd;
-            if (memcpy_s(cmd, strlen(command) + 1, command, strlen(command) + 1) != EOK) {
-                FreeTwoDimensionalArray(commandLine);
-                return NULL;
-            }
-
-            continue;
-        }
-
-        if (i == argCount) {
-            commandLine[i] = NULL;
-            break;
-        }
-
-        if (arguments[i - 1] == NULL) {
-            FreeTwoDimensionalArray(commandLine);
-            return NULL;
-        }
-
-        char* arg = (char*)calloc(strlen(arguments[i - 1]) + 1, sizeof(char));
-        if (arg == NULL) {
-            FreeTwoDimensionalArray(commandLine);
-            return NULL;
-        }
-
-        commandLine[i] = arg;
-        if (memcpy_s(arg, strlen(arguments[i - 1]) + 1, arguments[i - 1], strlen(arguments[i - 1]) + 1) != EOK) {
+    for (size_t i = 0; i < argCount; i++) {
+        commandLine[i] = strdup(i == 0 ? command : arguments[i - 1]);
+        if (commandLine[i] == NULL) {
             FreeTwoDimensionalArray(commandLine);
             return NULL;
         }
     }
-
     return commandLine;
 }
 
@@ -383,7 +350,7 @@ static int64_t GetBootTime(void)
     int64_t bootTime = -1;
     while (fgets(path, sizeof(path), fp) != NULL) {
         if (strncmp(path, "btime", strlen("btime")) == 0) {
-            if (sscanf_s(path, "btime %ld", &bootTime) != 1) {
+            if (sscanf(path, "btime %" SCNd64, &bootTime) != 1) {
                 fclose(fp);
                 return ERROR_NOT_FIND_BOOTTIME;
             }
@@ -418,7 +385,7 @@ static int64_t GetBootTime(void)
 static int64_t GetProcessTime(int32_t pid, int8_t kind)
 {
     char filename[MAX_PATH_LEN] = {0};
-    if (sprintf_s(filename, MAX_PATH_LEN, "/proc/%d/stat", pid) < 0) {
+    if (CJStdFormat(filename, MAX_PATH_LEN, "/proc/%d/stat", pid) < 0) {
         return ERROR_GET_PROCESS_TIME_FAILED;
     }
 
@@ -442,7 +409,7 @@ static int64_t GetProcessTime(int32_t pid, int8_t kind)
     unsigned long long utime = 0;
     unsigned long long stime = 0;
     unsigned long long starttime = 0;
-    if (sscanf_s(rp + 1,
+    if (sscanf(rp + 1,
         " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu %*d %*d %*d %*d %*d %*d %llu",
         &utime, &stime, &starttime) != PROCESS_TIME_ARRAY_LENGTH) {
         return ERROR_GET_PROCESS_TIME_FAILED;
@@ -570,10 +537,6 @@ extern void CJ_OS_CloseProcessHandle(size_t handle)
 /* WASI Preview 1 has no /proc: the module is the only process (pid 1, see process_ffi_wasi.c). Its
  * command line is the argv wasi-libc built from args_get, its environment is environ and its working
  * directory is getcwd. Every string is a heap copy that CJ_OS_FreeProcessInfo releases. */
-#include <limits.h>
-#include <stdlib.h>
-#include <string.h>
-
 extern const char** CJ_MRT_GetCommandLineArgs(void);
 extern char** environ;
 

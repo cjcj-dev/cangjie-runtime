@@ -16,7 +16,6 @@
 #include <string.h>
 #include <stdbool.h>
 #include <errno.h>
-#include "securec.h"
 #include "file_dirc.h"
 
 #if defined(_WIN32) && defined(__MINGW64__)

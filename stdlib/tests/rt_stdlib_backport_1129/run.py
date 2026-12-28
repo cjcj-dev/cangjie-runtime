@@ -182,8 +182,7 @@ class Runner:
         ]
         if fallback is not None:
             cmd += ["--import-path", fallback, "-L", fallback]
-        cmd += ["-L", self.native, *ffi,
-                "-l", "boundscheck", "-p", src, "-o", so]
+        cmd += ["-L", self.native, *ffi, "-p", src, "-o", so]
         log = self.invoke(f"{mode}.{arm}.build.{pkg}", cmd)
         plain_log = re.sub(r"\x1b\[[0-9;]*m", "", log)
         self.warnings[mode, arm, pkg] = Counter(re.findall(r"(?m)^warning:.*$", plain_log))
@@ -224,8 +223,7 @@ class Runner:
         expected_so = preferred / so if (preferred / so).exists() else fixed / so
         loaded = self.invoke(f"{tag}.ldd", ["ldd", exe], env=env)
         require(str(expected_so) in loaded, f"{tag}: expected loaded package {expected_so}")
-        for leaf in ("libcangjie-runtime.so", "libboundscheck.so"):
-            require(str(self.runtime / leaf) in loaded, f"{tag}: unexpected {leaf} lineage")
+        require(str(self.runtime / "libcangjie-runtime.so") in loaded, f"{tag}: unexpected runtime lineage")
         require("not found" not in loaded, f"{tag}: loader could not find a dependency")
         return self.invoke(
             tag, ["timeout", "15", exe, case or test, self.out / "temporary-file"], env=env, timeout=20,
@@ -322,8 +320,7 @@ class Runner:
             self.invoke("cores", ["taskset", "-pc", os.getpid()])
             self.invoke("compiler", [self.cjc, "-v"], contains=("1.3.0-alpha.20261124001016",))
             self.sha(self.cjc)
-            for leaf in ("libcangjie-runtime.so", "libboundscheck.so"):
-                self.sha(self.runtime / leaf)
+            self.sha(self.runtime / "libcangjie-runtime.so")
             for pkg in ("collection.concurrent", "convert", "fs"):
                 self.sha(self.native / f"libcangjie-std-{pkg}FFI.a")
             (self.logs / "source.txt").write_text(git("rev-parse", "HEAD"))

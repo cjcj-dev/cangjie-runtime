@@ -11,7 +11,8 @@
 #define _WIN32_WINNT 0x0600
 #endif
 #include "process_ffi.h"
-#include "securec.h"
+#include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <windows.h>
@@ -106,12 +107,11 @@ static wchar_t* Char2Widechar(const char* cstr)
         return NULL;
     }
 
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (wstr == NULL) {
         return NULL;
     }
 
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, -1, wstr, length);
 
     return wstr;
@@ -128,12 +128,11 @@ static wchar_t* Char2WidecharWithLenth(const char* cstr, size_t cstrLen)
         return NULL;
     }
 
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (wstr == NULL) {
         return NULL;
     }
 
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, cstrLen, wstr, length);
 
     return wstr;
@@ -147,12 +146,11 @@ static char* Wchar2Char(const wchar_t* wstr)
     }
 
     len += 1;
-    char* cstr = (char*)malloc(sizeof(char) * len);
+    char* cstr = (char*)calloc((size_t)len, sizeof(char));
     if (cstr == NULL) {
         return NULL;
     }
 
-    (void)memset_s(cstr, len * sizeof(char), 0, len * sizeof(char));
     WideCharToMultiByte(CP_UTF8, 0, wstr, -1, cstr, len, NULL, NULL);
 
     return cstr;
@@ -1193,12 +1191,11 @@ static wchar_t* GetWPath(const char* cstr)
     }
 
     length += 1;
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (wstr == NULL) {
         return NULL;
     }
 
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, -1, wstr, length);
     return wstr;
 }

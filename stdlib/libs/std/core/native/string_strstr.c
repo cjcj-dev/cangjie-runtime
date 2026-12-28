@@ -6,6 +6,7 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stdlib.h>
 #include "core.h"
 #include <string.h>
 

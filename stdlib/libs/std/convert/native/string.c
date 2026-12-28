@@ -6,15 +6,9 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
-#ifndef _MSC_BUILD
-#include "securec.h"
-#else
-#define EOK 0
-#include <stdio.h>
-#endif
-
 #include <stdint.h>
 #include <stdlib.h>
+#include "../../checked_buffer.h"
 
 #define BUFFER_SIZE 512
 
@@ -27,14 +21,17 @@ static inline unsigned char* GetFormatString(const char* temp, const size_t size
     if (ret == NULL) {
         return NULL;
     }
-    memcpy_s(ret, size, temp, size);
+    if (!CJStdCopy(ret, size, temp, size)) {
+        free(ret);
+        return NULL;
+    }
     return ret;
 }
 
 extern unsigned char* CJ_FORMAT_Float64Formatter(const double num, const char* format)
 {
     char temp[BUFFER_SIZE];
-    int size = snprintf_s(temp, BUFFER_SIZE, BUFFER_SIZE - 1, format, num);
+    int size = CJStdFormat(temp, BUFFER_SIZE, format, num);
     if (size <= 0) {
         return NULL;
     }
@@ -52,11 +49,8 @@ extern int64_t CJ_FORMAT_Float64ToBuf(
     }
     // Pass precision as an argument instead of formatting a format string.
     const char fmt[] = {'%', '.', '*', (char)spec, '\0'};
-    size_t cap = (size_t)bufSize;
-    if (cap > BUFFER_SIZE) {
-        cap = BUFFER_SIZE;
-    }
-    int size = snprintf_s((char*)buf, cap, cap - 1, fmt, (int)prec, num);
+    size_t cap = bufSize > BUFFER_SIZE ? BUFFER_SIZE : (size_t)bufSize;
+    int size = CJStdFormat((char*)buf, cap, fmt, (int)prec, num);
     if (size <= 0 || (size_t)size >= cap) {
         return -1;
     }

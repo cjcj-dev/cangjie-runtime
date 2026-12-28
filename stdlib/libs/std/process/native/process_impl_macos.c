@@ -17,8 +17,8 @@
 #endif
 #include <sys/types.h>
 #include <sys/sysctl.h>
-#include "securec.h"
 #include "process_ffi_unix.h"
+#include "../../checked_buffer.h"
 
 #if defined(__arm64__) || defined(__aarch64__)
 #define TICKS_TO_NANOSECONDS (125.0 / 3)
@@ -207,7 +207,7 @@ char** GetEnvironment(char* start, char* end)
                 break;
             }
 
-            if (memcpy_s(env, len + 1, s, len) != EOK) {
+            if (!CJStdCopy(env, len + 1, s, len)) {
                 free(env);
                 break;
             }
@@ -242,7 +242,7 @@ char** GetCommandline(char* argv, size_t len, size_t argc, char** envStartAddr)
             }
 
             if (argNLen > 0) {
-                if (memcpy_s(argN, argNLen + 1, start, argNLen) != EOK) {
+                if (!CJStdCopy(argN, argNLen + 1, start, argNLen)) {
                     free(argN);
                     break;
                 }
@@ -419,8 +419,7 @@ void GetProcessCmdAndEnv(pid_t pid, ProcessInfo* out)
      */
 
     int argc;
-    errno_t ret = memcpy_s(&argc, sizeof(argc), argv, sizeof(argc));
-    if (ret != EOK || argc <= 0) {
+    if (!CJStdCopy(&argc, sizeof(argc), argv, sizeof(argc)) || argc <= 0) {
         free(argv);
         return;
     }
@@ -466,7 +465,7 @@ char* GetCurrentWorkingDirectory(pid_t pid)
         return NULL;
     }
 
-    if (memcpy_s(workingDirectory, length + 1, home, length) != EOK) {
+    if (!CJStdCopy(workingDirectory, length + 1, home, length)) {
         free(workingDirectory);
         return NULL;
     }
@@ -491,7 +490,7 @@ char* GetCurrentWorkingDirectory(pid_t pid)
         return NULL;
     }
 
-    if (memcpy_s(workingDirectory, length + 1, vpi.pvi_cdir.vip_path, length) != EOK) {
+    if (!CJStdCopy(workingDirectory, length + 1, vpi.pvi_cdir.vip_path, length)) {
         free(workingDirectory);
         return NULL;
     }

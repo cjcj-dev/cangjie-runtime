@@ -8,8 +8,10 @@
 
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
 #include "core.h"
 #include "string_SIMD.h"
+#include "../../checked_buffer.h"
 
 #define DECIMAL 10
 #define MAXLENTH_INT64 21
@@ -26,8 +28,7 @@ static uint8_t* CloneString(const uint8_t* temp, const int size)
     if (ret == NULL) {
         return NULL;
     }
-    errno_t rc = memcpy_s(ret, (size_t)size, temp, (size_t)size);
-    if (rc != EOK) {
+    if (!CJStdCopy(ret, (size_t)size, temp, (size_t)size)) {
         free(ret);
         return NULL;
     }
@@ -40,9 +41,9 @@ extern uint8_t* CJ_CORE_Float64ToCPointer(const double num)
     int size;
     if (isnan(num)) {
         // Nan doesn't have a sign in cangjie. So, we should always print nan.
-        size = snprintf_s((char*)temp, FL_TO_STR_MAX, FL_TO_STR_MAX - 1, "%s", "nan");
+        size = CJStdFormat((char*)temp, FL_TO_STR_MAX, "%s", "nan");
     } else {
-        size = snprintf_s((char*)temp, FL_TO_STR_MAX, FL_TO_STR_MAX - 1, "%f", num);
+        size = CJStdFormat((char*)temp, FL_TO_STR_MAX, "%f", num);
     }
     if (size <= 0) {
         return NULL;
@@ -103,7 +104,7 @@ extern int64_t CJ_BUFFER_Float64ToCPointer(const double num, uint8_t* buf, const
     if (destMax < FL_TO_STR_MAX) {
         newSize = (size_t)destMax;
     }
-    int size = snprintf_s((char*)buf, newSize, newSize - 1, "%f", num);
+    int size = CJStdFormat((char*)buf, newSize, "%f", num);
     return size;
 }
 

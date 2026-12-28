@@ -10,7 +10,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include "securec.h"
 
 #ifdef __arm__
 #pragma GCC diagnostic push
@@ -19,15 +18,10 @@
 
 extern uint8_t* CjStdSyncStateInit(int64_t capacity)
 {
-    if (capacity <= 0) {
+    if (capacity <= 0 || (uint64_t)capacity > SIZE_MAX) {
         return NULL;
     }
-    uint8_t* ptr = (uint8_t*)malloc((size_t)capacity);
-    if (ptr == NULL) {
-        return NULL;
-    }
-    (void)memset_s(ptr, (size_t)capacity, 0, (size_t)capacity);
-    return ptr;
+    return (uint8_t*)calloc((size_t)capacity, sizeof(uint8_t));
 }
 
 extern uint8_t CjStdSyncStateLoad(uint8_t* ptr, int64_t index)

@@ -8,7 +8,7 @@
 
 #include <stdlib.h>
 #include <unistd.h>
-#include "securec.h"
+#include "../../checked_buffer.h"
 
 #ifdef WIN32
 #include <windows.h>
@@ -43,7 +43,7 @@ static StructureString* ConsoleReadLine(void)
         return NULL;
     }
 
-    str->buffer = (char*)malloc(INITIAL_BUFFER_SIZE * sizeof(char));
+    str->buffer = (char*)calloc(INITIAL_BUFFER_SIZE, sizeof(char));
     if (str->buffer == NULL) {
         free(str);
         return NULL;
@@ -51,25 +51,23 @@ static StructureString* ConsoleReadLine(void)
 
     size_t bufferSize = INITIAL_BUFFER_SIZE;
     str->length = 0;
-    (void)memset_s(str->buffer, bufferSize * sizeof(char), 0, bufferSize * sizeof(char));
 
     // Read characters from the console until EOF or \n is encountered
     int c;
     while ((c = getchar()) != EOF) {
         if (str->length >= bufferSize) {
             size_t newBufferSize = bufferSize * 2;
-            if (newBufferSize >= SECUREC_MEM_MAX_LEN) {
+            if (newBufferSize >= INT32_MAX) {
                 break;
             }
 
-            char* newBuffer = (char*)malloc(newBufferSize * sizeof(char));
+            char* newBuffer = (char*)calloc(newBufferSize, sizeof(char));
             if (newBuffer == NULL) {
                 str->length = 0; // Length reset to zero indicates an error
                 break;
             }
 
-            (void)memset_s(newBuffer, newBufferSize * sizeof(char), 0, newBufferSize * sizeof(char));
-            if (memcpy_s(newBuffer, newBufferSize * sizeof(char), str->buffer, str->length * sizeof(char)) != EOK) {
+            if (!CJStdCopy(newBuffer, newBufferSize * sizeof(char), str->buffer, str->length * sizeof(char))) {
                 str->length = 0;
                 free(newBuffer);
                 break;
@@ -104,11 +102,10 @@ static char* Wchar2Char(const wchar_t* wstr, DWORD size, size_t* length)
     }
     *length = len;
     len += 1;
-    char* cstr = (char*)malloc(sizeof(char) * len);
+    char* cstr = (char*)calloc((size_t)len, sizeof(char));
     if (cstr == NULL) {
         return NULL;
     }
-    (void)memset_s(cstr, len * sizeof(char), 0, len * sizeof(char));
 
     WideCharToMultiByte(CP_UTF8, 0, wstr, size, cstr, len, NULL, NULL);
 
@@ -133,12 +130,11 @@ static char* Wchar2Char(const wchar_t* wstr, DWORD size, size_t* length)
  */
 static StructureString* ConsoleReadWideChars(HANDLE hStdin)
 {
-    wchar_t* buffer = (wchar_t*)malloc(INITIAL_BUFFER_SIZE * sizeof(wchar_t));
+    wchar_t* buffer = (wchar_t*)calloc(INITIAL_BUFFER_SIZE, sizeof(wchar_t));
     if (buffer == NULL) {
         return NULL;
     }
     DWORD bufferSize = INITIAL_BUFFER_SIZE;
-    (void)memset_s(buffer, bufferSize * sizeof(wchar_t), 0, bufferSize * sizeof(wchar_t));
     DWORD totalReadlen = 0;
     DWORD spareSize = bufferSize;
     DWORD readlen = 0;
@@ -161,17 +157,16 @@ static StructureString* ConsoleReadWideChars(HANDLE hStdin)
 
         DWORD newBufferSize = bufferSize * 2; // 2: double the buffer
 
-        if (newBufferSize <= bufferSize || newBufferSize >= (DWORD)(SECUREC_MEM_MAX_LEN / sizeof(wchar_t))) {
+        if (newBufferSize <= bufferSize || newBufferSize >= (DWORD)(INT32_MAX / sizeof(wchar_t))) {
             break;
         }
         bufferSize = newBufferSize;
-        wchar_t* newbuffer = (wchar_t*)malloc(bufferSize * sizeof(wchar_t));
+        wchar_t* newbuffer = (wchar_t*)calloc(bufferSize, sizeof(wchar_t));
         if (newbuffer == NULL) {
             break;
         }
 
-        (void)memset_s(newbuffer, bufferSize * sizeof(wchar_t), 0, bufferSize * sizeof(wchar_t));
-        if (memcpy_s(newbuffer, bufferSize * sizeof(wchar_t), buffer, totalReadlen * sizeof(wchar_t)) != EOK) {
+        if (!CJStdCopy(newbuffer, bufferSize * sizeof(wchar_t), buffer, totalReadlen * sizeof(wchar_t))) {
             free(newbuffer);
             break;
         }

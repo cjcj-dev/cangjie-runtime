@@ -17,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,8 +25,9 @@
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <pthread.h>
+#else
+#include <sys/syscall.h>
 #endif
-#include "securec.h"
 #include "process_ffi_unix.h"
 
 // Isolate errno TLS lookup so -O2 does not cache __attribute__((const))
@@ -144,20 +144,11 @@ extern void CJ_OS_FreeProcessStartInfo(ProcessStartInfo* startInfo)
 static char* GetErrMessage(int32_t errCode)
 {
     char* buffer = strerror(errCode); // no need to free
-    if (buffer == NULL) {
+    if (buffer == NULL || strnlen(buffer, ERRMSG_LEN) == ERRMSG_LEN) {
         return NULL;
     }
 
-    char* errMsg = (char*)calloc(ERRMSG_LEN, sizeof(char));
-    if (errMsg == NULL) {
-        return NULL;
-    }
-
-    if (strcpy_s(errMsg, ERRMSG_LEN, buffer) != EOK) {
-        free(errMsg);
-        return NULL;
-    }
-    return errMsg;
+    return strdup(buffer);
 }
 
 extern int64_t CJ_OS_FileRead(int32_t fd, char* buffer, size_t maxLen)
@@ -204,32 +195,27 @@ void FreeTwoDimensionalArray(char** strArray)
 
 static char** CopyTwoDimensionalArray(char** strArray, size_t arrSize)
 {
+    if (arrSize == SIZE_MAX || (arrSize != 0 && strArray == NULL)) {
+        errno = EINVAL;
+        return NULL;
+    }
     char** result = (char**)calloc(arrSize + 1, sizeof(char*));
     if (result == NULL) {
         return NULL;
     }
 
-    for (size_t i = 0; i < arrSize + 1; i++) {
-        if (i == arrSize) {
-            result[i] = NULL;
-            break;
+    for (size_t i = 0; i < arrSize; i++) {
+        if (strArray[i] == NULL) {
+            FreeTwoDimensionalArray(result);
+            errno = EINVAL;
+            return NULL;
         }
-
-        char* temp = (char*)calloc(1, strlen(strArray[i]) + 1);
-        if (temp == NULL) {
+        result[i] = strdup(strArray[i]);
+        if (result[i] == NULL) {
             FreeTwoDimensionalArray(result);
             return NULL;
         }
-
-        if (strcpy_s(temp, strlen(strArray[i]) + 1, strArray[i]) != EOK) {
-            FreeTwoDimensionalArray(result);
-            free(temp);
-            return NULL;
-        }
-
-        result[i] = temp;
     }
-
     return result;
 }
 

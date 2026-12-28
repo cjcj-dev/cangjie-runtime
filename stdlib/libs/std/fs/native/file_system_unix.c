@@ -11,6 +11,7 @@
 #include "file_system.h"
 #include <string.h>
 #include "wasi_realpath.h"
+#include "../../checked_buffer.h"
 
 /* glibc hides O_PATH behind __USE_GNU, but its numeric constant __O_PATH is
  * visible unconditionally once <fcntl.h> has been included above (via
@@ -85,8 +86,7 @@ extern int64_t CJ_FS_PathSize(const char* path)
     if (S_ISDIR(buf.st_mode)) {
         char cPath[MAX_PATH_LEN + 1] = {0};
         int64_t pathLen = (int64_t)strlen(path);
-        errno_t rc = memcpy_s(cPath, MAX_PATH_LEN, path, (size_t)pathLen);
-        if (rc != 0) {
+        if (!CJStdCopy(cPath, MAX_PATH_LEN, path, (size_t)pathLen)) {
             return -1;
         }
         int64_t res = GetDirectorySize(cPath, pathLen);
@@ -188,11 +188,10 @@ extern FsError* CJ_FS_SymLink(const char* linkPath, const char* originPath)
  */
 extern FsError* CJ_FS_ReadLink(const char* path)
 {
-    char* target = (char*)malloc((MAX_PATH_LEN + 1) * sizeof(char));
+    char* target = (char*)calloc(MAX_PATH_LEN + 1, sizeof(char));
     if (target == NULL) {
         return NULL;
     }
-    (void)memset_s(target, (MAX_PATH_LEN + 1) * sizeof(char), 0, (MAX_PATH_LEN + 1) * sizeof(char));
 
     ssize_t len = readlink(path, target, MAX_PATH_LEN);
     if (len < 0) {
@@ -506,8 +505,7 @@ static char* NormalizeNoFollowPath(const char* path)
     if (norm == NULL) {
         return NULL;
     }
-    errno_t rc = memcpy_s(norm, len + 1, path, len + 1);
-    if (rc != 0) {
+    if (!CJStdCopy(norm, len + 1, path, len + 1)) {
         free(norm);
         errno = EINVAL;
         return NULL;
@@ -735,8 +733,7 @@ static int RemoveTree(const char* path)
         parentBuf[0] = SLASH;
     } else {
         size_t parentLen = (size_t)(lastSlash - path);
-        errno_t rc = memcpy_s(parentBuf, sizeof(parentBuf), path, parentLen);
-        if (rc != 0) {
+        if (!CJStdCopy(parentBuf, sizeof(parentBuf), path, parentLen)) {
             return EINVAL;
         }
         parentBuf[parentLen] = '\0';
@@ -1004,9 +1001,7 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
         if (WriteAll(fd2, buf, ret) < 0) {
             return CopyFailResult(fd1, fd2, errno);
         }
-        if (memset_s(buf, sizeof(buf), 0, sizeof(buf)) != EOK) {
-            return CopyFailResult(fd1, fd2, EINVAL);
-        }
+        CJStdClear(buf, sizeof(buf));
         ret = read(fd1, buf, sizeof(buf) - 1);
     }
 
@@ -1241,7 +1236,7 @@ static FsError* RenameNormalized(const char* sourcePath, const char* destination
     long pidVal = (long)getpid();
 #endif
     for (unsigned int attempt = 0; attempt < 64; attempt++) {
-        int n = snprintf_s(backupPath, backupCap, backupCap - 1, "%.*s.cj_rbak_%ld_%u_%u",
+        int n = CJStdFormat(backupPath, backupCap, "%.*s.cj_rbak_%ld_%u_%u",
             (int)dirPrefixLen, destinationPath, pidVal, seq, attempt);
         if (n < 0) {
             backupErr = ENAMETOOLONG;
@@ -1370,8 +1365,7 @@ static int64_t BuildSubPath(char* dirPath, const int64_t pathLen, const char* su
     if ((MAX_PATH_LEN - (pathLen + 1)) <= 0 || (MAX_PATH_LEN - (pathLen + 1)) < (nameLen + 1)) {
         return -1;
     }
-    errno_t rc = memcpy_s(dirPath + pathLen + 1, (size_t)(MAX_PATH_LEN - (pathLen + 1)), subName, (size_t)nameLen + 1);
-    if (rc != 0) {
+    if (!CJStdCopy(dirPath + pathLen + 1, (size_t)(MAX_PATH_LEN - (pathLen + 1)), subName, (size_t)nameLen + 1)) {
         return -1;
     }
     return pathLen + nameLen + 1;

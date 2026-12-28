@@ -12,16 +12,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#if defined(_WIN32) && defined(__MINGW64__)
-#define SECUREC_DLL_IMPORT
-#endif
-
-#ifndef _MSC_BUILD
-#include "securec.h"
-#else
-#define EOK 0
-#endif
-
 typedef struct StrptrParameter {
     const uint8_t* ptr;
     int64_t size;

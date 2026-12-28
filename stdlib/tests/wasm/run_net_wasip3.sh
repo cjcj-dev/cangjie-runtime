@@ -33,7 +33,7 @@ compile() { # <source> <object> [option...]
         "${@:3}" -c "$1" -o "$work/$2"
 }
 compile "$native/net_wasip3.c" net.o
-compile "$native/socket_buffer.c" buffer.o -I"$repo/runtime/src/Base/securec" -Wno-error
+compile "$native/socket_buffer.c" buffer.o -Wno-error
 compile "$here/net_wasip3_test.c" test.o -I"$runtime" -DCJW_WASIP3=1
 "$(tool wasm-ld)" --import-memory --fatal-warnings --export=cjw_wasip3_run --export=cjw_wasip3_callback \
     --export=cabi_realloc "$libc/crt1-command.o" "$work/test.o" "$work/net.o" \

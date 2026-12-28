@@ -19,12 +19,6 @@
 #endif
 #endif
 
-#ifndef _MSC_BUILD
-#include "securec.h"
-#else
-#define EOK 0
-#endif
-
 #ifndef _LARGEFILE_SOURCE
 #define _LARGEFILE_SOURCE
 #endif

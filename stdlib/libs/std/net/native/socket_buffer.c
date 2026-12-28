@@ -10,7 +10,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include "securec.h"
+#include "../../checked_buffer.h"
 
 #ifndef MAX_MALLOC_SIZE
 #define MAX_MALLOC_SIZE 2147483647 /* max 2 GB */
@@ -245,9 +245,9 @@ extern int32_t CJ_SOCKET_BufferRCopy(SocketBuffer* sockBuf, const char* arrBuf, 
         (void)CJ_SocketDecreaseRef(sockBuf);
         return -1;
     }
-    int32_t ret = memcpy_s((void*)arrBuf, (size_t)bufLen, sockBuf->rBuf, (size_t)copyLen);
+    bool copied = CJStdCopy((void*)arrBuf, (size_t)bufLen, sockBuf->rBuf, (size_t)copyLen);
     (void)CJ_SocketDecreaseRef(sockBuf); // The value 0 is not returned because subsequent operations are not affected.
-    if (ret == EOK) {
+    if (copied) {
         return copyLen;
     }
     return -1;
@@ -267,11 +267,11 @@ extern int32_t CJ_SOCKET_BufferWCopy(SocketBuffer* sockBuf, const char* arrBuf, 
         }
         return -1;
     }
-    int32_t ret = memcpy_s((void*)sockBuf->wBuf, (size_t)sockBuf->wBufSize, arrBuf, (size_t)copyLen);
+    bool copied = CJStdCopy((void*)sockBuf->wBuf, (size_t)sockBuf->wBufSize, arrBuf, (size_t)copyLen);
     if (CJ_SocketDecreaseRef(sockBuf)) {
         return 0; // This affects subsequent operations. Therefore, return 0 directly.
     }
-    if (ret == EOK) {
+    if (copied) {
         return copyLen;
     }
     return -1;

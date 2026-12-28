@@ -6,14 +6,6 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
-#ifndef _MSC_BUILD
-#include "securec.h"
-#else
-#ifndef EOK
-#define EOK 0
-#endif // EOK
-#endif // _MSC_BUILD
-
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -22,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "../../fs/native/wasi_realpath.h"
+#include "../../checked_buffer.h"
 
 #ifdef __ohos__
 #include <sys/types.h>
@@ -50,11 +43,10 @@ static wchar_t* GetWPath(const char* cstr, int64_t pathLen)
     }
 
     length += 1;
-    wchar_t* wstr = (wchar_t*)malloc(sizeof(wchar_t) * length);
+    wchar_t* wstr = (wchar_t*)calloc((size_t)length, sizeof(wchar_t));
     if (NULL == wstr) {
         return NULL;
     }
-    (void)memset_s(wstr, length * sizeof(wchar_t), 0, length * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, cstr, pathLen, wstr, length);
     return wstr;
 }
@@ -138,8 +130,7 @@ static const char* CJ_TIME_GetCPath(const char* path, int64_t pathLen)
     if (cPath == NULL) {
         return NULL;
     }
-    errno_t ret = memcpy_s(cPath, pathSize + 1, path, pathSize);
-    if (ret != EOK) {
+    if (!CJStdCopy(cPath, pathSize + 1, path, pathSize)) {
         free(cPath);
         return NULL;
     }
@@ -160,10 +151,7 @@ static int64_t CJ_TIME_Stat(const char* path, int64_t pathLen, struct stat* buf)
 
 extern int64_t CJ_TIME_GetFileSize(const char* path, int64_t pathLen)
 {
-    struct stat buf;
-    if (memset_s(&buf, sizeof(buf), 0, sizeof(buf)) != EOK) {
-        return -1;
-    }
+    struct stat buf = {0};
     int64_t ret = CJ_TIME_Stat(path, pathLen, &buf);
     if (ret < 0) {
         return -1;

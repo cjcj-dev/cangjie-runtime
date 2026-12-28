@@ -184,7 +184,6 @@ else()
 endif()
 list(APPEND CMAKE_MODULE_PATH "@STDLIB@/libs/cmake")
 include(MakeCJNATIVEStdSharedLib)
-add_custom_target(boundscheck)
 make_cangjie_lib(std-sample IS_SHARED)
 """.replace("@STDLIB@", STDLIB.as_posix()),
                 encoding="utf-8",
@@ -298,7 +297,6 @@ function(cj_resolve_depends output)
 endfunction()
 list(APPEND CMAKE_MODULE_PATH "@STDLIB@/libs/cmake")
 include(MakeCJNATIVEStdSharedLib)
-add_custom_target(boundscheck)
 make_cangjie_lib(std-sample IS_SHARED FORCE_LINK_ARCHIVES "@ARCHIVE@")
 """.replace("@STDLIB@", STDLIB.as_posix()).replace("@ARCHIVE@", archive.as_posix()),
                 encoding="utf-8",
