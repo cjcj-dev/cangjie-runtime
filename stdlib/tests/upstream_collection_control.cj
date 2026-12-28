@@ -73,7 +73,7 @@ func collectionMessageControl(): Bool {
         ("Invalid range: start '1', end '4', size '3'.", { => list.remove(1..4) }),
         ("Range start '4' is greater than size '3'.", { => list[4..]; () }),
         ("Open range end '4' is greater than size '3'.", { => list[0..4]; () }),
-        ("Closed range end '4' is greater than size '3'.", { => list[0..=4]; () }),
+        ("Closed range end '4' is greater than or equal to size '3'.", { => list[0..=4]; () }),
         ("Invalid capacity '-1': expected a non-negative value.", { => ArrayList<Int64>(-1); () }),
         ("Invalid capacity '-2': expected a non-negative value.", { => HashMap<Int64, Int64>(-2); () }),
         ("Invalid size '-3': expected a non-negative value.", { => ArrayList<Int64>(-3, { i => i }); () }),

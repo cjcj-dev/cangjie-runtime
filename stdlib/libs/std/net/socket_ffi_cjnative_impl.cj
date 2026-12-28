@@ -477,33 +477,27 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 
     private func readSlowpath(buffer: Array<UInt8>, deadline: ?MonoTime): ?Int64 {
-        var readLen: UInt32 = 0
-        // SEC-209 fix: the deadline is computed once per read call by the caller. Every EAGAIN
-        // wait below uses the remaining time of this deadline instead of a full fresh timeout,
-        // so that the total duration of the read call is capped by the configured timeout.
+        // read() already saw EAGAIN. Wait before each retry and charge all
+        // waits to the same deadline, including spurious readiness events.
         while (true) {
             unsafe {
-                match (readImpl(buffer)) {
-                    case EOF => return None
-                    case BytesTransferred(count) =>
-                        readLen = count
-                        break
-                    case RetryAgain => ()
-                }
                 let waitCode = match (deadline) {
                     case None => SocketRuntime.waitRecv(handle)
                     case Some(deadline) =>
                         SocketRuntime.waitRecvTimeout(handle,
                             toDopraTimeout(remainingTimeout(deadline, ErrnoLabel.Read)))
                 }
-
                 if (waitCode != 0) {
                     socketProcessErrno(ErrnoLabel.Read)
                 }
             }
+            match (readImpl(buffer)) {
+                case EOF => break
+                case BytesTransferred(count) => return Int64(count)
+                case RetryAgain => ()
+            }
         }
-
-        return Int64(readLen)
+        return None
     }
 
     public override func accept(timeout: ?Duration): ?DopraTcpSocketImpl {

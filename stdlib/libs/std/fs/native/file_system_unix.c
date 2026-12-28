@@ -928,7 +928,7 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
 
     // O_NONBLOCK keeps a FIFO swapped in for the source (TOCTOU) from
     // blocking the open; the regular-file check below rejects it.
-    int fd1 = open(srcPath, O_RDONLY | O_NONBLOCK | (noFollowSrc ? O_NOFOLLOW : 0));
+    int fd1 = open(srcPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (noFollowSrc ? O_NOFOLLOW : 0));
     if (fd1 < 0) {
         return GetErrnoResult();
     }
@@ -942,26 +942,13 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
         // the failure cannot degrade into rtnCode == 0 (fail-open).
         return CopyFailResult(fd1, -1, EINVAL);
     }
-    // Mask off the file type bits explicitly; the remaining permission bits
-    // (including setuid/setgid/sticky) are carried over to the destination
-    // as the documented behavior. Newly created destinations drop the
-    // set-id bits anyway (the kernel does not preserve them through
-    // open(2)'s mode argument); an overwritten destination is converged to
-    // this mode by fchmod, keeping the source set-id bits.
+    // Never expose partial contents with set-ID bits, even for privileged
+    // writers whose writes do not automatically clear them. Restore the
+    // source mode after success, respecting umask for new destinations.
     mode_t mode = info.st_mode & 07777;
-
-    // BSD-derived kernels clear the set-id bits of a file owned by the
-    // calling user whenever it is written, and open(2) does not preserve
-    // the set-id bits from its mode argument on creation. To keep the
-    // documented inheritance (the copy carries the source set-id bits), the
-    // final mode is re-applied after the content is written:
-    // - overwritten destination: converged to the full source mode (as the
-    //   pre-existing behavior did),
-    // - freshly created destination: the open(2) result OR the source
-    //   set-id bits — the umask narrowing from open(2) stays in effect and
-    //   only the special bits are restored.
+    mode_t writeMode = mode & ~(S_ISUID | S_ISGID);
     bool overwritten = false;
-    int fd2 = open(dstPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+    int fd2 = open(dstPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, writeMode);
     if (fd2 < 0) {
         if (exclusive || errno != EEXIST) {
             return CopyFailResult(fd1, -1, errno);
@@ -970,7 +957,7 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
         // Overwrite mode: reopen the pre-existing destination without
         // O_CREAT. O_NONBLOCK keeps a FIFO destination from blocking the
         // open; the regular-file check below rejects it either way.
-        fd2 = open(dstPath, O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
+        fd2 = open(dstPath, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd2 < 0) {
             return CopyFailResult(fd1, -1, errno);
         }
@@ -988,7 +975,7 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
         // restore the set-id bits AFTER the write — BSD-derived kernels
         // clear them on writes by the owning user, so they can only be
         // applied once the copy is done.
-        if (ApplyFileMode(fd2, mode) != 0) {
+        if (ApplyFileMode(fd2, writeMode) != 0) {
             return CopyFailResult(fd1, fd2, errno);
         }
         if (ftruncate(fd2, 0) != 0) {
@@ -1107,6 +1094,7 @@ extern int32_t CJ_FS_OpenFileInto(const char* path, int32_t openMode, FsInfo* ou
             break;
     }
 
+    flags |= O_CLOEXEC;
     // Fast path: direct open() with O_NOFOLLOW avoids realpath() syscall walk on normal files.
     int32_t fd = open(path, flags | O_NOFOLLOW, DEFFILEMODE);
     if (fd >= 0) {
@@ -1299,12 +1287,52 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
     return result;
 }
 
+#ifndef __wasi__
+/* Set FD_CLOEXEC on fd, retrying EINTR; returns -1 with errno on failure. */
+static int MarkFdCloexec(int fd)
+{
+    int flags;
+    do {
+        flags = fcntl(fd, F_GETFD);
+    } while (flags < 0 && errno == EINTR);
+    if (flags < 0) {
+        return -1;
+    }
+    if (flags & FD_CLOEXEC) {
+        return 0;
+    }
+    do {
+        flags = fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    } while (flags < 0 && errno == EINTR);
+    return flags;
+}
+
+#endif
+
 extern intptr_t CJ_FS_CreateTempFile(char* path)
 {
 #ifdef __wasi__
     return CreateWasiTemp(path, false);
 #else
-    return mkstemp(path);
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        return fd;
+    }
+    /* No portable C standard defines an mkstemp variant with O_CLOEXEC
+     * (glibc/BSD mkostemp is a vendor extension, unavailable on some
+     * targets), so mark the descriptor right after creation; the brief
+     * window between the two calls cannot be closed portably at C level
+     * (Python builds the same semantics from open(2) instead). Fail
+     * closed: a temporary file that survives exec would leak to every
+     * child (issue 1310). */
+    if (MarkFdCloexec(fd) < 0) {
+        int savedErrno = errno;
+        (void)close(fd);
+        (void)unlink(path);
+        errno = savedErrno;
+        return -1;
+    }
+    return fd;
 #endif
 }
 

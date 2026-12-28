@@ -17,7 +17,13 @@
 
 extern intptr_t CJ_FS_CreateTempFile(char* path);
 extern bool CJ_FS_CreateTempDir(char* path);
-extern int8_t CJ_FS_CopyREF(char* source, char* destination);
+// file_system.h defines the success singleton, so only mirror its ABI here.
+typedef struct {
+    int64_t rtnCode;
+    char* msg;
+} FsError;
+extern FsError* GetDefaultResult(void);
+extern FsError* CJ_FS_CopyREF(char* source, char* destination);
 extern int8_t CJ_FS_SetWritable(const char* path, bool writable);
 
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
@@ -79,7 +85,7 @@ int fs_copy(void)
     int fd = CJ_FS_CreateTempFile(source);
     CHECK(fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
     CHECK(CJ_FS_SetWritable(source, false) == 0 && errno == ENOTSUP);
-    CHECK(CJ_FS_CopyREF(source, dest) == 0);
+    CHECK(CJ_FS_CopyREF(source, dest) == GetDefaultResult());
     char byte;
     fd = open(dest, O_RDONLY);
     CHECK(fd >= 0 && read(fd, &byte, 1) == 1 && byte == 'x');

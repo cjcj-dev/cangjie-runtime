@@ -78,15 +78,38 @@ public class ConsoleReader <: InputStream {
     /** Read one line */
     public func readln(): ?String {
         if (let Some(ln) <- readUntil({c => c == r'\n'})) {
-            // not including CR character
-            if (ln.endsWith("\r\n")) {
-                return ln[..ln.size - 2]
-            } else if (ln.endsWith('\n')) {
-                return ln[..ln.size - 1]
-            }
-            return ln
+            return withoutLineEnding(ln)
         }
         return None
+    }
+
+    /*
+     * Strips a trailing "\r\n" or "\n" without rejecting a leading continuation byte,
+     * which String slicing rejects even though invalid bytes pass through unchanged.
+     */
+    private func withoutLineEnding(line: String): String {
+        // not including CR character
+        let endingSize = if (line.endsWith("\r\n")) {
+            2
+        } else if (line.endsWith('\n')) {
+            1
+        } else {
+            0
+        }
+        if (endingSize == 0) {
+            return line
+        }
+        if (line.size == endingSize) {
+            return String.empty
+        }
+        // 0b10 means the first byte is not a code point boundary.
+        if ((line[0] >> 6) != 0b10) {
+            return line[..line.size - endingSize]
+        }
+        return unsafe {
+            let bytes = line.rawData()
+            String.fromUtf8Unchecked(bytes[..bytes.size - endingSize])
+        }
     }
 
     /** Read all line */
@@ -178,16 +201,38 @@ public class ConsoleReader <: InputStream {
         }
     }
 
+    // Validate only bytes from the current input. Spare capacity can contain stale
+    // continuation bytes from a previous read. Invalid bytes pass through unchanged.
+    private func tryDecodeRune(byteOffset: Int64): ?(Rune, Int64) {
+        let lead = buffer[byteOffset]
+        if (lead < 0x80) {
+            return Some((Rune(lead), 1))
+        }
+        if (lead < 0xc2 || lead > 0xf4) {
+            return None
+        }
+        let length = Rune.utf8Size(buffer, byteOffset)
+        if (length > endIndex - byteOffset || !String.checkUtf8Encoding(buffer[byteOffset..byteOffset + length])) {
+            return None
+        }
+        return Some(Rune.fromUtf8(buffer, byteOffset))
+    }
+
     /*
      * @returns utf8 position
      */
     private func findFirstOf(predicate: (Rune) -> Bool): Int64 {
         var byteOffset = startIndex
         while (byteOffset < endIndex) {
-            var (char, len): (Rune, Int64) = Rune.fromUtf8(buffer, byteOffset)
-            byteOffset += len
-            if (predicate(char)) {
-                return byteOffset
+            match (tryDecodeRune(byteOffset)) {
+                case Some((char, len)) =>
+                    byteOffset += len
+                    if (predicate(char)) {
+                        return byteOffset
+                    }
+                case None =>
+                    // an undecodable byte is one byte; the scan must never throw
+                    byteOffset += 1
             }
         }
         return -1

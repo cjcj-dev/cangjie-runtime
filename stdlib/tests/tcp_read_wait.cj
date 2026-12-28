@@ -1,9 +1,17 @@
 // Linux, static stdlib:
 // cc -c tcp_read_wait.c -o probe.o
 // cjc -O2 tcp_read_wait.cj probe.o --link-option --wrap=recv --link-option --wrap=CJ_MRT_SockWaitRecvTimeout -o test
+// For Linux x86-64 direct rt_net, compile probe.o with -DDIRECT_RT_NET and use
+// --link-option --wrap=_CN6rt_net19netSockRecvNonBlockHlmji
+// --link-option --wrap=_CN6rt_net22netSockWaitRecvTimeoutHlm --cfg direct_rt_net=on
 import std.net.*
 
 foreign func recvCallsBeforeWait(): Int32
+
+@When[direct_rt_net == "on"]
+const expectedCalls: Int32 = 1
+@When[direct_rt_net != "on"]
+const expectedCalls: Int32 = 2
 
 private func checkPartialWrite(client: TcpSocket, peer: TcpSocket) {
     client.sendBufferSize = 4096
@@ -39,8 +47,8 @@ main() {
                     throw IllegalStateException("Expected a read timeout")
                 } catch (_: SocketTimeoutException) {}
                 let calls = unsafe { recvCallsBeforeWait() }
-                if (calls != 2) {
-                    throw IllegalStateException("Expected EINTR then EAGAIN before waiting, got ${calls} recv calls")
+                if (calls != expectedCalls) {
+                    throw IllegalStateException("Expected ${expectedCalls} receive calls before wait, got ${calls}")
                 }
                 client.write([42u8])
                 if (peer.read(buf) != 1 || buf[0] != 42) {

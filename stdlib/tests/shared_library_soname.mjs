@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
-const [directory, ...names] = process.argv.slice(2);
-assert.ok(directory && names.length, 'usage: shared_library_soname.mjs <directory> <selected DSO basenames...>');
+const args = process.argv.slice(2);
+const ohos = args[0] === '--ohos';
+const [directory, ...names] = ohos ? args.slice(1) : args;
+assert.ok(directory && names.length, 'usage: shared_library_soname.mjs [--ohos] <directory> <selected DSO basenames...>');
 assert.equal(new Set(names).size, names.length);
 const selected = new Set(names);
 let failures = 0;
@@ -23,7 +25,10 @@ for (const name of names) {
     const rpath = values('RPATH');
     const errors = [];
     if (sonames.length !== 1 || sonames[0] !== name) errors.push('SONAME_MUST_MATCH_OUTPUT_BASENAME');
-    if (rpath.length !== 1 || rpath[0] !== '$ORIGIN') errors.push('ORIGIN_RPATH_MUST_BE_PRESERVED');
+    // Linux installs PCRE2 below the stdlib directory. OHOS keeps it alongside the DSOs.
+    const splitRegex = name === 'libcangjie-std-regex.so' && !ohos;
+    const expectedRpath = splitRegex ? '$ORIGIN/pcre2:$ORIGIN' : '$ORIGIN';
+    if (rpath.length !== 1 || rpath[0] !== expectedRpath) errors.push('ORIGIN_RPATH_MUST_BE_PRESERVED');
     for (const dependency of needed) {
         if (dependency.includes('libcangjie-std-') && !selected.has(dependency)) {
             errors.push(`STD_NEEDED_NOT_IN_SELECTED_CLOSURE:${dependency}`);

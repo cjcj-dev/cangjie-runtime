@@ -3536,7 +3536,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
      * carry invalid or truncated UTF-8 — reachable only through unsafe
      * construction APIs such as `String.fromUtf8Unchecked` and
      * `String.withRawData` — the inferred length may exceed the remaining
-     * data and the split result is undefined.
+     * data. Keep the final slice within this string even in that case.
      */
     @Frozen
     @OverflowWrapping
@@ -3560,7 +3560,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             let oneCharLen = if (byte.isAscii()) {
                 1
             } else {
-                Rune.utf8SizeUnchecked(byte)
+                min(Rune.utf8SizeUnchecked(byte), size - i)
             }
             resArr[index] = sliceUnchecked(itemStart, oneCharLen)
             itemStart += oneCharLen
