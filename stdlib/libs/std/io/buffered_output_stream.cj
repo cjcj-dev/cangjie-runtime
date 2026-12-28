@@ -170,6 +170,7 @@ extend<T> BufferedOutputStream<T> <: Seekable where T <: Seekable {
      */
     public prop position: Int64 {
         get() {
+            this.flush()
             outputStream.seek(Current(0))
         }
     }
@@ -179,6 +180,7 @@ extend<T> BufferedOutputStream<T> <: Seekable where T <: Seekable {
      */
     public prop remainLength: Int64 {
         get() {
+            this.flush()
             let oldPos = outputStream.seek(Current(0))
             let length = outputStream.seek(End(0))
             if (length != oldPos) {
@@ -194,6 +196,7 @@ extend<T> BufferedOutputStream<T> <: Seekable where T <: Seekable {
      */
     public prop length: Int64 {
         get() {
+            this.flush()
             let oldPos = outputStream.seek(Current(0))
             let length = outputStream.seek(End(0))
             if (length != oldPos) {

@@ -89,12 +89,11 @@ public class Semaphore {
         }
         synchronized(monitor) {
             let oldValue = countValue.load()
-            let newValue = oldValue + amount
             // The new value to store cannot exceed the initial value.
-            if (newValue > initValue) {
+            if (amount > initValue - oldValue) {
                 countValue.store(initValue)
             } else {
-                countValue.store(newValue)
+                countValue.store(oldValue + amount)
             }
             monitor.notifyAll()
         }

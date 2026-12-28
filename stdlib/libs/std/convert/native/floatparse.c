@@ -50,7 +50,7 @@ static int32_t ParseNumber(const uint8_t* ptr, size_t len, void* out, int single
     if (ptr == NULL || out == NULL || len == 0) {
         return 0;
     }
-    char stackBuf[128];
+    char stackBuf[512];
     char* buf = stackBuf;
     if (len >= sizeof(stackBuf)) {
         buf = (char*)malloc(len + 1);

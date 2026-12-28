@@ -189,11 +189,23 @@ extend<T> BufferedInputStream<T> <: Seekable where T <: Seekable {
      * @return the number of bytes in the stream from the beginning of the data to the cursor position.
      */
     public func seek(sp: SeekPosition): Int64 {
-        let pos = inputStream.seek(sp)
+        let pos = match (sp) {
+            case Current(offset) => inputStream.seek(Current(offset - unreadLength()))
+            case _ => inputStream.seek(sp)
+        }
         curPos = 0
         availLen = 0
 
         pos
+    }
+
+    func unreadLength(): Int64 {
+        // availLen is decremented as bytes are consumed, so it already stores the unread length.
+        if (availLen > 0) {
+            availLen
+        } else {
+            0
+        }
     }
 
     /**
@@ -201,7 +213,7 @@ extend<T> BufferedInputStream<T> <: Seekable where T <: Seekable {
      */
     public prop position: Int64 {
         get() {
-            inputStream.seek(Current(0))
+            inputStream.seek(Current(0)) - unreadLength()
         }
     }
 
@@ -210,10 +222,11 @@ extend<T> BufferedInputStream<T> <: Seekable where T <: Seekable {
      */
     public prop remainLength: Int64 {
         get() {
-            let oldPos = inputStream.seek(Current(0))
+            let oldPhysicalPos = inputStream.seek(Current(0))
+            let oldPos = oldPhysicalPos - unreadLength()
             let length = inputStream.seek(End(0))
-            if (length != oldPos) {
-                inputStream.seek(Begin(oldPos))
+            if (length != oldPhysicalPos) {
+                inputStream.seek(Begin(oldPhysicalPos))
             }
 
             length - oldPos

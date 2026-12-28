@@ -189,8 +189,14 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
      */
     @Frozen
     init(ptr: CPointer<UInt8>, cSize: Int64) {
+        if (cSize < 0) {
+            throw IllegalArgumentException("String size '${cSize}' cannot be negative.")
+        }
         if (cSize > Int64(UInt32.Max)) {
             throw IllegalArgumentException("String size '${cSize}' exceeds maximum allowed size '${UInt32.Max}'.")
+        }
+        if (cSize > 0 && ptr.isNull()) {
+            throw IllegalArgumentException("String pointer must not be null when size is positive.")
         }
         if (cSize == 0) {
             (myData, start, length) = (EMPTY_UINT8_RAW_ARRAY, 0u32, 0u32)
@@ -218,8 +224,14 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @When[local_mode_api == "on"]
     @Frozen
     exclave init(this @local!, ptr: CPointer<UInt8>, cSize: Int64) {
+        if (cSize < 0) {
+            throw IllegalArgumentException("The size of String cannot be negative.")
+        }
         if (cSize > Int64(UInt32.Max)) {
             throw IllegalArgumentException("The size of String is too large.")
+        }
+        if (cSize > 0 && ptr.isNull()) {
+            throw IllegalArgumentException("The String pointer must not be null when size is positive.")
         }
         if (cSize == 0) {
             myData = rawArrayAllocate2<UInt8>(0)
