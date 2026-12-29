@@ -715,7 +715,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
     /* head: points to the current HNode */
     let head: AtomicReference<HNode<K, V>>
 
-    /* group of locks to avoid two threads modifying the same bucket */
+    /* Keep the array field for ABI compatibility. Only the initial table uses it. */
     let lockG: Array<MutexLockGroup>
 
     /**
@@ -741,7 +741,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     public init(concurrencyLevel!: Int64 = DEFAULT_CONCUR_LEVEL) {
         let lockCnt = tableSizeFor(concurrencyLevel)
-        this.lockG = Array<MutexLockGroup>(2, {_ => MutexLockGroup(lockCnt)})
+        this.lockG = [MutexLockGroup(lockCnt)]
         this.concurrencyLevel = lockCnt
         this.head = AtomicReference(HNode<K, V>(DEFAULT_CAPACITY, None, lockG[0], 0))
     }
@@ -762,7 +762,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         }
 
         let lockCnt = tableSizeFor(concurrencyLevel)
-        this.lockG = Array<MutexLockGroup>(2, {_ => MutexLockGroup(lockCnt)})
+        this.lockG = [MutexLockGroup(lockCnt)]
         this.concurrencyLevel = lockCnt
         this.head = AtomicReference(HNode<K, V>(tableSizeFor(capacity), None, lockG[0], 0))
     }
@@ -775,7 +775,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     public init(elements: Collection<(K, V)>, concurrencyLevel!: Int64 = DEFAULT_CONCUR_LEVEL) {
         let lockCnt = tableSizeFor(concurrencyLevel)
-        this.lockG = Array<MutexLockGroup>(2, {_ => MutexLockGroup(lockCnt)})
+        this.lockG = [MutexLockGroup(lockCnt)]
         this.concurrencyLevel = lockCnt
         this.head = AtomicReference(HNode<K, V>(tableSizeFor(elements.size), None, lockG[0], 0))
         for ((k, v) in elements) {
@@ -795,7 +795,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         }
 
         let lockCnt = tableSizeFor(concurrencyLevel)
-        this.lockG = Array<MutexLockGroup>(2, {_ => MutexLockGroup(lockCnt)})
+        this.lockG = [MutexLockGroup(lockCnt)]
         this.concurrencyLevel = lockCnt
         this.head = AtomicReference(HNode<K, V>(tableSizeFor(size), None, lockG[0], 0))
         for (i in 0..size) {
@@ -1273,7 +1273,12 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         curHT.pre.store(None<HNode<K, V>>)
         var published = false
         try {
-            head.store(HNode<K, V>(sz << 1, Some(curHT), lockG[newVersion & 1], newVersion))
+            // Migration holds one stripe and only nests a lock on its predecessor.
+            // A delayed writer can still hold an older table after pre is detached.
+            // Give each version distinct mutexes so every nested lock strictly
+            // decreases the version, even across multiple resizes.
+            let stripes = MutexLockGroup(concurrencyLevel)
+            head.store(HNode<K, V>(sz << 1, Some(curHT), stripes, newVersion))
             published = true
         } finally {
             if (!published) {
