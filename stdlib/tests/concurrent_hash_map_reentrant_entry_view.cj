@@ -76,5 +76,24 @@ main() {
     for (i in 2..70) {
         if (growing[Key(i)] != i) { throw IllegalStateException("Lost sibling") }
     }
+    // An untouched outer view still commits its original hit or miss after
+    // migration, even if the nested operation changed the same key.
+    let untouched = ConcurrentHashMap<Key, Int64>(1, concurrencyLevel: 2)
+    untouched.add(a, 1)
+    let hit = untouched.entryView(a) { _ =>
+        calls[0]++
+        untouched.remove(a)
+        for (i in 2..34) { untouched.add(Key(i), i) }
+    }
+    check(untouched, 1, 2, 33)
+    let miss = untouched.entryView(Key(0)) { _ =>
+        calls[0]++
+        untouched.add(Key(0), 0)
+        for (i in 34..70) { untouched.add(Key(i), i) }
+    }
+    check(untouched, 1, 2, 69)
+    if (calls[0] != 4 || hit != Some(1) || miss.isSome() || untouched.contains(Key(0))) {
+        throw IllegalStateException("Incorrect untouched view after migration")
+    }
     println("PASS reentrant entryView")
 }

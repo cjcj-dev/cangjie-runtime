@@ -169,28 +169,9 @@ class KVList<K, V> where K <: Equatable<K> {
         return (KVList<K, V>(newArr, mySize), myData[i][2])
     }
 
-    // Keep tuple projection in KVList so the erased entryView caller
-    // never materializes a KeyValue tuple. The stripe is held throughout.
-    func viewAt(index: Int64, key: K): ConcurrentHashMapEntryView<K, V> {
-        ConcurrentHashMapEntryView<K, V>(key, Some(myData[index][2]))
-    }
-
+    // Project fields here to avoid boxing the full tuple in entryView.
+    func valueAt(index: Int64): V { myData[index][2] }
     func keyAt(index: Int64): K { myData[index][1] }
-
-    func commitHit(index: Int64, hash: Int64, key: K, view: ConcurrentHashMapEntryView<K, V>,
-        cell: AtomicOptionReference<KVList<K, V>>): Int64 {
-        if (let Some(value) <- view._value) {
-            // A setter replaces even an equal key. Only built-in value
-            // keys or the very same key object are safe to reuse.
-            if (view.update && !(sameObject(myData[index][2], value) &&
-                (key is String || key is Int64 || sameObject(myData[index][1], key)))) {
-                cell.store(copyUpdate(index, hash, key, value))
-            }
-            return 0
-        }
-        cell.store(copyRemoveUnChecked(index))
-        return -1
-    }
 
     /**
      * Migrate the elements, whose hash % (mask + 1) == index, of the current bucket into a new KVList.
@@ -417,6 +398,10 @@ class MutexLockGroup {
     init(cap: Int64) {
         mutexes = Array<Mutex>(cap, {_ => Mutex()})
         mod = cap - 1
+    }
+
+    func stripe(index: Int64): Mutex {
+        mutexes[index & mod]
     }
 
     @Frozen
@@ -1166,20 +1151,26 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         let hash = key.hashCode()
         var curHT = head.load()
         tryResizeWithTable(hash, curHT)
+        // Allocate the callback's (possibly escaping) view before taking the stripe.
+        let view = ConcurrentHashMapEntryView<K, V>(key, None)
+        let valueKey = key is String || key is Int64
         var delta = 0
         var result = None<V>
         var commitKey = key
         var visited = false
         while (true) {
-            let index = hash & (curHT.buckets.size - 1)
             let table = curHT
-            table.lockG.lock(index)
+            let index = hash & (table.buckets.size - 1)
+            let flags = table.freezeFlags
+            let cell = table.entryCell(index)
+            let stripe = table.lockG.stripe(index)
+            stripe.lock()
             try {
-                if (table.freezeFlags[index]) {
+                // The mask bounds index in both equally sized arrays.
+                if (unsafe { flags.getUnchecked(index) }) {
                     curHT = head.load()
                     continue
                 }
-                let cell = table.entryCell(index)
                 let entries = table.entriesForView(index, cell)
                 if (visited) {
                     // The callback migrated this bucket. Commit once on its successor.
@@ -1187,34 +1178,55 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
                     break
                 }
                 let i = entries?.contains(hash, key) ?? -1
-                let view = if (i >= 0) {
-                    entries.getOrThrow().viewAt(i, key)
+                let original = if (i >= 0 && let Some(list) <- entries) {
+                    Some(list.valueAt(i))
                 } else {
-                    ConcurrentHashMapEntryView<K, V>(key, None)
+                    None<V>
                 }
+                view._value = original
                 fn(view)
                 result = view._value
-                let cur = cell.load()
-                let frozen = table.freezeFlags[index]
-                if (!frozen && let Some(list) <- entries && let Some(current) <- cur && refEq(list, current)) {
-                    if (i >= 0) {
-                        delta = list.commitHit(i, hash, key, view, cell)
-                    } else if (let Some(value) <- result) {
-                        cell.store(list.copyInsert(hash, key, value))
+                let frozen = unsafe { flags.getUnchecked(index) }
+                let current = cell.load()
+                if (!frozen && let Some(list) <- entries && let Some(now) <- current && refEq(list, now)) {
+                    if (!view.update) { break }
+                    if (let Some(value) <- result) {
+                        if (let Some(old) <- original) {
+                            // A setter replaces even an equal but distinct key.
+                            if (!(sameObject(old, value) && (valueKey || sameObject(list.keyAt(i), key)))) {
+                                cell.store(list.copyUpdate(i, hash, key, value))
+                            }
+                        } else {
+                            cell.store(list.copyInsert(hash, key, value))
+                            delta = 1
+                        }
+                    } else if (i >= 0) {
+                        cell.store(list.copyRemoveUnChecked(i))
+                        delta = -1
+                    }
+                    break
+                }
+                if (!frozen && entries.isNone() && current.isNone()) {
+                    if (let Some(value) <- result) {
+                        let list = KVList<K, V>()
+                        list.appendUncheck((hash, key, value))
+                        cell.store(list)
                         delta = 1
                     }
                     break
                 }
-                // An untouched hit restores the original key as well as the value.
-                if (i >= 0 && !view.update) { commitKey = entries.getOrThrow().keyAt(i) }
+                // Even an untouched view restores the original mapping on reentry.
+                if (i >= 0 && !view.update && let Some(list) <- entries) {
+                    commitKey = list.keyAt(i)
+                }
                 if (frozen) {
                     visited = true
                     curHT = head.load()
                     continue
                 }
-                delta = table.buckets[index].rebaseView(hash, commitKey, result, cur)
+                delta = table.buckets[index].rebaseView(hash, commitKey, result, current)
             } finally {
-                table.lockG.unlock(index)
+                stripe.unlock()
             }
             break
         }
