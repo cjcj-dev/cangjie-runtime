@@ -1356,10 +1356,12 @@ private func formatRuneFast(arg: Rune, fmt: String): String {
 func finishFloatFormatFromBytes(
     valRaw: Array<UInt8>, valLen: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
     let hasLeadingMinus = valLen > 0 && valRaw[0] == b'-'
-    let effNegative = negative && !hasLeadingMinus
-    let signByte: UInt8 = if (effNegative) {
+    let valStart = if (hasLeadingMinus) { 1 } else { 0 }
+    let payloadLen = valLen - valStart
+    let isNeg = negative || hasLeadingMinus
+    let signByte: UInt8 = if (isNeg) {
         b'-'
-    } else if (flagByte == b'+' && !hasLeadingMinus) {
+    } else if (flagByte == b'+') {
         b'+'
     } else {
         0u8
@@ -1367,12 +1369,12 @@ func finishFloatFormatFromBytes(
     let signLen = if (signByte != 0u8) { 1 } else { 0 }
     var zeroCount = 0
     if (flagByte == b'0') {
-        let sp = width - valLen - (if (effNegative) { 1 } else { 0 })
+        let sp = width - payloadLen - (if (isNeg) { 1 } else { 0 })
         if (sp > 0) {
             zeroCount = sp
         }
     }
-    let bodyLen = signLen + zeroCount + valLen
+    let bodyLen = signLen + zeroCount + payloadLen
     let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
     let totalLen = bodyLen + padSpaces
     let arr = Array<UInt8>(totalLen, repeat: b' ')
@@ -1389,7 +1391,7 @@ func finishFloatFormatFromBytes(
         }
         pos += zeroCount
     }
-    valRaw.copyTo(arr, 0, pos, valLen)
+    valRaw.copyTo(arr, valStart, pos, payloadLen)
     return unsafe { String.withRawData(arr) }
 }
 
@@ -1875,12 +1877,12 @@ private func formatFloat64CFallback(
         return finishFloatFormatFromBytes(heapBuf, heapLen, negative, flagByte, width)
     }
     let hasLeadingMinus = stackBuf[0] == b'-'
-    if (negative && hasLeadingMinus) {
-        negative = false
-    }
-    let signByte: UInt8 = if (negative) {
+    let valStart = if (hasLeadingMinus) { 1 } else { 0 }
+    let payloadLen = valLen - valStart
+    let isNeg = negative || hasLeadingMinus
+    let signByte: UInt8 = if (isNeg) {
         b'-'
-    } else if (flagByte == b'+' && !hasLeadingMinus) {
+    } else if (flagByte == b'+') {
         b'+'
     } else {
         0u8
@@ -1888,12 +1890,12 @@ private func formatFloat64CFallback(
     let signLen = if (signByte != 0u8) { 1 } else { 0 }
     var zeroCount = 0
     if (flagByte == b'0') {
-        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        let sp = width - payloadLen - (if (isNeg) { 1 } else { 0 })
         if (sp > 0) {
             zeroCount = sp
         }
     }
-    let bodyLen = signLen + zeroCount + valLen
+    let bodyLen = signLen + zeroCount + payloadLen
     let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
     let totalLen = bodyLen + padSpaces
     let arr = Array<UInt8>(totalLen, repeat: b' ')
@@ -1910,8 +1912,8 @@ private func formatFloat64CFallback(
         }
         pos += zeroCount
         var i = 0
-        while (i < valLen) {
-            arr.setUnchecked(pos + i, stackBuf[i])
+        while (i < payloadLen) {
+            arr.setUnchecked(pos + i, stackBuf[valStart + i])
             i += 1
         }
     }
