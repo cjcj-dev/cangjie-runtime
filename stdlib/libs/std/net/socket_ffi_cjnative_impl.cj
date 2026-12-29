@@ -375,8 +375,8 @@ func visibleStreamTimeout(timeout: ?Duration): ?Duration {
     if (timeout == Duration.Max) { Some(MAX_TIMEOUT_DURATION) } else { timeout }
 }
 
-// Finite timeouts include the first syscall. For Max, defer starting
-// the clamped wait budget until the first retry, then reuse it.
+// Non-TCP streams include the first syscall in a finite budget. Max is
+// clamped only when a retry is necessary.
 private func initialDeadline(timeout: ?Duration): ?MonoTime {
     if (let Some(limit) <- timeout && limit < Duration.Max) {
         return MonoTime.now() + limit
@@ -385,10 +385,10 @@ private func initialDeadline(timeout: ?Duration): ?MonoTime {
 }
 
 private func retryDeadline(timeout: ?Duration, deadline: ?MonoTime): ?MonoTime {
-    if (deadline.isNone() && timeout.isSome()) {
-        return MonoTime.now() + MAX_TIMEOUT_DURATION
-    }
-    return deadline
+    // TCP starts the budget at the first short transfer or EAGAIN.
+    // Every subsequent retry must use that same absolute deadline.
+    if (deadline.isSome()) { return deadline }
+    return initialDeadline(visibleStreamTimeout(timeout))
 }
 
 // Specialized version of socket impl for TCP. Should be never used for other types.
@@ -398,8 +398,8 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         super(_handle)
     }
 
+    @Frozen
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
-        let deadline = initialDeadline(timeout)
         let written = match (writeImpl(buffer, 0)) {
             case BytesTransferred(count) => Int64(count)
             case EOF | RetryAgain => 0
@@ -409,7 +409,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             return
         }
 
-        writeSlowpath(buffer, retryDeadline(timeout, deadline), written)
+        writeSlowpath(buffer, retryDeadline(timeout, None), written)
     }
 
     @OverflowWrapping
@@ -523,15 +523,28 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return None
     }
 
-    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
+    @When[os == "Linux" && env != "android" && env != "ohos" && arch != "wasm32"]
+    unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
+        let len = UInt32(boundedSocketSize(size, Int64(Int32.Max)))
+        let nanos = match (visibleStreamTimeout(timeout)) {
+            case None => UInt64.Max
+            case Some(limit) => UInt64(limit.toNanoseconds())
+        }
+        let n = SocketRuntime.recvTimeout(handle, ptr, len, nanos)
+        if (n < 0) { socketProcessErrno(ErrnoLabel.Read) }
+        return Int64(n)
+    }
+
+    @When[(os == "Linux" && (env == "android" || env == "ohos" || arch == "wasm32")) ||
+        os == "Windows" || os == "macOS" || os == "iOS"]
     unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
         let sock = handle
         let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
-        let deadline = initialDeadline(timeout)
         let n = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
         if (n >= 0) { return Int64(n) }
-        if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
-        let end = retryDeadline(timeout, deadline)
+        let errno = getSocketError()
+        if (errno != ERRNO_SOCK_EAGAIN) { throwSocketErrno(ErrnoLabel.Read, errno) }
+        let end = deadlineFrom(visibleStreamTimeout(timeout))
         while (true) {
             waitForRecv(sock, end)
             let count = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
@@ -542,21 +555,21 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 
     // The caller holds the writer session for both the immediate send and
-    // every retry. Only the first retry can start a deferred Max budget.
+    // every retry. A complete first send needs no deadline.
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     unsafe func writeRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Unit {
-        let sock = handle
-        let deadline = initialDeadline(timeout)
         if (size == 0) { return }
+        let sock = handle
         let len = UInt32(boundedSocketSize(size, Int64(Int32.Max)))
         var n = Int64(SocketRuntime.sendNonBlock(sock, ptr, len, 0))
         if (n == size) { return }
 
         var offset = 0
-        var end = deadline
+        var end = None<MonoTime>
         while (true) {
             if (n < 0) {
                 let errno = getSocketError()
+                if (errno != ERRNO_SOCK_EAGAIN) { throwSocketErrno(ErrnoLabel.Write, errno) }
                 end = retryDeadline(timeout, end)
                 waitAfterSendErrno(sock, end, errno)
             } else if (n == 0) {
@@ -620,7 +633,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     private func writeAll(sock: Int64, len1: Int64, len2: Int64, timeout: ?Duration,
         submit: (Int64, UInt32, Int64, UInt32, CPointer<Int32>) -> Int32): Unit {
-        var deadline = initialDeadline(timeout)
+        var deadline = None<MonoTime>
         var off1 = 0
         var off2 = 0
         while (off1 < len1 || off2 < len2) {
@@ -634,6 +647,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             let n = Int64(submit(off1, UInt32(n1), off2, UInt32(n2), unsafe { CPointer<Int32>(inout err) }))
             if (n < 0) {
                 let errno = if (err != 0) { err } else { getSocketError() }
+                if (errno != ERRNO_SOCK_EAGAIN) { throwSocketErrno(ErrnoLabel.Write, errno) }
                 deadline = retryDeadline(timeout, deadline)
                 waitAfterSendErrno(sock, deadline, errno)
             } else if (n == 0) {

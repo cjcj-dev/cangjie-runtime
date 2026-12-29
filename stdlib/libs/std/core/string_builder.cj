@@ -243,7 +243,7 @@ public class StringBuilder <: ToString {
         if (itemLen == 0) { return }
         let dest = endIndex
         if (data.size - dest < itemLen) {
-            growForAppend(this, itemLen)
+            return appendGrowing(unsafe { str.rawData() }, itemLen)
         }
         // All builders own their entire backing array (start is zero).
         let src = Int64(str.start)
@@ -272,9 +272,22 @@ public class StringBuilder <: ToString {
         endIndex = dest + itemLen
     }
 
-    // A shared, non-capturing function keeps expand out of the hot append
-    // body even under aggressive inlining. Reload data.rawptr after it runs.
-    private static let growForAppend = { builder: StringBuilder, extra: Int64 => builder.expand(extra) }
+    // Keep allocation and the backing array write barrier on the cold path.
+    @OverflowWrapping
+    private func appendGrowing(src: Array<Byte>, len: Int64): Unit {
+        let required = endIndex + len
+        let doubled = data.size * 2
+        let capacity = if (doubled < required) { required } else { doubled }
+        let next = Array<Byte>(rawArrayAllocate<Byte>(capacity), 0, capacity)
+        data.copyTo(next, 0, 0, endIndex)
+        src.copyTo(next, 0, endIndex, len)
+        data = next
+        endIndex = required
+    }
+
+    // Kept for binaries that inlined the previous @Frozen append. Package
+    // initializers must be able to grow a builder before this field is set.
+    internal static let growForAppend = { builder: StringBuilder, extra: Int64 => builder.expand(extra) }
 
     @OverflowWrapping
     @Frozen
@@ -303,7 +316,9 @@ public class StringBuilder <: ToString {
         if (itemLen == 0) {
             return
         }
-        this.grow(itemLen)
+        if (data.size - endIndex < itemLen) {
+            return appendGrowing(sb.data, itemLen)
+        }
         sb.data.copyTo(this.data, 0, this.endIndex, itemLen)
         this.endIndex += itemLen
     }

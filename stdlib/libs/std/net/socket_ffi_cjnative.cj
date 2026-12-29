@@ -211,6 +211,14 @@ struct SocketRuntime {
         )
     }
 
+    // Only a caller-owned native window may stay live while the runtime parks.
+    // rt_net selects the fused epoll loop or its stream/completion backend.
+    @When[os == "Linux" && env != "android" && env != "ohos"]
+    @Frozen
+    static unsafe func recvTimeout(handle: Int64, buf: CPointer<Byte>, len: UInt32, timeout: UInt64): Int32 {
+        netSockRecvTimeout(handle, UInt64(buf.toUIntNative()), len, 0, timeout)
+    }
+
     @Frozen
     static unsafe func recvNonBlock(handle: Int64, buf: CPointer<UInt8>, len: UInt32, flags: Int32): Int32 {
         netSockRecvNonBlock(handle, UInt64(buf.toUIntNative()), len, flags)

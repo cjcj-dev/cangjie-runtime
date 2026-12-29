@@ -90,8 +90,8 @@ interface PlatformSocket<Self> where Self <: PlatformSocket<Self> {
  * as we abuse generic instantiation to avoid virtual invocations
  */
 class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
-    private var readTimeout_: ?Duration = None
-    private var writeTimeout_: ?Duration = None
+    internal var readTimeout_: ?Duration = None
+    internal var writeTimeout_: ?Duration = None
 
     private var bindToDevice_: ?String = None
     private var keepAlive_: ?SocketKeepAliveConfig = None
@@ -110,7 +110,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
     private let cachedRemoteAddress = AtomicOptionReference<SocketAddress>()
 
     private SocketCommon(
-        private let holder: SocketHolder<NS>,
+        internal let holder: SocketHolder<NS>,
         let kind: AddressFamily
     ) {}
 
@@ -753,6 +753,57 @@ struct ExternallyLockedLazy<T, Arg> {
             return newValue
         } finally {
             lock.writeMutex.unlock()
+        }
+    }
+}
+
+// Keep the TCP session across all retries without capturing buffers in a
+// callback. As for array I/O, close waits for the last session to leave.
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
+extend SocketCommon<ActualTcpPlatformSocket> {
+    unsafe func readConnectedRaw(ptr: CPointer<Byte>, size: Int64): Int64 {
+        let h = holder
+        let (socket, state) = h.startReading() ?? return 0
+        try {
+            state.ensureConnected()
+            return socket.readRaw(ptr, size, readTimeout_)
+        } finally {
+            h.leaveRead()
+        }
+    }
+
+    unsafe func writeConnectedRaw(ptr: CPointer<Byte>, size: Int64): Unit {
+        let h = holder
+        let (socket, state) = h.startWriting() ?? SocketException.throwClosedException()
+        try {
+            state.ensureConnected()
+            socket.writeRaw(ptr, size, writeTimeout_)
+        } finally {
+            h.leaveWrite()
+        }
+    }
+
+    unsafe func writeConnectedRaw(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64): Unit {
+        if (len2 == 0) { return writeConnectedRaw(first, len1) }
+        if (len1 == 0) { return writeConnectedRaw(second, len2) }
+        let h = holder
+        let (socket, state) = h.startWriting() ?? SocketException.throwClosedException()
+        try {
+            state.ensureConnected()
+            socket.writeRaw(first, len1, second, len2, writeTimeout_)
+        } finally {
+            h.leaveWrite()
+        }
+    }
+
+    func writeConnectedV(first: Array<Byte>, second: Array<Byte>): Unit {
+        let h = holder
+        let (socket, state) = h.startWriting() ?? SocketException.throwClosedException()
+        try {
+            state.ensureConnected()
+            socket.writev(first, second, writeTimeout_)
+        } finally {
+            h.leaveWrite()
         }
     }
 }

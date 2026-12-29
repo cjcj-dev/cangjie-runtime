@@ -25,6 +25,11 @@ main() {
             check(sb.size == 2 * expected.size + 4, "UTF-8 byte size")
         }
     }
+    let selfAppend = StringBuilder(3)
+    selfAppend.append("abc")
+    selfAppend.append(selfAppend)
+    check(selfAppend.toString() == "abcabc" && selfAppend.capacity == 6, "growing self append")
+
     let builder = StringBuilder(1)
     builder.append("x")
     for (_ in 0..16) {

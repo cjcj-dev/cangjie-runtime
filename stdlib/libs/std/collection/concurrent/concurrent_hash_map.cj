@@ -171,26 +171,25 @@ class KVList<K, V> where K <: Equatable<K> {
 
     // Keep tuple projection in KVList so the erased entryView caller
     // never materializes a KeyValue tuple. The stripe is held throughout.
-    func visitHit(index: Int64, hash: Int64, key: K, fn: (MapEntryView<K, V>) -> Unit,
-        cell: AtomicOptionReference<KVList<K, V>>): ?V {
-        let oldValue = myData[index][2]
-        let view = ConcurrentHashMapEntryView<K, V>(key, Some(oldValue))
-        fn(view)
-        let result = view._value
-        var next = this
-        if (let Some(value) <- result) {
+    func viewAt(index: Int64, key: K): ConcurrentHashMapEntryView<K, V> {
+        ConcurrentHashMapEntryView<K, V>(key, Some(myData[index][2]))
+    }
+
+    func keyAt(index: Int64): K { myData[index][1] }
+
+    func commitHit(index: Int64, hash: Int64, key: K, view: ConcurrentHashMapEntryView<K, V>,
+        cell: AtomicOptionReference<KVList<K, V>>): Int64 {
+        if (let Some(value) <- view._value) {
             // A setter replaces even an equal key. Only built-in value
             // keys or the very same key object are safe to reuse.
-            if (view.update && !(sameObject(oldValue, value) &&
+            if (view.update && !(sameObject(myData[index][2], value) &&
                 (key is String || key is Int64 || sameObject(myData[index][1], key)))) {
-                next = copyUpdate(index, hash, key, value)
+                cell.store(copyUpdate(index, hash, key, value))
             }
-        } else {
-            next = copyRemoveUnChecked(index)
+            return 0
         }
-        // Reentrant writes are superseded even on identity reuse.
-        cell.store(next)
-        return result
+        cell.store(copyRemoveUnChecked(index))
+        return -1
     }
 
     /**
@@ -322,6 +321,22 @@ struct Bucket<K, V> where K <: Equatable<K> {
             atomic_ref_entries.store(copyEntries)
         }
         return None
+    }
+
+    // Nested writes already adjusted counts. Charge only the change relative
+    // to the current list, preserving every sibling in the bucket.
+    func rebaseView(hash: Int64, key: K, result: ?V, current: ?KVList<K, V>): Int64 {
+        if (let Some(value) <- result) {
+            return if (copyPutWith(hash, key, value, current, false).isSome()) { 0 } else { 1 }
+        }
+        if (let Some(list) <- current) {
+            let i = list.contains(hash, key)
+            if (i >= 0) {
+                atomic_ref_entries.store(list.copyRemoveUnChecked(i))
+                return -1
+            }
+        }
+        return 0
     }
 
     func copyRemove(hash: Int64, key: K, predicate: (V) -> Bool): ?V {
@@ -1153,41 +1168,51 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         tryResizeWithTable(hash, curHT)
         var delta = 0
         var result = None<V>
+        var commitKey = key
+        var visited = false
         while (true) {
             let index = hash & (curHT.buckets.size - 1)
             let table = curHT
             table.lockG.lock(index)
             try {
                 if (table.freezeFlags[index]) {
-                    // Retry only before invoking user code.
                     curHT = head.load()
                     continue
                 }
                 let cell = table.entryCell(index)
                 let entries = table.entriesForView(index, cell)
-                if (let Some(list) <- entries) {
-                    let i = list.contains(hash, key)
-                    if (i >= 0) {
-                        result = list.visitHit(i, hash, key, fn, cell)
-                        if (result.isNone()) { delta = -1 }
-                        break
-                    }
+                if (visited) {
+                    // The callback migrated this bucket. Commit once on its successor.
+                    delta = table.buckets[index].rebaseView(hash, commitKey, result, entries)
+                    break
                 }
-                let view = ConcurrentHashMapEntryView<K, V>(key, None)
+                let i = entries?.contains(hash, key) ?? -1
+                let view = if (i >= 0) {
+                    entries.getOrThrow().viewAt(i, key)
+                } else {
+                    ConcurrentHashMapEntryView<K, V>(key, None)
+                }
                 fn(view)
                 result = view._value
-                if (let Some(value) <- result) {
-                    if (let Some(list) <- entries) {
+                let cur = cell.load()
+                let frozen = table.freezeFlags[index]
+                if (!frozen && let Some(list) <- entries && let Some(current) <- cur && refEq(list, current)) {
+                    if (i >= 0) {
+                        delta = list.commitHit(i, hash, key, view, cell)
+                    } else if (let Some(value) <- result) {
                         cell.store(list.copyInsert(hash, key, value))
-                    } else {
-                        let list = KVList<K, V>()
-                        list.appendUncheck((hash, key, value))
-                        cell.store(list)
+                        delta = 1
                     }
-                    delta = 1
-                } else if (let Some(list) <- entries) {
-                    cell.store(list)
+                    break
                 }
+                // An untouched hit restores the original key as well as the value.
+                if (i >= 0 && !view.update) { commitKey = entries.getOrThrow().keyAt(i) }
+                if (frozen) {
+                    visited = true
+                    curHT = head.load()
+                    continue
+                }
+                delta = table.buckets[index].rebaseView(hash, commitKey, result, cur)
             } finally {
                 table.lockG.unlock(index)
             }

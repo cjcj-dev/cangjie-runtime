@@ -349,7 +349,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     public unsafe func readRaw(ptr: CPointer<Byte>, size: Int64): Int64 {
         checkNativeBuffer(ptr, size)
         if (size == 0) { throw IllegalArgumentException("Buffer is empty.") }
-        impl.readConnected { socket, timeout => unsafe { socket.readRaw(ptr, size, timeout) } }
+        impl.readConnectedRaw(ptr, size)
     }
 
     /**
@@ -359,9 +359,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     public unsafe func writeRaw(ptr: CPointer<Byte>, size: Int64): Unit {
         checkNativeBuffer(ptr, size)
-        impl.writeConnected { socket, timeout =>
-            unsafe { socket.writeRaw(ptr, size, timeout) }
-        }
+        impl.writeConnectedRaw(ptr, size)
     }
 
     /**
@@ -372,23 +370,13 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     public unsafe func writev(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64): Unit {
         checkNativeBuffer(first, len1)
         checkNativeBuffer(second, len2)
-        impl.writeConnected { socket, timeout =>
-            unsafe {
-                if (len2 == 0) {
-                    socket.writeRaw(first, len1, timeout)
-                } else if (len1 == 0) {
-                    socket.writeRaw(second, len2, timeout)
-                } else {
-                    socket.writeRaw(first, len1, second, len2, timeout)
-                }
-            }
-        }
+        impl.writeConnectedRaw(first, len1, second, len2)
     }
 
     /** Write both arrays in order without concatenating them or releasing the writer between buffers. */
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     public func writev(first: Array<Byte>, second: Array<Byte>): Unit {
-        impl.writeConnected { socket, timeout => socket.writev(first, second, timeout) }
+        impl.writeConnectedV(first, second)
     }
 
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
