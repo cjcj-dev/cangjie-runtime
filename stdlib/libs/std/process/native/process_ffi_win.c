@@ -666,20 +666,27 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
 int64_t GetProcessTime(int32_t pid, int8_t kind)
 {
     DWORD pidW = (DWORD)pid;
-    HANDLE processHandle = OpenProcess(THREAD_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pidW);
+    HANDLE processHandle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pidW);
     if (processHandle == NULL) {
         return ERROR_GET_PROCESS_TIME_FAILED;
     }
 
     DWORD exitStatus;
-    if (!GetExitCodeProcess(processHandle, &exitStatus)) {
+    if (!GetExitCodeProcess(processHandle, &exitStatus) || exitStatus != STILL_ACTIVE) {
         CloseHandle(processHandle);
         return ERROR_GET_PROCESS_TIME_FAILED;
     }
 
-    if (exitStatus != STILL_ACTIVE) {
-        CloseHandle(processHandle);
-        return ERROR_GET_PROCESS_TIME_FAILED;
+    // A process can also exit with code STILL_ACTIVE (259). Keep the query
+    // handle open to pin the PID, and use a wait handle only when permitted.
+    HANDLE waitHandle = OpenProcess(SYNCHRONIZE, false, pidW);
+    if (waitHandle != NULL) {
+        DWORD state = WaitForSingleObject(waitHandle, 0);
+        CloseHandle(waitHandle);
+        if (state != WAIT_TIMEOUT) {
+            CloseHandle(processHandle);
+            return ERROR_GET_PROCESS_TIME_FAILED;
+        }
     }
 
     FILETIME processTime[PROCESS_TIME_ARRAY_LENGTH + 1]; // [creationTime, exitTime, kernelTime, userTime]
@@ -763,6 +770,9 @@ extern int64_t CJ_OS_GetUserTime(int32_t pid)
 extern int8_t CJ_OS_GetProcessAliveStatus(int32_t pid, int64_t lastTime)
 {
     int64_t newTime = CJ_OS_GetStartTimeFromUnixEpoch(pid);
+    if (newTime == ERROR_GET_PROCESS_TIME_FAILED) {
+        return PROCESS_STATUS_NOT_EXIST;
+    }
     if ((lastTime > 0 && lastTime == newTime) || (lastTime == 0 || newTime == 0)) {
         return PROCESS_STATUS_ALIVE;
     }

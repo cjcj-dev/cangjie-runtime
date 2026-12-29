@@ -96,6 +96,14 @@ func unixStream() {
                 tx.write([])
                 tx.write([1u8, 2, 3])
                 check(rx.read(buf[1..]) == 3 && buf == [0u8, 1, 2, 3], "Unix stream slice")
+                tx.writeTimeout = Duration.Max
+                rx.readTimeout = Duration.Max
+                let limit = Duration.nanosecond * Int64.Max
+                check(tx.writeTimeout == limit && rx.readTimeout == limit, "Clamped stream timeouts")
+                let pending = spawn { rx.read(buf) }
+                sleep(10 * Duration.millisecond)
+                tx.write([42u8])
+                check(pending.get() == 1 && buf[0] == 42, "Stream retry with maximum timeout")
                 tx.sendBufferSize = 4096
                 tx.writeTimeout = 5 * Duration.second
                 rx.readTimeout = 5 * Duration.second

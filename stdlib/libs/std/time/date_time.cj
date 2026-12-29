@@ -565,12 +565,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         match (fmt) {
             case "yyyy/MM/dd" | "yyyy-MM-dd" | "yyyy-MM-dd HH:mm:ss" | "yyyy-MM-dd HH:mm:ss.S" |
                 "yyyy-MM-dd HH:mm:ss.SSS" | "yyyy-MM-ddTHH:mm:ss" | "yyyy-MM-ddTHH:mm:ssOOOO" =>
-                if (defaultFormat && year < 0) {
-                    // toString historically pads the signed string, unlike the yyyy token.
-                    out.append(year.toString().padStart(4, padding: "0"))
-                } else {
-                    out.year(year, 4)
-                }
+                out.year(year, 4)
                 out.put(fmt[4])
                 out.pair(m)
                 out.put(fmt[4])

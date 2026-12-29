@@ -64,11 +64,14 @@ func testNative(client: TcpSocket, peer: TcpSocket) {
 
 func testPartial(client: TcpSocket, peer: TcpSocket) {
     client.sendBufferSize = 4096
-    client.writeTimeout = 5 * Duration.second
     let data = Array<Byte>(1024 * 1024 + 2, { i => UInt8(i % 251) })
     let expected = data[1..data.size - 1]
     let dst = Array<Byte>(expected.size, repeat: 0)
     for (split in [8, 512 * 1024]) {
+        client.writeTimeout = if (split == 8) { Duration.Max } else { 5 * Duration.second }
+        if (split == 8) {
+            check(client.writeTimeout == Duration.nanosecond * Int64.Max, "Clamped write timeout")
+        }
         let writer = spawn { client.writev(expected[..split], expected[split..]) }
         sleep(10 * Duration.millisecond)
         readAll(peer, dst)
@@ -97,7 +100,8 @@ main() {
                 testPartial(client, peer)
                 // Closing while a raw read is parked must release its holder
                 // session before the native buffer is reclaimed.
-                client.readTimeout = 5 * Duration.second
+                client.readTimeout = Duration.Max
+                check(client.readTimeout == Duration.nanosecond * Int64.Max, "Clamped read timeout")
                 let reader = spawn {
                     let dst = LibC.malloc<Byte>()
                     try {

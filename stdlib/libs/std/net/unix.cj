@@ -102,10 +102,10 @@ public class UnixSocket <: StreamingSocket {
      */
     public override mut prop readTimeout: ?Duration {
         get() {
-            impl.readTimeout
+            visibleStreamTimeout(impl.readTimeout)
         }
         set(timeout) {
-            impl.readTimeout = timeout?.throwIfNegative("Read timeout").toNanosecondGranularity()
+            impl.readTimeout = streamTimeout(timeout, "Read timeout")
         }
     }
 
@@ -121,10 +121,10 @@ public class UnixSocket <: StreamingSocket {
      */
     public override mut prop writeTimeout: ?Duration {
         get() {
-            impl.writeTimeout
+            visibleStreamTimeout(impl.writeTimeout)
         }
         set(timeout) {
-            impl.writeTimeout = timeout?.throwIfNegative("Write timeout").toNanosecondGranularity()
+            impl.writeTimeout = streamTimeout(timeout, "Write timeout")
         }
     }
 

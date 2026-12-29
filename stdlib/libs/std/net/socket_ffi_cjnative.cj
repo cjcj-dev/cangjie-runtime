@@ -504,6 +504,10 @@ func waitAfterSendErrno(sock: Int64, deadline: ?MonoTime, errno: Int32): Unit {
 
 func waitAfterRecvError(sock: Int64, deadline: ?MonoTime): Unit {
     if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
+    waitForRecv(sock, deadline)
+}
+
+func waitForRecv(sock: Int64, deadline: ?MonoTime): Unit {
     let rc = unsafe {
         match (deadline) {
             case None => SocketRuntime.waitRecv(sock)

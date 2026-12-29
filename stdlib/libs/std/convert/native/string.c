@@ -71,14 +71,25 @@ extern int64_t CJ_FORMAT_Float64ToBuf(
     if (buf == NULL || bufSize <= 0 || bufSize > INT32_MAX || prec < 0 || prec > 350) {
         return -1;
     }
-    if (spec != 'f' && spec != 'e' && spec != 'E' && spec != 'g' && spec != 'G') {
-        return -1;
+    int size;
+    switch (spec) {
+        case 'f':
+            size = snprintf((char*)buf, (size_t)bufSize, "%.*f", (int)prec, num);
+            break;
+        case 'e':
+            size = snprintf((char*)buf, (size_t)bufSize, "%.*e", (int)prec, num);
+            break;
+        case 'E':
+            size = snprintf((char*)buf, (size_t)bufSize, "%.*E", (int)prec, num);
+            break;
+        case 'g':
+            size = snprintf((char*)buf, (size_t)bufSize, "%.*g", (int)prec, num);
+            break;
+        case 'G':
+            size = snprintf((char*)buf, (size_t)bufSize, "%.*G", (int)prec, num);
+            break;
+        default:
+            return -1;
     }
-    // Pass precision as an argument instead of formatting a format string.
-    const char fmt[] = {'%', '.', '*', (char)spec, '\0'};
-    int size = snprintf((char*)buf, (size_t)bufSize, fmt, (int)prec, num);
-    if (size <= 0) {
-        return -1;
-    }
-    return (int64_t)size;
+    return size > 0 ? (int64_t)size : -1;
 }

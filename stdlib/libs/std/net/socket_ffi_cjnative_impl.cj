@@ -364,6 +364,33 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
     }
 }
 
+// Keep Max distinct from an explicitly finite Int64.Max nanoseconds inside
+// the transport. The public getters still expose the clamped duration.
+func streamTimeout(timeout: ?Duration, label: String): ?Duration {
+    if (timeout == Duration.Max) { return timeout }
+    return timeout?.throwIfNegative(label).toNanosecondGranularity()
+}
+
+func visibleStreamTimeout(timeout: ?Duration): ?Duration {
+    if (timeout == Duration.Max) { Some(MAX_TIMEOUT_DURATION) } else { timeout }
+}
+
+// Finite timeouts include the first syscall. For Max, defer starting
+// the clamped wait budget until the first retry, then reuse it.
+private func initialDeadline(timeout: ?Duration): ?MonoTime {
+    if (let Some(limit) <- timeout && limit < Duration.Max) {
+        return MonoTime.now() + limit
+    }
+    return None
+}
+
+private func retryDeadline(timeout: ?Duration, deadline: ?MonoTime): ?MonoTime {
+    if (deadline.isNone() && timeout.isSome()) {
+        return MonoTime.now() + MAX_TIMEOUT_DURATION
+    }
+    return deadline
+}
+
 // Specialized version of socket impl for TCP. Should be never used for other types.
 // Doesn't support send/receive, only read/write
 class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
@@ -372,7 +399,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
-        let deadline = deadlineFrom(timeout)
+        let deadline = initialDeadline(timeout)
         let written = match (writeImpl(buffer, 0)) {
             case BytesTransferred(count) => Int64(count)
             case EOF | RetryAgain => 0
@@ -382,7 +409,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             return
         }
 
-        writeSlowpath(buffer, deadline, written)
+        writeSlowpath(buffer, retryDeadline(timeout, deadline), written)
     }
 
     @OverflowWrapping
@@ -445,7 +472,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         match (readImpl(buffer)) {
             case EOF => None
             case BytesTransferred(bytesRead) => Int64(bytesRead)
-            case RetryAgain => readSlowpath(buffer, deadlineFrom(timeout))
+            case RetryAgain => readSlowpath(buffer, deadlineFrom(visibleStreamTimeout(timeout)))
         }
     }
 
@@ -500,11 +527,13 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
         let sock = handle
         let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
-        let deadline = deadlineFrom(timeout)
+        var deadline = initialDeadline(timeout)
         while (true) {
             let n = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
             if (n >= 0) { return Int64(n) }
-            waitAfterRecvError(sock, deadline)
+            if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
+            deadline = retryDeadline(timeout, deadline)
+            waitForRecv(sock, deadline)
         }
         return 0
     }
@@ -555,11 +584,12 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     private func writeAll(sock: Int64, len1: Int64, len2: Int64, timeout: ?Duration,
         submit: (Int64, UInt32, Int64, UInt32, CPointer<Int32>) -> Int32): Unit {
-        let deadline = deadlineFrom(timeout)
+        var deadline = initialDeadline(timeout)
         var off1 = 0
         var off2 = 0
         while (off1 < len1 || off2 < len2) {
             if (off1 != 0 || off2 != 0) {
+                deadline = retryDeadline(timeout, deadline)
                 if (let Some(end) <- deadline) { remainingTimeout(end, ErrnoLabel.Write) }
             }
             let n1 = boundedSocketSize(len1 - off1, Int64(Int32.Max))
@@ -567,7 +597,9 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             var err = 0i32
             let n = Int64(submit(off1, UInt32(n1), off2, UInt32(n2), unsafe { CPointer<Int32>(inout err) }))
             if (n < 0) {
-                waitAfterSendErrno(sock, deadline, if (err != 0) { err } else { getSocketError() })
+                let errno = if (err != 0) { err } else { getSocketError() }
+                deadline = retryDeadline(timeout, deadline)
+                waitAfterSendErrno(sock, deadline, errno)
             } else if (n == 0) {
                 throw SocketException("Failed to write: socket made no progress.")
             } else if (n <= n1) {
@@ -618,7 +650,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     }
 
     public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
-        let deadline = deadlineFrom(timeout)
+        var deadline = initialDeadline(timeout)
         let immediate = timeout == Duration.Zero
         let sock = handle
         var offset = 0
@@ -636,16 +668,19 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             }
             if (n > 0) {
                 offset += Int64(n)
+                if (offset < buffer.size) { deadline = retryDeadline(timeout, deadline) }
             } else if (n == 0) {
                 SocketException.throwClosedException()
             } else {
-                waitAfterSendError(sock, deadline)
+                let errno = getSocketError()
+                deadline = retryDeadline(timeout, deadline)
+                waitAfterSendErrno(sock, deadline, errno)
             }
         }
     }
 
     public override func read(buffer: Array<Byte>, timeout: ?Duration): ?Int64 {
-        let deadline = deadlineFrom(timeout)
+        var deadline = initialDeadline(timeout)
         let sock = handle
         let size = UInt32(socketChunkSize(buffer.size))
         while (true) {
@@ -656,7 +691,9 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
                 rc
             }
             if (n >= 0) { return Int64(n) }
-            waitAfterRecvError(sock, deadline)
+            if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
+            deadline = retryDeadline(timeout, deadline)
+            waitForRecv(sock, deadline)
         }
         return None
     }
@@ -748,7 +785,8 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         // instead of a full fresh timeout, so a peer that drains data slowly cannot extend
         // a single write call indefinitely (Slowloris DoS). Duration.Zero keeps a
         // non-blocking attempt for every call: each retry either makes progress or throws.
-        writeBuffered(buffer, deadlineFrom(timeout), timeout?.toNanoseconds() ?? -1)
+        let budget = visibleStreamTimeout(timeout)
+        writeBuffered(buffer, deadlineFrom(budget), budget?.toNanoseconds() ?? -1)
     }
 
     private func writeBuffered(buffer: Array<Byte>, deadline: ?MonoTime, firstTimeoutNano: Int64): Unit {
@@ -798,7 +836,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     }
 
     public override func read(buffer: Array<UInt8>, timeout: ?Duration): ?Int64 {
-        let timeoutNano = timeout?.toNanoseconds() ?? -1
+        let timeoutNano = visibleStreamTimeout(timeout)?.toNanoseconds() ?? -1
         let readLen: Int32 = unsafe { SocketBuffers.read(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, 0) }
         if (readLen < 0) {
             socketProcessErrno(ErrnoLabel.Read)

@@ -228,16 +228,16 @@ public class ByteBuffer <: IOStream & Seekable {
         let size = myData.size
 
         if (length > size) {
-            reserve(length - size)
+            grow(length)
         } else {
             if (length == 0) {
                 myData.fill(0)
             } else {
                 myData[length..size].fill(0)
             }
-            if (start > length) {
-                start = length
-            }
+        }
+        if (start > length) {
+            start = length
         }
 
         _length = length - start

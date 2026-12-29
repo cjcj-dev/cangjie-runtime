@@ -38,6 +38,12 @@ private func dates() {
     check(DateTime.parse(dt.format(custom), custom) == dt, "UTF-8 separators")
     let before = DateTime.ofUTC(year: -4, month: 2, dayOfMonth: 29)
     check(before.format("yyyy/MM/dd") == "-0004/02/29", "negative leap year")
+    check(before.toString() == "-0004-02-29T00:00:00Z" && DateTime.tryParse(before.toString()) == Some(before),
+        "default negative year round trip")
+    check(before.format("y yyy") == "-0004 -0004", "year token minimum width")
+    let short = DateTime.ofUTC(year: -2025, month: 2, dayOfMonth: 1)
+    check(short.format("yy") == "-25" && DateTime.parse(short.format("yy-MM-ddOOOO"), "yy-MM-ddOOOO") == short,
+        "signed short year")
     check(DateTime.parse("-0004-02-29T00:00:00Z") == before, "negative year")
     check(DateTime.ofUTC(year: 12345, month: 1, dayOfMonth: 1).format("yyyy-MM-dd") == "12345-01-01",
         "expanded year")
@@ -71,6 +77,18 @@ private class ShortInput <: InputStream {
 }
 
 private func streams() {
+    for (n in [0, 1, 4, 8]) {
+        let buffer = ByteBuffer(8)
+        buffer.write(("x" * n).toArray())
+        buffer.setLength(9)
+        check(buffer.length == 9 && buffer.capacity >= 9 && buffer.bytes()[8] == 0, "grow from ${n}")
+        buffer.seek(Begin(1))
+        buffer.setLength(32)
+        check(buffer.position == 1 && buffer.length == 32 && buffer.capacity >= 32, "grow with cursor")
+        buffer.seek(Begin(64))
+        buffer.setLength(48)
+        check(buffer.position == 48 && buffer.length == 48 && buffer.capacity >= 48, "clamp cursor on growth")
+    }
     let text = "中🌲é" * 600
     for (chunk in [1, 2, 3, 7, 8, 15, 4095, 4096]) {
         let reader = StringReader(ShortInput(("foo\r\n\r" + text + "\nbar\r尾").toArray(), chunk))

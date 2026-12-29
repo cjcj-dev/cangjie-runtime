@@ -19,6 +19,17 @@ import std.collection.MapEntryView
  */
 type KeyValue<K, V> = (Int64, K, V)
 
+private func sameObject<T>(left: T, right: T): Bool {
+    match (left) {
+        case a: Object =>
+            match (right) {
+                case b: Object => refEq(a, b)
+                case _ => false
+            }
+        case _ => false
+    }
+}
+
 /**
  * KVList represent a list of KeyValue type instances.
  * It is used to handle key's hash conflictions.
@@ -158,33 +169,19 @@ class KVList<K, V> where K <: Equatable<K> {
         return (KVList<K, V>(newArr, mySize), myData[i][2])
     }
 
-    func copyEntryView(hash: Int64, key: K, fn: (entryView: MapEntryView<K, V>) -> Unit): (KVList<K, V>, ?V, ?Int64) {
-        let i = contains(hash, key)
-        var entryView = if (i == -1) {
-            ConcurrentHashMapEntryView<K, V>(key, None)
-        } else {
-            ConcurrentHashMapEntryView<K, V>(key, myData[i][2])
-        }
+    func makeView(index: Int64, key: K): ConcurrentHashMapEntryView<K, V> {
+        if (index < 0) { return ConcurrentHashMapEntryView<K, V>(key, None) }
+        return ConcurrentHashMapEntryView<K, V>(key, myData[index][2])
+    }
 
-        fn(entryView)
-
-        match ((i == -1, entryView.value)) {
-            // nothing to do
-            case (true, None) => return (this, None, None)
-            // add
-            case (true, Some(v)) => return (copyInsert(hash, key, v), v, 1)
-            // remove
-            case (false, None) => return (copyRemoveUnChecked(i), None, -1)
-            case (false, Some(v)) =>
-                // nothing to do
-                if (!entryView.update) {
-                    return (this, v, None)
-                }
-                // replace
-                let copyList = KVList<K, V>(this)
-                copyList.myData[i] = (hash, key, v)
-                return (copyList, v, None)
-        }
+    // contains() established key equality. A setter also replaces the stored
+    // key, so equality alone is insufficient for objects or user-defined
+    // structs (equality can ignore fields). Strings and integers have value
+    // semantics. Never invoke user equality on the value.
+    func canReuseEntry(index: Int64, key: K, value: V): Bool {
+        if (!sameObject(myData[index][2], value)) { return false }
+        if (key is String || key is Int64) { return true }
+        return sameObject(myData[index][1], key)
     }
 
     /**
@@ -364,25 +361,6 @@ struct Bucket<K, V> where K <: Equatable<K> {
             return ret
         }
         return None
-    }
-
-    func copyEntryView(hash: Int64, key: K, fn: (entryView: MapEntryView<K, V>) -> Unit): (?V, ?Int64) {
-        if (let Some(entries) <- refList()) {
-            let (copyEntries, value, resize) = entries.copyEntryView(hash, key, fn)
-            atomic_ref_entries.store(copyEntries)
-            return (value, resize)
-        }
-        // No snapshot was present. Invoke the callback under the stripe
-        // lock, allocating a first snapshot only if it inserts a value.
-        let view = ConcurrentHashMapEntryView<K, V>(key, None)
-        fn(view)
-        if (let Some(value) <- view.value) {
-            let entries = KVList<K, V>()
-            entries.appendUncheck((hash, key, value))
-            atomic_ref_entries.store(entries)
-            return (value, 1)
-        }
-        return (None, None)
     }
 
     /**
@@ -1139,35 +1117,62 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         return ret
     }
 
+    @OverflowWrapping
     func entryViewInternal(key: K, fn: (MapEntryView<K, V>) -> Unit): ?V {
         let hash = key.hashCode()
         var curHT = head.load()
-        tryResizeWithTable(hash, curHT) // maybe add
-        var ret = None<V>
-        var resize = None<Int64>
-        var index = hash & (curHT.buckets.size - 1)
-
+        tryResizeWithTable(hash, curHT)
+        var delta = 0
+        var result = None<V>
         while (true) {
-            let ready = curHT.tryGetBucket(index)
-            if (ready) {
-                try {
-                    (ret, resize) = curHT.buckets[index].copyEntryView(hash, key, fn)
-                } finally {
-                    // fn is a user callback and may throw: the stripe mutex
-                    // must be released on every path, otherwise every later
-                    // writer to this stripe blocks forever in lockG.lock.
-                    curHT.lockG.unlock(index)
-                }
-                break
+            let index = hash & (curHT.buckets.size - 1)
+            let (entries, ready) = curHT.tryGetBucketWithEntries(index)
+            if (!ready) {
+                curHT = head.load()
+                continue
             }
-            curHT = head.load()
-            index = hash & (curHT.buckets.size - 1)
+            try {
+                let bucket = curHT.buckets[index]
+                if (let Some(list) <- entries) {
+                    let i = list.contains(hash, key)
+                    let view = list.makeView(i, key)
+                    fn(view)
+                    result = view._value
+                    var next = list
+                    if (let Some(value) <- result) {
+                        if (i < 0) {
+                            next = list.copyInsert(hash, key, value)
+                            delta = 1
+                        } else if (view.update && !list.canReuseEntry(i, key, value)) {
+                            next = list.copyUpdate(i, hash, key, value)
+                        }
+                    } else if (i >= 0) {
+                        next = list.copyRemoveUnChecked(i)
+                        delta = -1
+                    }
+                    // Republish even on reuse. A reentrant callback may have
+                    // replaced the bucket, and the outer view commits last.
+                    bucket.atomic_ref_entries.store(next)
+                } else {
+                    let view = ConcurrentHashMapEntryView<K, V>(key, None)
+                    fn(view)
+                    result = view._value
+                    if (let Some(value) <- result) {
+                        let list = KVList<K, V>()
+                        list.appendUncheck((hash, key, value))
+                        bucket.atomic_ref_entries.store(list)
+                        delta = 1
+                    }
+                }
+            } finally {
+                curHT.lockG.unlock(index)
+            }
+            break
         }
-
-        if (let Some(v) <- resize) {
-            counts[hash & (counts.size - 1)].fetchAdd(v)
+        if (delta != 0) {
+            counts[hash & (counts.size - 1)].fetchAdd(delta)
         }
-        return ret
+        return result
     }
 
     @OverflowWrapping
