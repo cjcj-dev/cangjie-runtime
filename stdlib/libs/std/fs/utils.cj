@@ -763,7 +763,7 @@ func joinPathStrings(left: String, right: String, addSlash: Bool): String {
     if (rightLen > 0) {
         rightRaw.copyTo(buf, 0, leftLen + slashLen, rightLen)
     }
-    return unsafe { String.fromUtf8Unchecked(buf) }
+    return unsafe { String.withRawData(buf) }
 }
 
 /// Validate the `FsError` returned by a native call and throw `FSException`

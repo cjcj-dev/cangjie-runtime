@@ -559,10 +559,45 @@ public class File <: Resource & IOStream & Seekable {
     public static func readFrom(path: String): Array<Byte> {
         var file = File(path, Read)
         try {
-            return readToEnd(file)
+            // Bound native staging for large files. Keep the blocking read
+            // outside acquireArrayRawData, as in directRead.
+            let size = file.length
+            if (size > READ_CHUNK && size <= (1 << 30)) {
+                return file.readLargeFile(size)
+            }
+            return readToEndWithSize(file, size)
         } finally {
             file.close()
         }
+    }
+
+    private static const READ_CHUNK: Int64 = 128 * 1024
+
+    private func readLargeFile(size: Int64): Array<Byte> {
+        let data = Array<Byte>(size, repeat: 0)
+        var pos = 0
+        unsafe {
+            let native = LibC.malloc<Byte>(count: READ_CHUNK)
+            if (native.isNull()) {
+                throw FSException("Failed to allocate a native buffer of ${READ_CHUNK} bytes for file '${_fileInfo.path}'.")
+            }
+            try {
+                while (pos < size) {
+                    let n = CJ_FS_FileRead(fileHandle, native, UIntNative(min(size - pos, READ_CHUNK)))
+                    if (n < 0) {
+                        throw FSException("Failed to read file '${_fileInfo.path}': read ${n} bytes.")
+                    }
+                    if (n == 0) { break }
+                    let dest = acquireArrayRawData(data)
+                    memcpy(dest.pointer + pos, native, UIntNative(n))
+                    releaseArrayRawData(dest)
+                    pos += n
+                }
+            } finally {
+                LibC.free(native)
+            }
+        }
+        return data[..pos]
     }
 
     @When[local_mode_api == "on"]

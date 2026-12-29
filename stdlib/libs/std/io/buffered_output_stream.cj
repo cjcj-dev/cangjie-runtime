@@ -66,6 +66,7 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
      *
      * @params buffer - Will write to the OutputStream from the buffer.
      */
+    @Frozen
     public func write(buffer: Array<Byte>): Unit {
         let len = buffer.size
         if (len == 0) {
@@ -73,17 +74,19 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
         }
 
         let outBufSize = outBuf.size
-        if (len >= outBufSize) {
-            flushOutBuf()
-            outputStream.write(buffer)
+        if (len < outBufSize && len <= outBufSize - curPos) {
+            buffer.copyTo(outBuf, 0, curPos, len)
+            curPos += len
             return
         }
 
-        if (len > outBufSize - curPos) {
-            flushOutBuf()
+        if (curPos > 0) { flushOutBuf() }
+        if (len >= outBufSize) {
+            outputStream.write(buffer)
+        } else {
+            buffer.copyTo(outBuf, 0, 0, len)
+            curPos = len
         }
-        buffer.copyTo(outBuf, 0, curPos, len)
-        curPos += len
     }
 
     /**

@@ -176,6 +176,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         this.localTimes = Array<LocalTime>(1, repeat: LocalTime(id, offset, false))
         this.transTimes = Array<TransTime>(1, repeat: TransTime())
         this.footerRule = None
+        this.cache = (Int64.Min, Int64.Max, localTimes[0])
     }
 
     /**
@@ -199,6 +200,7 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
         this.localTimes = Array<LocalTime>(1, repeat: LocalTime(id, Int32(second), false))
         this.transTimes = Array<TransTime>(1, repeat: TransTime())
         this.footerRule = None
+        this.cache = (Int64.Min, Int64.Max, localTimes[0])
     }
 
     /*
@@ -399,6 +401,15 @@ public class TimeZone <: ToString & Equatable<TimeZone> {
      */
     public operator func !=(r: TimeZone): Bool {
         return !(this == r)
+    }
+
+    // Fixed zones and the current TZif window need only the offset. The
+    // cache is initialized before publication and never updated by readers.
+    func offsetAt(epochSecond: Int64): Int64 {
+        if (let Some((start, end, zone)) <- cache && start <= epochSecond && epochSecond < end) {
+            return Int64(zone.offset)
+        }
+        return lookup(epochSecond)[1]
     }
 
     /**

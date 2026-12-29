@@ -83,6 +83,16 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
             return len
         }
         var count = 0
+        if (availLen == 0 && len == inBuf.size) {
+            // An exact buffer read needs no slice or alignment calculation.
+            count = inputStream.read(buffer)
+            if (count == len) { return count }
+            if (count <= 0) {
+                availLen = -1
+                return 0
+            }
+            len -= count
+        }
         while (len > 0) {
             if (availLen == 0) {
                 // Bypass staging for whole buffers. Leave a partial tail to the

@@ -177,9 +177,10 @@ public class ByteBuffer <: IOStream & Seekable {
 
     @OverflowWrapping
     func writeRange(buffer: Array<Byte>, offset: Int64, count: Int64): Unit {
-        reserve(count)
         let length = if (_length >= 0) { _length } else { 0 }
-        buffer.copyTo(myData, offset, start + length, count)
+        let pos = start + length
+        if (count > myData.size - pos) { reserve(count) }
+        buffer.copyTo(myData, offset, pos, count)
         _length = length + count
     }
 
@@ -229,7 +230,11 @@ public class ByteBuffer <: IOStream & Seekable {
         if (length > size) {
             reserve(length - size)
         } else {
-            myData[length..size].fill(0)
+            if (length == 0) {
+                myData.fill(0)
+            } else {
+                myData[length..size].fill(0)
+            }
             if (start > length) {
                 start = length
             }

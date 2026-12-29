@@ -34,6 +34,7 @@ foreign func CJ_TIME_MonotonicNow(): NativeClock
  *
  * @since 0.18.4
  */
+@Frozen
 func systemNow(): (Int64, Int64) {
     let nc = unsafe { CJ_TIME_Now() }
     if (nc.nanosec < 0) {

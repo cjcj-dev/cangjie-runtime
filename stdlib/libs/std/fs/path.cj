@@ -133,7 +133,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
     public prop extensionName: String {
         get() {
             PathValidator.throwIfEmptyOrContainsNullByte("path", _rawPath, false)
-            let name = this.fileName
+            let name = getFileName(_rawPath)
             if (let Some(dot) <- name.lastIndexOf(b'.')) {
                 return name[dot + 1..]
             }
@@ -148,7 +148,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
     public prop fileNameWithoutExtension: String {
         get() {
             PathValidator.throwIfEmptyOrContainsNullByte("path", _rawPath, false)
-            let name = this.fileName
+            let name = getFileName(_rawPath)
             if (let Some(dot) <- name.lastIndexOf(b'.')) {
                 return name[..dot]
             }
@@ -232,7 +232,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
                 return this
             }
             // The appended separator may complete a special prefix, so check the final result.
-            let joined = String.join([_rawPath, SLASH_STRING])
+            let joined = _rawPath + SLASH_STRING
             checkWindowsSpecialPrefix(joined)
             return Path(joined)
         }
@@ -336,7 +336,8 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
             return Path(".")
         }
         // dst string
-        let newPath = Array<Byte>(_rawPath.size, repeat: 0)
+        let raw = unsafe { _rawPath.rawData() }
+        let newPath = Array<Byte>(raw.size, repeat: 0)
         // find root
         var rootLen = getRootLen(_rawPath)
         // normalize root
@@ -351,7 +352,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         if (_rawPath.size == rootLen) {
             // The root itself may carry a special prefix (e.g. "//??/C:" whose root
             // spans the whole path), so the check must run before returning.
-            let rootString = unsafe { String.fromUtf8Unchecked(newPath[..rootLen]) }
+            let rootString = unsafe { String.withRawData(newPath) }
             checkWindowsSpecialPrefix(rootString)
             return Path(rootString)
         }
@@ -365,19 +366,19 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
                 continue
             }
             // end of a part, process the part
-            newIdx = normalizePart(_rawPath[left..right], newPath, right - left, newIdx, rootLen)
+            newIdx = normalizePart(raw, left, right - left, newPath, newIdx, rootLen)
             right++
             left = right
         }
         // process the last part
         if (left < right) {
-            newIdx = normalizePart(_rawPath[left..right], newPath, right - left, newIdx, rootLen)
+            newIdx = normalizePart(raw, left, right - left, newPath, newIdx, rootLen)
         }
         // if the result is empty, return "."
         if (newIdx == 0) {
             return Path(".")
         }
-        let newPathString = unsafe { String.fromUtf8Unchecked(newPath[..newIdx]) }
+        let newPathString = unsafe { String.withRawData(newPath[..newIdx]) }
         checkWindowsSpecialPrefix(newPathString)
         if (isWindows && rootLen == 0 && newPathString.size >= 2 && newPathString[0].isAsciiLetter() &&
             newPathString[1] == b':') {
@@ -399,21 +400,19 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         return Path(newPathString)
     }
 
-    func normalizePart(part: String, newPath: Array<Byte>, partlen: Int64, newPathIdx: Int64, rootLen: Int64): Int64 {
-        var newIdx = newPathIdx
-        return match (part) {
-            case "" | "." => newPathIdx
-            case ".." => processDotDot(newPath, newIdx, rootLen)
-            case _ =>
-                var newIdx = newPathIdx
-                // append a separator
-                if (newIdx != rootLen) {
-                    newPath[newIdx] = PATH_SEPARATOR_BYTE
-                    newIdx++
-                }
-                unsafe { part.rawData() }.copyTo(newPath, 0, newIdx, partlen)
-                newIdx + partlen
+    private func normalizePart(raw: Array<Byte>, start: Int64, len: Int64, newPath: Array<Byte>,
+        newPathIdx: Int64, rootLen: Int64): Int64 {
+        if (len == 0 || (len == 1 && raw[start] == b'.')) { return newPathIdx }
+        if (len == 2 && raw[start] == b'.' && raw[start + 1] == b'.') {
+            return processDotDot(newPath, newPathIdx, rootLen)
         }
+        var pos = newPathIdx
+        if (pos != rootLen) {
+            newPath[pos] = PATH_SEPARATOR_BYTE
+            pos++
+        }
+        raw.copyTo(newPath, start, pos, len)
+        return pos + len
     }
 
     // revert the prev part

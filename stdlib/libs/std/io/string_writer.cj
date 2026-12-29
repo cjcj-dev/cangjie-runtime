@@ -122,6 +122,7 @@ public class StringWriter<T> where T <: OutputStream {
         this.outputBOS.flush()
     }
 
+    @Frozen
     public func write(v: String): Unit {
         if (v.isEmpty()) {
             return
@@ -380,7 +381,17 @@ public class StringWriter<T> where T <: OutputStream {
         this.outputBOS.curPos += 1
     }
 
+    @Frozen
     public func writeln(v: String): Unit {
+        let out = outputBOS
+        let pos = out.curPos
+        if (v.size < out.outBuf.size - pos) {
+            let raw = unsafe { v.rawData() }
+            raw.copyTo(out.outBuf, 0, pos, v.size)
+            out.outBuf[pos + v.size] = b'\n'
+            out.curPos = pos + v.size + 1
+            return
+        }
         write(v)
         writeln()
     }

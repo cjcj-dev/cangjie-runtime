@@ -56,49 +56,34 @@ public unsafe func readStringUnchecked<T>(from: T): String where T <: InputStrea
  * contract of `InputStream.read`.
  */
 public func readToEnd<T>(from: T): Array<Byte> where T <: InputStream & Seekable {
-    let sum = from.length
+    readToEndWithSize(from, from.length)
+}
+
+// File.readFrom has already queried the open descriptor's size.
+protected func readToEndWithSize<T>(from: T, sum: Int64): Array<Byte> where T <: InputStream & Seekable {
     const MAX_DIRECT_ALLOC_SIZE: Int64 = 1 << 30  // 1 GB
     if (sum <= 0 || sum > MAX_DIRECT_ALLOC_SIZE) {
         let tempSize: Int64 = BLOCK_SIZE
         let temp: Array<Byte> = Array<Byte>(tempSize, repeat: 0)
-        var buffer: ByteBuffer = ByteBuffer(tempSize)
-
+        let first = from.read(temp)
+        if (first == 0) { return Array<Byte>() }
+        let buffer = ByteBuffer(tempSize)
+        buffer.writeRange(temp, 0, first)
         while (true) {
             let readLen = from.read(temp)
-            if (readLen == 0) {
-                break
-            } else if (readLen == tempSize) {
-                buffer.write(temp)
-            } else {
-                buffer.write(temp.slice(0, readLen))
-            }
+            if (readLen == 0) { return buffer.bytes() }
+            buffer.writeRange(temp, 0, readLen)
         }
-
-        var res: Array<Byte> = Array<Byte>(buffer.length, repeat: 0)
-        buffer.read(res)
-        return res
     }
 
-    let arr: Array<Byte> = Array<Byte>(sum, repeat: 0)
-    let onceMax = 1 << 30
-    var readSize = 0
-    var emptySize = arr.size
-    while (readSize < sum) {
-        let oneSize = if (emptySize > onceMax) {
-            onceMax
-        } else {
-            emptySize
-        }
-
-        let len = from.read(arr.slice(readSize, oneSize))
-        if (len == 0) {
-            break
-        }
+    let arr = Array<Byte>(sum, repeat: 0)
+    var readSize = from.read(arr)
+    while (readSize > 0 && readSize < sum) {
+        let len = from.read(arr[readSize..])
+        if (len == 0) { break }
         readSize += len
-        emptySize -= len
     }
-
-    arr.slice(0, readSize)
+    if (readSize == sum) { arr } else { arr[..readSize] }
 }
 
 /**

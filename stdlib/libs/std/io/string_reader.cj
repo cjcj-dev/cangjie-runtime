@@ -59,13 +59,18 @@ public class StringReader<T> where T <: InputStream {
         let input = inputBIS
         let bytes = input.inBuf
         var start = input.curPos
-        var count = scanBytes(bytes, start, input.availLen, b'\n', true)
+        let (firstRun, ascii) = scanLine(bytes, start, input.availLen)
+        var count = firstRun
         if (count < input.availLen && (bytes[start + count] != b'\r' || count + 1 < input.availLen)) {
-            // The whole line is present. fromUtf8 makes the only copy, since
-            // the input buffer will be reused by the next refill.
+            // The whole line is present and the next refill will reuse the buffer.
             let crlf = bytes[start + count] == b'\r' && bytes[start + count + 1] == b'\n'
             updateInBufInfo(count + (if (crlf) { 2 } else { 1 }))
-            return decodeStringReaderSlice(bytes.slice(start, count))
+            let line = bytes.slice(start, count)
+            if (ascii) {
+                // The scan checked every high bit. Copy before the next refill.
+                return unsafe { String.fromUtf8Unchecked(line) }
+            }
+            return decodeStringReaderSlice(line)
         }
         let bas = ByteBuffer(count)
         while (true) {
@@ -111,6 +116,20 @@ public class StringReader<T> where T <: InputStream {
         var count = input.availLen
         if (count == -1) {
             return ""
+        }
+        if (let Some(source) <- (input.inputStream as ByteBuffer)) {
+            let tail = source._length
+            if (tail >= 0 && tail <= source.capacity - source.start) {
+                // Combine unread lookahead and the rest of the source in one
+                // private allocation, without repeatedly growing a ByteBuffer.
+                let data = Array<Byte>(count + tail, repeat: 0)
+                input.inBuf.copyTo(data, input.curPos, 0, count)
+                source.myData.copyTo(data, source.start, count, tail)
+                source.seek(End(0))
+                input.curPos += count
+                input.availLen = -1
+                return decodeStringReaderBytes(data)
+            }
         }
         let bas = ByteBuffer(count)
         let buffer = input.inBuf
@@ -219,8 +238,44 @@ public class StringReader<T> where T <: InputStream {
     }
 }
 
-// For lines, find CR or LF. For readUntil, stop at the first non-ASCII
-// byte as well, so invalid UTF-8 still leaves the cursor on the failing rune.
+// Callers have checked that all eight bytes are in the buffer.
+@OverflowWrapping
+private func readWord(bytes: Array<Byte>, i: Int64): UInt64 {
+    unsafe {
+        UInt64(bytes.getUnchecked(i)) | (UInt64(bytes.getUnchecked(i + 1)) << 8) |
+        (UInt64(bytes.getUnchecked(i + 2)) << 16) | (UInt64(bytes.getUnchecked(i + 3)) << 24) |
+        (UInt64(bytes.getUnchecked(i + 4)) << 32) | (UInt64(bytes.getUnchecked(i + 5)) << 40) |
+        (UInt64(bytes.getUnchecked(i + 6)) << 48) | (UInt64(bytes.getUnchecked(i + 7)) << 56)
+    }
+}
+
+// Check for ASCII while locating the delimiter, including in the scalar tail.
+@OverflowWrapping
+private func scanLine(bytes: Array<Byte>, start: Int64, count: Int64): (Int64, Bool) {
+    let end = start + count
+    let ones = 0x0101010101010101u64
+    var high = 0u64
+    var i = start
+    while (i + 8 <= end && i + 8 <= bytes.size) {
+        let word = readWord(bytes, i)
+        let lf = word ^ 0x0a0a0a0a0a0a0a0au64
+        let cr = word ^ 0x0d0d0d0d0d0d0d0du64
+        if ((((lf - ones) & !lf | (cr - ones) & !cr) & 0x8080808080808080u64) != 0u64) {
+            break
+        }
+        high |= word
+        i += 8
+    }
+    while (i < end) {
+        let c = bytes[i]
+        if (c == b'\n' || c == b'\r') { break }
+        high |= UInt64(c)
+        i++
+    }
+    return (i - start, (high & 0x8080808080808080u64) == 0u64)
+}
+
+// Continue a long line or stop at non-ASCII for readUntil.
 @OverflowWrapping
 private func scanBytes(bytes: Array<Byte>, start: Int64, count: Int64, target: Byte, line: Bool): Int64 {
     let end = start + count
@@ -228,12 +283,7 @@ private func scanBytes(bytes: Array<Byte>, start: Int64, count: Int64, target: B
     let mask = ones * UInt64(target)
     var i = start
     while (i + 8 <= end && i + 8 <= bytes.size) {
-        let word = unsafe {
-            UInt64(bytes.getUnchecked(i)) | (UInt64(bytes.getUnchecked(i + 1)) << 8) |
-            (UInt64(bytes.getUnchecked(i + 2)) << 16) | (UInt64(bytes.getUnchecked(i + 3)) << 24) |
-            (UInt64(bytes.getUnchecked(i + 4)) << 32) | (UInt64(bytes.getUnchecked(i + 5)) << 40) |
-            (UInt64(bytes.getUnchecked(i + 6)) << 48) | (UInt64(bytes.getUnchecked(i + 7)) << 56)
-        }
+        let word = readWord(bytes, i)
         let x = word ^ mask
         let cr = word ^ 0x0d0d0d0d0d0d0d0du64
         let other = if (line) { (cr - ones) & !cr } else { word }
@@ -261,7 +311,11 @@ private func decodeStringReaderSlice(bytes: Array<Byte>): String {
     }
 }
 
+// Called only with a private accumulation buffer or a fresh clone.
 private func decodeStringReaderBytes(bytes: Array<Byte>): String {
+    if (String.checkUtf8Encoding(bytes)) {
+        return unsafe { String.withRawData(bytes) }
+    }
     try {
         return String.fromUtf8(bytes)
     } catch (e: IllegalArgumentException) {

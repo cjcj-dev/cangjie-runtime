@@ -220,7 +220,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
     public prop zoneOffset: Duration {
         get() {
             let offset = getOffset()
-            Duration.second * offset
+            Duration(offset, 0)
         }
     }
 
@@ -534,30 +534,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
      * @return a DateTime string formatted in RFC3339.
      */
     public func toString(): String {
-        let res = StringBuilder()
-        res.append(addZeroPrefix(this.year, 4))
-        res.append(r'-')
-        res.append(addZeroPrefix(this.month.toInteger(), 2))
-        res.append(r'-')
-        res.append(addZeroPrefix(this.dayOfMonth, 2))
-        res.append(r'T')
-        res.append(addZeroPrefix(this.hour, 2))
-        res.append(r':')
-        res.append(addZeroPrefix(this.minute, 2))
-        res.append(r':')
-        res.append(addZeroPrefix(this.second, 2))
-        if (this.nanosecond != 0) {
-            var nano = this.nanosecond
-            var times = 0
-            while (nano % 10 == 0) {
-                times += 1
-                nano /= 10
-            }
-            res.append(r'.')
-            res.append(addZeroPrefix(nano, 9 - times))
-        }
-        res.append(toOffsetString(4))
-        return res.toString()
+        return render(DateTimeFormat.RFC3339, true)
     }
 
     /**
@@ -570,63 +547,108 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
      * @throws IllegalArgumentException if the fmt is illegal.
      */
     public func format(fmt: String): String {
-        let res = StringBuilder()
-        let layout = fmt.toRuneArray()
-        let size = layout.size
-        var index = 0
-        var formatType: FormatType
-        while (index < size) {
-            (index, formatType) = parseFormat(layout, index)
-            formatType.checkLength()
-            toStringEx(res, formatType)
-        }
-        return res.toString()
+        return render(fmt, false)
     }
 
     @Deprecated[message: "Use member funtion `public func format(fmt: String): String` instead."]
     public func toString(format: DateTimeFormat): String {
-        let res = StringBuilder()
-        for (f in format.data) {
-            toStringEx(res, f)
-        }
-        return res.toString()
+        return render(format.rawString, false)
     }
 
-    private func toStringEx(sb: StringBuilder, fmt: FormatType) {
+    private func render(fmt: String, defaultFormat: Bool): String {
+        if (fmt.isEmpty()) { return "" }
+        let offset = getOffset()
+        let (year, sec) = toYearAndSecond(d.sec + offset)
+        let (month, day) = getDate(year, UInt32(sec))
+        let m = month.toInteger()
+        var out = DateBuffer(fmt.size + 16)
         match (fmt) {
-            case FormatYear(length) => sb.append(toYearString(length, false))
-            case FormatISOYear(length) => sb.append(toYearString(length, true))
-            case FormatMonth(length) =>
-                if (length <= 2) {
-                    sb.appendDecimal(UInt64(this.month.toInteger()), length)
+            case "yyyy/MM/dd" | "yyyy-MM-dd" | "yyyy-MM-dd HH:mm:ss" | "yyyy-MM-dd HH:mm:ss.S" |
+                "yyyy-MM-dd HH:mm:ss.SSS" | "yyyy-MM-ddTHH:mm:ss" | "yyyy-MM-ddTHH:mm:ssOOOO" =>
+                if (defaultFormat && year < 0) {
+                    // toString historically pads the signed string, unlike the yyyy token.
+                    out.append(year.toString().padStart(4, padding: "0"))
                 } else {
-                    sb.append(toMonthString(length))
+                    out.year(year, 4)
                 }
-            case FormatDayOfMonth(length) => sb.appendDecimal(UInt64(this.dayOfMonth), length)
-            case FormatHourIn24(length) => sb.appendDecimal(UInt64(this.hour), length)
-            case FormatHourIn12(length) => sb.append(toHourIn12String(length))
-            case FormatMinute(length) => sb.appendDecimal(UInt64(this.minute), length)
-            case FormatSecond(length) => sb.appendDecimal(UInt64(this.second), length)
-            case FormatSecondFraction(length) =>
-                let width = 3 * length
-                let fraction = Int64(d.ns) / (10 ** UInt64(9 - width))
-                sb.appendDecimal(UInt64(fraction), width)
-            case FormatOffset(length) => sb.append(toOffsetString(length))
-            case FormatZoneInfo(length) => sb.append(toZoneInfoString(length))
-            case FormatGMTOffset(length) => sb.append(toGMTOffsetString(length))
-            case FormatDayOfYear(length) => sb.append(toDayOfYearString(length))
-            case FormatAmPm(_) => sb.append(if (this.hour < 12) {
-                "AM"
-            } else {
-                "PM"
-            })
-            case FormatDayOfWeek(length) => sb.append(toDayOfWeekString(length))
-            case FormatISOWeek(length) => sb.append(this.isoWeek[1].toString().padStart(length, padding: "0"))
-            case FormatEra(length) => sb.append(toEraString(length))
-            case Separator(rune) => sb.append(rune)
-            case Termination => ()
+                out.put(fmt[4])
+                out.pair(m)
+                out.put(fmt[4])
+                out.pair(day)
+                if (fmt.size == 10) { return out.finish() }
+                out.put(fmt[10])
+                out.clock(sec)
+                if (fmt.size > 19 && fmt[19] == b'.') {
+                    out.put(b'.')
+                    if (fmt.size == 21) {
+                        out.number(nanosecond / NS_PER_MS, 3)
+                    } else {
+                        out.number(nanosecond, 9)
+                    }
+                } else if (fmt.size > 19) {
+                    if (defaultFormat && nanosecond != 0) {
+                        out.put(b'.')
+                        out.number(nanosecond, 9)
+                        while (out.bytes[out.pos - 1] == b'0') { out.pos-- }
+                    }
+                    out.offset(offset, 4, false)
+                }
+            case "www, dd MMM yyyy HH:mm:ss z" =>
+                out.append(SHORT_DAY_OF_WEEK_FORM[getDayOfWeek(year, UInt32(sec))])
+                out.append(", ")
+                out.pair(day)
+                out.put(b' ')
+                out.append(SHORT_MONTH_FORM[m - 1])
+                out.put(b' ')
+                out.year(year, 4)
+                out.put(b' ')
+                out.clock(sec)
+                out.put(b' ')
+                out.append(toZoneInfoString(1))
+            case _ =>
+                var index = 0
+                while (index < fmt.size) {
+                    let (next, token) = parseFormat(fmt, index)
+                    token.checkLength()
+                    match (token) {
+                        case FormatYear(n) => out.year(year, n)
+                        case FormatISOYear(n) => out.append(toISOYearString(n, year))
+                        case FormatMonth(n) =>
+                            if (n <= 2) { out.number(m, n) }
+                            else if (n == 3) { out.append(SHORT_MONTH_FORM[m - 1]) }
+                            else { out.append(LONG_MONTH_FORM[m - 1]) }
+                        case FormatDayOfMonth(n) => out.number(day, n)
+                        case FormatHourIn24(n) => out.number(sec % SECS_PER_DAY / SECS_PER_HOUR, n)
+                        case FormatHourIn12(n) =>
+                            let h = sec / SECS_PER_HOUR % 12
+                            out.number(if (h == 0) { 12 } else { h }, n)
+                        case FormatMinute(n) => out.number(sec % SECS_PER_HOUR / 60, n)
+                        case FormatSecond(n) => out.number(sec % 60, n)
+                        case FormatSecondFraction(n) =>
+                            let divisor = if (n == 1) { NS_PER_MS } else if (n == 2) { NS_PER_US } else { 1 }
+                            out.number(nanosecond / divisor, 3 * n)
+                        case FormatOffset(n) => out.offset(offset, n, false)
+                        case FormatZoneInfo(n) => out.append(toZoneInfoString(n))
+                        case FormatGMTOffset(n) => out.offset(offset, n, true)
+                        case FormatDayOfYear(n) => out.number(sec / SECS_PER_DAY + 1, if (n == 1) { 1 } else { 3 })
+                        case FormatAmPm(_) => out.append(if (sec % SECS_PER_DAY < 43200) { "AM" } else { "PM" })
+                        case FormatDayOfWeek(n) =>
+                            let w = getDayOfWeek(year, UInt32(sec))
+                            if (n <= 2) { out.number(w, n) }
+                            else if (n == 3) { out.append(SHORT_DAY_OF_WEEK_FORM[w]) }
+                            else { out.append(LONG_DAY_OF_WEEK_FORM[w]) }
+                        case FormatISOWeek(n) => out.number(isoWeek[1], n)
+                        case FormatEra(n) => out.append(toEraString(n))
+                        case Separator(_) =>
+                            if (next == index + 1) { out.put(fmt[index]) }
+                            else { out.append(fmt[index..next]) }
+                    }
+                    index = next
+                }
         }
+        return out.finish()
     }
+
     /**
      * Returns hash value of DateTime instance
      *
@@ -1010,15 +1032,12 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
 
     /* Return datetime related offset. */
     private func getOffset(): Int64 {
-        return this.tz.lookup(d.sec - SECS_OF_UNIX_TO_AD1)[1]
+        return this.tz.offsetAt(d.sec - SECS_OF_UNIX_TO_AD1)
     }
 
-    func toYearString(length: Int64, isISOYear: Bool): String {
-        var yearAfter = this.year
-        let isNegative = yearAfter < 0
-        if (isISOYear) {
-            yearAfter = isoWeek[0]
-        }
+    private func toISOYearString(length: Int64, calendarYear: Int64): String {
+        var yearAfter = isoWeek[0]
+        let isNegative = calendarYear < 0
         if (isNegative) {
             yearAfter = -yearAfter
         }
@@ -1039,66 +1058,12 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         return temp
     }
 
-    func toMonthString(length: Int64): String {
-        return match (length) {
-            case 1 | 2 => this.month.toInteger().toString().padStart(length, padding: "0")
-            case 3 => this.month.toString()[..3]
-            case _ => this.month.toString() // case 4
-        }
-    }
-
-    func toHourIn12String(length: Int64): String {
-        return if (hour == HOUR_24_START || hour == HOUR_12_END) {
-            "12"
-        } else {
-            (this.hour % HOUR_12_INTERVAL).toString().padStart(length, padding: "0")
-        }
-    }
-
-    func toDayOfWeekString(length: Int64): String {
-        return match (length) {
-            case 1 | 2 => this.dayOfWeek.toInteger().toString().padStart(length, padding: "0")
-            case 3 => this.dayOfWeek.toString()[..3]
-            case _ => this.dayOfWeek.toString()
-        }
-    }
-
     func toEraString(length: Int64): String {
         return match (length) {
             case 1 => "A"
             case 2 => "AD"
             case _ => "Anno Domini"
         }
-    }
-
-    func toOffsetString(length: Int64): String {
-        let offset = getOffset()
-        let (off, sign): (Int64, String) = if (offset < 0) {
-            (-offset, "-")
-        } else {
-            (offset, "+")
-        }
-
-        let convertFn = {
-            length: Int64, width: Int64 => return length.toString().padStart(width, padding: "0")
-        }
-        let hour = off / SECS_PER_HOUR
-        let minute = off % SECS_PER_HOUR / SECS_PER_MINUTE
-        let second = off % SECS_PER_MINUTE
-
-        if (length > 3 && offset == 0) {
-            return "Z"
-        }
-
-        if (length == 3 || (length > 3 && second != 0)) {
-            return "${sign}${convertFn(hour, 2)}:${convertFn(minute, 2)}:${convertFn(second, 2)}"
-        }
-
-        if (length == 2 || length > 3) {
-            return "${sign}${convertFn(hour, 2)}:${convertFn(minute, 2)}"
-        }
-
-        return sign + convertFn(hour, 2)
     }
 
     func toZoneInfoString(length: Int64): String {
@@ -1109,32 +1074,6 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
             } catch (_: InvalidDataException) {
                 this.zoneId
             }
-        }
-    }
-
-    /* Return the string of zone offset for func toString(format: String) */
-    func toGMTOffsetString(length: Int64): String {
-        var res = toOffsetString(length)
-        let offset = getOffset()
-        if (offset == 0) {
-            res = match (length) {
-                case 1 => "+0"
-                case 3 => "+00:00:00" // ZZZ
-                case _ => "+00:00" // ZZ ZZZZ
-            }
-        } else if (offset % SECS_PER_HOUR == 0 && length == 1) {
-            if (res[1] == b'0') {
-                res = "${Rune(UInt32(res[0]))}${Rune(UInt32(res[2]))}"
-            }
-        }
-        return "GMT${res}"
-    }
-
-    func toDayOfYearString(length: Int64): String {
-        if (length == 1) {
-            this.dayOfYear.toString()
-        } else {
-            this.dayOfYear.toString().padStart(3, padding: "0")
         }
     }
 
@@ -1479,13 +1418,16 @@ public class TimeParseException <: Exception {
  * @throws IllegalArgumentException if the format is incorrect.
  */
 func parseTime(value: String, format: String, isRFC3339!: Bool = false): DateTime {
-    var dtValue = value.toRuneArray()
-    var parser = DateTimeParser(dtValue)
+    var parser = DateTimeParser(value)
     var (year, month, dayOfMonth, hour, minute, second, nanosecond) = (MAX_YEAR + 1, -1, -1, -1, -1, -1, -1)
     var (zoneOffset, zoneInfo, dayOfYear, dayOfWeek, isoYear, isoWeek) = (MAX_OFFSET + 1, "", -1, -1, MAX_YEAR + 1, 0)
     var (apmFlag, is24Hour, era) = (0, true, false)
-    let formatTypes = parseFormat(format)
-    for (formatType in formatTypes) {
+    // Preserve format validation before reporting any input errors.
+    if (format != DateTimeFormat.RFC3339) { validateFormat(format) }
+    var index = 0
+    while (index < format.size) {
+        let (next, formatType) = parseFormat(format, index)
+        index = next
         match (formatType) {
             case FormatYear(length) => year = parser.parseYear(year, length)
             case FormatISOYear(length) => isoYear = parser.parseYear(isoYear, length)
@@ -1509,11 +1451,9 @@ func parseTime(value: String, format: String, isRFC3339!: Bool = false): DateTim
                 parser.parseEra(era, length)
                 era = true
             case Separator(rune) => parser.checkSeperator(rune)
-            case Termination =>
-                parser.checkEnd()
-                break
         }
     }
+    parser.checkEnd()
     (month, dayOfMonth) = adjustDate(year, month, dayOfMonth, dayOfYear)
     (hour, minute, second, nanosecond) = setDefaultTime(hour, minute, second, nanosecond)
     hour = adjustHour(hour, is24Hour, apmFlag)
@@ -1691,29 +1631,38 @@ func setDefault(num: Int64): Int64 {
     return num
 }
 
-func addZeroPrefix(value: Int64, length: Int64): String {
-    return value.toString().padStart(length, padding: "0")
-}
-
 struct DateTimeParser {
-    var value: Array<Rune>
+    let input: String
+    let runes: Array<Rune>
+    let size: Int64
     var index: Int64 = 0
     var parseLen: Int64 = 0
 
-    init(value: Array<Rune>) {
-        this.value = value
+    init(value: String) {
+        input = value
+        // Keep rune indices and diagnostics for non-ASCII inputs.
+        runes = if (value.isAscii()) { Array<Rune>() } else { value.toRuneArray() }
+        size = if (runes.isEmpty()) { input.size } else { runes.size }
+    }
+
+    func at(i: Int64): Rune {
+        if (runes.isEmpty()) { Rune(input[i]) } else { runes[i] }
+    }
+
+    func text(count: Int64): String {
+        if (runes.isEmpty()) { input[index..index + count] } else { String(runes.slice(index, count)) }
     }
 
     func getLenToParse(): Int64 {
-        return value.size - index
+        return size - index
     }
 
     func isEnd(): Bool {
-        return this.index >= value.size
+        return this.index >= size
     }
 
     func isEnough(): Bool {
-        return this.index + this.parseLen <= value.size
+        return this.index + this.parseLen <= size
     }
 
     mut func move(len: Int64): Unit {
@@ -1721,7 +1670,7 @@ struct DateTimeParser {
     }
 
     func get(offset: Int64): Rune {
-        value[index + offset]
+        at(index + offset)
     }
 
     mut func parseYear(value: Int64, length: Int64): Int64 {
@@ -1791,12 +1740,13 @@ struct DateTimeParser {
     }
 
     mut func matchValue(formats: Array<String>): Int64 {
-        let val = String(value.slice(this.index, this.getLenToParse()))
         for (i in 0..formats.size) {
-            var v = formats[i]
-            let restValue = val.removePrefix(v)
-            if (val.size > restValue.size) {
-                this.parseLen = v.size
+            let name = formats[i]
+            if (getLenToParse() < name.size) { continue }
+            var j = 0
+            while (j < name.size && get(j) == Rune(name[j])) { j++ }
+            if (j == name.size) {
+                parseLen = j
                 return i
             }
         }
@@ -1815,7 +1765,7 @@ struct DateTimeParser {
         if (this.getLenToParse() < size) {
             throw TimeParseException("Invalid era value: insufficient length.")
         }
-        let str = String(this.value.slice(index, size))
+        let str = text(size)
         if (!(str == "A" || str == "AD" || str == "Anno Domini")) {
             throw TimeParseException("Invalid era value '${str}'.")
         }
@@ -1845,7 +1795,7 @@ struct DateTimeParser {
         var res = 0
         var pos = -1
         for (i in index..index + len) {
-            var character = this.value[i]
+            var character = at(i)
             if (character.isAsciiNumber()) {
                 res = res * 10 + Int64(UInt32(character) - UInt32(r'0'))
                 pos++
@@ -1992,7 +1942,7 @@ struct DateTimeParser {
                 break
             }
             if (this.get(0) != r':') {
-                throw TimeParseException("Failed to parse at index ${this.index}: expected ':', got '${value[index]}'.")
+                throw TimeParseException("Failed to parse at index ${this.index}: expected ':', got '${at(index)}'.")
             }
             this.move(1)
         }
@@ -2007,9 +1957,9 @@ struct DateTimeParser {
         if (this.getLenToParse() < 2) {
             throw TimeParseException("Invalid AM/PM value: insufficient length.")
         }
-        if (value[index] == r'A' && value[index + 1] == r'M') {
+        if (at(index) == r'A' && at(index + 1) == r'M') {
             apmFlag = 1
-        } else if (value[index] == r'P' && value[index + 1] == r'M') {
+        } else if (at(index) == r'P' && at(index + 1) == r'M') {
             apmFlag = 2
         } else {
             throw TimeParseException("Invalid AM/PM value.")
@@ -2031,8 +1981,8 @@ struct DateTimeParser {
     /* parse zone id */
     mut func parseZoneId(): String {
         var slash = false
-        for (i in this.index..this.value.size) {
-            var character = value[i]
+        for (i in this.index..this.size) {
+            var character = at(i)
             // Accept only the supported timezone ID character subset here;
             // full timezone ID validation is delegated to TimeZone.load.
             if (character.isAsciiLetter() || character.isAsciiNumber() || (!slash && character == r'/') || character ==
@@ -2042,28 +1992,28 @@ struct DateTimeParser {
                 }
             } else {
                 let parsedLen = i - this.index
-                let zoneId = String(this.value.slice(this.index, parsedLen))
+                let zoneId = text(parsedLen)
                 this.move(parsedLen)
                 return zoneId
             }
         }
-        let zoneId = String(this.value.slice(this.index, this.getLenToParse()))
-        this.index = this.value.size
+        let zoneId = text(this.getLenToParse())
+        this.index = this.size
         return zoneId
     }
 
     /* parse zone name */
     mut func parseZoneName(): String {
-        for (i in this.index..this.value.size) {
-            if (!value[i].isAsciiUpperCase()) {
+        for (i in this.index..this.size) {
+            if (!at(i).isAsciiUpperCase()) {
                 let parsedLen = i - this.index
-                let zoneName = String(this.value.slice(this.index, parsedLen))
+                let zoneName = text(parsedLen)
                 this.move(parsedLen)
                 return zoneName
             }
         }
-        let zoneName = String(this.value.slice(this.index, this.getLenToParse()))
-        this.index = this.value.size
+        let zoneName = text(this.getLenToParse())
+        this.index = this.size
         return zoneName
     }
 
@@ -2108,7 +2058,7 @@ struct DateTimeParser {
             throw TimeParseException("No value to match '${r}'.")
         }
         if (r != this.get(0)) {
-            throw TimeParseException("Failed to parse at index ${index}: expected '${r}', got '${value[index]}'.")
+            throw TimeParseException("Failed to parse at index ${index}: expected '${r}', got '${at(index)}'.")
         }
         this.move(1)
     }
@@ -2123,11 +2073,11 @@ struct DateTimeParser {
     func getInteger(): Int64 {
         var res = 0
         for (i in this.index..this.index + this.parseLen) {
-            let character = value[i]
+            let character = at(i)
             if (character.isAsciiNumber()) {
                 res = res * 10 + Int64(UInt32(character) - UInt32(r'0'))
             } else {
-                throw TimeParseException("Failed to parse at index ${i}: expected an integer, got '${value[i]}'.")
+                throw TimeParseException("Failed to parse at index ${i}: expected an integer, got '${at(i)}'.")
             }
         }
         return res
@@ -2165,8 +2115,8 @@ struct DateTimeParser {
         var nano = 0
         let start = this.index + 1
         for (i in start..start + len) {
-            if (value[i].isAsciiNumber()) {
-                nano = nano * 10 + Int64(UInt32(value[i]) - UInt32(r'0'))
+            if (at(i).isAsciiNumber()) {
+                nano = nano * 10 + Int64(UInt32(at(i)) - UInt32(r'0'))
             } else {
                 numLen = i - start
                 break
