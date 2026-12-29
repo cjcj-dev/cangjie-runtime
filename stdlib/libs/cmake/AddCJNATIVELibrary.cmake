@@ -178,6 +178,7 @@ make_cangjie_lib(
     DEPENDS cangjie${BACKEND_TYPE}ObjectPool cangjie-std-objectpoolFFI
     CANGJIE_STD_LIB_DEPENDS
         std-core
+        std-sync
         std-collection.concurrent
     FORCE_LINK_ARCHIVES
         ${output_cj_object_dir}/std/std.objectpool.a
