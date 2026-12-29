@@ -8,6 +8,8 @@
 
 package std.reflect
 
+import std.sync.AtomicOptionReference
+
 func getInstanceFieldNameString(info: CPointer<Unit>, declaringTypeInfo: CPointer<Unit>): String {
     let pointer = getInstanceFieldName(info, declaringTypeInfo)
     if (pointer.isNull()) {
@@ -53,7 +55,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
     let _info: CPointer<Unit>
     let _isStruct: Bool // reserve for abi compatible
     var _mutable: Option<Bool> = None
-    var _name: Option<String> = None
+    private let _name = AtomicOptionReference<ReflectName>(None)
     var _typeInfo: Option<TypeInfo> = None
     var _modifiers: Option<Collection<ModifierInfo>> = None
     var _annotations: Option<Collection<Annotation>> = None
@@ -70,9 +72,10 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      */
     public prop name: String {
         get() {
-            getCachedReflectInfo(_name, {=> getInstanceFieldNameString(_info, _declaringTypeInfo)}) {
-                variableName: String => _name = variableName
+            if (let Some(cached) <- _name.load()) {
+                return cached.value
             }
+            return publish(_name, ReflectName(getInstanceFieldNameString(_info, _declaringTypeInfo))).value
         }
     }
 

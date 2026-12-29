@@ -8,6 +8,8 @@
 
 package std.reflect
 
+import std.sync.AtomicOptionReference
+
 /**
  * Contains the reflective information about parameters.
  */
@@ -15,7 +17,7 @@ public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     var _index: Option<Int64> = None
     var _name: Option<String> = None
-    var _typeInfo: Option<TypeInfo> = None
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
     var _annotations: Option<Collection<Annotation>> = None
 
     init(cp: CPointer<Unit>) {
@@ -61,14 +63,10 @@ public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
      */
     public prop typeInfo: TypeInfo {
         get() {
-            match (_typeInfo) {
-                case Some(res) => res
-                case None =>
-                    let pointer = getParameterType(_info)
-                    let ti = TypeInfo.getOrCreate(pointer)
-                    _typeInfo = ti
-                    ti
+            if (let Some(cached) <- _typeInfo.load()) {
+                return cached
             }
+            return publish(_typeInfo, TypeInfo.getOrCreate(getParameterType(_info)))
         }
     }
 

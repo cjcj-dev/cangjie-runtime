@@ -15,7 +15,7 @@ import std.collection.*
  */
 public type Annotation = Object
 
-func getTypeAnnotations(info: CPointer<Unit>): Collection<Annotation> {
+func getTypeAnnotations(info: CPointer<Unit>): Array<Annotation> {
     match (getTypeInfoAnnotations(info, TypeInfo.of<Array<Object>>()._info)) {
         case arr: Array<Annotation> => arr
         case _ => Array<Annotation>()
@@ -67,26 +67,24 @@ public func parseParameterTypes(parameters: String): Array<TypeInfo> {
     return arr.toArray()
 }
 
+func matchesParameters(params: ReadOnlyList<ParameterInfo>, types: Array<TypeInfo>): Bool {
+    if (params.size != types.size) {
+        return false
+    }
+    for (i in 0..types.size) {
+        let actual = params[i].typeInfo
+        if (!refEq(actual, types[i]) && actual != types[i]) {
+            return false
+        }
+    }
+    return true
+}
+
 func getByNameAndParamTypes<T>(source: Iterable<T>, name: String, parameterTypes: Array<TypeInfo>, message: String,
     nameAndParamsGetter: (T) -> (String, ReadOnlyList<ParameterInfo>)): T {
     for (item in source) {
         let (currName, currParams) = nameAndParamsGetter(item)
-        if (currName != name) {
-            continue
-        }
-        if (currParams.size != parameterTypes.size) {
-            continue
-        }
-        var sameParamTypes = true
-        for (paramIdx in 0..currParams.size) {
-            let currParamType = currParams[paramIdx].typeInfo
-            let otherParamType = parameterTypes[paramIdx]
-            if (currParamType != otherParamType) {
-                sameParamTypes = false
-                break
-            }
-        }
-        if (sameParamTypes) {
+        if (currName == name && matchesParameters(currParams, parameterTypes)) {
             return item
         }
     }

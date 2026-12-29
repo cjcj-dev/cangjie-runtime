@@ -103,15 +103,15 @@ class KVList<K, V> where K <: Equatable<K> {
         return KVList<K, V>(newArr, newSize)
     }
 
-    func copyPut(hash: Int64, key: K, value: V): (KVList<K, V>, ?V) {
-        let i = contains(hash, key)
-        if (i == -1) {
-            return (copyInsert(hash, key, value), None)
-        } else {
-            let copyList = KVList<K, V>(this)
-            copyList.myData[i] = (hash, key, value)
-            return (copyList, myData[i][2])
+    // Published lists are immutable. For the common singleton bucket the
+    // replacement is the entire new list, so there is nothing to clone.
+    func copyUpdate(index: Int64, hash: Int64, key: K, value: V): KVList<K, V> {
+        if (mySize == 1) {
+            return KVList<K, V>([(hash, key, value)], 1)
         }
+        let copy = KVList<K, V>(this)
+        copy.myData[index] = (hash, key, value)
+        return copy
     }
 
     func copyRemove(hash: Int64, key: K, predicate: (V) -> Bool): (KVList<K, V>, ?V) {
@@ -298,33 +298,23 @@ struct Bucket<K, V> where K <: Equatable<K> {
         return None
     }
 
-    func copyPut(hash: Int64, key: K, value: V): ?V {
-        var copyEntries: KVList<K, V>
-        var ret = None<V>
-        if (let Some(entries) <- refList()) {
-            (copyEntries, ret) = entries.copyPut(hash, key, value)
-            atomic_ref_entries.store(copyEntries)
-        } else {
-            copyEntries = KVList<K, V>()
+    // Use the list loaded under the stripe lock. Direct replacement needs
+    // neither predicate/evaluator closures nor another atomic bucket load.
+    func copyPutWith(hash: Int64, key: K, value: V, entries: ?KVList<K, V>, replaceOnly: Bool): ?V {
+        if (let Some(es) <- entries) {
+            let i = es.contains(hash, key)
+            if (i >= 0) {
+                atomic_ref_entries.store(es.copyUpdate(i, hash, key, value))
+                return es[i][2]
+            }
+            if (!replaceOnly) {
+                atomic_ref_entries.store(es.copyInsert(hash, key, value))
+            }
+        } else if (!replaceOnly) {
+            let copyEntries = KVList<K, V>()
             copyEntries.appendUncheck((hash, key, value))
             atomic_ref_entries.store(copyEntries)
         }
-        return ret
-    }
-
-    /**
-     * Like copyPut, but takes the bucket list loaded by tryGetBucket,
-     * avoiding a second atomic read of the bucket reference.
-     */
-    func copyPutWith(hash: Int64, key: K, value: V, entries: ?KVList<K, V>): ?V {
-        if (let Some(es) <- entries) {
-            let (copyEntries, ret) = es.copyPut(hash, key, value)
-            atomic_ref_entries.store(copyEntries)
-            return ret
-        }
-        let copyEntries = KVList<K, V>()
-        copyEntries.appendUncheck((hash, key, value))
-        atomic_ref_entries.store(copyEntries)
         return None
     }
 
@@ -427,10 +417,12 @@ class MutexLockGroup {
         mod = cap - 1
     }
 
+    @Frozen
     func lock(index: Int64): Unit {
         mutexes[(index & mod)].lock()
     }
 
+    @Frozen
     func unlock(index: Int64): Unit {
         mutexes[(index & mod)].unlock()
     }
@@ -951,7 +943,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     @Frozen
     public func replace(key: K, value: V): ?V {
-        return replaceInternel(key, {_ => true}, {_ => value})
+        return putInternal(key, value, true)
     }
 
     /**
@@ -1059,16 +1051,23 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
     /************************ Private Methods *******************************/
     @OverflowWrapping
     private func addInternal(key: K, value: V): ?V {
+        return putInternal(key, value, false)
+    }
+
+    @OverflowWrapping
+    private func putInternal(key: K, value: V, replaceOnly: Bool): ?V {
         let hash = key.hashCode()
         var curHT = head.load()
-        tryResizeWithTable(hash, curHT)
+        if (!replaceOnly) {
+            tryResizeWithTable(hash, curHT)
+        }
         var ret = None<V>
         var index = hash & (curHT.buckets.size - 1)
         while (true) {
             let (entries, ready) = curHT.tryGetBucketWithEntries(index)
             if (ready) {
                 try {
-                    ret = curHT.buckets[index].copyPutWith(hash, key, value, entries)
+                    ret = curHT.buckets[index].copyPutWith(hash, key, value, entries, replaceOnly)
                 } finally {
                     // The stripe mutex must be released even if the operation
                     // throws, otherwise every later writer to this stripe
@@ -1080,7 +1079,9 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             curHT = head.load()
             index = hash & (curHT.buckets.size - 1)
         }
-        countInc(ret, hash)
+        if (!replaceOnly) {
+            countInc(ret, hash)
+        }
         return ret
     }
 

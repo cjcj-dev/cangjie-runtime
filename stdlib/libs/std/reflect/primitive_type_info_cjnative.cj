@@ -19,15 +19,16 @@ public class PrimitiveTypeInfo <: TypeInfo {
 
     init(cp: CPointer<Unit>, name: String) {
         super(cp)
-        this._qualifiedName = name
-        this._name = name
-        this._instanceFunctions = Some(Array())
+        let primitiveName = ReflectName(name)
+        this._qualifiedName.store(primitiveName)
+        this._name.store(primitiveName)
+        this._members.store(InstanceMembers(ReflectArray(Array<InstanceFunctionInfo>()),
+            Array<InstancePropertyInfo>(), Array<ConstructorInfo>()))
         this._staticFunctions = Some(Array())
-        this._instanceProperties = Some(Array())
         this._staticProperties = Some(Array())
         this._superInterfaces = Some([(TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()])
         this._modifiers = Some(Array())
-        this._annotations = Some(Array())
+        this._annotations.store(ReflectArray(Array<Annotation>()))
     }
 
     public static redef func get(qualifiedName: String): PrimitiveTypeInfo {

@@ -9,6 +9,7 @@
 package std.reflect
 
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 public class GenericTypeInfo <: TypeInfo & Equatable<GenericTypeInfo> {
     public operator func ==(other: GenericTypeInfo): Bool {
@@ -203,7 +204,7 @@ func getPropertyAnnotations(
 public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     var _name: Option<String> = None
-    var _parameters: Option<ArrayList<ParameterInfo>> = None
+    private let _parameters = AtomicOptionReference<ArrayList<ParameterInfo>>(None)
     var _returnType: Option<TypeInfo> = None
     var _modifiers: Option<Collection<ModifierInfo>> = None
     var _annotations: Option<Collection<Annotation>> = None
@@ -236,9 +237,10 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
      */
     public prop parameters: ReadOnlyList<ParameterInfo> {
         get() {
-            getCachedReflectInfo(_parameters, {=> getParameters(_info)}) {
-                parameterInfos: ArrayList<ParameterInfo> => _parameters = parameterInfos
+            if (let Some(cached) <- _parameters.load()) {
+                return cached
             }
+            return publish(_parameters, getParameters(_info))
         }
     }
 

@@ -13,6 +13,7 @@ public class Semaphore {
     private var countValue: AtomicInt64
     private let monitor: Monitor
     private let initValue: Int64
+    private var waiters: Int64 = 0 // Protected by monitor.
 
     /**
      * Construct a semephore with an initial value.
@@ -50,7 +51,12 @@ public class Semaphore {
         }
         synchronized(monitor) {
             while (countValue.load() < amount) {
-                monitor.wait()
+                waiters++
+                try {
+                    monitor.wait()
+                } finally {
+                    waiters--
+                }
             }
             countValue.fetchSub(amount)
         }
@@ -95,7 +101,9 @@ public class Semaphore {
             } else {
                 countValue.store(oldValue + amount)
             }
-            monitor.notifyAll()
+            if (waiters > 0) {
+                monitor.notifyAll()
+            }
         }
     }
 }

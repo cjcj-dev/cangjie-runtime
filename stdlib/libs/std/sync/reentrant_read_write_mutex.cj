@@ -127,6 +127,12 @@ public class ReentrantWriteMutex <: ReentrantMutex {
     }
 }
 
+// Confined to one thread. Mutate in place instead of boxing a new Int64
+// and updating the thread-local map on every lock and unlock.
+class ReadHold {
+    var count: Int64 = 0
+}
+
 class ReadWriteLockImpl {
     let isFair: Bool
     let state = AtomicUInt64(0) // | shared reader count | write count |
@@ -187,31 +193,15 @@ class ReadWriteLockImpl {
     //----------------------------------------------------------
     // Extra fields and functions for "shared" state
     //----------------------------------------------------------
-    private let threadReadCount = ThreadLocal<Int64>()
+    private let threadReadCount = ThreadLocal<ReadHold>()
 
-    private func getThreadReadCount(): Int64 {
-        match (threadReadCount.get()) {
-            case Some(v) => return v
-            case None => return 0
+    private func readHold(): ReadHold {
+        if (let Some(hold) <- threadReadCount.get()) {
+            return hold
         }
-    }
-
-    private func incThreadReadCount(): Unit {
-        match (threadReadCount.get()) {
-            case Some(v) => threadReadCount.set(v + 1)
-            case None => threadReadCount.set(1)
-        }
-    }
-
-    private func decThreadReadCount(): Unit {
-        match (threadReadCount.get()) {
-            case Some(v) =>
-                if (v < 1) {
-                    eprintln("Invalid thread read count.")
-                }
-                threadReadCount.set(v - 1)
-            case None => eprintln("Invalid thread read count. Thread does not acquire mutex.")
-        }
+        let hold = ReadHold()
+        threadReadCount.set(hold)
+        return hold
     }
 
     // Two wait queues for readers and writers
@@ -219,6 +209,7 @@ class ReadWriteLockImpl {
     private let writerSyncList = SyncList()
 
     func readLock(): Unit {
+        let hold = readHold()
         let currThread = Thread.currentThread.id
         // Case 1: write-mutex is held by the current thread
         if (writeOwner.load() == currThread) {
@@ -229,11 +220,11 @@ class ReadWriteLockImpl {
             }
             // Increase shared counter
             incShareCount()
-            incThreadReadCount()
+            hold.count++
             return
         }
         // Case 2: if the current thread has held the read-mutex
-        if (getThreadReadCount() > 0) {
+        if (hold.count > 0) {
             let currState = state.load()
             // Expected state: | share count > 0 | write count == 0 |
             if (decodeShareCount(currState) <= 0 || decodeWriteCount(currState) != 0) {
@@ -241,7 +232,7 @@ class ReadWriteLockImpl {
             }
             // Increase shared counter
             incShareCount()
-            incThreadReadCount()
+            hold.count++
             return
         }
         while (true) {
@@ -263,7 +254,7 @@ class ReadWriteLockImpl {
                     throw IllegalSynchronizationStateException("Inconsistent state.")
                 }
                 if (state.compareAndSwap(currState, currState + SHARE_UNIT)) { // Succeed
-                    incThreadReadCount()
+                    hold.count++
                     return
                 }
                 // Fail; Do nothing; retry
@@ -277,8 +268,9 @@ class ReadWriteLockImpl {
         if (writeOwner.load() == currThread) {
             // state: | share count | write count |
             // Increase counters
+            let hold = readHold()
             incShareCount()
-            incThreadReadCount()
+            hold.count++
             return true
         }
         while (true) {
@@ -292,8 +284,9 @@ class ReadWriteLockImpl {
                 if (decodeWriteCount(currState) != 0) {
                     throw IllegalSynchronizationStateException("Inconsistent state.")
                 }
+                let hold = readHold()
                 if (state.compareAndSwap(currState, currState + SHARE_UNIT)) { // Succeed
-                    incThreadReadCount()
+                    hold.count++
                     return true
                 } else { // Fail
                     // Do nothing; retry
@@ -307,7 +300,9 @@ class ReadWriteLockImpl {
     func readUnlock(): Unit {
         let currThread = Thread.currentThread.id
         // Case 1: The current thread does not hold the read-mutex
-        if (getThreadReadCount() < 1) {
+        let hold = threadReadCount.get() ?? throw IllegalSynchronizationStateException(
+            "Cannot unlock read lock: not locked by current thread.")
+        if (hold.count < 1) {
             throw IllegalSynchronizationStateException("Cannot unlock read lock: not locked by current thread.")
         } else if (writeOwner.load() == currThread) { // Case 2: it has held the write-mutex
             let currState = state.load()
@@ -317,9 +312,9 @@ class ReadWriteLockImpl {
             }
             // Decrease counts
             decShareCount()
-            decThreadReadCount()
+            hold.count--
         } else { // Case 3: decrease the share count
-            decThreadReadCount()
+            hold.count--
             while (true) {
                 // Expected state: | share count > 0 | 0 |
                 let currState = state.load()
@@ -353,7 +348,7 @@ class ReadWriteLockImpl {
             return
         }
         // Case 2: read-mutex is held by the current thread
-        if (getThreadReadCount() != 0) {
+        if (let Some(hold) <- threadReadCount.get() && hold.count != 0) {
             throw IllegalSynchronizationStateException("Cannot acquire write lock: read lock is held by current thread.")
         }
         while (true) {

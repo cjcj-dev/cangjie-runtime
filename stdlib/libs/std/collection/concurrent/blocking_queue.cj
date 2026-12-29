@@ -21,8 +21,8 @@ public class LinkedBlockingQueue<E> {
     public let capacity: Int64 // the capacity of the queue	 
     private let takeMonitor = Monitor() // Monitor for blocking consumers when the queue is empty
     private let putMonitor = Monitor() // Monitor for blocking producers when the queue is full
-    private let putQsize = AtomicInt64(0) // Number of elements that are enqueuing.
-    private let takeQsize = AtomicInt64(0) // Number of elements that are being dequeued.
+    private let putQsize = AtomicInt64(0) // Producers waiting for space.
+    private let takeQsize = AtomicInt64(0) // Consumers waiting for data.
     private let front: AtomicReference<Block<E>> // head of BlockingQueue.
     private let rear: AtomicReference<Block<E>> // tail of BlockingQueue.
     private let count = AtomicInt64(0)
@@ -115,11 +115,11 @@ public class LinkedBlockingQueue<E> {
         putMonitor.lock()
         try {
             while (count.load() == capacity) {
-                putMonitor.wait()
+                waitForSpace(Duration.Max)
             }
             enqueueUnsafe(element)
             prevCount = count.fetchAdd(1)
-            if (prevCount + 1 < capacity) {
+            if (prevCount + 1 < capacity && putQsize.load() != 0) {
                 putMonitor.notify()
             }
         } finally {
@@ -156,13 +156,13 @@ public class LinkedBlockingQueue<E> {
                     return false
                 }
                 let startTime = MonoTime.now()
-                let _ = putMonitor.wait(timeout: remaining)
+                waitForSpace(remaining)
                 let endTime = MonoTime.now()
                 remaining -= endTime - startTime
             }
             enqueueUnsafe(element)
             prevCount = count.fetchAdd(1)
-            if (prevCount + 1 < capacity) {
+            if (prevCount + 1 < capacity && putQsize.load() != 0) {
                 putMonitor.notify()
             }
         } finally {
@@ -195,11 +195,11 @@ public class LinkedBlockingQueue<E> {
         takeMonitor.lock()
         try {
             while (count.load() == 0) {
-                takeMonitor.wait()
+                waitForData(Duration.Max)
             }
             value = dequeueUnsafe()
             prevCount = count.fetchSub(1)
-            if (prevCount > 1) {
+            if (prevCount > 1 && takeQsize.load() != 0) {
                 takeMonitor.notify()
             }
         } finally {
@@ -237,13 +237,13 @@ public class LinkedBlockingQueue<E> {
                     return None<E>
                 }
                 let startTime = MonoTime.now()
-                let _ = takeMonitor.wait(timeout: remaining)
+                waitForData(remaining)
                 let endTime = MonoTime.now()
                 remaining -= endTime - startTime
             }
             value = Some(dequeueUnsafe())
             prevCount = count.fetchSub(1)
-            if (prevCount > 1) {
+            if (prevCount > 1 && takeQsize.load() != 0) {
                 takeMonitor.notify()
             }
         } finally {
@@ -310,7 +310,7 @@ public class LinkedBlockingQueue<E> {
             }
             enqueueUnsafe(element)
             prevCount = count.fetchAdd(1)
-            if (prevCount + 1 < capacity) {
+            if (prevCount + 1 < capacity && putQsize.load() != 0) {
                 putMonitor.notify()
             }
         } finally {
@@ -348,7 +348,7 @@ public class LinkedBlockingQueue<E> {
             }
             value = Some(dequeueUnsafe())
             prevCount = count.fetchSub(1)
-            if (prevCount > 1) {
+            if (prevCount > 1 && takeQsize.load() != 0) {
                 takeMonitor.notify()
             }
         } finally {
@@ -358,6 +358,28 @@ public class LinkedBlockingQueue<E> {
             signalNotFull()
         }
         return value
+    }
+
+    private func waitForSpace(timeout: Duration): Unit {
+        putQsize.fetchAdd(1)
+        try {
+            if (count.load() == capacity) {
+                putMonitor.wait(timeout: timeout)
+            }
+        } finally {
+            putQsize.fetchSub(1)
+        }
+    }
+
+    private func waitForData(timeout: Duration): Unit {
+        takeQsize.fetchAdd(1)
+        try {
+            if (count.load() == 0) {
+                takeMonitor.wait(timeout: timeout)
+            }
+        } finally {
+            takeQsize.fetchSub(1)
+        }
     }
 
     private func enqueueUnsafe(element: E): Unit {
@@ -387,7 +409,13 @@ public class LinkedBlockingQueue<E> {
         throw Exception("Unreachable code.")
     }
 
+    // The opposite side changes count before checking the waiter count.
+    // Each waiter registers under its monitor, then rechecks count before
+    // sleeping, so skipping the monitor when nobody is waiting is safe.
     private func signalNotEmpty(): Unit {
+        if (takeQsize.load() == 0) {
+            return
+        }
         takeMonitor.lock()
         try {
             takeMonitor.notify()
@@ -397,6 +425,9 @@ public class LinkedBlockingQueue<E> {
     }
 
     private func signalNotFull(): Unit {
+        if (putQsize.load() == 0) {
+            return
+        }
         putMonitor.lock()
         try {
             putMonitor.notify()

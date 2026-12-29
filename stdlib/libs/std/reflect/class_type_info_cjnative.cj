@@ -8,14 +8,15 @@
 
 package std.reflect
 
+import std.sync.AtomicOptionReference
+
 /**
  * Contains reflective information about classes.
  */
 const constructorName = "init"
 
 public class ClassTypeInfo <: TypeInfo {
-    var _constructors: Option<Collection<ConstructorInfo>> = None
-    var _instanceVariables: Option<Collection<InstanceVariableInfo>> = None
+    private let _instanceVariables = AtomicOptionReference<ReflectArray<InstanceVariableInfo>>(None)
     var _staticVariables: Option<Collection<StaticVariableInfo>> = None
     var _superClass: Option<Option<ClassTypeInfo>> = None
     var _sealedSubclasses: Option<Collection<ClassTypeInfo>> = None
@@ -53,14 +54,8 @@ public class ClassTypeInfo <: TypeInfo {
      * Returns the collection of public constructors of type info.
      */
     public prop constructors: Collection<ConstructorInfo> {
-        // find from instanceFunctions
         get() {
-            match (_constructors) {
-                case Some(res) => res
-                case None =>
-                    getInstanceFunctions()
-                    _constructors.getOrThrow()
-            }
+            instanceMembers().constructors
         }
     }
 
@@ -69,14 +64,16 @@ public class ClassTypeInfo <: TypeInfo {
      */
     public prop instanceVariables: Collection<InstanceVariableInfo> {
         get() {
-            match (_instanceVariables) {
-                case Some(res) => res
-                case None =>
-                    let infos = getInstanceVariableInfos(_info, "ClassTypeInfo", false)
-                    _instanceVariables = infos
-                    infos
-            }
+            variableArray().view
         }
+    }
+
+    private func variableArray(): ReflectArray<InstanceVariableInfo> {
+        if (let Some(cached) <- _instanceVariables.load()) {
+            return cached
+        }
+        let infos = getInstanceVariableInfos(_info, "ClassTypeInfo", false)
+        return publish(_instanceVariables, ReflectArray(infos))
     }
 
     /**
@@ -188,9 +185,10 @@ public class ClassTypeInfo <: TypeInfo {
      * Searches the type info's public instance variable by incoming name.
      */
     public func getInstanceVariable(name: String): InstanceVariableInfo {
-        getByName(instanceVariables, name, "Instance variable '${name}' in class ${qualifiedName} not found.") {
-            instanceVariable => instanceVariable.name
+        for (variable in variableArray().items where variable.name == name) {
+            return variable
         }
+        throw InfoNotFoundException("Instance variable '${name}' in class ${qualifiedName} not found.")
     }
 
     /**

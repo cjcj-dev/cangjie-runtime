@@ -108,29 +108,67 @@ class TypeTemplateParser {
 
 class InheritedAndExtendedMembers {}
 
+class ReflectName {
+    ReflectName(let value: String) {}
+}
+
+class TypeMemo {
+    TypeMemo(let uuid: Int32, let info: TypeInfo) {}
+}
+
+// Publish related views together. In particular a caller asking for constructors
+// must see the same scan as a caller asking for properties or functions.
+class InstanceMembers {
+    InstanceMembers(let functions: ReflectArray<InstanceFunctionInfo>, let properties: Collection<InstancePropertyInfo>,
+        let constructors: Collection<ConstructorInfo>) {}
+}
+
+// Reflection exposes some cached arrays as collections. Keep their concrete
+// storage for indexed traversal and never cache a result of searching them:
+// callers can downcast and modify the arrays.
+class ReflectArray<T> {
+    let view: Collection<T>
+    ReflectArray(let items: Array<T>) {
+        view = items
+    }
+}
+
+// These slots only transition from None to Some. Build outside the lock so
+// recursive metadata lookups and annotation initialization cannot deadlock.
+func publish<T>(slot: AtomicOptionReference<T>, value: T): T where T <: Object {
+    if (slot.compareAndSwap(None, Some(value))) {
+        return value
+    }
+    return slot.load().getOrThrow()
+}
+
 /**
  * Contains the reflective information that is common for classes, interfaces, structs and primitive types.
  */
 sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
     private static let CACHE = HashMap<String, TypeInfo>()
-    // All cache state is guarded by TYPE_INFO_CREATE_LOCK. UUID 0 cannot
-    // establish identity. Metadata must remain valid throughout a call;
-    // these checks do not lease an image or make old wrappers unload-safe.
-    private static let PTR_MEMO = HashMap<UIntNative, TypeInfo>()
-    private static let PTR_MEMO_UUID = HashMap<UIntNative, Int32>()
+    // Only writers holding TYPE_INFO_CREATE_LOCK update the maps and hot slots.
+    // A slot collision falls back to the maps. A hit still checks the live UUID.
+    // UUID zero is never cached. As before, metadata must stay loaded
+    // for the entire call. A wrapper does not keep its image loaded.
+    private static let PTR_MEMO = HashMap<UIntNative, TypeMemo>()
+    private static let HOT = Array(256, {_ => AtomicOptionReference<TypeMemo>(None)})
+
+    private static func hotSlot(key: UIntNative): AtomicOptionReference<TypeMemo> {
+        HOT[Int64((key >> 4) & 255)]
+    }
 
     // this is a pointer to type metadata
     protected let _info: CPointer<Unit>
-    var _qualifiedName: Option<String> = None
-    var _name: Option<String> = None
+    let _qualifiedName = AtomicOptionReference<ReflectName>(None)
+    let _name = AtomicOptionReference<ReflectName>(None)
 
-    var _instanceFunctions: Option<Collection<InstanceFunctionInfo>> = None
+    let _members = AtomicOptionReference<InstanceMembers>(None)
     var _staticFunctions: Option<Collection<StaticFunctionInfo>> = None
 
-    var _instanceProperties: Option<Collection<InstancePropertyInfo>> = None
     var _staticProperties: Option<Collection<StaticPropertyInfo>> = None
 
-    var _annotations: Option<Collection<Annotation>> = None
+    let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _superInterfaces: Option<Collection<InterfaceTypeInfo>> = None
     var _modifiers: Option<Collection<ModifierInfo>> = None
     var typeTemplate: TypeTemplate = TypeTemplate(CPointer<Unit>())
@@ -366,13 +404,16 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         }
         let pointers = ArrayList<UIntNative>()
         for ((key, value) in PTR_MEMO) {
-            if (refEq(value, stale)) {
+            if (refEq(value.info, stale)) {
                 pointers.add(key)
             }
         }
         for (key in pointers) {
             PTR_MEMO.remove(key)
-            PTR_MEMO_UUID.remove(key)
+            let slot = hotSlot(key)
+            if (let Some(memo) <- slot.load() && refEq(memo.info, stale)) {
+                slot.store(None)
+            }
         }
     }
 
@@ -381,13 +422,18 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
             throw InfoNotFoundException("Failed to get TypeInfo from pointer.")
         }
         let ptrKey = typeInfoPointer.toUIntNative()
+        let slot = hotSlot(ptrKey)
+        let uuid = unsafe { CPointer<Int32>(CPointer<Byte>(typeInfoPointer) + UUID_OFFSET).read() }
+        if (let Some(memo) <- slot.load() && memo.uuid == uuid && memo.info._info == typeInfoPointer) {
+            return memo.info
+        }
         synchronized(TYPE_INFO_CREATE_LOCK) {
-            let uuid = unsafe { CPointer<Int32>(CPointer<Byte>(typeInfoPointer) + UUID_OFFSET).read() }
             if (let Some(cached) <- PTR_MEMO.get(ptrKey)) {
-                if (uuid != 0 && PTR_MEMO_UUID.get(ptrKey) == Some(uuid)) {
-                    return cached
+                if (cached.uuid == uuid) {
+                    slot.store(cached)
+                    return cached.info
                 }
-                invalidateCachedTypeInfo(cached)
+                invalidateCachedTypeInfo(cached.info)
             }
             let qualifiedName = getQualifiedName(typeInfoPointer)
             let uuidKey = uuid.toString()
@@ -409,8 +455,9 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
             if (uuid != 0) {
                 CACHE.add(qualifiedName, typeInfo)
                 CACHE.add(uuidKey, typeInfo)
-                PTR_MEMO.add(ptrKey, typeInfo)
-                PTR_MEMO_UUID.add(ptrKey, uuid)
+                let memo = TypeMemo(uuid, typeInfo)
+                PTR_MEMO.add(ptrKey, memo)
+                slot.store(memo)
             }
             return typeInfo
         }
@@ -477,13 +524,10 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop name: String {
         get() {
-            match (_name) {
-                case Some(res) => res
-                case None =>
-                    let typeName = getTypeNameByQualifiedName(qualifiedName)
-                    _name = typeName
-                    typeName
+            if (let Some(cached) <- _name.load()) {
+                return cached.value
             }
+            return publish(_name, ReflectName(getTypeNameByQualifiedName(qualifiedName))).value
         }
     }
 
@@ -492,19 +536,17 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop qualifiedName: String {
         get() {
-            match (_qualifiedName) {
-                case Some(res) => res
-                case None =>
-                    _qualifiedName = if (isBox(_info)) {
-                        let args = getTypeArgs(_info)
-                        // Get the first member from the array
-                        let typeArg = unsafe { CPointer<CPointer<Unit>>(args).read() }
-                        getQualifiedName(typeArg)
-                    } else {
-                        _replacedName.getOrDefault({=> getQualifiedName(_info)})
-                    }
-                    _qualifiedName.getOrThrow()
+            if (let Some(cached) <- _qualifiedName.load()) {
+                return cached.value
             }
+            let result = if (isBox(_info)) {
+                let args = getTypeArgs(_info)
+                let typeArg = unsafe { CPointer<CPointer<Unit>>(args).read() }
+                getQualifiedName(typeArg)
+            } else {
+                _replacedName.getOrDefault({=> getQualifiedName(_info)})
+            }
+            return publish(_qualifiedName, ReflectName(result)).value
         }
     }
 
@@ -545,10 +587,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop instanceFunctions: Collection<InstanceFunctionInfo> {
         get() {
-            if (_instanceFunctions.isNone()) {
-                getInstanceFunctions()
-            }
-            _instanceFunctions.getOrThrow()
+            instanceMembers().functions.view
         }
     }
 
@@ -569,10 +608,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop instanceProperties: Collection<InstancePropertyInfo> {
         get() {
-            if (_instanceProperties.isNone()) {
-                getInstanceFunctions()
-            }
-            _instanceProperties.getOrThrow()
+            instanceMembers().properties
         }
     }
 
@@ -593,14 +629,15 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            match (_annotations) {
-                case Some(res) => res
-                case None =>
-                    let infos = getTypeAnnotations(_info)
-                    _annotations = infos
-                    infos
-            }
+            annotationArray().view
         }
+    }
+
+    private func annotationArray(): ReflectArray<Annotation> {
+        if (let Some(cached) <- _annotations.load()) {
+            return cached
+        }
+        return publish(_annotations, ReflectArray(getTypeAnnotations(_info)))
     }
 
     /**
@@ -676,14 +713,17 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      * Searches the type info's public instance function by incoming name and parameter types.
      */
     public func getInstanceFunction(name: String, parameterTypes: Array<TypeInfo>): InstanceFunctionInfo {
-        getByNameAndParamTypes(instanceFunctions, name, parameterTypes, "Instance func '${name}' not found.") {
-            instanceFunction => (instanceFunction.name, instanceFunction.parameters)
+        for (fn in instanceMembers().functions.items) {
+            if (fn.name == name && matchesParameters(fn.parameters, parameterTypes)) {
+                return fn
+            }
         }
+        throw InfoNotFoundException("Instance func '${name}' not found.")
     }
 
     public func getInstanceFunctions(name: String): Array<InstanceFunctionInfo> {
         var fns: ArrayList<InstanceFunctionInfo> = ArrayList<InstanceFunctionInfo>()
-        for (fn in instanceFunctions where fn.name == name) {
+        for (fn in instanceMembers().functions.items where fn.name == name) {
             fns.add(fn)
         }
         fns.toArray()
@@ -728,7 +768,14 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      * Searches the type info's annotation by incoming name.
      */
     public func findAnnotation<T>(): ?T where T <: Annotation {
-        findAnnotation<T>(annotations)
+        let cached = annotationArray()
+        if (cached.items.size == 0) {
+            return None
+        }
+        if (cached.items.size == 1) {
+            return cached.items[0] as T
+        }
+        return findAnnotation<T>(cached.view)
     }
 
     public func findAllAnnotations<T>(): Array<T> where T <: Annotation {
@@ -755,7 +802,14 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         this.qualifiedName
     }
 
-    func getInstanceFunctions() {
+    func instanceMembers(): InstanceMembers {
+        if (let Some(members) <- _members.load()) {
+            return members
+        }
+        return publish(_members, collectInstanceMembers())
+    }
+
+    private func collectInstanceMembers(): InstanceMembers {
         let num = getNumOfInstanceMethodInfos(_info)
         let constructors = ArrayList<ConstructorInfo>()
         let instanceFuncs = ArrayList<InstanceFunctionInfo>()
@@ -798,13 +852,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
                 instanceFuncs.add(instanceFunc)
             }
         }
-        _instanceFunctions = instanceFuncs.toArray()
-        _instanceProperties = instanceProps.values()
-        match (this) {
-            case classType: ClassTypeInfo => classType._constructors = constructors.toArray()
-            case structType: StructTypeInfo => structType._constructors = constructors.toArray()
-            case _ => ()
-        }
+        return InstanceMembers(ReflectArray(instanceFuncs.toArray()), instanceProps.values(), constructors.toArray())
     }
 
     func getStaticFunctions() {

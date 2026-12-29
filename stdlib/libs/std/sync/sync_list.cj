@@ -90,6 +90,10 @@ class SyncNode {
 
 // SyncList is used to achieve "unpark-all" behaviour
 class SyncList {
+    // Publish intent before the final predicate check under m. A notifier
+    // that misses this store has already changed the predicate, so that
+    // check prevents sleeping past the notification.
+    private let hasWaiters = AtomicBool(false)
     private var head: ?SyncNode = None
     private let m = Mutex()
 
@@ -119,6 +123,9 @@ class SyncList {
         node.prev = None
         node.next = None
         node.linked = false
+        if (head.isNone()) {
+            hasWaiters.store(false)
+        }
     }
 
     func waitIf(pred: () -> Bool, timeout!: Duration = Duration.Max): Unit {
@@ -127,7 +134,11 @@ class SyncList {
         }
         let node = SyncNode()
         synchronized(m) {
+            hasWaiters.store(true)
             if (!pred()) {
+                if (head.isNone()) {
+                    hasWaiters.store(false)
+                }
                 return
             }
             addWaiter(node)
@@ -142,6 +153,7 @@ class SyncList {
     func waitInLock(unlock: () -> Unit, timeout!: Duration = Duration.Max): Bool {
         let node = SyncNode()
         synchronized(m) {
+            hasWaiters.store(true)
             addWaiter(node)
         }
         unlock()
@@ -156,6 +168,9 @@ class SyncList {
 
     // Release one sema and remove it from the head of queue
     func notifyOne(): Bool {
+        if (!hasWaiters.load()) {
+            return false
+        }
         synchronized(m) {
             while (let Some(current) <- head) {
                 removeWaiter(current)
@@ -171,6 +186,9 @@ class SyncList {
     // Notify all node in linked-list which head is the first node.
     // After this method, head node would be None
     func notifyAll(): Bool {
+        if (!hasWaiters.load()) {
+            return false
+        }
         synchronized(m) {
             var notifiedAny = false
             while (let Some(current) <- head) {

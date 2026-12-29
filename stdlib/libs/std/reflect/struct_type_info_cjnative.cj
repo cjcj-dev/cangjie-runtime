@@ -9,13 +9,13 @@
 package std.reflect
 
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 /**
  * Contains reflective information about structs.
  */
 public class StructTypeInfo <: TypeInfo {
-    var _constructors: Option<Collection<ConstructorInfo>> = None
-    var _instanceVariables: Option<Collection<InstanceVariableInfo>> = None
+    private let _instanceVariables = AtomicOptionReference<ReflectArray<InstanceVariableInfo>>(None)
     var _staticVariables: Option<Collection<StaticVariableInfo>> = None
 
     init(cp: CPointer<Unit>) {
@@ -48,11 +48,7 @@ public class StructTypeInfo <: TypeInfo {
      */
     public prop constructors: Collection<ConstructorInfo> {
         get() {
-            if (_constructors.isNone()) {
-                // find from instanceFunctions
-                getInstanceFunctions()
-            }
-            _constructors.getOrThrow()
+            instanceMembers().constructors
         }
     }
 
@@ -61,14 +57,16 @@ public class StructTypeInfo <: TypeInfo {
      */
     public prop instanceVariables: Collection<InstanceVariableInfo> {
         get() {
-            match (_instanceVariables) {
-                case Some(res) => res
-                case None =>
-                    let infos = getInstanceVariableInfos(_info, "StructTypeInfo", true)
-                    _instanceVariables = infos
-                    infos
-            }
+            variableArray().view
         }
+    }
+
+    private func variableArray(): ReflectArray<InstanceVariableInfo> {
+        if (let Some(cached) <- _instanceVariables.load()) {
+            return cached
+        }
+        let infos = getInstanceVariableInfos(_info, "StructTypeInfo", true)
+        return publish(_instanceVariables, ReflectArray(infos))
     }
 
     /**
@@ -115,9 +113,10 @@ public class StructTypeInfo <: TypeInfo {
      * Searches the type info's public instance variable by incoming name.
      */
     public func getInstanceVariable(name: String): InstanceVariableInfo {
-        getByName(instanceVariables, name, "Instance variable '${name}' in struct ${qualifiedName} not found.") {
-            instanceVariable => instanceVariable.name
+        for (variable in variableArray().items where variable.name == name) {
+            return variable
         }
+        throw InfoNotFoundException("Instance variable '${name}' in struct ${qualifiedName} not found.")
     }
 
     /**
