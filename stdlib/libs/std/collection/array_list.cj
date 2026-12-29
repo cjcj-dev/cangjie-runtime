@@ -1103,8 +1103,8 @@ public class ArrayList<T> <: List<T> {
             throw IllegalArgumentException(invalidSkipCountMessage(count))
         }
         if (count == 0) {
-            var newData: Array<T> = myData.clone()
-            return ArrayList<T>(newData, newData.size)
+            var newData: Array<T> = myData.clone(0..mySize)
+            return ArrayList<T>(newData, mySize)
         }
         if (mySize - count <= 0) {
             return ArrayList<T>()
@@ -1363,8 +1363,8 @@ public class ArrayList<T> <: List<T> {
     @When[env != "ohos"]
     public func intersperse(separator: T): ArrayList<T> {
         if (mySize < 2) {
-            var newData: Array<T> = myData.clone()
-            return ArrayList<T>(newData, newData.size)
+            var newData: Array<T> = myData.clone(0..mySize)
+            return ArrayList<T>(newData, mySize)
         }
         let newSize: Int64 = 2 * mySize - 1
         var newData: Array<T> = Array<T>(newSize, repeat: unsafe { zeroValue<T>() })

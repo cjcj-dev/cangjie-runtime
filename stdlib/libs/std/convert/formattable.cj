@@ -692,6 +692,10 @@ class FormatSpecifier {
      */
     @OverflowWrapping
     func fmtInteger(arg: UInt64, isSigned: Bool): String {
+        if (precision > MAX_FORMAT_WIDTH) {
+            throw IllegalArgumentException(
+                "Format precision ${precision} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+        }
         let negative = isSigned && Int64(arg) < 0
         let magnitude = if (negative) { 0u64 - arg } else { arg }
         let digits = match (specifier) {
@@ -705,6 +709,10 @@ class FormatSpecifier {
         let extra = (if (sign == 0u8) { 0 } else { 1 }) + (if (prefix) { 2 } else { 0 })
         let minDigits = if (flags == Flags.Zero && precision == -1) { width - extra } else { precision }
         let count = if (minDigits > digits.size) { minDigits } else { digits.size }
+        if (count > Int64.Max - extra) {
+            throw IllegalArgumentException(
+                "Format precision ${precision} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+        }
         let body = count + extra
         let size = if (width > body) { width } else { body }
         if (size == digits.size && specifier != r'X') {
@@ -1194,6 +1202,10 @@ private func formatIntFast(arg: UInt64, isSigned: Bool, fmt: String, typeName: S
     if (width > MAX_FORMAT_WIDTH) {
         throw IllegalArgumentException("Format width ${width} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
     }
+    if (precision > MAX_FORMAT_WIDTH) {
+        throw IllegalArgumentException(
+            "Format precision ${precision} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+    }
 
     let negative = isSigned && Int64(arg) < 0
     let magnitude = if (negative) { 0u64 - arg } else { arg }
@@ -1220,6 +1232,10 @@ private func formatIntFast(arg: UInt64, isSigned: Bool, fmt: String, typeName: S
     let extra = (if (signByte != 0u8) { 1 } else { 0 }) + (if (hasPrefix) { 2 } else { 0 })
     let minDigits = if (flagByte == b'0' && precision == -1) { width - extra } else { precision }
     let count = if (minDigits > digitLen) { minDigits } else { digitLen }
+    if (count > Int64.Max - extra) {
+        throw IllegalArgumentException(
+            "Format precision ${precision} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+    }
     let body = count + extra
     let size = if (width > body) { width } else { body }
 
@@ -1339,9 +1355,11 @@ private func formatRuneFast(arg: Rune, fmt: String): String {
 
 func finishFloatFormatFromBytes(
     valRaw: Array<UInt8>, valLen: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
-    let signByte: UInt8 = if (negative) {
+    let hasLeadingMinus = valLen > 0 && valRaw[0] == b'-'
+    let effNegative = negative && !hasLeadingMinus
+    let signByte: UInt8 = if (effNegative) {
         b'-'
-    } else if (flagByte == b'+') {
+    } else if (flagByte == b'+' && !hasLeadingMinus) {
         b'+'
     } else {
         0u8
@@ -1349,7 +1367,7 @@ func finishFloatFormatFromBytes(
     let signLen = if (signByte != 0u8) { 1 } else { 0 }
     var zeroCount = 0
     if (flagByte == b'0') {
-        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        let sp = width - valLen - (if (effNegative) { 1 } else { 0 })
         if (sp > 0) {
             zeroCount = sp
         }
@@ -1835,17 +1853,34 @@ private func formatFloat64CFallback(
         }
         return finishFloatFormatFromBytes(valRaw, valLen, negative, flagByte, width)
     }
-    var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
-    let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 512) }
-    if (valLen <= 0 || valLen >= 512) {
+    var stackBuf: VArray<UInt8, $1024> = VArray<UInt8, $1024>(repeat: 0u8)
+    let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 1024) }
+    if (valLen <= 0) {
         throw IllegalMemoryException("Failed to allocate memory.")
     }
-    if (negative && stackBuf[0] == b'-') {
+    if (valLen >= 1024) {
+        let heapBuf = Array<UInt8>(valLen + 1, repeat: 0u8)
+        let heapLen = unsafe {
+            let h = acquireArrayRawData(heapBuf)
+            let n = CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), h.pointer, heapBuf.size)
+            releaseArrayRawData(h)
+            n
+        }
+        if (heapLen <= 0 || heapLen >= heapBuf.size) {
+            throw IllegalMemoryException("Failed to allocate memory.")
+        }
+        if (negative && heapBuf[0] == b'-') {
+            negative = false
+        }
+        return finishFloatFormatFromBytes(heapBuf, heapLen, negative, flagByte, width)
+    }
+    let hasLeadingMinus = stackBuf[0] == b'-'
+    if (negative && hasLeadingMinus) {
         negative = false
     }
     let signByte: UInt8 = if (negative) {
         b'-'
-    } else if (flagByte == b'+') {
+    } else if (flagByte == b'+' && !hasLeadingMinus) {
         b'+'
     } else {
         0u8

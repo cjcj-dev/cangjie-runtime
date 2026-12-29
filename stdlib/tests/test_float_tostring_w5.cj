@@ -332,18 +332,10 @@ main(): Int64 {
     checkThrowsIAE("fmt 19-digit width invalid suffix", "Wrong format string '9999999999999999999xyz' for 'float' type.", { => let _ = (1.0).format("9999999999999999999xyz") })
     checkThrowsIAE("fmt 19-digit prec", "The part of value convert failed.", { => let _ = (1.0).format(".9999999999999999999") })
     checkThrowsIAE("fmt 19-digit prec invalid suffix", "Wrong format string '.9999999999999999999xyz' for 'float' type.", { => let _ = (1.0).format(".9999999999999999999xyz") })
-    // Float64.Max.format(".350") exceeds 512-byte buffer -> must match baseline IllegalMemoryException
-    checksRun++
-    try {
-        let _ = Float64.Max.format(".350")
-        println("FAIL [fmt Float64.Max .350]: expected IllegalMemoryException, but succeeded")
-        failures++
-    } catch (_: IllegalMemoryException) {
-        // expected parity with baseline BUFFER_SIZE=512
-    } catch (e: Exception) {
-        println("FAIL [fmt Float64.Max .350]: unexpected exception ${e}")
-        failures++
-    }
+    // Float64.Max.format(".350") requires 660 chars (309 int + '.' + 350 frac) and must succeed
+    let maxFmt350 = Float64.Max.format(".350")
+    checkEq(maxFmt350.size.toString(), "660", "fmt Float64.Max .350 len")
+    checkEq(maxFmt350.startsWith("17976931348623157").toString(), "true", "fmt Float64.Max .350 prefix")
 
     // 8. Multi-append StringBuilder stress across buffer growth
     let bigSb = StringBuilder()

@@ -10,13 +10,10 @@
 #include <stdlib.h>
 #include "../../checked_buffer.h"
 
-#define BUFFER_SIZE 512
+#define BUFFER_SIZE 1024
 
 static inline unsigned char* GetFormatString(const char* temp, const size_t size)
 {
-    if (size > BUFFER_SIZE) {
-        return NULL;
-    }
     unsigned char* ret = (unsigned char*)malloc(size);
     if (ret == NULL) {
         return NULL;
@@ -30,18 +27,48 @@ static inline unsigned char* GetFormatString(const char* temp, const size_t size
 
 extern unsigned char* CJ_FORMAT_Float64Formatter(const double num, const char* format)
 {
+    if (format == NULL) {
+        return NULL;
+    }
     char temp[BUFFER_SIZE];
-    int size = CJStdFormat(temp, BUFFER_SIZE, format, num);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+    int size = snprintf(temp, BUFFER_SIZE, format, num);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
     if (size <= 0) {
         return NULL;
     }
-    return GetFormatString(temp, (size_t)(size + 1));
+    if ((size_t)size < BUFFER_SIZE) {
+        return GetFormatString(temp, (size_t)size + 1);
+    }
+    size_t needed = (size_t)size + 1;
+    unsigned char* ret = (unsigned char*)malloc(needed);
+    if (ret == NULL) {
+        return NULL;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+    int written = snprintf((char*)ret, needed, format, num);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+    if (written <= 0 || (size_t)written >= needed) {
+        free(ret);
+        return NULL;
+    }
+    return ret;
 }
 
 extern int64_t CJ_FORMAT_Float64ToBuf(
     const double num, const uint8_t spec, const int32_t prec, uint8_t* buf, const int64_t bufSize)
 {
-    if (buf == NULL || bufSize <= 0 || prec < 0 || prec > 350) {
+    if (buf == NULL || bufSize <= 0 || bufSize > INT32_MAX || prec < 0 || prec > 350) {
         return -1;
     }
     if (spec != 'f' && spec != 'e' && spec != 'E' && spec != 'g' && spec != 'G') {
@@ -49,9 +76,8 @@ extern int64_t CJ_FORMAT_Float64ToBuf(
     }
     // Pass precision as an argument instead of formatting a format string.
     const char fmt[] = {'%', '.', '*', (char)spec, '\0'};
-    size_t cap = bufSize > BUFFER_SIZE ? BUFFER_SIZE : (size_t)bufSize;
-    int size = CJStdFormat((char*)buf, cap, fmt, (int)prec, num);
-    if (size <= 0 || (size_t)size >= cap) {
+    int size = snprintf((char*)buf, (size_t)bufSize, fmt, (int)prec, num);
+    if (size <= 0) {
         return -1;
     }
     return (int64_t)size;
