@@ -527,15 +527,51 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
         let sock = handle
         let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
-        var deadline = initialDeadline(timeout)
+        let deadline = initialDeadline(timeout)
+        let n = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
+        if (n >= 0) { return Int64(n) }
+        if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
+        let end = retryDeadline(timeout, deadline)
         while (true) {
-            let n = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
-            if (n >= 0) { return Int64(n) }
+            waitForRecv(sock, end)
+            let count = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
+            if (count >= 0) { return Int64(count) }
             if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
-            deadline = retryDeadline(timeout, deadline)
-            waitForRecv(sock, deadline)
         }
         return 0
+    }
+
+    // The caller holds the writer session for both the immediate send and
+    // every retry. Only the first retry can start a deferred Max budget.
+    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
+    unsafe func writeRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Unit {
+        let sock = handle
+        let deadline = initialDeadline(timeout)
+        if (size == 0) { return }
+        let len = UInt32(boundedSocketSize(size, Int64(Int32.Max)))
+        var n = Int64(SocketRuntime.sendNonBlock(sock, ptr, len, 0))
+        if (n == size) { return }
+
+        var offset = 0
+        var end = deadline
+        while (true) {
+            if (n < 0) {
+                let errno = getSocketError()
+                end = retryDeadline(timeout, end)
+                waitAfterSendErrno(sock, end, errno)
+            } else if (n == 0) {
+                throw SocketException("Failed to write: socket made no progress.")
+            } else {
+                offset += n
+                if (offset == size) { return }
+                end = retryDeadline(timeout, end)
+            }
+            if (offset > 0) {
+                if (let Some(limit) <- end) { remainingTimeout(limit, ErrnoLabel.Write) }
+            }
+            let remaining = UInt32(boundedSocketSize(size - offset, Int64(Int32.Max)))
+            n = Int64(SocketRuntime.sendNonBlock(sock, ptr + offset, remaining, 0))
+        }
     }
 
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]

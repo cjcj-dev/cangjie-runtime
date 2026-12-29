@@ -243,7 +243,7 @@ public class StringBuilder <: ToString {
         if (itemLen == 0) { return }
         let dest = endIndex
         if (data.size - dest < itemLen) {
-            expand(itemLen)
+            growForAppend(this, itemLen)
         }
         // All builders own their entire backing array (start is zero).
         let src = Int64(str.start)
@@ -271,6 +271,10 @@ public class StringBuilder <: ToString {
         }
         endIndex = dest + itemLen
     }
+
+    // A shared, non-capturing function keeps expand out of the hot append
+    // body even under aggressive inlining. Reload data.rawptr after it runs.
+    private static let growForAppend = { builder: StringBuilder, extra: Int64 => builder.expand(extra) }
 
     @OverflowWrapping
     @Frozen

@@ -358,7 +358,10 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      */
     @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     public unsafe func writeRaw(ptr: CPointer<Byte>, size: Int64): Unit {
-        writev(ptr, size, CPointer<Byte>(), 0)
+        checkNativeBuffer(ptr, size)
+        impl.writeConnected { socket, timeout =>
+            unsafe { socket.writeRaw(ptr, size, timeout) }
+        }
     }
 
     /**
@@ -370,7 +373,15 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
         checkNativeBuffer(first, len1)
         checkNativeBuffer(second, len2)
         impl.writeConnected { socket, timeout =>
-            unsafe { socket.writeRaw(first, len1, second, len2, timeout) }
+            unsafe {
+                if (len2 == 0) {
+                    socket.writeRaw(first, len1, timeout)
+                } else if (len1 == 0) {
+                    socket.writeRaw(second, len2, timeout)
+                } else {
+                    socket.writeRaw(first, len1, second, len2, timeout)
+                }
+            }
         }
     }
 

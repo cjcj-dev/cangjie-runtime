@@ -169,19 +169,28 @@ class KVList<K, V> where K <: Equatable<K> {
         return (KVList<K, V>(newArr, mySize), myData[i][2])
     }
 
-    func makeView(index: Int64, key: K): ConcurrentHashMapEntryView<K, V> {
-        if (index < 0) { return ConcurrentHashMapEntryView<K, V>(key, None) }
-        return ConcurrentHashMapEntryView<K, V>(key, myData[index][2])
-    }
-
-    // contains() established key equality. A setter also replaces the stored
-    // key, so equality alone is insufficient for objects or user-defined
-    // structs (equality can ignore fields). Strings and integers have value
-    // semantics. Never invoke user equality on the value.
-    func canReuseEntry(index: Int64, key: K, value: V): Bool {
-        if (!sameObject(myData[index][2], value)) { return false }
-        if (key is String || key is Int64) { return true }
-        return sameObject(myData[index][1], key)
+    // Keep tuple projection in KVList so the erased entryView caller
+    // never materializes a KeyValue tuple. The stripe is held throughout.
+    func visitHit(index: Int64, hash: Int64, key: K, fn: (MapEntryView<K, V>) -> Unit,
+        cell: AtomicOptionReference<KVList<K, V>>): ?V {
+        let oldValue = myData[index][2]
+        let view = ConcurrentHashMapEntryView<K, V>(key, Some(oldValue))
+        fn(view)
+        let result = view._value
+        var next = this
+        if (let Some(value) <- result) {
+            // A setter replaces even an equal key. Only built-in value
+            // keys or the very same key object are safe to reuse.
+            if (view.update && !(sameObject(oldValue, value) &&
+                (key is String || key is Int64 || sameObject(myData[index][1], key)))) {
+                next = copyUpdate(index, hash, key, value)
+            }
+        } else {
+            next = copyRemoveUnChecked(index)
+        }
+        // Reentrant writes are superseded even on identity reuse.
+        cell.store(next)
+        return result
     }
 
     /**
@@ -526,6 +535,26 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
                 lockG.unlock(start)
             }
         }
+    }
+
+    func entryCell(index: Int64): AtomicOptionReference<KVList<K, V>> {
+        return buckets[index].atomic_ref_entries
+    }
+
+    // Caller owns this stripe and has already checked the freeze flag.
+    @OverflowWrapping
+    func entriesForView(index: Int64, cell: AtomicOptionReference<KVList<K, V>>): ?KVList<K, V> {
+        if (let Some(list) <- cell.load()) { return list }
+        if (let Some(previous) <- pre.load()) {
+            let oldIndex = index & (previous.buckets.size - 1)
+            previous.freeze(oldIndex)
+            if (let Some(old) <- previous.buckets[oldIndex].refList()) {
+                let migrated = old.migrate(buckets.size - 1, index)
+                cell.store(migrated)
+                return migrated
+            }
+        }
+        return None
     }
 
     func tryGetBucket(index: Int64): Bool {
@@ -1126,46 +1155,41 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         var result = None<V>
         while (true) {
             let index = hash & (curHT.buckets.size - 1)
-            let (entries, ready) = curHT.tryGetBucketWithEntries(index)
-            if (!ready) {
-                curHT = head.load()
-                continue
-            }
+            let table = curHT
+            table.lockG.lock(index)
             try {
-                let bucket = curHT.buckets[index]
+                if (table.freezeFlags[index]) {
+                    // Retry only before invoking user code.
+                    curHT = head.load()
+                    continue
+                }
+                let cell = table.entryCell(index)
+                let entries = table.entriesForView(index, cell)
                 if (let Some(list) <- entries) {
                     let i = list.contains(hash, key)
-                    let view = list.makeView(i, key)
-                    fn(view)
-                    result = view._value
-                    var next = list
-                    if (let Some(value) <- result) {
-                        if (i < 0) {
-                            next = list.copyInsert(hash, key, value)
-                            delta = 1
-                        } else if (view.update && !list.canReuseEntry(i, key, value)) {
-                            next = list.copyUpdate(i, hash, key, value)
-                        }
-                    } else if (i >= 0) {
-                        next = list.copyRemoveUnChecked(i)
-                        delta = -1
-                    }
-                    // Republish even on reuse. A reentrant callback may have
-                    // replaced the bucket, and the outer view commits last.
-                    bucket.atomic_ref_entries.store(next)
-                } else {
-                    let view = ConcurrentHashMapEntryView<K, V>(key, None)
-                    fn(view)
-                    result = view._value
-                    if (let Some(value) <- result) {
-                        let list = KVList<K, V>()
-                        list.appendUncheck((hash, key, value))
-                        bucket.atomic_ref_entries.store(list)
-                        delta = 1
+                    if (i >= 0) {
+                        result = list.visitHit(i, hash, key, fn, cell)
+                        if (result.isNone()) { delta = -1 }
+                        break
                     }
                 }
+                let view = ConcurrentHashMapEntryView<K, V>(key, None)
+                fn(view)
+                result = view._value
+                if (let Some(value) <- result) {
+                    if (let Some(list) <- entries) {
+                        cell.store(list.copyInsert(hash, key, value))
+                    } else {
+                        let list = KVList<K, V>()
+                        list.appendUncheck((hash, key, value))
+                        cell.store(list)
+                    }
+                    delta = 1
+                } else if (let Some(list) <- entries) {
+                    cell.store(list)
+                }
             } finally {
-                curHT.lockG.unlock(index)
+                table.lockG.unlock(index)
             }
             break
         }

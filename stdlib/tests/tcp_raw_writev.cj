@@ -78,6 +78,36 @@ func testPartial(client: TcpSocket, peer: TcpSocket) {
         writer.get()
         check(dst == expected, "Short write across vector boundary")
     }
+    // Force the immediate native send to short-write. Exercise both
+    // single-region forms with a source starting at a nonzero offset.
+    let src = LibC.malloc<Byte>(count: data.size)
+    unsafe {
+        try {
+            check(src.isNotNull(), "Native allocation")
+            for (i in 0..data.size) { src.write(i, data[i]) }
+            for (raw in [true, false]) {
+                client.writeTimeout = if (raw) { Duration.Max } else { 5 * Duration.second }
+                let writer = spawn {
+                    unsafe {
+                        if (raw) {
+                            client.writeRaw(src + 1, expected.size)
+                        } else {
+                            client.writev(CPointer<Byte>(), 0, src + 1, expected.size)
+                        }
+                    }
+                }
+                try {
+                    sleep(10 * Duration.millisecond)
+                    readAll(peer, dst)
+                } finally {
+                    writer.get()
+                }
+                check(dst == expected, "Short native write resumed at the wrong offset")
+            }
+        } finally {
+            LibC.free(src)
+        }
+    }
     client.writev([], [42u8])
     client.writev([43u8], [])
     let pair = Array<Byte>(2, repeat: 0)

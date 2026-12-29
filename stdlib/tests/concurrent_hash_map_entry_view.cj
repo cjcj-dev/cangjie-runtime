@@ -1,4 +1,5 @@
 import std.collection.concurrent.*
+import std.collection.MapEntryView
 
 private func check(ok: Bool, message: String) {
     if (!ok) { throw IllegalStateException(message) }
@@ -50,6 +51,22 @@ main() {
         outer.value = outer.value
     }
     check(refEq(map[key], b), "outer commit")
+    let captured = [None<MapEntryView<Key, Item>>]
+    map.entryView(equalKey) { e =>
+        captured[0] = Some(e)
+        map.entryView(equalKey) { inner => inner.value = a }
+    }
+    check(refEq(map[key], b), "outer commit without setter")
+    captured[0].getOrThrow().value = a
+    check(refEq(map[key], b), "escaped view changed the committed value")
+    let collision = Key(2)
+    map.entryView(collision) { e =>
+        check(e.value.isNone(), "colliding miss")
+        e.value = a
+    }
+    check(map.size == 2 && refEq(map[collision], a), "colliding insertion")
+    map.entryView(collision) { e => e.value = None }
+    check(map.size == 1 && refEq(map[key], b), "colliding deletion")
     try {
         map.entryView(key) { e =>
             e.value = None
