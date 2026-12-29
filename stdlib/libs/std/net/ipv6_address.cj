@@ -8,7 +8,6 @@
 
 package std.net
 
-import std.convert.*
 import std.binary.{SwapEndianOrder, BigEndianOrder, LittleEndianOrder}
 
 // ref https://www.rfc-editor.org/rfc/rfc4291.html
@@ -16,13 +15,20 @@ public class IPv6Address <: IPAddress & ToString & Equatable<IPv6Address> & Less
     public static let localhost: IPv6Address = IPv6Address(0u16, 0, 0, 0, 0, 0, 0, 1)
     public static let unspecified: IPv6Address = IPv6Address(0u16, 0, 0, 0, 0, 0, 0, 0)
 
-    var _octets = Array<Byte>(16, repeat: 0)
+    var _octets: Array<Byte>
     let _scopeId: ?UInt32
 
     init(bits: UInt128, scopeId!: ?UInt32 = None) {
+        _octets = Array<Byte>(16, repeat: 0)
         bits.writeBigEndian(_octets)
         _scopeId = scopeId
     }
+    // Only the parser transfers ownership of a fresh 16-byte array.
+    init(scopeId: ?UInt32, parsed!: Array<Byte>) {
+        _octets = parsed
+        _scopeId = scopeId
+    }
+
     public init(octets: Array<Byte>, scopeId!: ?UInt32 = None) {
         if (octets.size < 16) {
             throw IllegalArgumentException("Octets size '${octets.size}' must be at least 16.")
@@ -33,6 +39,7 @@ public class IPv6Address <: IPAddress & ToString & Equatable<IPv6Address> & Less
     }
     public init(a: UInt16, b: UInt16, c: UInt16, d: UInt16, e: UInt16, f: UInt16, g: UInt16, h: UInt16,
         scopeId!: ?UInt32 = None) {
+        _octets = Array<Byte>(16, repeat: 0)
         var addr16: Array<UInt16> = [
             a.toBigEndian(),
             b.toBigEndian(),
@@ -152,34 +159,55 @@ public class IPv6Address <: IPAddress & ToString & Equatable<IPv6Address> & Less
         return !(this == other)
     }
     public func toString(): String {
-        let sb = StringBuilder()
-        let segments = segments()
-        if (let Some(ipv4) <- this.toIPv4Mapped()) {
-            sb.append("::ffff:${ipv4}")
+        // Eight four-digit fields, seven separators and optional "%4294967295".
+        let buf = Array<Byte>(if (_scopeId.isSome()) { 50 } else { 39 }, repeat: 0)
+        let (zeroStart, zeroLen) = countZeros()
+        var pos = 0
+        if (zeroStart == 0 && zeroLen == 5 && _octets[10] == 0xff && _octets[11] == 0xff) {
+            unsafe { "::ffff:".rawData().copyTo(buf, 0, 0, 7) }
+            pos = formatIPv4(_octets, 12, buf, 7)
         } else {
-            let (resStart, resLen) = countZeros(segments)
-            if (resLen > 1) {
-                u16ArrToHexString(sb, segments[..resStart])
-                sb.append("::")
-                u16ArrToHexString(sb, segments[resStart + resLen..])
-            } else {
-                u16ArrToHexString(sb, segments)
+            var i = 0
+            while (i < 8) {
+                if (i == zeroStart && zeroLen > 1) {
+                    buf[pos] = b':'
+                    buf[pos + 1] = b':'
+                    pos += 2
+                    i += zeroLen
+                    continue
+                }
+                if (pos > 0 && buf[pos - 1] != b':') {
+                    buf[pos] = b':'
+                    pos++
+                }
+                let value = (Int64(_octets[2 * i]) << 8) | Int64(_octets[2 * i + 1])
+                var shift = 12
+                while (shift > 0 && (value >> shift) == 0) { shift -= 4 }
+                while (shift >= 0) {
+                    buf[pos] = "0123456789abcdef"[(value >> shift) & 15]
+                    pos++
+                    shift -= 4
+                }
+                i++
             }
         }
         if (let Some(scopeId) <- _scopeId) {
-            sb.append("%${scopeId}")
+            buf[pos] = b'%'
+            pos++
+            let scope = scopeId.toString()
+            unsafe { scope.rawData().copyTo(buf, 0, pos, scope.size) }
+            pos += scope.size
         }
-        return sb.toString()
+        return unsafe { String.withRawData(buf[..pos]) }
     }
 
-    func countZeros(segments: Array<UInt16>): (Int64, Int64) {
+    private func countZeros(): (Int64, Int64) {
         var curLen = 0
         var curStart = 0
         var resStart = 0
         var resLen = 0
-        for (i in 0..segments.size) {
-            let segment = segments[i]
-            if (segment == 0) {
+        for (i in 0..8) {
+            if ((_octets[2 * i] | _octets[2 * i + 1]) == 0) {
                 if (curLen == 0) {
                     curStart = i
                 }
@@ -194,18 +222,6 @@ public class IPv6Address <: IPAddress & ToString & Equatable<IPv6Address> & Less
             }
         }
         return (resStart, resLen)
-    }
-
-    func u16ArrToHexString(sb: StringBuilder, chunk: Array<UInt16>) {
-        if (chunk.size > 0) {
-            sb.append(chunk[0].format("x"))
-            if (chunk.size > 1) {
-                for (segment in chunk[1..]) {
-                    sb.append(":")
-                    sb.append(segment.format("x"))
-                }
-            }
-        }
     }
 }
 

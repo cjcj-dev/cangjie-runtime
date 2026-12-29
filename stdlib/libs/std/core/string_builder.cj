@@ -239,18 +239,37 @@ public class StringBuilder <: ToString {
     @OverflowWrapping
     @Frozen
     public func append(str: String): Unit {
-        if (str.isEmpty()) {
-            return
-        }
         let itemLen = str.size
-        grow(itemLen)
-        let dest = data.start + endIndex
-        if (itemLen == 1) {
-            arraySetUnchecked(data.rawptr, dest, arrayGetUnchecked(str.myData, Int64(str.start)))
-        } else {
-            intrinsicBuiltInCopyTo<UInt8>(str.myData, data.rawptr, Int64(str.start), dest, itemLen)
+        if (itemLen == 0) { return }
+        let dest = endIndex
+        if (data.size - dest < itemLen) {
+            expand(itemLen)
         }
-        endIndex += itemLen
+        // All builders own their entire backing array (start is zero).
+        let src = Int64(str.start)
+        let dst = data.rawptr
+        // Fixed-size head/tail copies overlap only within the destination.
+        if (itemLen == 1) {
+            arraySetUnchecked(dst, dest, arrayGetUnchecked(str.myData, src))
+        } else if (itemLen <= 4) {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, 2)
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src + itemLen - 2, dest + itemLen - 2, 2)
+        } else if (itemLen <= 8) {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, 4)
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src + itemLen - 4, dest + itemLen - 4, 4)
+        } else if (itemLen <= 16) {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, 8)
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src + itemLen - 8, dest + itemLen - 8, 8)
+        } else if (itemLen <= 32) {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, 16)
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src + itemLen - 16, dest + itemLen - 16, 16)
+        } else if (itemLen <= 64) {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, 32)
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src + itemLen - 32, dest + itemLen - 32, 32)
+        } else {
+            intrinsicBuiltInCopyTo<UInt8>(str.myData, dst, src, dest, itemLen)
+        }
+        endIndex = dest + itemLen
     }
 
     @OverflowWrapping
@@ -390,23 +409,15 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
-        if (n < 0) {
-            let unum = UInt64(-n)
-            let digits = calcNumLen(unum)
-            let total = digits + 1
-            this.grow(total)
-            let dest = this.data.start + this.endIndex
-            arraySetUnchecked(this.data.rawptr, dest, b'-')
-            writeDigits64(unum, dest + total, this.data.rawptr)
-            this.endIndex += total
-        } else {
-            let unum = UInt64(n)
-            let digits = calcNumLen(unum)
-            this.grow(digits)
-            let dest = this.data.start + this.endIndex
-            writeDigits64(unum, dest + digits, this.data.rawptr)
-            this.endIndex += digits
-        }
+        let negative = n < 0
+        let value = if (negative) { UInt64(-n) } else { UInt64(n) }
+        let width = calcNumLen(value) + if (negative) { 1 } else { 0 }
+        let pos = endIndex
+        grow(width)
+        let dst = data.rawptr
+        if (negative) { arraySetUnchecked(dst, pos, b'-') }
+        writeDigits64(value, pos + width, dst)
+        endIndex = pos + width
     }
 
     @Frozen
@@ -418,23 +429,15 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
-        if (n < 0i32) {
-            let unum = UInt32(-n)
-            let digits = calcNumLen32(unum)
-            let total = digits + 1
-            this.grow(total)
-            let dest = this.data.start + this.endIndex
-            arraySetUnchecked(this.data.rawptr, dest, b'-')
-            writeDigits32(unum, dest + total, this.data.rawptr)
-            this.endIndex += total
-        } else {
-            let unum = UInt32(n)
-            let digits = calcNumLen32(unum)
-            this.grow(digits)
-            let dest = this.data.start + this.endIndex
-            writeDigits32(unum, dest + digits, this.data.rawptr)
-            this.endIndex += digits
-        }
+        let negative = n < 0
+        let value = if (negative) { UInt32(-n) } else { UInt32(n) }
+        let width = calcNumLen32(value) + if (negative) { 1 } else { 0 }
+        let pos = endIndex
+        grow(width)
+        let dst = data.rawptr
+        if (negative) { arraySetUnchecked(dst, pos, b'-') }
+        writeDigits32(value, pos + width, dst)
+        endIndex = pos + width
     }
 
     @Frozen
@@ -456,11 +459,11 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
-        let numLen = calcNumLen(n)
-        this.grow(numLen)
-        let dest = this.data.start + this.endIndex
-        writeDigits64(n, dest + numLen, this.data.rawptr)
-        this.endIndex += numLen
+        let width = calcNumLen(n)
+        let pos = endIndex
+        grow(width)
+        writeDigits64(n, pos + width, data.rawptr)
+        endIndex = pos + width
     }
 
     @Frozen
@@ -487,11 +490,11 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
-        let numLen = calcNumLen32(n)
-        this.grow(numLen)
-        let dest = this.data.start + this.endIndex
-        writeDigits32(n, dest + numLen, this.data.rawptr)
-        this.endIndex += numLen
+        let width = calcNumLen32(n)
+        let pos = endIndex
+        grow(width)
+        writeDigits32(n, pos + width, data.rawptr)
+        endIndex = pos + width
     }
 
     @Frozen
@@ -751,55 +754,88 @@ func calcNumLen32(num: UInt32): Int64 {
 
 @Frozen
 @OverflowWrapping
-func writeDigits32(number: UInt32, endOffset: Int64, dst: RawArray<UInt8>): Unit {
+func writeFourDigits(value: UInt32, dst: RawArray<UInt8>, pos: Int64): Unit {
     let digits = DIGITS100_STR.myData
     let dStart = Int64(DIGITS100_STR.start)
-    var next = endOffset - 1
+    let high = value / 100u32
+    let lo = dStart + Int64((value - high * 100u32) * 2u32)
+    let hi = dStart + Int64(high * 2u32)
+    arraySetUnchecked(dst, pos, arrayGetUnchecked(digits, hi))
+    arraySetUnchecked(dst, pos + 1, arrayGetUnchecked(digits, hi + 1))
+    arraySetUnchecked(dst, pos + 2, arrayGetUnchecked(digits, lo))
+    arraySetUnchecked(dst, pos + 3, arrayGetUnchecked(digits, lo + 1))
+}
+
+@Frozen
+@OverflowWrapping
+func writeDigits32(number: UInt32, endOffset: Int64, dst: RawArray<UInt8>): Unit {
+    var next = endOffset
     var value = number
-    while (value >= 100u32) {
-        let q = value / 100u32
-        let r = Int64((value - q * 100u32) * 2u32) + dStart
+    // The quotient fits in six digits after the first division.
+    if (value >= 10_000u32) {
+        let q = value / 10_000u32
+        writeFourDigits(value - q * 10_000u32, dst, next - 4)
+        next -= 4
         value = q
-        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
-        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
-        next -= 2
+        if (value >= 10_000u32) {
+            let top = value / 10_000u32
+            writeFourDigits(value - top * 10_000u32, dst, next - 4)
+            next -= 4
+            value = top
+        }
     }
-    if (value < 10u32) {
-        arraySetUnchecked(dst, next, b'0' + UInt8(value))
-    } else {
-        let r = Int64(value * 2u32) + dStart
-        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, r + 1))
-        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r))
-    }
+    writeLeadingDigits(value, dst, next)
 }
 
 @Frozen
 @OverflowWrapping
 func writeDigits64(number: UInt64, endOffset: Int64, dst: RawArray<UInt8>): Unit {
-    if (number <= 0xFFFF_FFFFu64) {
-        writeDigits32(UInt32(number), endOffset, dst)
-        return
-    }
-    let digits = DIGITS100_STR.myData
-    let dStart = Int64(DIGITS100_STR.start)
-    // Split four digits off in one wide division. The two table lookups
-    // are independent of the next quotient and include leading zeros.
+    // Emit eight digits per wide division. Each four-digit half
+    // includes leading zeros and can be computed independently.
     var next = endOffset
     var value = number
-    while (value > 0xFFFF_FFFFu64) {
-        let q = value / 10_000u64
-        let rem = UInt32(value - q * 10_000u64)
-        let high = rem / 100u32
-        let lo = dStart + Int64((rem - high * 100u32) * 2u32)
-        let hi = dStart + Int64(high * 2u32)
-        next -= 4
-        arraySetUnchecked(dst, next, arrayGetUnchecked(digits, hi))
-        arraySetUnchecked(dst, next + 1, arrayGetUnchecked(digits, hi + 1))
-        arraySetUnchecked(dst, next + 2, arrayGetUnchecked(digits, lo))
-        arraySetUnchecked(dst, next + 3, arrayGetUnchecked(digits, lo + 1))
+    while (value >= 100_000_000u64) {
+        let q = value / 100_000_000u64
+        let rem = UInt32(value - q * 100_000_000u64)
+        let high = rem / 10_000u32
+        next -= 8
+        writeFourDigits(high, dst, next)
+        writeFourDigits(rem - high * 10_000u32, dst, next + 4)
         value = q
     }
-    writeDigits32(UInt32(value), next, dst)
+    var top = UInt32(value)
+    if (top >= 10_000u32) {
+        let q = top / 10_000u32
+        next -= 4
+        writeFourDigits(top - q * 10_000u32, dst, next)
+        top = q
+    }
+    writeLeadingDigits(top, dst, next)
+}
+
+// The most significant group has one to four digits and no padding.
+@Frozen
+@OverflowWrapping
+func writeLeadingDigits(value: UInt32, dst: RawArray<UInt8>, endOffset: Int64): Unit {
+    var next = endOffset
+    let digits = DIGITS100_STR.myData
+    let dStart = Int64(DIGITS100_STR.start)
+    var top = value
+    if (top >= 100u32) {
+        let q = top / 100u32
+        let r = dStart + Int64((top - q * 100u32) * 2u32)
+        arraySetUnchecked(dst, next - 2, arrayGetUnchecked(digits, r))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r + 1))
+        top = q
+        next -= 2
+    }
+    if (top < 10u32) {
+        arraySetUnchecked(dst, next - 1, b'0' + UInt8(top))
+    } else {
+        let r = dStart + Int64(top * 2u32)
+        arraySetUnchecked(dst, next - 2, arrayGetUnchecked(digits, r))
+        arraySetUnchecked(dst, next - 1, arrayGetUnchecked(digits, r + 1))
+    }
 }
 
 @Frozen

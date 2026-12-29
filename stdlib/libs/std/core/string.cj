@@ -613,10 +613,9 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             var i = base
             let end32 = end - 32
             while (i <= end32) {
-                if ((readWord8LE(data, i) & 0x8080808080808080u64) != 0 ||
-                    (readWord8LE(data, i + 8) & 0x8080808080808080u64) != 0 ||
-                    (readWord8LE(data, i + 16) & 0x8080808080808080u64) != 0 ||
-                    (readWord8LE(data, i + 24) & 0x8080808080808080u64) != 0) {
+                let word = readWord8LE(data, i) | readWord8LE(data, i + 8) |
+                    readWord8LE(data, i + 16) | readWord8LE(data, i + 24)
+                if ((word & 0x8080_8080_8080_8080u64) != 0u64) {
                     return false
                 }
                 i += 32
@@ -782,11 +781,31 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
      */
     @Frozen
     public static func fromUtf8(utf8Data: Array<UInt8>): String {
-        // Keep detailed diagnostics on the exceptional path.
-        if (utf8Data.size < 32 || !checkUtf8Encoding(utf8Data)) {
-            checkInvalid(utf8Data.rawptr, utf8Data.start, utf8Data.start + utf8Data.size)
+        let len = utf8Data.size
+        if (len == 0) { return String.empty }
+        let raw = utf8Data.rawptr
+        let first = utf8Data.start
+        let end = first + len
+        // For short ASCII inputs cover both ends with overlapping loads.
+        // Any high bit falls back to validation with the original offsets.
+        let valid = match {
+            case len >= 32 => checkUtf8Encoding(utf8Data)
+            case len >= 16 =>
+                let word = swarRead8(raw, first) | swarRead8(raw, first + 8) |
+                    swarRead8(raw, end - 16) | swarRead8(raw, end - 8)
+                (word & 0x8080_8080_8080_8080u64) == 0u64
+            case len >= 8 => ((swarRead8(raw, first) | swarRead8(raw, end - 8)) & 0x8080_8080_8080_8080u64) == 0u64
+            case len >= 4 => ((readWord4LE(raw, first) | readWord4LE(raw, end - 4)) & 0x8080_8080u32) == 0u32
+            case _ => ((arrayGetUnchecked(raw, first) | arrayGetUnchecked(raw, first + (len >> 1)) |
+                arrayGetUnchecked(raw, end - 1)) & 0x80u8) == 0u8
         }
-        return String(utf8Data.clone())
+        if (!valid) {
+            checkInvalid(raw, first, end)
+        }
+        // The copy initializes every byte. Avoid zero-filling the array first.
+        let bytes = rawArrayAllocate<UInt8>(len)
+        intrinsicBuiltInCopyTo<UInt8>(raw, bytes, first, 0, len)
+        return String(bytes)
     }
     @Frozen
     @When[local_mode_api == "on"]
@@ -934,6 +953,19 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             }
             i += VECTOR_OFFSET_32
             begin += VECTOR_OFFSET_32
+        }
+        // Previously scanned lanes are known misses, so the final
+        // vector may overlap them without changing the first match.
+        if (i < len && i > fromIndex) {
+            let tail = len - VECTOR_OFFSET_32
+            let hit = vectorIndexByte32(rawptr, Int64(start) + tail, b)
+            return if (hit == VECTOR_OFFSET_32) { -1 } else { tail + hit }
+        }
+        while (i + 8 <= len) {
+            let flags = swarZeroByteFlags(swarRead8(rawptr, begin) ^ swarSplat(b))
+            if (flags != 0u64) { return i + swarFirstFlag(flags) }
+            begin += 8
+            i += 8
         }
         for (j in i..len) {
             if (arrayGetUnchecked(rawptr, Int64(this.start) + j) == b) {
@@ -1502,15 +1534,25 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             if (pos < 0) {
                 return this
             }
-            // An ASCII substitution preserves byte offsets. Copy once and patch the matches in place.
+            // Replace matching lanes while copying. Both single-byte
+            // strings are ASCII, so all offsets remain UTF-8 boundaries.
             let out = rawArrayAllocate<UInt8>(size)
-            intrinsicBuiltInCopyTo<UInt8>(myData, out, Int64(start), 0, size)
-            while (pos >= 0) {
-                arraySetUnchecked(out, pos, replacement)
-                if (pos + 1 == size) {
-                    break
-                }
-                pos = indexOfImpl(target, pos + 1)
+            let base = Int64(start)
+            if (pos > 0) {
+                intrinsicBuiltInCopyTo<UInt8>(myData, out, base, 0, pos)
+            }
+            let mask = swarSplat(target)
+            let delta = UInt64(target ^ replacement)
+            while (pos + 8 <= size) {
+                let word = swarRead8(myData, base + pos)
+                let flags = swarZeroByteFlags(word ^ mask)
+                swarWrite8(out, pos, word ^ (flags * delta))
+                pos += 8
+            }
+            while (pos < size) {
+                let b = arrayGetUnchecked(myData, base + pos)
+                arraySetUnchecked(out, pos, if (b == target) { replacement } else { b })
+                pos++
             }
             return String(out, 0, length)
         }
@@ -1622,44 +1664,56 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     public func toAsciiLower(): String {
         let base = Int64(start)
-        var first: Int64 = 0
-        while (first + 8 <= size) {
-            if (swarAsciiRangeFlags(swarRead8(myData, base + first), ASCII_A, ASCII_Z + 1) != 0u64) {
-                break
-            }
-            first += 8
-        }
-        while (first < size) {
-            let c = arrayGetUnchecked<UInt8>(myData, base + first)
-            if (c >= ASCII_A && c <= ASCII_Z) {
-                break
-            }
-            first++
-        }
-        if (first == size) {
-            return this
-        }
-        let newRawPtr = rawArrayAllocate<UInt8>(this.size)
-        if (first > 0) {
-            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, Int64(start), 0, first)
-        }
-        var i = first
+        var i = 0
         while (i + 8 <= size) {
             let word = swarRead8(myData, base + i)
-            let flip = swarAsciiRangeFlags(word, ASCII_A, ASCII_Z + 1) << 5
-            swarWrite8(newRawPtr, i, word ^ flip)
+            let flags = swarAsciiRangeFlags(word, ASCII_A, ASCII_Z + 1)
+            if (flags != 0u64) {
+                let out = rawArrayAllocate<UInt8>(size)
+                if (i > 0) {
+                    intrinsicBuiltInCopyTo<UInt8>(myData, out, base, 0, i)
+                }
+                swarWrite8(out, i, word ^ (flags << 5))
+                i += 8
+                while (i + 8 <= size) {
+                    let next = swarRead8(myData, base + i)
+                    swarWrite8(out, i, next ^ (swarAsciiRangeFlags(next, ASCII_A, ASCII_Z + 1) << 5))
+                    i += 8
+                }
+                // The final word may overlap the previous one. Always read the original.
+                if (i < size) {
+                    let tail = swarRead8(myData, base + size - 8)
+                    swarWrite8(out, size - 8, tail ^ (swarAsciiRangeFlags(tail, ASCII_A, ASCII_Z + 1) << 5))
+                }
+                return String(out, 0, length)
+            }
             i += 8
+            // Skip unchanged blocks without branching on each word.
+            while (i + 32 <= size) {
+                let changes = swarAsciiRangeFlags(swarRead8(myData, base + i), ASCII_A, ASCII_Z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 8), ASCII_A, ASCII_Z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 16), ASCII_A, ASCII_Z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 24), ASCII_A, ASCII_Z + 1)
+                if (changes != 0u64) { break }
+                i += 32
+            }
         }
         while (i < size) {
-            let c = arrayGetUnchecked<UInt8>(myData, base + i)
-            arraySetUnchecked(newRawPtr, i, if (ASCII_A <= c && c <= ASCII_Z) {
-                c + ASCII_UPPER_LOWER_DIFFERENCE
-            } else {
-                c
-            })
+            let c = arrayGetUnchecked(myData, base + i)
+            if (c >= ASCII_A && c <= ASCII_Z) { break }
             i++
         }
-        return String(newRawPtr, 0, length)
+        if (i == size) { return this }
+        let out = rawArrayAllocate<UInt8>(size)
+        if (i > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, out, base, 0, i)
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked(myData, base + i)
+            arraySetUnchecked(out, i, if (c >= ASCII_A && c <= ASCII_Z) { c ^ 0x20 } else { c })
+            i++
+        }
+        return String(out, 0, length)
     }
     @Frozen
     @OverflowWrapping
@@ -1710,44 +1764,56 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     public func toAsciiUpper(): String {
         let base = Int64(start)
-        var first: Int64 = 0
-        while (first + 8 <= size) {
-            if (swarAsciiRangeFlags(swarRead8(myData, base + first), ASCII_a, ASCII_z + 1) != 0u64) {
-                break
-            }
-            first += 8
-        }
-        while (first < size) {
-            let c = arrayGetUnchecked<UInt8>(myData, base + first)
-            if (c >= ASCII_a && c <= ASCII_z) {
-                break
-            }
-            first++
-        }
-        if (first == size) {
-            return this
-        }
-        let newRawPtr = rawArrayAllocate<UInt8>(this.size)
-        if (first > 0) {
-            intrinsicBuiltInCopyTo<UInt8>(myData, newRawPtr, base, 0, first)
-        }
-        var i = first
+        var i = 0
         while (i + 8 <= size) {
             let word = swarRead8(myData, base + i)
-            let flip = swarAsciiRangeFlags(word, ASCII_a, ASCII_z + 1) << 5
-            swarWrite8(newRawPtr, i, word ^ flip)
+            let flags = swarAsciiRangeFlags(word, ASCII_a, ASCII_z + 1)
+            if (flags != 0u64) {
+                let out = rawArrayAllocate<UInt8>(size)
+                if (i > 0) {
+                    intrinsicBuiltInCopyTo<UInt8>(myData, out, base, 0, i)
+                }
+                swarWrite8(out, i, word ^ (flags << 5))
+                i += 8
+                while (i + 8 <= size) {
+                    let next = swarRead8(myData, base + i)
+                    swarWrite8(out, i, next ^ (swarAsciiRangeFlags(next, ASCII_a, ASCII_z + 1) << 5))
+                    i += 8
+                }
+                // The final word may overlap the previous one. Always read the original.
+                if (i < size) {
+                    let tail = swarRead8(myData, base + size - 8)
+                    swarWrite8(out, size - 8, tail ^ (swarAsciiRangeFlags(tail, ASCII_a, ASCII_z + 1) << 5))
+                }
+                return String(out, 0, length)
+            }
             i += 8
+            // Skip unchanged blocks without branching on each word.
+            while (i + 32 <= size) {
+                let changes = swarAsciiRangeFlags(swarRead8(myData, base + i), ASCII_a, ASCII_z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 8), ASCII_a, ASCII_z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 16), ASCII_a, ASCII_z + 1) |
+                    swarAsciiRangeFlags(swarRead8(myData, base + i + 24), ASCII_a, ASCII_z + 1)
+                if (changes != 0u64) { break }
+                i += 32
+            }
         }
         while (i < size) {
-            let c = arrayGetUnchecked<UInt8>(myData, base + i)
-            arraySetUnchecked(newRawPtr, i, if (ASCII_a <= c && c <= ASCII_z) {
-                c - ASCII_UPPER_LOWER_DIFFERENCE
-            } else {
-                c
-            })
+            let c = arrayGetUnchecked(myData, base + i)
+            if (c >= ASCII_a && c <= ASCII_z) { break }
             i++
         }
-        return String(newRawPtr, 0, length)
+        if (i == size) { return this }
+        let out = rawArrayAllocate<UInt8>(size)
+        if (i > 0) {
+            intrinsicBuiltInCopyTo<UInt8>(myData, out, base, 0, i)
+        }
+        while (i < size) {
+            let c = arrayGetUnchecked(myData, base + i)
+            arraySetUnchecked(out, i, if (c >= ASCII_a && c <= ASCII_z) { c ^ 0x20 } else { c })
+            i++
+        }
+        return String(out, 0, length)
     }
     @Frozen
     @OverflowWrapping
@@ -3423,6 +3489,16 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             let maxDelims = if (maxSplits > 0) { maxSplits - 1 } else { size }
             var count: Int64 = 0
             var cursor: Int64 = 0
+            // Avoid dispatching a separate search per field on short strings.
+            if (size <= 128) {
+                while (cursor < size && count < maxDelims && count < 32) {
+                    if (arrayGetUnchecked(myData, Int64(start) + cursor) == delim) {
+                        buf[count] = cursor
+                        count++
+                    }
+                    cursor++
+                }
+            }
             while (count < maxDelims && cursor < size) {
                 let pos = indexOfImpl(delim, cursor)
                 if (pos < 0) {
@@ -3442,7 +3518,8 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
                 return [this]
             }
             let resLen = count + 1
-            let resArr = Array<String>(resLen, repeat: String.empty)
+            // Every slot is assigned below, including the trailing field.
+            let resArr = Array<String>(rawArrayAllocate<String>(resLen), 0, resLen)
             var itemStart: Int64 = 0
             let cached = if (count < 32) { count } else { 32 }
             for (j in 0..cached) {
@@ -3586,32 +3663,25 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         let arr = data.rawptr
         let endIndex = data.start + data.size
 
-        // An ASCII byte cannot continue a multibyte character. Use the
-        // start of an ASCII word as a safe boundary for scalar validation.
-        // Two consecutive non-ASCII words switch to the dense Unicode loop.
         var i = data.start
-        while (i + 8 <= endIndex) {
-            if ((swarRead8(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
-                i += 8
-            } else if (i + 16 <= endIndex && (swarRead8(arr, i + 8) & 0x8080_8080_8080_8080u64) == 0u64) {
-                if (!validUtf8Range(arr, i, i + 8)) {
-                    return false
-                }
-                i += 16
-            } else {
-                break
-            }
+        // Test four words with a single branch on long ASCII runs.
+        while (i + 32 <= endIndex) {
+            let word = swarRead8(arr, i) | swarRead8(arr, i + 8) |
+                swarRead8(arr, i + 16) | swarRead8(arr, i + 24)
+            if ((word & 0x8080_8080_8080_8080u64) != 0u64) { break }
+            i += 32
         }
-        return validUtf8Range(arr, i, endIndex)
-    }
-
-    @OverflowWrapping
-    private static func validUtf8Range(arr: RawArray<UInt8>, start: Int64, endIndex: Int64): Bool {
-        var i = start
         while (i < endIndex) {
-            var nowByte: UInt8 = arrayGetUnchecked<UInt8>(arr, i)
+            let nowByte = arrayGetUnchecked<UInt8>(arr, i)
             match {
-                case nowByte < HIGH_1_UInt8 => i += 1
+                // Only skip words at code point boundaries. Resume the word
+                // scan after multibyte runs, including those crossing a word.
+                case nowByte < HIGH_1_UInt8 =>
+                    if (i + 8 <= endIndex && (swarRead8(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
+                        i += 8
+                    } else {
+                        i++
+                    }
                 case nowByte < HIGH_2_UInt8 => return false
                 case nowByte < HIGH_3_UInt8 =>
                     if (!checkUtf8Of2BytesWithoutException(arr, i, endIndex)) {

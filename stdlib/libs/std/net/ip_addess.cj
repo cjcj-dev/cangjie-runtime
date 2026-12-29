@@ -197,6 +197,9 @@ sealed abstract class IPAddress <: ToString & Equatable<IPAddress> & Hashable & 
     }
 }
 
+// A byte outside 0..9, A..F and a..f terminates a numeric field.
+private let ipDigits = Array<Byte>(256, { i => UInt8(UInt8(i).toDigit(16) ?? 0xffu32) })
+
 func parseIPv4(address: String, origin: String): Result<IPv4Address> {
     if (address.size < 7) {
         return Err(IllegalFormatException("Failed to parse '${origin}': IPv4 address too short."))
@@ -205,73 +208,47 @@ func parseIPv4(address: String, origin: String): Result<IPv4Address> {
         return Err(IllegalFormatException("Failed to parse '${origin}': IPv4 address too long."))
     }
 
-    var ip = Array<Byte>(IPV4_ADDRESS_LEN, repeat: 0)
-    var cur = 0
-    var s = address[cur..]
-    var count = 0
-    for (i in 0..ip.size) {
-        match (parseNumber(s, 10, 1, 3, false, origin)) {
-            case Ok((digit, bytes_read)) =>
-                if (digit > 255) {
-                    return Err(IllegalFormatException("Failed to parse '${origin}': IPv4 field value exceeds 255."))
-                }
-                ip[i] = UInt8(digit)
-                s = s[bytes_read..]
-                count++
-                if (count == 4) {
-                    break
-                }
-                if (s.size == 0) {
-                    break
-                }
-                if (s[0] != b'.') {
-                    return Err(IllegalFormatException("Failed to parse '${origin}': unexpected character."))
-                }
-                // skip the dot
-                s = s[1..]
-            case Err(e) => return Err(e)
+    var bits = 0u32
+    var pos = 0
+    for (field in 0..4) {
+        if (pos == address.size) {
+            return Err(IllegalFormatException("Failed to parse '${origin}': empty field part."))
+        }
+        let begin = pos
+        var value = 0u32
+        while (pos < address.size) {
+            let digit = ipDigits[Int64(address[pos])]
+            if (digit >= 10) { break }
+            if (pos - begin == 3) {
+                return Err(IllegalFormatException("Failed to parse '${origin}': field part width exceeds '3'."))
+            }
+            value = value * 10 + UInt32(digit)
+            pos++
+        }
+        if (pos == begin) {
+            return Err(IllegalFormatException("Failed to parse '${origin}': each segment must have at least '1' digit(s)."))
+        }
+        if (pos - begin > 1 && address[begin] == b'0') {
+            return Err(IllegalFormatException("Failed to parse '${origin}': leading zero not allowed."))
+        }
+        if (value > 255) {
+            return Err(IllegalFormatException("Failed to parse '${origin}': IPv4 field value exceeds 255."))
+        }
+        bits = (bits << 8) | value
+        if (field < 3) {
+            if (pos == address.size) {
+                return Err(IllegalFormatException("Failed to parse '${origin}': invalid IPv4 address."))
+            }
+            if (address[pos] != b'.') {
+                return Err(IllegalFormatException("Failed to parse '${origin}': unexpected character."))
+            }
+            pos++
         }
     }
-    if (count != IPV4_ADDRESS_LEN) {
-        return Err(IllegalFormatException("Failed to parse '${origin}': invalid IPv4 address."))
-    }
-    if (s.size != 0) {
+    if (pos != address.size) {
         return Err(IllegalFormatException("Failed to parse '${origin}': unexpected character."))
     }
-
-    return Ok(IPv4Address(ip[0], ip[1], ip[2], ip[3]))
-}
-
-// result, bytes_read
-func parseNumber(part: String, radix: UInt32, minDigits: UInt8, maxDigits: UInt8, allowZeroPrefix: Bool, origin: String): Result<(UInt32, 
-    Int64)> {
-    if (part.size == 0) {
-        return Err(IllegalFormatException("Failed to parse '${origin}': empty field part."))
-    }
-    var result = 0u32
-    var digitCount = 0u8
-    let hasLeadingZero = part[0] == b'0'
-
-    for (i in 0..part.size) {
-        match (part[i].toDigit(radix)) {
-            case Some(digit) =>
-                result *= radix
-                result += digit
-                digitCount += 1
-                if (digitCount > maxDigits) {
-                    return Err(
-                        IllegalFormatException("Failed to parse '${origin}': field part width exceeds '${maxDigits}'."))
-                }
-            case _ => break
-        }
-    }
-    if (digitCount < minDigits) {
-        return Err(IllegalFormatException("Failed to parse '${origin}': each segment must have at least '${minDigits}' digit(s)."))
-    } else if (!allowZeroPrefix && hasLeadingZero && digitCount > 1) {
-        return Err(IllegalFormatException("Failed to parse '${origin}': leading zero not allowed."))
-    } else {
-        Ok((result, Int64(digitCount)))
-    }
+    return Ok(IPv4Address(bits))
 }
 
 func parseIPv6Scope(src: String, origin: String): Result<(String, ?UInt32)> {
@@ -328,29 +305,64 @@ func parseIPv6(src: String, origin: String): Result<IPv6Address> {
             return Err(IllegalFormatException("Failed to parse '${origin}': unexpected character, expected colon."))
         }
     }
-    let res = innerParseIPv6(s, origin, ellipsis)
-    if (res.isErr()) {
-        return Err(res.unwrapErr())
+    let ip = Array<Byte>(IPV6_ADDRESS_LEN, repeat: 0)
+    var i = 0
+    var pos = 0
+    while (i < IPV6_ADDRESS_LEN) {
+        if (pos == s.size) {
+            return Err(IllegalFormatException("Failed to parse '${origin}': empty field part."))
+        }
+        let begin = pos
+        var value = 0u32
+        while (pos < s.size) {
+            let digit = ipDigits[Int64(s[pos])]
+            if (digit >= 16) { break }
+            if (pos - begin == 4) {
+                return Err(IllegalFormatException("Failed to parse '${origin}': field part width exceeds '4'."))
+            }
+            value = (value << 4) | UInt32(digit)
+            pos++
+        }
+        if (pos == begin) {
+            if (s[pos] != b':') {
+                return Err(IllegalFormatException("Failed to parse '${origin}': each field must have at least one digit."))
+            }
+            if (ellipsis.isSome()) {
+                return Err(IllegalFormatException("Failed to parse '${origin}': IPv6 address can only have one ellipsis."))
+            }
+            ellipsis = i
+            pos++
+            if (pos == s.size) { break }
+            continue
+        }
+        ip[i] = UInt8(value >> 8)
+        ip[i + 1] = UInt8(value & 0xff)
+        i += IPV6_HEXTET_LEN
+        if (pos == s.size || i == IPV6_ADDRESS_LEN) { break }
+        match (s[pos]) {
+            case b':' => pos++
+            case b'.' =>
+                let check = validateMappedIPv4Position(i, ellipsis, origin)
+                if (check.isErr()) { return Err(check.unwrapErr()) }
+                // Reinterpret the last field as the first decimal IPv4 octet.
+                match (parseIPv4(s[begin..], origin)) {
+                    case Ok(ipv4) => ipv4.writeBigEndian(ip[i - IPV6_HEXTET_LEN..])
+                    case Err(e) => return Err(e)
+                }
+                i += IPV6_HEXTET_LEN
+                pos = s.size
+                break
+            case _ => return Err(IllegalFormatException("Failed to parse '${origin}': invalid character."))
+        }
     }
-    let (_, o, i, e, ip) = res.unwrap()
-    s = s[o..]
-    ellipsis = e
-    if (s.size != 0) {
+    if (pos < s.size) {
         return Err(IllegalFormatException("Failed to parse '${origin}': extra characters at end of address."))
     }
     let fullIp = match (expandIPv6Ellipsis(ip, i, ellipsis, origin)) {
         case Ok(v) => v
         case Err(e) => return Err(e)
     }
-    return Ok(IPv6Address(fullIp, scopeId: scopeId))
-}
-
-func parseIPv6Hextet(s: String, origin: String): Result<(UInt32, Int64)> {
-    // Each IPv6 hextet is a hexadecimal field with at most four digits.
-    match (parseNumber(s, 16, 0, 4, true, origin)) {
-        case Ok((hex, read)) => return Ok((hex, read))
-        case Err(e) => return Err(e)
-    }
+    return Ok(IPv6Address(scopeId, parsed: fullIp))
 }
 
 func validateMappedIPv4Position(i: Int64, ellipsis: ?Int64, origin: String): Result<Bool> {
@@ -367,69 +379,4 @@ func validateMappedIPv4Position(i: Int64, ellipsis: ?Int64, origin: String): Res
         return Err(IllegalFormatException("Failed to parse '${origin}': too many hex fields."))
     }
     return Ok(true)
-}
-
-func parseMappedIPv4Suffix(src: String, s: String, bytes_read: Int64, origin: String): Result<IPv4Address> {
-    return parseIPv4(src[src.size - s.size - bytes_read..], origin)
-}
-
-@OverflowWrapping
-func innerParseIPv6(src: String, origin: String, e: ?Int64): Result<(Bool, Int64, Int64, ?Int64, Array<UInt8>)> {
-    var ip = Array<UInt8>(IPV6_ADDRESS_LEN, repeat: 0)
-    var s = src
-    var i = 0
-    var ellipsis = e
-    while (i < IPV6_ADDRESS_LEN) {
-        var bytes_read = 0
-        var hextet = 0u32
-        match (parseIPv6Hextet(s, origin)) {
-            case Ok((hex, read)) =>
-                hextet = hex
-                bytes_read = read
-            case Err(e) => return Err(e)
-        }
-        if (bytes_read == 0) {
-            if (s[0] != b':') {
-                return Err(IllegalFormatException("Failed to parse '${origin}': each field must have at least one digit."))
-            }
-            if (ellipsis.isSome()) {
-                return Err(IllegalFormatException("Failed to parse '${origin}': IPv6 address can only have one ellipsis."))
-            }
-            ellipsis = i
-            // the colon
-            s = s[1..]
-            if (s.size == 0) {
-                break
-            }
-            continue
-        }
-        i += UInt16(hextet).writeBigEndian(ip[i..])
-        s = s[bytes_read..]
-        if (i == IPV6_ADDRESS_LEN || s.size == 0) {
-            break
-        }
-
-        match (s[0]) {
-            case ':' => s = s[1..]
-            // if next byte is '.', may be is mapped-ipv4 addr
-            case '.' =>
-                let positionCheck = validateMappedIPv4Position(i, ellipsis, origin)
-                if (positionCheck.isErr()) {
-                    return Err(positionCheck.unwrapErr())
-                }
-                match (parseMappedIPv4Suffix(src, s, bytes_read, origin)) {
-                    case Ok(ipv4) =>
-                        let lastHextetStart = i - IPV6_HEXTET_LEN
-                        // The IPv4 text follows a hextet prefix such as "::ffff"; replace the last hextet
-                        // with the parsed IPv4 address and advance by one hextet.
-                        ipv4.writeBigEndian(ip[lastHextetStart..])
-                        i += IPV6_HEXTET_LEN
-                        s = s[s.size..]
-                    case Err(e) => return Err(e)
-                }
-                break
-            case _ => return Err(IllegalFormatException("Failed to parse '${origin}': invalid character."))
-        }
-    }
-    return Ok((true, src.size - s.size, i, ellipsis, ip))
 }

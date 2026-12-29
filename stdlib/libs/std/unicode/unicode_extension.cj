@@ -3529,6 +3529,29 @@ public interface UnicodeStringExtension {
     func trimEnd(): String
 }
 
+// Only ASCII bytes use the mapping. High bytes start a UTF-8 decode.
+private let asciiLower = Array<Byte>(256, { i => UInt8(i).toAsciiLowerCase() })
+private let asciiUpper = Array<Byte>(256, { i => UInt8(i).toAsciiUpperCase() })
+
+private func needsCaseChange(rune: Rune, ct: CaseType): Bool {
+    let range = findCaseRange(rune) ?? return false
+    let offset = match (ct) {
+        case Lower => range.lower
+        case Upper => range.upper
+        case Title => range.title
+    }
+    if (offset != SPECIAL_UNICODE) {
+        return findRune(rune, range, ct) != rune
+    }
+    let special = findSpecialCaseRange(UInt32(rune)) ?? return false
+    let mapping = match (ct) {
+        case Lower => special.lower
+        case Upper => special.upper
+        case Title => special.title
+    }
+    return mapping.size != 1 || mapping[0] != UInt32(rune)
+}
+
 extend String <: UnicodeStringExtension {
     /**
      * Returns true if this string is empty or contains only whitespace Unicode, otherwise `false`.
@@ -3693,29 +3716,25 @@ extend String <: UnicodeStringExtension {
             case _ => false
         }
 
-        // Fast ASCII prefix scan: returns `this` with zero allocations if the string is pure ASCII
-        // and already in the target case.
+        if (this.isAscii()) {
+            return if (wantLower) { this.toAsciiLower() } else { this.toAsciiUpper() }
+        }
+
+        // Defer the output buffer until a code point actually changes.
+        let table = if (wantLower) { asciiLower } else { asciiUpper }
         var i: Int64 = 0
-        if (wantLower) {
-            while (i < n) {
-                let b = unsafe { itemBytes.getUnchecked(i) }
-                if (b >= 0x80u8 || (b >= b'A' && b <= b'Z')) {
-                    break
-                }
-                i += 1
-            }
-        } else {
-            while (i < n) {
-                let b = unsafe { itemBytes.getUnchecked(i) }
-                if (b >= 0x80u8 || (b >= b'a' && b <= b'z')) {
-                    break
-                }
-                i += 1
+        while (i < n) {
+            let b = unsafe { itemBytes.getUnchecked(i) }
+            if (b < 0x80u8) {
+                if (table[Int64(b)] != b) { break }
+                i++
+            } else {
+                let (rune, num) = Rune.fromUtf8(itemBytes, i)
+                if (needsCaseChange(rune, ct)) { break }
+                i += num
             }
         }
-        if (i == n) {
-            return this
-        }
+        if (i == n) { return this }
 
         var out = Utf8CaseBuffer(n)
         if (i > 0) {
@@ -3723,42 +3742,10 @@ extend String <: UnicodeStringExtension {
             out.len = i
         }
 
-        // Fast pure-ASCII conversion loop until either end-of-string or first non-ASCII byte.
-        if (wantLower) {
-            while (i < n) {
-                let b = unsafe { itemBytes.getUnchecked(i) }
-                if (b >= 0x80u8) {
-                    break
-                }
-                let mapped = if (b >= b'A' && b <= b'Z') { b + 32u8 } else { b }
-                unsafe { out.data.setUnchecked(i, mapped) }
-                i += 1
-                out.len = i
-            }
-        } else {
-            while (i < n) {
-                let b = unsafe { itemBytes.getUnchecked(i) }
-                if (b >= 0x80u8) {
-                    break
-                }
-                let mapped = if (b >= b'a' && b <= b'z') { b - 32u8 } else { b }
-                unsafe { out.data.setUnchecked(i, mapped) }
-                i += 1
-                out.len = i
-            }
-        }
-        if (i == n) {
-            return unsafe { String.withRawData(out.data) }
-        }
-
         while (i < n) {
             let b = unsafe { itemBytes.getUnchecked(i) }
             if (b < 0x80u8) {
-                let mapped = if (wantLower) {
-                    if (b >= b'A' && b <= b'Z') { b + 32u8 } else { b }
-                } else {
-                    if (b >= b'a' && b <= b'z') { b - 32u8 } else { b }
-                }
+                let mapped = table[Int64(b)]
                 out.pushByte(mapped)
                 i += 1
             } else {

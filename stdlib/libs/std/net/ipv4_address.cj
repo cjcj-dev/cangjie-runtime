@@ -101,8 +101,33 @@ public class IPv4Address <: IPAddress & ToString & Equatable<IPv4Address> & Less
         return !(this == other)
     }
     public func toString(): String {
-        return "${_octets[0]}.${_octets[1]}.${_octets[2]}.${_octets[3]}"
+        let buf = Array<Byte>(15, repeat: 0)
+        let end = formatIPv4(_octets, 0, buf, 0)
+        return unsafe { String.withRawData(buf[..end]) }
     }
+}
+
+// Write four decimal octets into the caller's buffer (at most 15 bytes).
+func formatIPv4(octets: Array<Byte>, start: Int64, buf: Array<Byte>, offset: Int64): Int64 {
+    var pos = offset
+    for (i in 0..4) {
+        if (i != 0) {
+            buf[pos] = b'.'
+            pos++
+        }
+        let value = octets[start + i]
+        if (value >= 100) {
+            buf[pos] = b'0' + value / 100
+            pos++
+        }
+        if (value >= 10) {
+            buf[pos] = b'0' + (value / 10) % 10
+            pos++
+        }
+        buf[pos] = b'0' + value % 10
+        pos++
+    }
+    return pos
 }
 
 extend<T> Array<T> where T <: LessOrEqual<T> & Equatable<T> {
