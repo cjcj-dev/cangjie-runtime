@@ -71,11 +71,7 @@ extend Int64 <: Formattable {
         if (fmt.isEmpty()) {
             return this.toString()
         }
-        if (!Verify(fmt).verifyIntFormatArg()) {
-            throw IllegalArgumentException("Wrong format string '" + escapeControlCharacters(fmt) + "' for 'Int' type.")
-        }
-        let fs = parser(fmt)
-        return fs.fmtInteger(UInt64(this), signed)
+        return formatIntFast(UInt64(this), signed, fmt, "Int")
     }
 }
 
@@ -155,11 +151,7 @@ extend UInt64 <: Formattable {
         if (fmt.isEmpty()) {
             return this.toString()
         }
-        if (!Verify(fmt).verifyIntFormatArg()) {
-            throw IllegalArgumentException("Wrong format string '" + escapeControlCharacters(fmt) + "' for 'UInt' type.")
-        }
-        let fs = parser(fmt)
-        return fs.fmtInteger(UInt64(this), unsigned)
+        return formatIntFast(UInt64(this), unsigned, fmt, "UInt")
     }
 }
 
@@ -290,12 +282,7 @@ extend Float64 <: Formattable {
             }
         }
         if (!valid) {
-            var format = escapeControlCharacters(fmt)
-            if (!(Verify(fmt).verifyFloatFormatArg())) {
-                throw IllegalArgumentException("Wrong format string '" + format + "' for 'float' type.")
-            }
-            var fs = parser(format)
-            return fs.fmtFloat(this)
+            return formatFloat64Slow(this, fmt)
         }
         if (width > MAX_FORMAT_WIDTH) {
             throw IllegalArgumentException("Format width ${width} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
@@ -364,12 +351,7 @@ extend Rune <: Formattable {
      * @throws IllegalArgumentException if the `fmt` does not match the expected char format pattern
      */
     public func format(fmt: String): String {
-        var format = escapeControlCharacters(fmt)
-        if (!(Verify(fmt).verifyCharFormatArg())) {
-            throw IllegalArgumentException("Wrong format string '" + format + "' for 'Rune' type.")
-        }
-        var fs = parser(format)
-        return fs.fmtCharacter(this)
+        return formatRuneFast(this, fmt)
     }
 }
 
@@ -792,32 +774,15 @@ class FormatSpecifier {
         if (negative && val.size > 0 && val[0] == 45) {
             negative = false
         }
-        var prefix = ""
-        var len = val.size
-        if ((flags == Flags.Plus) && !negative) {
-            prefix = "+"
+        let flagByte: UInt8 = match (flags) {
+            case Flags.Minus => b'-'
+            case Flags.Plus => b'+'
+            case Flags.Sharp => b'#'
+            case Flags.Zero => b'0'
+            case Flags.NoFlag => 0u8
         }
-        if (flags == Flags.Zero) {
-            var sp = 0
-            if (negative) {
-                sp = width - len - 1
-            } else {
-                sp = width - len
-            }
-            var tmp = ""
-            if (sp > 0) {
-                for (_ in 0..sp) {
-                    tmp = tmp + "0"
-                }
-                prefix = tmp
-            }
-        }
-        val = prefix + val
-        if (negative) {
-            val = "-" + val
-        }
-        val = writePadding(val)
-        return val
+        let valRaw = unsafe { val.rawData() }
+        return finishFloatFormatFromBytes(valRaw, valRaw.size, negative, flagByte, width)
     }
 
     func fmtCharacter(arg: Rune): String {
@@ -834,22 +799,19 @@ class FormatSpecifier {
      * @since 0.17.4
      */
     private func writePadding(s: String): String {
-        var sCharArray = s.toRuneArray()
-        var result = ""
-        var pad = (flags == Flags.Minus)
-        var sp = width - sCharArray.size
-        if (sp > 0) {
-            var arr = Array<Rune>(sp, repeat: r' ')
-            var padString = String(arr)
-            if (!pad) {
-                result = padString + s
-            } else {
-                result = s + padString
-            }
-        } else {
-            result = s
+        var runeCount = 0
+        for (_ in s.runes()) {
+            runeCount++
         }
-        return result
+        let sp = width - runeCount
+        if (sp <= 0) {
+            return s
+        }
+        let raw = unsafe { s.rawData() }
+        let out = Array<Byte>(raw.size + sp, repeat: b' ')
+        let dst = if (flags == Flags.Minus) { 0 } else { sp }
+        raw.copyTo(out, 0, dst, raw.size)
+        return unsafe { String.withRawData(out) }
     }
 
     /*
@@ -937,6 +899,444 @@ class FormatSpecifier {
     }
 }
 
+private const FMT_DIGITS100: String = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+private let FMT_DIGITS100_BYTES: Array<Byte> = unsafe { FMT_DIGITS100.rawData() }
+private const FMT_HEX_LOWER: String = "0123456789abcdef"
+private let FMT_HEX_LOWER_BYTES: Array<Byte> = unsafe { FMT_HEX_LOWER.rawData() }
+private const FMT_HEX_UPPER: String = "0123456789ABCDEF"
+private let FMT_HEX_UPPER_BYTES: Array<Byte> = unsafe { FMT_HEX_UPPER.rawData() }
+
+private let FMT_POW10_U64: Array<UInt64> = [
+    1u64,
+    10u64,
+    100u64,
+    1_000u64,
+    10_000u64,
+    100_000u64,
+    1_000_000u64,
+    10_000_000u64,
+    100_000_000u64,
+    1_000_000_000u64,
+    10_000_000_000u64,
+    100_000_000_000u64,
+    1_000_000_000_000u64,
+    10_000_000_000_000u64,
+    100_000_000_000_000u64,
+    1_000_000_000_000_000u64,
+    10_000_000_000_000_000u64,
+    100_000_000_000_000_000u64,
+    1_000_000_000_000_000_000u64,
+    10_000_000_000_000_000_000u64
+]
+
+private let FMT_POW5_U64: Array<UInt64> = [
+    1u64,
+    5u64,
+    25u64,
+    125u64,
+    625u64,
+    3_125u64,
+    15_625u64,
+    78_125u64,
+    390_625u64,
+    1_953_125u64,
+    9_765_625u64,
+    48_828_125u64,
+    244_140_625u64,
+    1_220_703_125u64,
+    6_103_515_625u64,
+    30_517_578_125u64
+]
+
+@Frozen
+@OverflowWrapping
+private func fmtClz64(x: UInt64): Int64 {
+    var v = x
+    var n: Int64 = 0
+    if ((v & 0xFFFF_FFFF_0000_0000u64) == 0u64) {
+        n += 32
+        v <<= 32
+    }
+    if ((v & 0xFFFF_0000_0000_0000u64) == 0u64) {
+        n += 16
+        v <<= 16
+    }
+    if ((v & 0xFF00_0000_0000_0000u64) == 0u64) {
+        n += 8
+        v <<= 8
+    }
+    if ((v & 0xF000_0000_0000_0000u64) == 0u64) {
+        n += 4
+        v <<= 4
+    }
+    if ((v & 0xC000_0000_0000_0000u64) == 0u64) {
+        n += 2
+        v <<= 2
+    }
+    if ((v & 0x8000_0000_0000_0000u64) == 0u64) {
+        n += 1
+    }
+    return n
+}
+
+@Frozen
+@OverflowWrapping
+private func fmtUmul128(a: UInt64, b: UInt64): (UInt64, UInt64) {
+    let aLo = a & 0xFFFF_FFFFu64
+    let aHi = a >> 32
+    let bLo = b & 0xFFFF_FFFFu64
+    let bHi = b >> 32
+
+    let p00 = aLo * bLo
+    let p01 = aLo * bHi
+    let p10 = aHi * bLo
+    let p11 = aHi * bHi
+
+    let mid = (p00 >> 32) + (p01 & 0xFFFF_FFFFu64) + (p10 & 0xFFFF_FFFFu64)
+    let lo = (p00 & 0xFFFF_FFFFu64) | (mid << 32)
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    return (hi, lo)
+}
+
+@Frozen
+@OverflowWrapping
+private func decDigitCount(v: UInt64): Int64 {
+    if (v < 10_000u64) {
+        if (v < 100u64) {
+            return if (v < 10u64) { 1 } else { 2 }
+        }
+        return if (v < 1_000u64) { 3 } else { 4 }
+    }
+    if (v < 100_000_000u64) {
+        if (v < 1_000_000u64) {
+            return if (v < 100_000u64) { 5 } else { 6 }
+        }
+        return if (v < 10_000_000u64) { 7 } else { 8 }
+    }
+    if (v < 1_000_000_000_000u64) {
+        if (v < 10_000_000_000u64) {
+            return if (v < 1_000_000_000u64) { 9 } else { 10 }
+        }
+        return if (v < 100_000_000_000u64) { 11 } else { 12 }
+    }
+    if (v < 10_000_000_000_000_000u64) {
+        if (v < 100_000_000_000_000u64) {
+            return if (v < 10_000_000_000_000u64) { 13 } else { 14 }
+        }
+        return if (v < 1_000_000_000_000_000u64) { 15 } else { 16 }
+    }
+    if (v < 1_000_000_000_000_000_000u64) {
+        return if (v < 100_000_000_000_000_000u64) { 17 } else { 18 }
+    }
+    return if (v < 10_000_000_000_000_000_000u64) { 19 } else { 20 }
+}
+
+@Frozen
+@OverflowWrapping
+private func writeDecDigitsBackwards(buf: Array<Byte>, endPos: Int64, value: UInt64): Unit {
+    let tbl = FMT_DIGITS100_BYTES
+    var v = value
+    var p = endPos
+    unsafe {
+        while (v > 0xFFFF_FFFFu64) {
+            let q = v / 100u64
+            let r = Int64(v - q * 100u64) << 1
+            v = q
+            p -= 2
+            buf.setUnchecked(p, tbl.getUnchecked(r))
+            buf.setUnchecked(p + 1, tbl.getUnchecked(r + 1))
+        }
+        var v32 = UInt32(v)
+        while (v32 >= 100u32) {
+            let q = v32 / 100u32
+            let r = Int64(v32 - q * 100u32) << 1
+            v32 = q
+            p -= 2
+            buf.setUnchecked(p, tbl.getUnchecked(r))
+            buf.setUnchecked(p + 1, tbl.getUnchecked(r + 1))
+        }
+        if (v32 >= 10u32) {
+            let r = Int64(v32) << 1
+            buf.setUnchecked(p - 2, tbl.getUnchecked(r))
+            buf.setUnchecked(p - 1, tbl.getUnchecked(r + 1))
+        } else {
+            buf.setUnchecked(p - 1, b'0' + UInt8(v32))
+        }
+    }
+}
+
+@Frozen
+@OverflowWrapping
+private func writeFixedDecDigitsBackwards(buf: Array<Byte>, endPos: Int64, value: UInt64, count: Int64): UInt64 {
+    let tbl = FMT_DIGITS100_BYTES
+    var v = value
+    var p = endPos
+    var rem = count
+    unsafe {
+        while (rem >= 2 && v > 0xFFFF_FFFFu64) {
+            let q = v / 100u64
+            let r = Int64(v - q * 100u64) << 1
+            v = q
+            p -= 2
+            buf.setUnchecked(p, tbl.getUnchecked(r))
+            buf.setUnchecked(p + 1, tbl.getUnchecked(r + 1))
+            rem -= 2
+        }
+        if (v <= 0xFFFF_FFFFu64) {
+            var v32 = UInt32(v)
+            while (rem >= 2) {
+                let q = v32 / 100u32
+                let r = Int64(v32 - q * 100u32) << 1
+                v32 = q
+                p -= 2
+                buf.setUnchecked(p, tbl.getUnchecked(r))
+                buf.setUnchecked(p + 1, tbl.getUnchecked(r + 1))
+                rem -= 2
+            }
+            if (rem == 1) {
+                let q = v32 / 10u32
+                buf.setUnchecked(p - 1, b'0' + UInt8(v32 - q * 10u32))
+                v32 = q
+            }
+            return UInt64(v32)
+        }
+        if (rem == 1) {
+            let q = v / 10u64
+            buf.setUnchecked(p - 1, b'0' + UInt8(v - q * 10u64))
+            v = q
+        }
+        return v
+    }
+}
+
+@OverflowWrapping
+private func formatIntFast(arg: UInt64, isSigned: Bool, fmt: String, typeName: String): String {
+    let raw = unsafe { fmt.rawData() }
+    let n = raw.size
+    var idx = 0
+    var flagByte: UInt8 = 0u8
+    var width: Int64 = -1
+    var precision: Int64 = -1
+    var specByte: UInt8 = 0u8
+    var valid = true
+    unsafe {
+        let c0 = raw.getUnchecked(0)
+        if (c0 == b'-' || c0 == b'+' || c0 == b'#' || c0 == b'0') {
+            flagByte = c0
+            idx = 1
+        }
+        if (idx < n) {
+            let cw = raw.getUnchecked(idx)
+            if (cw >= b'1' && cw <= b'9') {
+                var w: Int64 = 0
+                while (idx < n) {
+                    let ch = raw.getUnchecked(idx)
+                    if (ch < b'0' || ch > b'9') {
+                        break
+                    }
+                    let d = Int64(ch - b'0')
+                    if (w > (Int64.Max - d) / 10) {
+                        valid = false
+                        break
+                    }
+                    w = w * 10 + d
+                    idx += 1
+                }
+                width = w
+            }
+        }
+        if (valid && idx < n && raw.getUnchecked(idx) == b'.') {
+            idx += 1
+            if (idx >= n) {
+                valid = false
+            } else {
+                let cp0 = raw.getUnchecked(idx)
+                if (cp0 < b'0' || cp0 > b'9') {
+                    valid = false
+                } else {
+                    var p: Int64 = 0
+                    while (idx < n) {
+                        let ch = raw.getUnchecked(idx)
+                        if (ch < b'0' || ch > b'9') {
+                            break
+                        }
+                        let d = Int64(ch - b'0')
+                        if (p > (Int64.Max - d) / 10) {
+                            valid = false
+                            break
+                        }
+                        p = p * 10 + d
+                        idx += 1
+                    }
+                    precision = p
+                }
+            }
+        }
+        if (valid && idx < n) {
+            let cs = raw.getUnchecked(idx)
+            if (cs == b'b' || cs == b'B' || cs == b'o' || cs == b'O' || cs == b'x' || cs == b'X') {
+                specByte = cs
+                idx += 1
+            }
+        }
+        if (idx != n) {
+            valid = false
+        }
+    }
+    if (!valid) {
+        if (!Verify(fmt).verifyIntFormatArg()) {
+            throw IllegalArgumentException(
+                "Wrong format string '" + escapeControlCharacters(fmt) + "' for '" + typeName + "' type.")
+        }
+        let fs = parser(fmt)
+        return fs.fmtInteger(arg, isSigned)
+    }
+    if (width > MAX_FORMAT_WIDTH) {
+        throw IllegalArgumentException("Format width ${width} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+    }
+
+    let negative = isSigned && Int64(arg) < 0
+    let magnitude = if (negative) { 0u64 - arg } else { arg }
+    let digitLen: Int64 = if (specByte == 0u8) {
+        decDigitCount(magnitude)
+    } else if (magnitude == 0u64) {
+        1
+    } else if (specByte == b'x' || specByte == b'X') {
+        (64 - fmtClz64(magnitude) + 3) >> 2
+    } else if (specByte == b'o' || specByte == b'O') {
+        (64 - fmtClz64(magnitude) + 2) / 3
+    } else {
+        64 - fmtClz64(magnitude)
+    }
+
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
+    }
+    let hasPrefix = flagByte == b'#' && specByte != 0u8
+    let extra = (if (signByte != 0u8) { 1 } else { 0 }) + (if (hasPrefix) { 2 } else { 0 })
+    let minDigits = if (flagByte == b'0' && precision == -1) { width - extra } else { precision }
+    let count = if (minDigits > digitLen) { minDigits } else { digitLen }
+    let body = count + extra
+    let size = if (width > body) { width } else { body }
+
+    let bytes = Array<Byte>(size, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { size - body }
+    unsafe {
+        if (signByte != 0u8) {
+            bytes.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        if (hasPrefix) {
+            bytes.setUnchecked(pos, b'0')
+            bytes.setUnchecked(pos + 1, specByte)
+            pos += 2
+        }
+        let zeros = count - digitLen
+        var z = 0
+        while (z < zeros) {
+            bytes.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeros
+        let endPos = pos + digitLen
+        if (specByte == 0u8) {
+            writeDecDigitsBackwards(bytes, endPos, magnitude)
+        } else if (specByte == b'x' || specByte == b'X') {
+            let hexTbl = if (specByte == b'X') { FMT_HEX_UPPER_BYTES } else { FMT_HEX_LOWER_BYTES }
+            var v = magnitude
+            var p = endPos
+            while (p > pos) {
+                p -= 1
+                bytes.setUnchecked(p, hexTbl.getUnchecked(Int64(v & 0xFu64)))
+                v >>= 4
+            }
+        } else if (specByte == b'o' || specByte == b'O') {
+            var v = magnitude
+            var p = endPos
+            while (p > pos) {
+                p -= 1
+                bytes.setUnchecked(p, b'0' + UInt8(v & 7u64))
+                v >>= 3
+            }
+        } else {
+            var v = magnitude
+            var p = endPos
+            while (p > pos) {
+                p -= 1
+                bytes.setUnchecked(p, b'0' + UInt8(v & 1u64))
+                v >>= 1
+            }
+        }
+    }
+    return unsafe { String.withRawData(bytes) }
+}
+
+private func formatRuneFast(arg: Rune, fmt: String): String {
+    let raw = unsafe { fmt.rawData() }
+    let n = raw.size
+    if (n == 0) {
+        return "${arg}"
+    }
+    var idx = 0
+    var leftAlign = false
+    var width: Int64 = -1
+    var valid = true
+    unsafe {
+        if (raw.getUnchecked(0) == b'-') {
+            leftAlign = true
+            idx = 1
+        }
+        if (idx < n) {
+            let c = raw.getUnchecked(idx)
+            if (c >= b'1' && c <= b'9') {
+                var w: Int64 = 0
+                while (idx < n) {
+                    let ch = raw.getUnchecked(idx)
+                    if (ch < b'0' || ch > b'9') {
+                        valid = false
+                        break
+                    }
+                    let d = Int64(ch - b'0')
+                    if (w > (Int64.Max - d) / 10) {
+                        valid = false
+                        break
+                    }
+                    w = w * 10 + d
+                    idx += 1
+                }
+                width = w
+            } else {
+                valid = false
+            }
+        }
+    }
+    if (!valid) {
+        var format = escapeControlCharacters(fmt)
+        if (!(Verify(fmt).verifyCharFormatArg())) {
+            throw IllegalArgumentException("Wrong format string '" + format + "' for 'Rune' type.")
+        }
+        var fs = parser(format)
+        return fs.fmtCharacter(arg)
+    }
+    if (width > MAX_FORMAT_WIDTH) {
+        throw IllegalArgumentException("Format width ${width} exceeds maximum allowed value ${MAX_FORMAT_WIDTH}.")
+    }
+    let s = "${arg}"
+    let sp = width - 1
+    if (sp <= 0) {
+        return s
+    }
+    let sRaw = unsafe { s.rawData() }
+    let out = Array<Byte>(sRaw.size + sp, repeat: b' ')
+    let dst = if (leftAlign) { 0 } else { sp }
+    sRaw.copyTo(out, 0, dst, sRaw.size)
+    return unsafe { String.withRawData(out) }
+}
+
 func finishFloatFormatFromBytes(
     valRaw: Array<UInt8>, valLen: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
     let signByte: UInt8 = if (negative) {
@@ -959,71 +1359,472 @@ func finishFloatFormatFromBytes(
     let totalLen = bodyLen + padSpaces
     let arr = Array<UInt8>(totalLen, repeat: b' ')
     var pos = if (flagByte == b'-') { 0 } else { padSpaces }
-    if (signByte != 0u8) {
-        arr[pos] = signByte
-        pos += 1
+    unsafe {
+        if (signByte != 0u8) {
+            arr.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        var z = 0
+        while (z < zeroCount) {
+            arr.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeroCount
     }
-    for (i in 0..zeroCount) {
-        arr[pos + i] = b'0'
-    }
-    pos += zeroCount
     valRaw.copyTo(arr, 0, pos, valLen)
     return unsafe { String.withRawData(arr) }
 }
 
-// For p <= 4 the 53-bit significand times 5^p fits in a UInt64.
-// Shifting by 1075 - exponent - p then rounds the exact scaled value once.
 @OverflowWrapping
-private func formatFixed(bits: UInt64, shift: Int64, prec: Int64, negative: Bool, flag: Byte, width: Int64): String {
-    let factor: UInt64 = match (prec) {
-        case 0 => 1
-        case 1 => 5
-        case 2 => 25
-        case 3 => 125
-        case _ => 625
+private func formatFixedFromUInt64(
+    rounded: UInt64, prec: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
     }
-    let scaled = ((bits & 0x000f_ffff_ffff_ffffu64) | (1u64 << 52)) * factor
-    var rounded = 0u64
-    if (shift < 64) {
-        rounded = scaled >> shift
-        let half = 1u64 << (shift - 1)
-        let rest = scaled & ((half << 1) - 1u64)
-        if (rest > half || (rest == half && (rounded & 1u64) != 0u64)) {
-            rounded++
+    let signLen = if (signByte != 0u8) { 1 } else { 0 }
+    let digitLen = decDigitCount(rounded)
+    if (prec == 0) {
+        var zeroCount = 0
+        if (flagByte == b'0') {
+            let sp = width - digitLen - (if (negative) { 1 } else { 0 })
+            if (sp > 0) {
+                zeroCount = sp
+            }
+        }
+        let bodyLen = signLen + zeroCount + digitLen
+        let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+        let out = Array<Byte>(bodyLen + padSpaces, repeat: b' ')
+        var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+        unsafe {
+            if (signByte != 0u8) {
+                out.setUnchecked(pos, signByte)
+                pos += 1
+            }
+            var z = 0
+            while (z < zeroCount) {
+                out.setUnchecked(pos + z, b'0')
+                z += 1
+            }
+            pos += zeroCount
+            writeDecDigitsBackwards(out, pos + digitLen, rounded)
+        }
+        return unsafe { String.withRawData(out) }
+    }
+
+    let wholeLen = if (digitLen > prec) { digitLen - prec } else { 1 }
+    let valLen = wholeLen + 1 + prec
+    var zeroCount = 0
+    if (flagByte == b'0') {
+        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        if (sp > 0) {
+            zeroCount = sp
         }
     }
-    let digits = rounded.toString()
-    let raw = unsafe { digits.rawData() }
-    if (prec == 0) {
-        return finishFloatFormatFromBytes(raw, raw.size, negative, flag, width)
-    }
-    let whole = if (raw.size > prec) { raw.size - prec } else { 1 }
-    let sign = negative || flag == b'+'
-    let body = whole + 1 + prec + (if (sign) { 1 } else { 0 })
-    let size = if (width > body) { width } else { body }
-    let out = Array<Byte>(size, repeat: b' ')
-    let start = if (flag == b'-') { 0 } else { size - body }
-    let dot = start + body - prec - 1
-    var pos = if (flag == b'0') { 0 } else { start }
-    if (sign) {
-        out[pos] = if (negative) { b'-' } else { b'+' }
-        pos++
-    }
-    out.slice(pos, dot - pos).fill(b'0')
-    out[dot] = b'.'
-    if (raw.size > prec) {
-        raw.copyTo(out, 0, dot - whole, whole)
-        raw.copyTo(out, whole, dot + 1, prec)
-    } else {
-        out.slice(dot + 1, prec - raw.size).fill(b'0')
-        raw.copyTo(out, 0, dot + 1 + prec - raw.size, raw.size)
+    let bodyLen = signLen + zeroCount + valLen
+    let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+    let out = Array<Byte>(bodyLen + padSpaces, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+    unsafe {
+        if (signByte != 0u8) {
+            out.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        var z = 0
+        while (z < zeroCount) {
+            out.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeroCount
+        let dot = pos + wholeLen
+        let wholePart = writeFixedDecDigitsBackwards(out, dot + 1 + prec, rounded, prec)
+        out.setUnchecked(dot, b'.')
+        writeDecDigitsBackwards(out, dot, wholePart)
     }
     return unsafe { String.withRawData(out) }
 }
 
-func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64, specByte: UInt8, isNaN: Bool): String {
-    let bits = arg.toBits()
-    var negative = ((bits >> 63) != 0u64) && !isNaN
+// Exact fixed-point %f formatting for prec in 0..15 when the rounded value fits in UInt64.
+// Returns "" when fallback to C formatter is needed.
+@OverflowWrapping
+private func tryFormatFixedFast(
+    bits: UInt64, prec: Int64, negative: Bool, flagByte: UInt8, width: Int64): String {
+    let exp = Int64((bits >> 52) & 0x7FFu64)
+    if (exp == 0x7FF) {
+        return ""
+    }
+    if (exp == 0) {
+        // Zero or subnormal (|x| < 2^-1022 < 10^-307): always rounds to 0 for prec <= 15.
+        return formatFixedFromUInt64(0u64, prec, negative, flagByte, width)
+    }
+    let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | (1u64 << 52)
+    let shift = 1075 - exp - prec
+    if (prec <= 4 && shift > 0) {
+        let factor: UInt64 = match (prec) {
+            case 0 => 1u64
+            case 1 => 5u64
+            case 2 => 25u64
+            case 3 => 125u64
+            case _ => 625u64
+        }
+        let scaled = m * factor
+        var rounded = 0u64
+        if (shift < 64) {
+            rounded = scaled >> shift
+            let half = 1u64 << (shift - 1)
+            let rest = scaled & ((half << 1) - 1u64)
+            if (rest > half || (rest == half && (rounded & 1u64) != 0u64)) {
+                rounded += 1u64
+            }
+        }
+        return formatFixedFromUInt64(rounded, prec, negative, flagByte, width)
+    }
+    let p5 = unsafe { FMT_POW5_U64.getUnchecked(prec) }
+    let pHi: UInt64
+    let pLo: UInt64
+    if (prec <= 13) {
+        // p5 <= 5^13 < 2^32, so only two 32x32->64 multiplies are needed
+        let mLo = m & 0xFFFF_FFFFu64
+        let mHi = m >> 32
+        let tLo = mLo * p5
+        let tHi = mHi * p5 + (tLo >> 32)
+        pLo = (tHi << 32) | (tLo & 0xFFFF_FFFFu64)
+        pHi = tHi >> 32
+    } else {
+        let (h, l) = fmtUmul128(m, p5)
+        pHi = h
+        pLo = l
+    }
+    var rounded: UInt64 = 0u64
+    if (shift > 0) {
+        if (shift >= 96) {
+            rounded = 0u64
+        } else if (shift > 64) {
+            let k = shift - 64
+            rounded = pHi >> k
+            let halfHi = 1u64 << (k - 1)
+            let remHi = pHi & ((1u64 << k) - 1u64)
+            if (remHi > halfHi || (remHi == halfHi && (pLo != 0u64 || (rounded & 1u64) != 0u64))) {
+                rounded += 1u64
+            }
+        } else if (shift == 64) {
+            rounded = pHi
+            if (pLo > 0x8000_0000_0000_0000u64 || (pLo == 0x8000_0000_0000_0000u64 && (rounded & 1u64) != 0u64)) {
+                rounded += 1u64
+            }
+        } else {
+            // 1 <= shift <= 63
+            if (pHi >= (1u64 << shift)) {
+                return ""
+            }
+            rounded = (pHi << (64 - shift)) | (pLo >> shift)
+            let half = 1u64 << (shift - 1)
+            let rem = pLo & ((1u64 << shift) - 1u64)
+            if (rem > half || (rem == half && (rounded & 1u64) != 0u64)) {
+                if (rounded == 0xFFFF_FFFF_FFFF_FFFFu64) {
+                    return ""
+                }
+                rounded += 1u64
+            }
+        }
+    } else if (shift == 0) {
+        if (pHi != 0u64) {
+            return ""
+        }
+        rounded = pLo
+    } else {
+        let lshift = -shift
+        if (lshift >= 64 || pHi != 0u64 || (pLo >> (64 - lshift)) != 0u64) {
+            return ""
+        }
+        rounded = pLo << lshift
+    }
+    return formatFixedFromUInt64(rounded, prec, negative, flagByte, width)
+}
+
+@OverflowWrapping
+private func formatScientificFromDigits(
+    digits: UInt64, nDigits: Int64, e10: Int64, expChar: UInt8,
+    negative: Bool, flagByte: UInt8, width: Int64): String {
+    let absExp = if (e10 < 0) { -e10 } else { e10 }
+    let expDigits = if (absExp >= 100) { 3 } else { 2 }
+    let hasDot = nDigits > 1
+    let valLen = nDigits + (if (hasDot) { 1 } else { 0 }) + 2 + expDigits
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
+    }
+    let signLen = if (signByte != 0u8) { 1 } else { 0 }
+    var zeroCount = 0
+    if (flagByte == b'0') {
+        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        if (sp > 0) {
+            zeroCount = sp
+        }
+    }
+    let bodyLen = signLen + zeroCount + valLen
+    let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+    let out = Array<Byte>(bodyLen + padSpaces, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+    let tbl = FMT_DIGITS100_BYTES
+    unsafe {
+        if (signByte != 0u8) {
+            out.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        var z = 0
+        while (z < zeroCount) {
+            out.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeroCount
+        if (hasDot) {
+            let fracCount = nDigits - 1
+            let lead = writeFixedDecDigitsBackwards(out, pos + 2 + fracCount, digits, fracCount)
+            out.setUnchecked(pos, b'0' + UInt8(lead))
+            out.setUnchecked(pos + 1, b'.')
+            pos += 2 + fracCount
+        } else {
+            out.setUnchecked(pos, b'0' + UInt8(digits))
+            pos += 1
+        }
+        out.setUnchecked(pos, expChar)
+        out.setUnchecked(pos + 1, if (e10 < 0) { b'-' } else { b'+' })
+        pos += 2
+        if (expDigits == 3) {
+            let h = absExp / 100
+            let rem = (absExp - h * 100) << 1
+            out.setUnchecked(pos, b'0' + UInt8(h))
+            out.setUnchecked(pos + 1, tbl.getUnchecked(rem))
+            out.setUnchecked(pos + 2, tbl.getUnchecked(rem + 1))
+        } else {
+            let rem = absExp << 1
+            out.setUnchecked(pos, tbl.getUnchecked(rem))
+            out.setUnchecked(pos + 1, tbl.getUnchecked(rem + 1))
+        }
+    }
+    return unsafe { String.withRawData(out) }
+}
+
+@OverflowWrapping
+private func formatGeneralFixedFromDigits(
+    digits: UInt64, nDigits: Int64, e10: Int64,
+    negative: Bool, flagByte: UInt8, width: Int64): String {
+    let valLen: Int64 = if (e10 >= nDigits - 1) {
+        e10 + 1
+    } else if (e10 >= 0) {
+        nDigits + 1
+    } else {
+        2 + (-e10 - 1) + nDigits
+    }
+    let signByte: UInt8 = if (negative) {
+        b'-'
+    } else if (flagByte == b'+') {
+        b'+'
+    } else {
+        0u8
+    }
+    let signLen = if (signByte != 0u8) { 1 } else { 0 }
+    var zeroCount = 0
+    if (flagByte == b'0') {
+        let sp = width - valLen - (if (negative) { 1 } else { 0 })
+        if (sp > 0) {
+            zeroCount = sp
+        }
+    }
+    let bodyLen = signLen + zeroCount + valLen
+    let padSpaces = if (width > bodyLen) { width - bodyLen } else { 0 }
+    let out = Array<Byte>(bodyLen + padSpaces, repeat: b' ')
+    var pos = if (flagByte == b'-') { 0 } else { padSpaces }
+    unsafe {
+        if (signByte != 0u8) {
+            out.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        var z = 0
+        while (z < zeroCount) {
+            out.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeroCount
+        if (e10 >= nDigits - 1) {
+            writeDecDigitsBackwards(out, pos + nDigits, digits)
+            let trail = e10 - (nDigits - 1)
+            var t = 0
+            while (t < trail) {
+                out.setUnchecked(pos + nDigits + t, b'0')
+                t += 1
+            }
+        } else if (e10 >= 0) {
+            let intCount = e10 + 1
+            let fracCount = nDigits - intCount
+            let intPart = writeFixedDecDigitsBackwards(out, pos + intCount + 1 + fracCount, digits, fracCount)
+            out.setUnchecked(pos + intCount, b'.')
+            writeDecDigitsBackwards(out, pos + intCount, intPart)
+        } else {
+            out.setUnchecked(pos, b'0')
+            out.setUnchecked(pos + 1, b'.')
+            let leadZeros = -e10 - 1
+            var lz = 0
+            while (lz < leadZeros) {
+                out.setUnchecked(pos + 2 + lz, b'0')
+                lz += 1
+            }
+            let _ = writeFixedDecDigitsBackwards(out, pos + 2 + leadZeros + nDigits, digits, nDigits)
+        }
+    }
+    return unsafe { String.withRawData(out) }
+}
+
+@OverflowWrapping
+private func scaleSigPow5(m64: UInt64, e2: Int64, q: Int64): (Bool, UInt64, UInt64, UInt64, Int64) {
+    if (q < FLOAT_POW5_MIN_EXP || q > FLOAT_POW5_MAX_EXP) {
+        return (false, 0u64, 0u64, 0u64, 0)
+    }
+    let b5 = (152170 * q) >> 16
+    let s = 10 - (e2 + q + b5)
+    if (s < 1 || s > 63) {
+        return (false, 0u64, 0u64, 0u64, 0)
+    }
+    let idx = q - FLOAT_POW5_MIN_EXP
+    let hi = unsafe { FLOAT_POW5_HI.getUnchecked(idx) }
+    let lo = unsafe { FLOAT_POW5_LO.getUnchecked(idx) }
+    var (u, l) = fmtUmul128(m64, hi)
+    if (lo != 0u64) {
+        let (mid, _) = fmtUmul128(m64, lo)
+        l = l + mid
+        if (l < mid) {
+            u += 1u64
+        }
+    }
+    let qInt = u >> s
+    let rem = u & ((1u64 << s) - 1u64)
+    return (true, qInt, rem, l, s)
+}
+
+@OverflowWrapping
+private func tryFormatSciOrGenFast(
+    bits: UInt64, prec: Int64, specByte: UInt8, negative: Bool, flagByte: UInt8, width: Int64): String {
+    let isGen = specByte == b'g' || specByte == b'G'
+    let expChar: UInt8 = if (specByte == b'E' || specByte == b'G') { b'E' } else { b'e' }
+    let sigDigits = if (isGen) {
+        if (prec == 0) { 1 } else { prec }
+    } else {
+        prec + 1
+    }
+    if (sigDigits > 16) {
+        return ""
+    }
+    let exp = Int64((bits >> 52) & 0x7FFu64)
+    if (exp == 0x7FF) {
+        return ""
+    }
+    if (exp == 0) {
+        if ((bits & 0x000F_FFFF_FFFF_FFFFu64) != 0u64) {
+            // Subnormal: defer to C fallback
+            return ""
+        }
+        // Exact +0.0 / -0.0
+        if (isGen) {
+            return formatFixedFromUInt64(0u64, 0, negative, flagByte, width)
+        }
+        return formatScientificFromDigits(0u64, sigDigits, 0, expChar, negative, flagByte, width)
+    }
+
+    let m = (bits & 0x000F_FFFF_FFFF_FFFFu64) | (1u64 << 52)
+    let m64 = m << 11
+    let e2 = exp - 1075
+    var e10 = ((exp - 1023) * 1262611) >> 22
+    let limitHi = unsafe { FMT_POW10_U64.getUnchecked(sigDigits) }
+    let limitLo = unsafe { FMT_POW10_U64.getUnchecked(sigDigits - 1) }
+
+    var q = (sigDigits - 1) - e10
+    var (ok, qInt, rem, l, s) = scaleSigPow5(m64, e2, q)
+    if (!ok) {
+        return ""
+    }
+    let isExactPow5Init = (q >= 0 && q <= 27)
+    let remMaskInit = (1u64 << s) - 1u64
+    if (!isExactPow5Init && rem == remMaskInit && l >= 0xFFFF_FFFF_FFFF_FFFEu64) {
+        return ""
+    }
+    if (qInt >= limitHi) {
+        e10 += 1
+        q -= 1
+        let (ok2, qInt2, rem2, l2, s2) = scaleSigPow5(m64, e2, q)
+        if (!ok2) {
+            return ""
+        }
+        qInt = qInt2
+        rem = rem2
+        l = l2
+        s = s2
+    } else if (qInt < limitLo) {
+        e10 -= 1
+        q += 1
+        let (ok2, qInt2, rem2, l2, s2) = scaleSigPow5(m64, e2, q)
+        if (!ok2) {
+            return ""
+        }
+        qInt = qInt2
+        rem = rem2
+        l = l2
+        s = s2
+    }
+    if (qInt < limitLo || qInt >= limitHi) {
+        return ""
+    }
+
+    let half = 1u64 << (s - 1)
+    let remMask = (1u64 << s) - 1u64
+    var rounded = qInt
+    if (q >= 0 && q <= 27) {
+        if (rem > half || (rem == half && (l != 0u64 || (rounded & 1u64) != 0u64))) {
+            rounded += 1u64
+        }
+    } else {
+        if ((rem == half && l <= 1u64) ||
+            (rem == half - 1u64 && l >= 0xFFFF_FFFF_FFFF_FFFEu64) ||
+            (rem == remMask && l >= 0xFFFF_FFFF_FFFF_FFFEu64)) {
+            return ""
+        }
+        if (rem > half || (rem == half && l >= 2u64)) {
+            rounded += 1u64
+        }
+    }
+    if (rounded >= limitHi) {
+        rounded = limitLo
+        e10 += 1
+    }
+
+    if (isGen) {
+        var d = rounded
+        var nDigits = sigDigits
+        while (nDigits > 1) {
+            let next = d / 10u64
+            if (d - next * 10u64 != 0u64) {
+                break
+            }
+            d = next
+            nDigits -= 1
+        }
+        if (e10 < -4 || e10 >= sigDigits) {
+            return formatScientificFromDigits(d, nDigits, e10, expChar, negative, flagByte, width)
+        }
+        return formatGeneralFixedFromDigits(d, nDigits, e10, negative, flagByte, width)
+    }
+    return formatScientificFromDigits(rounded, sigDigits, e10, expChar, negative, flagByte, width)
+}
+
+private func formatFloat64CFallback(
+    arg: Float64, negativeInit: Bool, flagByte: UInt8, width: Int64, prec: Int64, specByte: UInt8, isNaN: Bool): String {
+    var negative = negativeInit
     let u = if (negative) { -arg } else { arg }
     if (specByte == b'f' && prec == 6 && !isNaN) {
         let valStr = u.toString()
@@ -1033,12 +1834,6 @@ func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64,
             negative = false
         }
         return finishFloatFormatFromBytes(valRaw, valLen, negative, flagByte, width)
-    }
-    if (specByte == b'f' && prec <= 4) {
-        let shift = 1075 - Int64((bits >> 52) & 0x7ffu64) - prec
-        if (shift > 0) {
-            return formatFixed(bits, shift, prec, negative, flagByte, width)
-        }
     }
     var stackBuf: VArray<UInt8, $512> = VArray<UInt8, $512>(repeat: 0u8)
     let valLen = unsafe { CJ_FORMAT_Float64ToBuf(u, specByte, Int32(prec), inout stackBuf, 512) }
@@ -1068,16 +1863,130 @@ func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64,
     let totalLen = bodyLen + padSpaces
     let arr = Array<UInt8>(totalLen, repeat: b' ')
     var pos = if (flagByte == b'-') { 0 } else { padSpaces }
-    if (signByte != 0u8) {
-        arr[pos] = signByte
-        pos += 1
-    }
-    for (i in 0..zeroCount) {
-        arr[pos + i] = b'0'
-    }
-    pos += zeroCount
-    for (i in 0..valLen) {
-        arr[pos + i] = stackBuf[i]
+    unsafe {
+        if (signByte != 0u8) {
+            arr.setUnchecked(pos, signByte)
+            pos += 1
+        }
+        var z = 0
+        while (z < zeroCount) {
+            arr.setUnchecked(pos + z, b'0')
+            z += 1
+        }
+        pos += zeroCount
+        var i = 0
+        while (i < valLen) {
+            arr.setUnchecked(pos + i, stackBuf[i])
+            i += 1
+        }
     }
     return unsafe { String.withRawData(arr) }
+}
+
+private func formatFloat64Slow(arg: Float64, fmt: String): String {
+    var format = escapeControlCharacters(fmt)
+    if (!(Verify(fmt).verifyFloatFormatArg())) {
+        throw IllegalArgumentException("Wrong format string '" + format + "' for 'float' type.")
+    }
+    var fs = parser(format)
+    return fs.fmtFloat(arg)
+}
+
+@OverflowWrapping
+private func formatFixedSmall(bits: UInt64, shift: Int64, prec: Int64, negative: Bool, flag: Byte, width: Int64): String {
+    let factor: UInt64 = match (prec) {
+        case 0 => 1u64
+        case 1 => 5u64
+        case 2 => 25u64
+        case 3 => 125u64
+        case _ => 625u64
+    }
+    let scaled = ((bits & 0x000f_ffff_ffff_ffffu64) | (1u64 << 52)) * factor
+    var rounded = 0u64
+    if (shift < 64) {
+        rounded = scaled >> shift
+        let half = 1u64 << (shift - 1)
+        let rest = scaled & ((half << 1) - 1u64)
+        if (rest > half || (rest == half && (rounded & 1u64) != 0u64)) {
+            rounded += 1u64
+        }
+    }
+    let digits = rounded.toString()
+    let raw = unsafe { digits.rawData() }
+    if (prec == 0) {
+        if (!negative && flag != b'+' && width <= raw.size) {
+            return digits
+        }
+        return finishFloatFormatFromBytes(raw, raw.size, negative, flag, width)
+    }
+    let whole = if (raw.size > prec) { raw.size - prec } else { 1 }
+    let sign = negative || flag == b'+'
+    let body = whole + 1 + prec + (if (sign) { 1 } else { 0 })
+    let size = if (width > body) { width } else { body }
+    let out = Array<Byte>(size, repeat: b' ')
+    let start = if (flag == b'-') { 0 } else { size - body }
+    let dot = start + body - prec - 1
+    var pos = if (flag == b'0') { 0 } else { start }
+    if (sign) {
+        unsafe { out.setUnchecked(pos, if (negative) { b'-' } else { b'+' }) }
+        pos += 1
+    }
+    if (flag == b'0' || raw.size <= prec) {
+        var z = pos
+        while (z < dot) {
+            unsafe { out.setUnchecked(z, b'0') }
+            z += 1
+        }
+    }
+    unsafe { out.setUnchecked(dot, b'.') }
+    if (raw.size > prec) {
+        raw.copyTo(out, 0, dot - whole, whole)
+        raw.copyTo(out, whole, dot + 1, prec)
+    } else {
+        let lead = prec - raw.size
+        var z = 0
+        while (z < lead) {
+            unsafe { out.setUnchecked(dot + 1 + z, b'0') }
+            z += 1
+        }
+        raw.copyTo(out, 0, dot + 1 + lead, raw.size)
+    }
+    return unsafe { String.withRawData(out) }
+}
+
+func formatFloat64Fast(arg: Float64, flagByte: UInt8, width: Int64, prec: Int64, specByte: UInt8, isNaN: Bool): String {
+    let bits = arg.toBits()
+    var negative = ((bits >> 63) != 0u64) && !isNaN
+    if (!isNaN) {
+        if (specByte == b'f') {
+            if (prec == 6) {
+                let u = if (negative) { -arg } else { arg }
+                let valStr = u.toString()
+                let valRaw = unsafe { valStr.rawData() }
+                let valLen = valRaw.size
+                if (negative && valLen > 0 && valRaw[0] == b'-') {
+                    negative = false
+                }
+                return finishFloatFormatFromBytes(valRaw, valLen, negative, flagByte, width)
+            }
+            if (prec <= 4) {
+                let shift = 1075 - Int64((bits >> 52) & 0x7ffu64) - prec
+                if (shift > 0) {
+                    return formatFixedSmall(bits, shift, prec, negative, flagByte, width)
+                }
+            }
+            if (prec <= 15) {
+                let res = tryFormatFixedFast(bits, prec, negative, flagByte, width)
+                if (!res.isEmpty()) {
+                    return res
+                }
+            }
+        } else if (prec <= 15) {
+            let res = tryFormatSciOrGenFast(bits, prec, specByte, negative, flagByte, width)
+            if (!res.isEmpty()) {
+                return res
+            }
+        }
+    }
+    return formatFloat64CFallback(arg, negative, flagByte, width, prec, specByte, isNaN)
 }

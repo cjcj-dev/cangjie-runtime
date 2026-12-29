@@ -8,6 +8,8 @@
 
 package std.net
 
+import std.sync.*
+
 // here we have generic type parameter: it's important to keep it
 // as we abuse generic instantiation to avoid virtual invocations
 interface PlatformSocket<Self> where Self <: PlatformSocket<Self> {
@@ -103,6 +105,10 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
     private var remoteAddress_ = ExternallyLockedLazy<?SocketAddress, SocketHolder<NS>>()
     private var localAddress_ = ExternallyLockedLazy<?SocketAddress, SocketHolder<NS>>()
 
+    // Lock-free cache for connected remoteAddress to avoid read-lock acquisition on hot paths.
+    // Populated and cleared exclusively under addressLock.writeMutex.
+    private let cachedRemoteAddress = AtomicOptionReference<SocketAddress>()
+
     private SocketCommon(
         private let holder: SocketHolder<NS>,
         let kind: AddressFamily
@@ -163,13 +169,47 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
      */
     mut prop remoteAddress: ?SocketAddress {
         get() {
-            checkNotClosed()
+            let s = holder.state
+            s.ensureNotClosed()
+            if (s.connected) {
+                if (let Some(addr) <- cachedRemoteAddress.load()) {
+                    return addr
+                }
+                return computeConnectedRemoteAddress()
+            }
             remoteAddress_.compute(addressLock, holder, lazyRemoteAddress)
         }
         set(newAddress) {
             checkNotClosed()
             checkNotConnected()
-            remoteAddress_.putValue(addressLock, newAddress)
+            addressLock.writeMutex.lock()
+            cachedRemoteAddress.store(None)
+            remoteAddress_.directValue = newAddress
+            addressLock.writeMutex.unlock()
+        }
+    }
+
+    private func computeConnectedRemoteAddress(): ?SocketAddress {
+        addressLock.writeMutex.lock()
+        try {
+            if (let Some(existing) <- remoteAddress_.directValue) {
+                if (holder.state.connected) {
+                    if (let Some(addr) <- existing) {
+                        cachedRemoteAddress.store(addr)
+                    }
+                }
+                return existing
+            }
+            let newValue = lazyRemoteAddress(holder)
+            remoteAddress_.directValue = newValue
+            if (holder.state.connected) {
+                if (let Some(addr) <- newValue) {
+                    cachedRemoteAddress.store(addr)
+                }
+            }
+            return newValue
+        } finally {
+            addressLock.writeMutex.unlock()
         }
     }
 
@@ -354,6 +394,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
 
     // should be only invoked under addressLock
     private func connectImpl(socket: NS, state: SocketState, timeout: ?Duration): Unit {
+        cachedRemoteAddress.store(None)
         let address = remoteAddress_.directValue |> unwrapOption |> getOrFail<SocketAddress> {
             SocketException("No address specified to connect to.")
         }
@@ -375,6 +416,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
         holder.markConnected()
         localAddress_.clearWithoutLock()
         remoteAddress_.clearWithoutLock()
+        cachedRemoteAddress.store(None)
     }
 
     func disconnect(): Unit {
@@ -388,9 +430,11 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
                 addressLock.writeMutex.lock() // we need this because we are touching local/remote address
                 try {
                     let local = populateLocalAddressUnderLock(socket)
+                    cachedRemoteAddress.store(None)
                     socket.disconnect()
                     holder.unmarkConnected()
                     remoteAddress_.clearWithoutLock()
+                    cachedRemoteAddress.store(None)
 
                     if (let Some(before) <- local) {
                         restoreLocalAddress(socket, before)
@@ -592,7 +636,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
                 } ?? return "closing"
             }
             if (holder.state.connected) {
-                remote = (remoteAddress_.directValue |> unwrapOption) ?? holder.use<?SocketAddress> {
+                remote = cachedRemoteAddress.load() ?? (remoteAddress_.directValue |> unwrapOption) ?? holder.use<?SocketAddress> {
                     socket, _ => socket.detectRemoteAddress()
                 } ?? return "closing"
             }

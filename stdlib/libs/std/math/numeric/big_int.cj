@@ -878,11 +878,12 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
         var exponent = n
         while (exponent != 0) {
             if ((exponent & 1) == 1) {
-                // modify resultInt and resultArr in situ
                 (resultInt, resultArr) = mul(resultInt, resultArr, powerInt, powerArr)
             }
-            (powerInt, powerArr) = mul(powerInt, powerArr, powerInt, powerArr)
             exponent = exponent >> 1
+            if (exponent != 0) {
+                (powerInt, powerArr) = sqr(powerInt, powerArr)
+            }
         }
         return BigInt(resultInt, resultArr, isNeg)
     }
@@ -919,21 +920,40 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
         if (int == 1 && intArr.size == 0) {
             return BigInt(1, EMPTY_ARRAY, isNeg)
         }
+        var (powerInt, powerArr) = modOption(int, intArr, m)
+        if (powerInt == 0 && powerArr.size == 0) {
+            return BigInt(0, EMPTY_ARRAY, false)
+        }
+        if (let Some(m_) <- m) {
+            if (m_.intArr.size > 0 && (m_.int & 1u64) == 1u64) {
+                let (rInt, rArr) = modPowMontgomery(powerInt, powerArr, n.int, n.intArr, m_.int, m_.intArr)
+                if (rInt == 0 && rArr.size == 0) {
+                    return BigInt(0, EMPTY_ARRAY, false)
+                }
+                return BigInt(rInt, rArr, isNeg)
+            }
+        }
+        let totalBits = absBitLen(n.int, n.intArr)
         var resultInt: UInt64 = 1
         var resultArr: Array<UInt32> = EMPTY_ARRAY
-        var (powerInt, powerArr) = modOption(int, intArr, m)
-        var eInt = n.int
-        var eArr = n.intArr.clone()
-        while (eInt != 0 || eArr.size != 0) {
-            if ((eInt & 1) == 1) {
-                // modify resultInt and resultArr in situ
+        var bit = 0
+        while (bit < totalBits) {
+            if (getAbsBit(n.int, n.intArr, bit)) {
                 (resultInt, resultArr) = mul(resultInt, resultArr, powerInt, powerArr)
                 (resultInt, resultArr) = modOption(resultInt, resultArr, m)
             }
-            (powerInt, powerArr) = mul(powerInt, powerArr, powerInt, powerArr)
-            (powerInt, powerArr) = modOption(powerInt, powerArr, m)
-            (eInt, eArr) = divBy2Insitu(eInt, eArr)
-            eArr = normalize(eArr)
+            bit += 1
+            if (bit < totalBits) {
+                (powerInt, powerArr) = sqr(powerInt, powerArr)
+                (powerInt, powerArr) = modOption(powerInt, powerArr, m)
+                if (powerInt == 0 && powerArr.size == 0) {
+                    // Remaining bits will multiply or keep 0 as power; if any higher bit is set, result becomes 0.
+                    return BigInt(0, EMPTY_ARRAY, false)
+                }
+            }
+        }
+        if (resultInt == 0 && resultArr.size == 0) {
+            return BigInt(0, EMPTY_ARRAY, false)
         }
         return BigInt(resultInt, resultArr, isNeg)
     }
@@ -3688,6 +3708,756 @@ func mulBigByUInt64(bigInt: UInt64, bigArr: Array<UInt32>, s: UInt64): (UInt64, 
     return (rInt, normalize(rArr[..n]))
 }
 
+private const KARATSUBA_ENTRY_THRESHOLD: Int64 = 72
+private const KARATSUBA_MUL_THRESHOLD: Int64 = 40
+private const KARATSUBA_SQR_THRESHOLD: Int64 = 44
+
+@OverflowWrapping
+private func absBitLen(vInt: UInt64, vArr: Array<UInt32>): Int64 {
+    if (vArr.size == 0) {
+        if (vInt == 0u64) {
+            return 0
+        }
+        return Int64(64 - leadingZeros(vInt))
+    }
+    let top = unsafe { vArr.getUnchecked(vArr.size - 1) }
+    return 64 + 32 * vArr.size - Int64(leadingZeros(top))
+}
+
+@OverflowWrapping
+private func getAbsBit(vInt: UInt64, vArr: Array<UInt32>, bit: Int64): Bool {
+    if (bit < 64) {
+        return ((vInt >> UInt64(bit)) & 1u64) != 0u64
+    }
+    let limbIdx = (bit - 64) >> 5
+    if (limbIdx >= vArr.size) {
+        return false
+    }
+    let limbBit = UInt32((bit - 64) & 31)
+    return ((unsafe { vArr.getUnchecked(limbIdx) } >> limbBit) & 1u32) != 0u32
+}
+
+@OverflowWrapping
+private func getAbsBits4(vInt: UInt64, vArr: Array<UInt32>, highBit: Int64, width: Int64): Int64 {
+    var acc: Int64 = 0
+    var i = 0
+    while (i < width) {
+        acc = (acc << 1) | (if (getAbsBit(vInt, vArr, highBit - i)) { 1 } else { 0 })
+        i += 1
+    }
+    return acc
+}
+
+@OverflowWrapping
+private func packToLimbs(vInt: UInt64, vArr: Array<UInt32>, totalLen: Int64): Array<UInt32> {
+    let dst = Array<UInt32>(totalLen, repeat: 0u32)
+    unsafe {
+        if (totalLen > 0) {
+            dst.setUnchecked(0, UInt32(vInt))
+        }
+        if (totalLen > 1) {
+            dst.setUnchecked(1, UInt32(vInt >> 32))
+        }
+        let copyLen = if (vArr.size < totalLen - 2) { vArr.size } else { totalLen - 2 }
+        if (copyLen > 0) {
+            vArr.copyTo(dst, 0, 2, copyLen)
+        }
+    }
+    return dst
+}
+
+@OverflowWrapping
+private func unpackFromLimbs(limbs: Array<UInt32>, len: Int64): (UInt64, Array<UInt32>) {
+    var eff = len
+    unsafe {
+        while (eff > 0 && limbs.getUnchecked(eff - 1) == 0u32) {
+            eff -= 1
+        }
+        if (eff == 0) {
+            return (0u64, EMPTY_ARRAY)
+        }
+        let lo = UInt64(limbs.getUnchecked(0))
+        let hi = if (eff > 1) { UInt64(limbs.getUnchecked(1)) } else { 0u64 }
+        let rInt = lo | (hi << 32)
+        if (eff <= 2) {
+            return (rInt, EMPTY_ARRAY)
+        }
+        let arrLen = eff - 2
+        let rArr = Array<UInt32>(arrLen, repeat: 0u32)
+        limbs.copyTo(rArr, 2, 0, arrLen)
+        return (rInt, rArr)
+    }
+}
+
+@OverflowWrapping
+private func zeroLimbs(buf: Array<UInt32>, off: Int64, len: Int64): Unit {
+    unsafe {
+        var i = 0
+        while (i < len) {
+            buf.setUnchecked(off + i, 0u32)
+            i += 1
+        }
+    }
+}
+
+@OverflowWrapping
+private func trimLimbLen(a: Array<UInt32>, off: Int64, len: Int64): Int64 {
+    var n = len
+    unsafe {
+        while (n > 0 && a.getUnchecked(off + n - 1) == 0u32) {
+            n -= 1
+        }
+    }
+    return n
+}
+
+// Fused 2-limb outer schoolbook accumulate into rArr at offset `index`
+@OverflowWrapping
+private func mulBy2UInt32InSitu(
+    rArr: Array<UInt32>, multiplicand: Array<UInt32>, s0: UInt64, s1: UInt64, index: Int64): Unit {
+    let len = multiplicand.size
+    var c0: UInt64 = 0u64
+    var c1: UInt64 = 0u64
+    unsafe {
+        var i = 0
+        while (i < len) {
+            let av = UInt64(multiplicand.getUnchecked(i))
+            let p0 = av * s0
+            let p1 = av * s1
+            let t0 = (p0 & 0xFFFF_FFFFu64) + UInt64(rArr.getUnchecked(index + i)) + c0
+            rArr.setUnchecked(index + i, UInt32(t0))
+            c0 = c1 + (p0 >> 32) + (p1 & 0xFFFF_FFFFu64) + (t0 >> 32)
+            c1 = p1 >> 32
+            i += 1
+        }
+        let r0 = UInt64(rArr.getUnchecked(index + len)) + (c0 & 0xFFFF_FFFFu64)
+        rArr.setUnchecked(index + len, UInt32(r0))
+        var carry = c1 + (c0 >> 32) + (r0 >> 32)
+        var k = index + len + 1
+        while (carry != 0u64) {
+            let sum = UInt64(rArr.getUnchecked(k)) + carry
+            rArr.setUnchecked(k, UInt32(sum))
+            carry = sum >> 32
+            k += 1
+        }
+    }
+}
+
+// Flat-limb schoolbook multiply: out[outOff .. outOff + aLen + bLen] = a * b
+@OverflowWrapping
+private func mulLimbsSchoolbook(
+    a: Array<UInt32>, aOff: Int64, aLen: Int64,
+    b: Array<UInt32>, bOff: Int64, bLen: Int64,
+    out: Array<UInt32>, outOff: Int64): Unit {
+    zeroLimbs(out, outOff, aLen + bLen)
+    if (aLen == 0 || bLen == 0) {
+        return
+    }
+    var x = a
+    var xOff = aOff
+    var xLen = aLen
+    var y = b
+    var yOff = bOff
+    var yLen = bLen
+    if (xLen < yLen) {
+        x = b
+        xOff = bOff
+        xLen = bLen
+        y = a
+        yOff = aOff
+        yLen = aLen
+    }
+    unsafe {
+        var j = 0
+        while (j + 2 <= yLen) {
+            let s0 = UInt64(y.getUnchecked(yOff + j))
+            let s1 = UInt64(y.getUnchecked(yOff + j + 1))
+            if ((s0 | s1) != 0u64) {
+                var c0: UInt64 = 0u64
+                var c1: UInt64 = 0u64
+                let dst = outOff + j
+                var i = 0
+                while (i < xLen) {
+                    let av = UInt64(x.getUnchecked(xOff + i))
+                    let p0 = av * s0
+                    let p1 = av * s1
+                    let t0 = (p0 & 0xFFFF_FFFFu64) + UInt64(out.getUnchecked(dst + i)) + c0
+                    out.setUnchecked(dst + i, UInt32(t0))
+                    c0 = c1 + (p0 >> 32) + (p1 & 0xFFFF_FFFFu64) + (t0 >> 32)
+                    c1 = p1 >> 32
+                    i += 1
+                }
+                let r0 = UInt64(out.getUnchecked(dst + xLen)) + (c0 & 0xFFFF_FFFFu64)
+                out.setUnchecked(dst + xLen, UInt32(r0))
+                var carry = c1 + (c0 >> 32) + (r0 >> 32)
+                var k = dst + xLen + 1
+                while (carry != 0u64) {
+                    let sum = UInt64(out.getUnchecked(k)) + carry
+                    out.setUnchecked(k, UInt32(sum))
+                    carry = sum >> 32
+                    k += 1
+                }
+            }
+            j += 2
+        }
+        if (j < yLen) {
+            let s0 = UInt64(y.getUnchecked(yOff + j))
+            if (s0 != 0u64) {
+                var carry: UInt64 = 0u64
+                let dst = outOff + j
+                var i = 0
+                while (i < xLen) {
+                    let prod = UInt64(x.getUnchecked(xOff + i)) * s0 + UInt64(out.getUnchecked(dst + i)) + carry
+                    out.setUnchecked(dst + i, UInt32(prod))
+                    carry = prod >> 32
+                    i += 1
+                }
+                var k = dst + xLen
+                while (carry != 0u64) {
+                    let sum = UInt64(out.getUnchecked(k)) + carry
+                    out.setUnchecked(k, UInt32(sum))
+                    carry = sum >> 32
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+// Flat-limb schoolbook square: out[outOff .. outOff + 2 * aLen] = a^2
+@OverflowWrapping
+private func sqrLimbsSchoolbook(
+    a: Array<UInt32>, aOff: Int64, aLen: Int64,
+    out: Array<UInt32>, outOff: Int64): Unit {
+    let outLen = aLen << 1
+    zeroLimbs(out, outOff, outLen)
+    if (aLen == 0) {
+        return
+    }
+    unsafe {
+        // Step 1: accumulate strictly off-diagonal products a[i] * a[j] (j > i) once
+        var i = 0
+        while (i < aLen - 1) {
+            let ai = UInt64(a.getUnchecked(aOff + i))
+            if (ai != 0u64) {
+                var carry: UInt64 = 0u64
+                var j = i + 1
+                var dst = outOff + (i << 1) + 1
+                while (j < aLen) {
+                    let prod = ai * UInt64(a.getUnchecked(aOff + j)) + UInt64(out.getUnchecked(dst)) + carry
+                    out.setUnchecked(dst, UInt32(prod))
+                    carry = prod >> 32
+                    j += 1
+                    dst += 1
+                }
+                while (carry != 0u64) {
+                    let sum = UInt64(out.getUnchecked(dst)) + carry
+                    out.setUnchecked(dst, UInt32(sum))
+                    carry = sum >> 32
+                    dst += 1
+                }
+            }
+            i += 1
+        }
+        // Step 2: double the off-diagonal sum (shift left by 1 bit)
+        var shiftCarry: UInt32 = 0u32
+        var k = 0
+        while (k < outLen) {
+            let v = out.getUnchecked(outOff + k)
+            out.setUnchecked(outOff + k, (v << 1) | shiftCarry)
+            shiftCarry = v >> 31
+            k += 1
+        }
+        // Step 3: add diagonal squares a[i]^2
+        var carry: UInt64 = 0u64
+        i = 0
+        while (i < aLen) {
+            let av = UInt64(a.getUnchecked(aOff + i))
+            let sq = av * av
+            let dst = outOff + (i << 1)
+            let lo = UInt64(out.getUnchecked(dst)) + (sq & 0xFFFF_FFFFu64) + carry
+            out.setUnchecked(dst, UInt32(lo))
+            let hi = UInt64(out.getUnchecked(dst + 1)) + (sq >> 32) + (lo >> 32)
+            out.setUnchecked(dst + 1, UInt32(hi))
+            carry = hi >> 32
+            i += 1
+        }
+    }
+}
+
+// dst[dstOff ..] = a[aOff .. aOff + aLen] + b[bOff .. bOff + bLen] (requires aLen >= bLen)
+// Returns exact limb length (<= aLen + 1).
+@OverflowWrapping
+private func addLimbsTo(
+    a: Array<UInt32>, aOff: Int64, aLen: Int64,
+    b: Array<UInt32>, bOff: Int64, bLen: Int64,
+    dst: Array<UInt32>, dstOff: Int64): Int64 {
+    var carry: UInt64 = 0u64
+    unsafe {
+        var i = 0
+        while (i < bLen) {
+            let sum = UInt64(a.getUnchecked(aOff + i)) + UInt64(b.getUnchecked(bOff + i)) + carry
+            dst.setUnchecked(dstOff + i, UInt32(sum))
+            carry = sum >> 32
+            i += 1
+        }
+        while (i < aLen) {
+            let sum = UInt64(a.getUnchecked(aOff + i)) + carry
+            dst.setUnchecked(dstOff + i, UInt32(sum))
+            carry = sum >> 32
+            i += 1
+        }
+        if (carry != 0u64) {
+            dst.setUnchecked(dstOff + aLen, UInt32(carry))
+            return aLen + 1
+        }
+    }
+    return aLen
+}
+
+// acc[accOff .. accOff + accLen] -= sub[subOff .. subOff + subLen] (requires acc >= sub)
+@OverflowWrapping
+private func subLimbsInPlace(
+    acc: Array<UInt32>, accOff: Int64, accLen: Int64,
+    sub: Array<UInt32>, subOff: Int64, subLen: Int64): Unit {
+    var borrow: Int64 = 0
+    unsafe {
+        var i = 0
+        while (i < subLen) {
+            let diff = Int64(acc.getUnchecked(accOff + i)) - Int64(sub.getUnchecked(subOff + i)) - borrow
+            if (diff < 0) {
+                acc.setUnchecked(accOff + i, UInt32(diff + 0x1_0000_0000))
+                borrow = 1
+            } else {
+                acc.setUnchecked(accOff + i, UInt32(diff))
+                borrow = 0
+            }
+            i += 1
+        }
+        while (borrow != 0 && i < accLen) {
+            let v = acc.getUnchecked(accOff + i)
+            if (v == 0u32) {
+                acc.setUnchecked(accOff + i, 0xFFFF_FFFFu32)
+            } else {
+                acc.setUnchecked(accOff + i, v - 1u32)
+                borrow = 0
+            }
+            i += 1
+        }
+    }
+}
+
+// dst[dstOff .. dstOff + dstLimit] += add[addOff .. addOff + addLen]
+@OverflowWrapping
+private func addLimbsInPlace(
+    dst: Array<UInt32>, dstOff: Int64, dstLimit: Int64,
+    add: Array<UInt32>, addOff: Int64, addLen: Int64): Unit {
+    var carry: UInt64 = 0u64
+    unsafe {
+        var i = 0
+        while (i < addLen) {
+            let sum = UInt64(dst.getUnchecked(dstOff + i)) + UInt64(add.getUnchecked(addOff + i)) + carry
+            dst.setUnchecked(dstOff + i, UInt32(sum))
+            carry = sum >> 32
+            i += 1
+        }
+        while (carry != 0u64 && i < dstLimit) {
+            let sum = UInt64(dst.getUnchecked(dstOff + i)) + carry
+            dst.setUnchecked(dstOff + i, UInt32(sum))
+            carry = sum >> 32
+            i += 1
+        }
+    }
+}
+
+// Karatsuba multiply on flat limb arrays with preallocated scratch.
+// Writes exact aLen + bLen limbs into out[outOff .. outOff + aLen + bLen].
+@OverflowWrapping
+private func mulLimbsKaratsuba(
+    a: Array<UInt32>, aOff: Int64, aLen: Int64,
+    b: Array<UInt32>, bOff: Int64, bLen: Int64,
+    out: Array<UInt32>, outOff: Int64,
+    scratch: Array<UInt32>, scratchOff: Int64): Unit {
+    let aEff = trimLimbLen(a, aOff, aLen)
+    let bEff = trimLimbLen(b, bOff, bLen)
+    if (aEff == 0 || bEff == 0) {
+        zeroLimbs(out, outOff, aLen + bLen)
+        return
+    }
+    if (aEff + bEff < aLen + bLen) {
+        zeroLimbs(out, outOff + aEff + bEff, (aLen + bLen) - (aEff + bEff))
+    }
+    var x = a
+    var xOff = aOff
+    var xLen = aEff
+    var y = b
+    var yOff = bOff
+    var yLen = bEff
+    if (xLen < yLen) {
+        x = b
+        xOff = bOff
+        xLen = bEff
+        y = a
+        yOff = aOff
+        yLen = aEff
+    }
+    if (yLen < KARATSUBA_MUL_THRESHOLD) {
+        mulLimbsSchoolbook(x, xOff, xLen, y, yOff, yLen, out, outOff)
+        return
+    }
+    // Chunked Karatsuba when operands are unbalanced (xLen >= 2 * yLen - 1)
+    if (xLen >= (yLen << 1) - 1) {
+        mulLimbsKaratsuba(x, xOff, yLen, y, yOff, yLen, out, outOff, scratch, scratchOff)
+        let firstLen = yLen << 1
+        if (firstLen < xLen + yLen) {
+            zeroLimbs(out, outOff + firstLen, (xLen + yLen) - firstLen)
+        }
+        var pos = yLen
+        while (pos < xLen) {
+            let chunkLen = if (xLen - pos < yLen) { xLen - pos } else { yLen }
+            let prodLen = chunkLen + yLen
+            mulLimbsKaratsuba(
+                x, xOff + pos, chunkLen,
+                y, yOff, yLen,
+                scratch, scratchOff,
+                scratch, scratchOff + prodLen)
+            let effProd = trimLimbLen(scratch, scratchOff, prodLen)
+            if (effProd > 0) {
+                addLimbsInPlace(out, outOff + pos, (xLen + yLen) - pos, scratch, scratchOff, effProd)
+            }
+            pos += chunkLen
+        }
+        return
+    }
+
+    // Balanced Karatsuba: xLen <= 2 * yLen - 2, so half = (xLen + 1) >> 1 satisfies 1 <= x1Len, y1Len <= half
+    let half = (xLen + 1) >> 1
+    let x1Len = xLen - half
+    let y1Len = yLen - half
+
+    // Z0 = X0 * Y0 -> out[outOff .. outOff + 2*half]
+    mulLimbsKaratsuba(x, xOff, half, y, yOff, half, out, outOff, scratch, scratchOff)
+    // Z2 = X1 * Y1 -> out[outOff + 2*half .. outOff + xLen + yLen]
+    mulLimbsKaratsuba(x, xOff + half, x1Len, y, yOff + half, y1Len, out, outOff + (half << 1), scratch, scratchOff)
+
+    // Sa = X0 + X1, Sb = Y0 + Y1
+    let sumStride = half + 1
+    let saOff = scratchOff
+    let sbOff = scratchOff + sumStride
+    let pOff = scratchOff + (sumStride << 1)
+    let nextScratch = pOff + (sumStride << 1)
+
+    let saLen = addLimbsTo(x, xOff, half, x, xOff + half, x1Len, scratch, saOff)
+    let sbLen = addLimbsTo(y, yOff, half, y, yOff + half, y1Len, scratch, sbOff)
+
+    // P = Sa * Sb
+    let pLen = saLen + sbLen
+    mulLimbsKaratsuba(scratch, saOff, saLen, scratch, sbOff, sbLen, scratch, pOff, scratch, nextScratch)
+
+    // Z1 = P - Z0 - Z2 (guaranteed non-negative)
+    let z0Eff = trimLimbLen(out, outOff, half << 1)
+    if (z0Eff > 0) {
+        subLimbsInPlace(scratch, pOff, pLen, out, outOff, z0Eff)
+    }
+    let z2Eff = trimLimbLen(out, outOff + (half << 1), x1Len + y1Len)
+    if (z2Eff > 0) {
+        subLimbsInPlace(scratch, pOff, pLen, out, outOff + (half << 1), z2Eff)
+    }
+
+    // out += Z1 * B^half
+    let z1Eff = trimLimbLen(scratch, pOff, pLen)
+    if (z1Eff > 0) {
+        addLimbsInPlace(out, outOff + half, (xLen + yLen) - half, scratch, pOff, z1Eff)
+    }
+}
+
+// Karatsuba squaring on flat limb arrays with preallocated scratch.
+@OverflowWrapping
+private func sqrLimbsKaratsuba(
+    a: Array<UInt32>, aOff: Int64, aLen: Int64,
+    out: Array<UInt32>, outOff: Int64,
+    scratch: Array<UInt32>, scratchOff: Int64): Unit {
+    let aEff = trimLimbLen(a, aOff, aLen)
+    if (aEff == 0) {
+        zeroLimbs(out, outOff, aLen << 1)
+        return
+    }
+    if (aEff < aLen) {
+        zeroLimbs(out, outOff + (aEff << 1), (aLen - aEff) << 1)
+    }
+    if (aEff < KARATSUBA_SQR_THRESHOLD) {
+        sqrLimbsSchoolbook(a, aOff, aEff, out, outOff)
+        return
+    }
+    let half = (aEff + 1) >> 1
+    let a1Len = aEff - half
+
+    // Z0 = A0^2 -> out[outOff .. outOff + 2*half]
+    sqrLimbsKaratsuba(a, aOff, half, out, outOff, scratch, scratchOff)
+    // Z2 = A1^2 -> out[outOff + 2*half .. outOff + 2*aEff]
+    sqrLimbsKaratsuba(a, aOff + half, a1Len, out, outOff + (half << 1), scratch, scratchOff)
+
+    let sumStride = half + 1
+    let saOff = scratchOff
+    let pOff = scratchOff + sumStride
+    let nextScratch = pOff + (sumStride << 1)
+
+    let saLen = addLimbsTo(a, aOff, half, a, aOff + half, a1Len, scratch, saOff)
+    let pLen = saLen << 1
+    sqrLimbsKaratsuba(scratch, saOff, saLen, scratch, pOff, scratch, nextScratch)
+
+    let z0Eff = trimLimbLen(out, outOff, half << 1)
+    if (z0Eff > 0) {
+        subLimbsInPlace(scratch, pOff, pLen, out, outOff, z0Eff)
+    }
+    let z2Eff = trimLimbLen(out, outOff + (half << 1), a1Len << 1)
+    if (z2Eff > 0) {
+        subLimbsInPlace(scratch, pOff, pLen, out, outOff + (half << 1), z2Eff)
+    }
+    let z1Eff = trimLimbLen(scratch, pOff, pLen)
+    if (z1Eff > 0) {
+        addLimbsInPlace(out, outOff + half, (aEff << 1) - half, scratch, pOff, z1Eff)
+    }
+}
+
+// Dedicated squaring: (xInt, xArr)^2
+@OverflowWrapping
+func sqr(xInt: UInt64, xArr: Array<UInt32>): (UInt64, Array<UInt32>) {
+    let xLen = xArr.size
+    if (xLen == 0) {
+        if (xInt <= 0xFFFF_FFFFu64) {
+            return (xInt * xInt, EMPTY_ARRAY)
+        }
+        let (int, rArr0, rArr1) = uInt64Mul(xInt, xInt)
+        if (rArr1 != 0) {
+            let arr = Array<UInt32>(2, repeat: rArr0)
+            unsafe { arr.setUnchecked(1, rArr1) }
+            return (int, arr)
+        }
+        if (rArr0 != 0) {
+            return (int, Array<UInt32>(1, repeat: rArr0))
+        }
+        return (int, EMPTY_ARRAY)
+    }
+    let totalLen = xLen + 2
+    let a = packToLimbs(xInt, xArr, totalLen)
+    let out = Array<UInt32>(totalLen << 1, repeat: 0u32)
+    if (totalLen >= KARATSUBA_SQR_THRESHOLD) {
+        let scratch = Array<UInt32>((totalLen << 2) + 64, repeat: 0u32)
+        sqrLimbsKaratsuba(a, 0, totalLen, out, 0, scratch, 0)
+    } else {
+        sqrLimbsSchoolbook(a, 0, totalLen, out, 0)
+    }
+    return unpackFromLimbs(out, totalLen << 1)
+}
+
+// Montgomery reduction: t has length 2*k + 1 (t[2*k] == 0).
+// Computes out[0..k] = (t * 2^(-32*k)) mod modLimbs[0..k], strictly < modLimbs.
+@OverflowWrapping
+private func montReduce(
+    t: Array<UInt32>, modLimbs: Array<UInt32>, m0NegInv: UInt32, k: Int64, out: Array<UInt32>): Unit {
+    unsafe {
+        var i = 0
+        while (i < k) {
+            let q = UInt64(t.getUnchecked(i) * m0NegInv)
+            if (q != 0u64) {
+                var carry: UInt64 = 0u64
+                var j = 0
+                while (j + 4 <= k) {
+                    let s0 = q * UInt64(modLimbs.getUnchecked(j)) + UInt64(t.getUnchecked(i + j)) + carry
+                    t.setUnchecked(i + j, UInt32(s0))
+                    let s1 = q * UInt64(modLimbs.getUnchecked(j + 1)) + UInt64(t.getUnchecked(i + j + 1)) + (s0 >> 32)
+                    t.setUnchecked(i + j + 1, UInt32(s1))
+                    let s2 = q * UInt64(modLimbs.getUnchecked(j + 2)) + UInt64(t.getUnchecked(i + j + 2)) + (s1 >> 32)
+                    t.setUnchecked(i + j + 2, UInt32(s2))
+                    let s3 = q * UInt64(modLimbs.getUnchecked(j + 3)) + UInt64(t.getUnchecked(i + j + 3)) + (s2 >> 32)
+                    t.setUnchecked(i + j + 3, UInt32(s3))
+                    carry = s3 >> 32
+                    j += 4
+                }
+                while (j < k) {
+                    let sum = q * UInt64(modLimbs.getUnchecked(j)) + UInt64(t.getUnchecked(i + j)) + carry
+                    t.setUnchecked(i + j, UInt32(sum))
+                    carry = sum >> 32
+                    j += 1
+                }
+                var idx = i + k
+                while (carry != 0u64) {
+                    let sum = UInt64(t.getUnchecked(idx)) + carry
+                    t.setUnchecked(idx, UInt32(sum))
+                    carry = sum >> 32
+                    idx += 1
+                }
+            }
+            i += 1
+        }
+        // Check if U = t[k .. 2*k+1] >= modLimbs[0..k]
+        var ge = t.getUnchecked(k << 1) != 0u32
+        if (!ge) {
+            var cmp = 0
+            var j = k - 1
+            while (j >= 0) {
+                let tv = t.getUnchecked(k + j)
+                let mv = modLimbs.getUnchecked(j)
+                if (tv > mv) {
+                    cmp = 1
+                    break
+                } else if (tv < mv) {
+                    cmp = -1
+                    break
+                }
+                j -= 1
+            }
+            ge = cmp >= 0
+        }
+        if (ge) {
+            var borrow: Int64 = 0
+            var j = 0
+            while (j < k) {
+                let diff = Int64(t.getUnchecked(k + j)) - Int64(modLimbs.getUnchecked(j)) - borrow
+                if (diff < 0) {
+                    out.setUnchecked(j, UInt32(diff + 0x1_0000_0000))
+                    borrow = 1
+                } else {
+                    out.setUnchecked(j, UInt32(diff))
+                    borrow = 0
+                }
+                j += 1
+            }
+        } else {
+            t.copyTo(out, k, 0, k)
+        }
+    }
+}
+
+@OverflowWrapping
+private func montMul(
+    a: Array<UInt32>, b: Array<UInt32>, modLimbs: Array<UInt32>, m0NegInv: UInt32, k: Int64,
+    prodBuf: Array<UInt32>, scratch: Array<UInt32>, out: Array<UInt32>): Unit {
+    if (k >= KARATSUBA_MUL_THRESHOLD) {
+        mulLimbsKaratsuba(a, 0, k, b, 0, k, prodBuf, 0, scratch, 0)
+    } else {
+        mulLimbsSchoolbook(a, 0, k, b, 0, k, prodBuf, 0)
+    }
+    unsafe { prodBuf.setUnchecked(k << 1, 0u32) }
+    montReduce(prodBuf, modLimbs, m0NegInv, k, out)
+}
+
+@OverflowWrapping
+private func montSqr(
+    a: Array<UInt32>, modLimbs: Array<UInt32>, m0NegInv: UInt32, k: Int64,
+    prodBuf: Array<UInt32>, scratch: Array<UInt32>, out: Array<UInt32>): Unit {
+    if (k >= KARATSUBA_SQR_THRESHOLD) {
+        sqrLimbsKaratsuba(a, 0, k, prodBuf, 0, scratch, 0)
+    } else {
+        sqrLimbsSchoolbook(a, 0, k, prodBuf, 0)
+    }
+    unsafe { prodBuf.setUnchecked(k << 1, 0u32) }
+    montReduce(prodBuf, modLimbs, m0NegInv, k, out)
+}
+
+// Montgomery modular exponentiation for odd modulus m >= 2^64.
+// base is already reduced < m and non-zero; exp is non-zero.
+@OverflowWrapping
+private func modPowMontgomery(
+    baseInt: UInt64, baseArr: Array<UInt32>,
+    expInt: UInt64, expArr: Array<UInt32>,
+    mInt: UInt64, mArr: Array<UInt32>): (UInt64, Array<UInt32>) {
+    let k = mArr.size + 2
+    let modLimbs = packToLimbs(mInt, mArr, k)
+
+    // Compute -modLimbs[0]^(-1) mod 2^32 via 5 Newton iterations
+    let m0 = unsafe { modLimbs.getUnchecked(0) }
+    var inv: UInt32 = 1u32
+    inv = inv * (2u32 - m0 * inv)
+    inv = inv * (2u32 - m0 * inv)
+    inv = inv * (2u32 - m0 * inv)
+    inv = inv * (2u32 - m0 * inv)
+    inv = inv * (2u32 - m0 * inv)
+    let m0NegInv: UInt32 = 0u32 - inv
+
+    // Compute R^2 mod m = 2^(64*k) mod m once using existing mod()
+    let r2HighArr = Array<UInt32>((k << 1) - 1, repeat: 0u32)
+    unsafe { r2HighArr.setUnchecked((k << 1) - 2, 1u32) }
+    let (r2Int, r2Arr) = mod(0u64, r2HighArr, mInt, mArr)
+    let r2Limbs = packToLimbs(r2Int, r2Arr, k)
+
+    let prodBuf = Array<UInt32>((k << 1) + 1, repeat: 0u32)
+    let scratchLen = if (k >= KARATSUBA_MUL_THRESHOLD) { (k * 5) + 64 } else { 1 }
+    let scratch = Array<UInt32>(scratchLen, repeat: 0u32)
+
+    // oneMont = R mod m = montReduce(r2Limbs)
+    let oneMont = Array<UInt32>(k, repeat: 0u32)
+    r2Limbs.copyTo(prodBuf, 0, 0, k)
+    zeroLimbs(prodBuf, k, k + 1)
+    montReduce(prodBuf, modLimbs, m0NegInv, k, oneMont)
+
+    // baseMont = base * R mod m = montMul(base, R^2)
+    let baseLimbs = packToLimbs(baseInt, baseArr, k)
+    let baseMont = Array<UInt32>(k, repeat: 0u32)
+    montMul(baseLimbs, r2Limbs, modLimbs, m0NegInv, k, prodBuf, scratch, baseMont)
+
+    let totalBits = absBitLen(expInt, expArr)
+    var acc = Array<UInt32>(k, repeat: 0u32)
+    var tmp = Array<UInt32>(k, repeat: 0u32)
+
+    if (totalBits >= 32) {
+        // 4-bit fixed window MSB-to-LSB
+        let table = Array<Array<UInt32>>(16, repeat: oneMont)
+        table[1] = baseMont
+        var w = 2
+        while (w < 16) {
+            let entry = Array<UInt32>(k, repeat: 0u32)
+            montMul(table[w - 1], baseMont, modLimbs, m0NegInv, k, prodBuf, scratch, entry)
+            table[w] = entry
+            w += 1
+        }
+        let remBits = totalBits & 3
+        let firstWidth = if (remBits == 0) { 4 } else { remBits }
+        var bitPos = totalBits - 1
+        let firstWin = getAbsBits4(expInt, expArr, bitPos, firstWidth)
+        table[firstWin].copyTo(acc, 0, 0, k)
+        bitPos -= firstWidth
+        while (bitPos >= 0) {
+            montSqr(acc, modLimbs, m0NegInv, k, prodBuf, scratch, tmp)
+            montSqr(tmp, modLimbs, m0NegInv, k, prodBuf, scratch, acc)
+            montSqr(acc, modLimbs, m0NegInv, k, prodBuf, scratch, tmp)
+            montSqr(tmp, modLimbs, m0NegInv, k, prodBuf, scratch, acc)
+            let win = getAbsBits4(expInt, expArr, bitPos, 4)
+            if (win != 0) {
+                montMul(acc, table[win], modLimbs, m0NegInv, k, prodBuf, scratch, tmp)
+                let sw = acc
+                acc = tmp
+                tmp = sw
+            }
+            bitPos -= 4
+        }
+    } else {
+        // Binary MSB-to-LSB
+        baseMont.copyTo(acc, 0, 0, k)
+        var bitPos = totalBits - 2
+        while (bitPos >= 0) {
+            montSqr(acc, modLimbs, m0NegInv, k, prodBuf, scratch, tmp)
+            let sw = acc
+            acc = tmp
+            tmp = sw
+            if (getAbsBit(expInt, expArr, bitPos)) {
+                montMul(acc, baseMont, modLimbs, m0NegInv, k, prodBuf, scratch, tmp)
+                let sw2 = acc
+                acc = tmp
+                tmp = sw2
+            }
+            bitPos -= 1
+        }
+    }
+
+    // Convert back from Montgomery domain: result = montReduce(acc)
+    acc.copyTo(prodBuf, 0, 0, k)
+    zeroLimbs(prodBuf, k, k + 1)
+    montReduce(prodBuf, modLimbs, m0NegInv, k, tmp)
+    return unpackFromLimbs(tmp, k)
+}
+
 // mul
 @OverflowWrapping
 func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32>): (UInt64, Array<UInt32>) {
@@ -3732,6 +4502,18 @@ func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32
         }
         return mulBigByUInt64(mulInt, mulArr, mInt)
     }
+    // Karatsuba fast path for large multiplications (entry threshold amortizes pack/unpack)
+    if (mLen + 2 >= KARATSUBA_ENTRY_THRESHOLD && mulLen + 2 >= KARATSUBA_ENTRY_THRESHOLD) {
+        let aLen = mLen + 2
+        let bLen = mulLen + 2
+        let a = packToLimbs(mInt, mArr, aLen)
+        let b = packToLimbs(mulInt, mulArr, bLen)
+        let out = Array<UInt32>(aLen + bLen, repeat: 0u32)
+        let maxLen = if (aLen > bLen) { aLen } else { bLen }
+        let scratch = Array<UInt32>(maxLen * 5 + 64, repeat: 0u32)
+        mulLimbsKaratsuba(a, 0, aLen, b, 0, bLen, out, 0, scratch, 0)
+        return unpackFromLimbs(out, aLen + bLen)
+    }
     let (int, rArr0, rArr1) = uInt64Mul(mInt, mulInt)
     let rArr = Array<UInt32>(mLen + mulLen + 2, repeat: 0)
     unsafe {
@@ -3740,38 +4522,46 @@ func mul(mInt: UInt64, mArr: Array<UInt32>, mulInt: UInt64, mulArr: Array<UInt32
     }
     let mulLo = mulInt & 0xFFFF_FFFF
     let mulHi = mulInt >> 32
-    if (mulLo != 0) {
-        mulByUInt32InSitu(rArr, mArr, mulLo, 0)
-    }
-    if (mulHi != 0) {
-        mulByUInt32InSitu(rArr, mArr, mulHi, 1)
+    if ((mulLo | mulHi) != 0u64) {
+        mulBy2UInt32InSitu(rArr, mArr, mulLo, mulHi, 0)
     }
     let mLo = mInt & 0xFFFF_FFFF
     let mHi = mInt >> 32
-    if (mLo != 0) {
-        mulByUInt32InSitu(rArr, mulArr, mLo, 0)
+    if ((mLo | mHi) != 0u64) {
+        mulBy2UInt32InSitu(rArr, mulArr, mLo, mHi, 0)
     }
-    if (mHi != 0) {
-        mulByUInt32InSitu(rArr, mulArr, mHi, 1)
-    }
-    // mul of array (outer loop on shorter operand)
+    // Fused 2-limb outer loop on shorter operand
     if (mLen <= mulLen) {
         var i = 0
-        while (i < mLen) {
+        while (i + 2 <= mLen) {
+            let s0 = unsafe { UInt64(mArr.getUnchecked(i)) }
+            let s1 = unsafe { UInt64(mArr.getUnchecked(i + 1)) }
+            if ((s0 | s1) != 0u64) {
+                mulBy2UInt32InSitu(rArr, mulArr, s0, s1, i + 2)
+            }
+            i += 2
+        }
+        if (i < mLen) {
             let limb = unsafe { UInt64(mArr.getUnchecked(i)) }
             if (limb != 0) {
                 mulByUInt32InSitu(rArr, mulArr, limb, i + 2)
             }
-            i++
         }
     } else {
         var i = 0
-        while (i < mulLen) {
+        while (i + 2 <= mulLen) {
+            let s0 = unsafe { UInt64(mulArr.getUnchecked(i)) }
+            let s1 = unsafe { UInt64(mulArr.getUnchecked(i + 1)) }
+            if ((s0 | s1) != 0u64) {
+                mulBy2UInt32InSitu(rArr, mArr, s0, s1, i + 2)
+            }
+            i += 2
+        }
+        if (i < mulLen) {
             let limb = unsafe { UInt64(mulArr.getUnchecked(i)) }
             if (limb != 0) {
                 mulByUInt32InSitu(rArr, mArr, limb, i + 2)
             }
-            i++
         }
     }
     return (int, normalize(rArr))
@@ -4036,7 +4826,7 @@ func witness(a: BigInt, n: BigInt): Bool {
         if (x0Int == subOneInt && x0Arr == subOneArr) {
             return false
         }
-        var (x1Int, x1Arr) = mul(x0Int, x0Arr, x0Int, x0Arr)
+        var (x1Int, x1Arr) = sqr(x0Int, x0Arr)
         (x1Int, x1Arr) = mod(x1Int, x1Arr, n.int, n.intArr)
         // 3. X = <...,d,1,...,1>
         //  return true

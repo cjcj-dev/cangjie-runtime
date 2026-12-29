@@ -37,6 +37,12 @@ enum HolderState <: Equatable<HolderState> {
     }
 }
 
+// Bit masks matching SocketState layout for fast hot-path transitions.
+private const HOLDER_COUNTER_MASK: UInt32 = 0x1FF_FFFFu32
+private const HOLDER_CLOSING_BIT: UInt32 = 1u32 << 26
+private const HOLDER_HAS_READER_MASK: UInt32 = 1u32 << 30
+private const HOLDER_HAS_WRITER_MASK: UInt32 = 1u32 << 31
+
 /**
  * This class contains the native socket and does manage it's creation and removal
  * controlling lifetime.
@@ -167,22 +173,24 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
 
     @OverflowWrapping
     private func startUsingSocket(): ?(NS, SocketState) {
-        var state: SocketState
+        var next: UInt32
 
         do {
-            let before = SocketState(useCounter.load())
-            if (before.disposedOrShuttingDown) {
+            let before = useCounter.load()
+            if ((before & HOLDER_CLOSING_BIT) != 0u32) {
                 return None
             }
+            if ((before & HOLDER_COUNTER_MASK) == HOLDER_COUNTER_MASK) {
+                throw OverflowException("Socket usage counter overflow.")
+            }
 
-            state = before
-            state.useCounter++
-
-            if (useCounter.compareAndSwap(before.value, state.value)) {
+            next = before + 1u32
+            if (useCounter.compareAndSwap(before, next)) {
                 break
             }
         } while (true)
 
+        let state = SocketState(next)
         if (let Ready(socket) <- state_) {
             return (socket, state)
         }
@@ -227,26 +235,27 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
 
     @OverflowWrapping
     func startReading(): ?(NS, SocketState) {
-        var state: SocketState
+        var next: UInt32
 
         do {
-            let before = SocketState(useCounter.load())
-            if (before.disposedOrShuttingDown) {
-                return None
-            }
-            if (before.hasReaders) {
+            let before = useCounter.load()
+            if ((before & (HOLDER_CLOSING_BIT | HOLDER_HAS_READER_MASK)) != 0u32) {
+                if ((before & HOLDER_CLOSING_BIT) != 0u32) {
+                    return None
+                }
                 throwAlreadyReading()
             }
+            if ((before & HOLDER_COUNTER_MASK) == HOLDER_COUNTER_MASK) {
+                throw OverflowException("Socket usage counter overflow.")
+            }
 
-            state = before
-            state.useCounter++
-            state.hasReaders = true
-
-            if (useCounter.compareAndSwap(before.value, state.value)) {
+            next = (before + 1u32) | HOLDER_HAS_READER_MASK
+            if (useCounter.compareAndSwap(before, next)) {
                 break
             }
         } while (true)
 
+        let state = SocketState(next)
         if (let Ready(socket) <- state_) {
             return (socket, state)
         }
@@ -295,26 +304,27 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
 
     @OverflowWrapping
     func startWriting(): ?(NS, SocketState) {
-        var state: SocketState
+        var next: UInt32
 
         do {
-            let before = SocketState(useCounter.load())
-            if (before.disposedOrShuttingDown) {
-                return None
-            }
-            if (before.hasWriters) {
+            let before = useCounter.load()
+            if ((before & (HOLDER_CLOSING_BIT | HOLDER_HAS_WRITER_MASK)) != 0u32) {
+                if ((before & HOLDER_CLOSING_BIT) != 0u32) {
+                    return None
+                }
                 throwAlreadyWriting()
             }
+            if ((before & HOLDER_COUNTER_MASK) == HOLDER_COUNTER_MASK) {
+                throw OverflowException("Socket usage counter overflow.")
+            }
 
-            state = before
-            state.useCounter++
-            state.hasWriters = true
-
-            if (useCounter.compareAndSwap(before.value, state.value)) {
+            next = (before + 1u32) | HOLDER_HAS_WRITER_MASK
+            if (useCounter.compareAndSwap(before, next)) {
                 break
             }
         } while (true)
 
+        let state = SocketState(next)
         if (let Ready(socket) <- state_) {
             return (socket, state)
         }
@@ -388,60 +398,28 @@ class SocketHolder<NS> <: Resource where NS <: PlatformSocket<NS> {
 
     @OverflowWrapping
     func leaveRead(): Unit {
-        leaveSession(true, false)
+        leaveWithDelta(HOLDER_HAS_READER_MASK + 1u32)
     }
 
     // release a write session acquired by startWriting()
     @OverflowWrapping
     func leaveWrite(): Unit {
-        leaveSession(false, true)
+        leaveWithDelta(HOLDER_HAS_WRITER_MASK + 1u32)
     }
 
     @OverflowWrapping
     private func leave(): Unit {
-        leaveSession(false, false)
+        leaveWithDelta(1u32)
     }
 
     @OverflowWrapping
-    private func leaveSession(clearReaders: Bool, clearWriters: Bool): Unit {
-        var shouldDispose: Bool = false
-
-        while (true) {
-            let state = SocketState(useCounter.load())
-            if (state.useCounter == 0) {
-                throwLeaveWithoutEnter()
-            }
-
-            var nextState: SocketState
-            if (state.disposedOrShuttingDown && state.useCounter == 1) {
-                shouldDispose = true
-                nextState = SocketState.Terminal
-            } else {
-                shouldDispose = false
-                nextState = state
-                nextState.useCounter--
-                if (clearReaders) {
-                    nextState.hasReaders = false
-                }
-                if (clearWriters) {
-                    nextState.hasWriters = false
-                }
-            }
-
-            if (useCounter.compareAndSwap(state.value, nextState.value)) {
-                break
-            }
-        }
-
-        if (shouldDispose) {
-            // we had replaced 1 to the terminal state
-            // so we are the last one
+    private func leaveWithDelta(delta: UInt32): Unit {
+        let prev = useCounter.fetchSub(delta)
+        if ((prev & HOLDER_CLOSING_BIT) != 0u32 && (prev & HOLDER_COUNTER_MASK) == 1u32) {
+            // We were the last active user after closing started; transition to terminal and dispose.
+            useCounter.store(SocketState.Terminal.value)
             dispose()
         }
-    }
-
-    private static func throwLeaveWithoutEnter(): Nothing {
-        throw IllegalStateException("Cannot invoke leave() without prior tryEnterXXX() invocation.")
     }
 
     @OverflowWrapping
