@@ -47,7 +47,6 @@ let _ = unsafe { CJ_MRT_DomainsockInit() }
  * SocketRuntime.create type
  */
 const SOCK_STREAM: Int32 = 1
-const SOCK_DGRAM: Int32 = 2
 @When[os == "Windows" || os == "macOS" || os == "iOS"]
 const SOCK_RDM: Int32 = 4
 @When[os == "Windows" || os == "macOS" || os == "iOS"]
@@ -97,6 +96,14 @@ func getRemoteAddress(handle: Int64): SocketAddress {
     return local
 }
 
+@When[os == "Linux"]
+private const LINUX_EAGAIN: Int32 = 11
+
+@When[os == "Linux"]
+@FastNative
+foreign func CJ_SOCKET_WritevNonBlock(fd: Int32, first: CPointer<Byte>, len1: UInt32,
+    second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32
+
 // Pointers stay valid for the duration of each synchronous call. Only the native
 // runtime takes addresses as UInt64. WASI uses the platform's C pointer width.
 @When[backend == "cjnative" && os != "WASI" && arch != "wasm32"]
@@ -144,6 +151,19 @@ struct SocketRuntime {
     @Frozen
     static unsafe func sendNonBlock(handle: Int64, buf: CPointer<UInt8>, len: UInt32, flags: Int32): Int32 {
         netSockSendNonBlock(handle, UInt64(buf.toUIntNative()), len, flags)
+    }
+
+    @When[os == "Linux"]
+    @Frozen
+    static unsafe func writevNonBlock(handle: Int64, first: CPointer<Byte>, len1: UInt32,
+        second: CPointer<Byte>, len2: UInt32): Int32 {
+        var error = 0i32
+        let n = CJ_SOCKET_WritevNonBlock(netSockFdGet(handle), first, len1, second, len2, CPointer<Int32>(inout error))
+        if (error != 0) {
+            // Only the legacy sendmsg fallback needs to set the coroutine's errno.
+            let _ = netSockErrnoSet(if (error == LINUX_EAGAIN) { ERRNO_SOCK_EAGAIN } else { error })
+        }
+        return n
     }
 
     @Frozen
@@ -403,6 +423,44 @@ func socketProcessErrno(label: ErrnoLabel): Nothing {
         SocketException.throwClosedException()
     }
     throw SocketException("Failed to ${label} ${errno}: ${sockError(errno)}.")
+}
+
+// Preserve the former buffer window, including short reads into larger arrays.
+@Frozen
+func socketChunkSize(size: Int64): Int64 {
+    boundedSocketSize(size, Int64(SOCK_WRITE_BUFFER_SIZE))
+}
+
+// Avoid allocating the variadic argument array of min() on every syscall.
+@Frozen
+func boundedSocketSize(size: Int64, limit: Int64): Int64 {
+    if (size < limit) { size } else { limit }
+}
+
+// Report the syscall error before checking the deadline. Only EAGAIN
+// permits a wait, and all retries consume the same operation budget.
+func waitAfterSendError(sock: Int64, deadline: ?MonoTime): Unit {
+    if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Write) }
+    let rc = unsafe {
+        match (deadline) {
+            case None => SocketRuntime.waitSend(sock)
+            case Some(end) =>
+                SocketRuntime.waitSendTimeout(sock, UInt64(remainingTimeout(end, ErrnoLabel.Write).toNanoseconds()))
+        }
+    }
+    if (rc != 0) { socketProcessErrno(ErrnoLabel.Write) }
+}
+
+func waitAfterRecvError(sock: Int64, deadline: ?MonoTime): Unit {
+    if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Read) }
+    let rc = unsafe {
+        match (deadline) {
+            case None => SocketRuntime.waitRecv(sock)
+            case Some(end) =>
+                SocketRuntime.waitRecvTimeout(sock, UInt64(remainingTimeout(end, ErrnoLabel.Read).toNanoseconds()))
+        }
+    }
+    if (rc != 0) { socketProcessErrno(ErrnoLabel.Read) }
 }
 
 /**

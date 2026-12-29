@@ -76,30 +76,28 @@ struct SockAddr {
      */
     @When[backend == "cjnative"]
     init(sa: SocketAddress) {
+        this(sa, CPointer<Unit>())
+    }
+
+    // A non-null buffer borrows the full capacity of a caller-owned SockAddr().
+    // Only the owner frees the storage.
+    @When[backend == "cjnative"]
+    init(sa: SocketAddress, buffer: CPointer<Unit>) {
         unsafe {
             match {
-                case sa.family == AddressFamily.INET =>
-                    len = socket_address_in_len
-                    let ip = (sa as IPSocketAddress)?.address ?? throw SocketException("Invalid socket address type, expected IPSocketAddress.")
-                    let port = (sa as IPSocketAddress)?.port ?? 0
-                    ptr = CPointer<Unit>(LibC.malloc<UInt8>(count: Int64(socket_address_in_len)))
-                    if (ptr.isNull()) {
-                        throw SocketException("Failed to malloc socket_address_in_len.")
+                case sa.family == AddressFamily.INET || sa.family == AddressFamily.INET6 =>
+                    let addr = (sa as IPSocketAddress) ??
+                        throw SocketException("Invalid socket address type, expected IPSocketAddress.")
+                    match (addr.address) {
+                        case ip: IPv4Address =>
+                            len = socket_address_in_len
+                            ptr = storage(buffer, len, "socket_address_in_len")
+                            setIpv4(ip._octets, addr.port)
+                        case ip: IPv6Address =>
+                            len = socket_address_in6_len
+                            ptr = storage(buffer, len, "socket_address_in6_len")
+                            setIpv6(ip._octets, addr.port, ip.scopeId ?? 0)
                     }
-                    setIpv4(ip.getAddressBytes(), port)
-                case sa.family == AddressFamily.INET6 =>
-                    len = socket_address_in6_len
-                    let ip = (sa as IPSocketAddress)?.address ?? throw SocketException("Invalid socket address type, expected IPSocketAddress.")
-                    let port = (sa as IPSocketAddress)?.port ?? 0
-                    ptr = CPointer<Unit>(LibC.malloc<UInt8>(count: Int64(socket_address_in6_len)))
-                    if (ptr.isNull()) {
-                        throw SocketException("Failed to malloc socket_address_in6_len.")
-                    }
-                    let scopeId = match (ip) {
-                        case ipv6: IPv6Address => ipv6.scopeId ?? UInt32(0)
-                        case _ => UInt32(0)
-                    }
-                    setIpv6(ip.getAddressBytes(), port, scopeId)
                 case sa.family == AddressFamily.UNIX =>
                     let un = (sa as UnixSocketAddress) ?? throw SocketException("Invalid socket address type, expected UnixSocketAddress.")
                     let rawBytes = un._rawBytes
@@ -108,18 +106,22 @@ struct SockAddr {
                     } else if (rawBytes.size == 0) {
                         2u32
                     } else {
-                        UInt32(min(Int64(socket_address_un_len), 2 + rawBytes.size + 1))
+                        UInt32(boundedSocketSize(3 + rawBytes.size, Int64(socket_address_un_len)))
                     }
                     len = addrLen
-                    ptr = CPointer<Unit>(LibC.malloc<UInt8>(count: Int64(socket_address_un_len)))
-                    if (ptr.isNull()) {
-                        throw SocketException("Failed to malloc socket_address_un_len.")
-                    }
+                    ptr = storage(buffer, socket_address_un_len, "socket_address_un_len")
                     zeroMemory(CPointer<UInt8>(ptr), Int64(socket_address_un_len))
                     setUnix(rawBytes, addrLen)
                 case _ => throw SocketException("Unsupported address family: ${sa.family}.")
             }
         }
+    }
+
+    private static func storage(buffer: CPointer<Unit>, size: UInt32, name: String): CPointer<Unit> {
+        if (buffer.isNotNull()) { return buffer }
+        let result = CPointer<Unit>(LibC.malloc<Byte>(count: Int64(size)))
+        if (result.isNull()) { throw SocketException("Failed to malloc ${name}.") }
+        return result
     }
 
     @When[backend == "cjnative"]
@@ -157,7 +159,7 @@ struct SockAddr {
     private unsafe func setUnix(addr: Array<UInt8>, addrLen: UInt32) {
         setSunLen(ptr, addrLen)
         setFamily(ptr, AF_UNIX)
-        for (i in 0..min(SOCK_ADDR_DOMAIN_LEN, addr.size)) {
+        for (i in 0..boundedSocketSize(addr.size, SOCK_ADDR_DOMAIN_LEN)) {
             CPointer<UInt8>(ptr).write(2 + i, addr[i])
         }
     }
@@ -165,11 +167,6 @@ struct SockAddr {
     @When[backend == "cjnative"]
     public unsafe func free(): Unit {
         LibC.free(ptr)
-    }
-
-    @When[backend == "cjnative"]
-    private unsafe func getIpv4(): Array<UInt8> {
-        return Array<UInt8>(SOCK_ADDR_IPV4_LEN, {i => CPointer<UInt8>(ptr).read(4 + i)}) // skip family, port.
     }
 
     @When[backend == "cjnative"]
@@ -186,7 +183,7 @@ struct SockAddr {
 
     @When[backend == "cjnative"]
     private unsafe func getDomain(): Array<UInt8> {
-        let domainLen = if (Int64(len) > 2) { min(SOCK_ADDR_DOMAIN_LEN, Int64(len) - 2) } else { 0 }
+        let domainLen = if (len > 2) { boundedSocketSize(Int64(len) - 2, SOCK_ADDR_DOMAIN_LEN) } else { 0 }
         return Array<UInt8>(domainLen, {i => CPointer<UInt8>(ptr).read(2 + i)}) // skip family.
     }
 
@@ -203,8 +200,8 @@ struct SockAddr {
     unsafe func toSocketAddress(): SocketAddress {
         match {
             case family == AF_INET =>
-                let ip = getIpv4()
-                IPSocketAddress(IPv4Address(ip[0], ip[1], ip[2], ip[3]), getPort())
+                let ip = CPointer<Byte>(ptr)
+                IPSocketAddress(IPv4Address(ip.read(4), ip.read(5), ip.read(6), ip.read(7)), getPort())
             case family == AF_INET6 =>
                 let scopeId = CPointer<UInt32>(ptr).read(6) // sin6_scope_id
                 let scope: ?UInt32 = if (scopeId == 0) { None } else { Some(scopeId) }

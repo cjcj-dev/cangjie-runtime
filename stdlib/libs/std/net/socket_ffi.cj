@@ -24,8 +24,8 @@ const IPV6_ADDR_LEN: Int64 = 28
 /**
  * A datagram socket treats each send invocation as one atomic packet. A payload
  * larger than the per-class limit can never be delivered as a single datagram:
- * UDP is bounded by the protocol limit, while UDS is bounded by the internal
- * send buffer (SOCK_WRITE_BUFFER_SIZE). Without this check the stream-style
+ * UDP is bounded by the protocol limit, while UDS retains the 64 KiB
+ * single-send limit (SOCK_WRITE_BUFFER_SIZE). Without this check the stream-style
  * write loop would silently split such payloads into multiple packets. Reject
  * them up front with a clear error instead.
  *

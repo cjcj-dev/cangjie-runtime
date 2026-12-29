@@ -60,3 +60,35 @@ extern struct sockaddr* CJ_SOCKET_GetAddrFromAddrinfo(const struct addrinfo* inf
 {
     return info->ai_addr;
 }
+
+#if defined(__linux__)
+#include <errno.h>
+#include <stdint.h>
+#include <sys/uio.h>
+
+// S1's leaf rt_net entry takes a raw fd and two borrowed spans. A weak
+// reference lets the same std.net image load with pre-S1 runtimes.
+extern int32_t netSockWritevNonBlock(int32_t, uint64_t, uint32_t, uint64_t, uint32_t)
+    __asm__("_CN6rt_net21netSockWritevNonBlockHimjmj") __attribute__((weak));
+
+int32_t CJ_SOCKET_WritevNonBlock(int32_t fd, const void* first, uint32_t len1,
+    const void* second, uint32_t len2, int32_t* error)
+{
+    if (netSockWritevNonBlock != NULL) {
+        return netSockWritevNonBlock(fd, (uintptr_t)first, len1, (uintptr_t)second, len2);
+    }
+
+    // Match rt_net's sendmsg flags and EINTR policy. Save errno before
+    // returning to managed code, where it is translated to socket errno.
+    struct iovec iov[2] = {{(void*)first, len1}, {(void*)second, len2}};
+    struct msghdr msg = {.msg_iov = iov, .msg_iovlen = 2};
+    ssize_t n;
+    do {
+        n = sendmsg(fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        *error = errno;
+    }
+    return (int32_t)n;
+}
+#endif

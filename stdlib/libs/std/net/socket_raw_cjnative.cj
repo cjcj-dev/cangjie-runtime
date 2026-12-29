@@ -8,6 +8,7 @@
 
 package std.net
 
+@When[os != "Windows"]
 import std.time.MonoTime
 
 @When[os == "Windows"]
@@ -400,7 +401,7 @@ class RawSocketImpl {
         let totalSize = buffer.size
         var totalSent: Int64 = 0
         while (totalSent < totalSize) {
-            let sizeToSend: Int64 = getOnceSendSize(totalSize - totalSent)
+            let sizeToSend: Int64 = socketChunkSize(totalSize - totalSent)
             var sentSize: Int32 = 0
             unsafe {
                 let (handle, addrPtr) = getAddrPointer(addr)
@@ -420,7 +421,7 @@ class RawSocketImpl {
                 } else if (sentSize == 0) {
                     throw SocketException("The socket is closed.")
                 } else {
-                    processSendResult(deadline)
+                    waitAfterSendError(sockFd, deadline)
                 }
             }
         }
@@ -436,7 +437,7 @@ class RawSocketImpl {
         let bytesToWrite = buffer.size
         var bytesWritten: Int64 = 0
         while (bytesWritten < bytesToWrite) {
-            let currentChunk: Int64 = getOnceSendSize(bytesToWrite - bytesWritten)
+            let currentChunk: Int64 = socketChunkSize(bytesToWrite - bytesWritten)
             var writeResult: Int32 = 0
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
@@ -453,7 +454,7 @@ class RawSocketImpl {
                 } else if (writeResult == 0) {
                     throw SocketException("The socket is closed.")
                 } else {
-                    processSendResult(deadline)
+                    waitAfterSendError(sockFd, deadline)
                 }
             }
         }
@@ -483,7 +484,7 @@ class RawSocketImpl {
                 } else if (recvSize == 0) {
                     return (RawAddress(addrArr), 0)
                 } else {
-                    processRecvResult(deadline)
+                    waitAfterRecvError(sockFd, deadline)
                 }
             }
         }
@@ -508,52 +509,11 @@ class RawSocketImpl {
                 } else if (recvSize == 0) {
                     return 0
                 } else {
-                    processRecvResult(deadline)
+                    waitAfterRecvError(sockFd, deadline)
                 }
             }
         }
         return Int64(recvSize)
-    }
-
-    func processSendResult(deadline: ?MonoTime): Unit {
-        unsafe {
-            if (SocketRuntime.errnoGet() != ERRNO_SOCK_EAGAIN) {
-                socketProcessErrno(ErrnoLabel.Write)
-            } else {
-                // Compute the remaining budget only after ruling out real socket errors, so a
-                // deadline expiring during the same failed call cannot shadow errors like
-                // ECONNRESET with a timeout exception.
-                let timeout = remainingTimeoutNanos(deadline, ErrnoLabel.Write)
-                let waitCode = if (timeout == -1) {
-                    SocketRuntime.waitSend(this.sockFd)
-                } else {
-                    SocketRuntime.waitSendTimeout(this.sockFd, UInt64(timeout))
-                }
-                if (waitCode != 0) {
-                    socketProcessErrno(ErrnoLabel.Write)
-                }
-            }
-        }
-    }
-
-    func processRecvResult(deadline: ?MonoTime): Unit {
-        unsafe {
-            if (SocketRuntime.errnoGet() != ERRNO_SOCK_EAGAIN) {
-                socketProcessErrno(ErrnoLabel.Read)
-            } else {
-                // Same as processSendResult: only compute the remaining budget for the EAGAIN
-                // wait, keeping real socket errors reported ahead of timeout exceptions.
-                let timeout = remainingTimeoutNanos(deadline, ErrnoLabel.Read)
-                let waitCode = if (timeout == -1) {
-                    SocketRuntime.waitRecv(this.sockFd)
-                } else {
-                    SocketRuntime.waitRecvTimeout(this.sockFd, UInt64(timeout))
-                }
-                if (waitCode != 0) {
-                    socketProcessErrno(ErrnoLabel.Read)
-                }
-            }
-        }
     }
 
     func close(): Unit {
@@ -676,7 +636,7 @@ class RawSocketImpl {
         // progress or throws, matching the previous per-call zero-timeout behavior.
         let deadline = deadlineFromNanos(timeout)
         while (writeToBufferSize < writeSize) {
-            let bufferOnceSize: Int64 = getOnceSendSize(writeSize - writeToBufferSize)
+            let bufferOnceSize: Int64 = socketChunkSize(writeSize - writeToBufferSize)
             var copyLen: Int32 = 0
             unsafe {
                 let bufCp = acquireArrayRawData(buffer)
@@ -717,7 +677,7 @@ class RawSocketImpl {
         }
     }
 
-    func receiveFrom(size: Int64, buffer: Array<Byte>, flags: Int32, timeout: Int64): (RawAddress, Int64) {
+    func receiveFrom(_: Int64, buffer: Array<Byte>, flags: Int32, timeout: Int64): (RawAddress, Int64) {
         this.bufferInit()
         let (address, readLen) = unsafe {
             var addr = SockAddr()
@@ -739,11 +699,9 @@ class RawSocketImpl {
                 addr.free()
             }
         }
-        var copyLen: Int32 = 0
         unsafe {
             let bufCp = acquireArrayRawData(buffer)
-            // socketBufferPtr copy to bufCp.pointer
-            copyLen = SocketBuffers.copyOut(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
+            let _ = SocketBuffers.copyOut(this.socketBufferPtr, bufCp.pointer, buffer.size, readLen)
             releaseArrayRawData(bufCp)
         }
         return (address, Int64(readLen))
@@ -809,13 +767,5 @@ func getSocketOptionInt32(sockFd: Int64, level: Int32, option: Int32): Int32 {
         let value = sockType.read()
         LibC.free(sockType)
         return value
-    }
-}
-
-func getOnceSendSize(size: Int64): Int64 {
-    if (size < Int64(SOCK_WRITE_BUFFER_SIZE)) {
-        size
-    } else {
-        Int64(SOCK_WRITE_BUFFER_SIZE)
     }
 }

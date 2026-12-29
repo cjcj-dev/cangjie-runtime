@@ -195,8 +195,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      * output buffer space available for some reason. Depending on the underlying
      * implementation, it may also silently discard a datagram in this case.
      *
-     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
-     *     internal send buffer for a single datagram send.
+     * @throws SocketException if the payload exceeds the single-datagram limit of 65536 bytes.
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
@@ -215,8 +214,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      * whatever socket re-binds that path after the original peer endpoint is
      * unlinked (peer path hijack).
      *
-     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
-     *     internal send buffer for a single datagram send.
+     * @throws SocketException if the payload exceeds the single-datagram limit of 65536 bytes.
      */
     public func send(payload: Array<Byte>): Unit {
         checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))
@@ -513,8 +511,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      * output buffer space available for some reason. Depending on the underlying
      * implementation, it may also silently discard a datagram in this case.
      *
-     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
-     *     internal send buffer for a single datagram send.
+     * @throws SocketException if the payload exceeds the single-datagram limit of 65536 bytes.
      */
     public override func sendTo(recipient: SocketAddress, payload: Array<Byte>): Unit {
         checkUnixSocketAddress(recipient, "recipient")
@@ -529,8 +526,7 @@ public class UnixDatagramSocket <: DatagramSocket {
      *
      * In other aspects, it works the same as regular `sendTo(recipient,payload).
      *
-     * @throws SocketException if the payload size exceeds the capacity (65536 bytes) of the
-     *     internal send buffer for a single datagram send.
+     * @throws SocketException if the payload exceeds the single-datagram limit of 65536 bytes.
      */
     public func send(payload: Array<Byte>): Unit {
         checkDatagramSingleSendSize(payload.size, Int64(SOCK_WRITE_BUFFER_SIZE))

@@ -25,7 +25,7 @@ type ActualTcpPlatformSocket = DopraOtherSocketImpl
 // so the generic type parameter is also required here
 // This type should be never used as generic argument, only as a super-type
 abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: PlatformSocket<Self> {
-    protected var address: ?SockAddr = None // this is used in accept to not allocate it every time
+    protected var address: ?SockAddr = None // reader-owned scratch for accept or receiveFrom
     private var isIPv6 = false
     protected DopraSocketImpl(protected var _handle: AtomicInt64) {}
     protected mut prop handle: Int64 {
@@ -156,9 +156,8 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         }
     }
 
-    private func ensureAddress(): SockAddr {
-        // we don't need any synchronization here because accept() can't be invoked concurrently
-        // that is guarded in SocketCommon
+    protected func ensureAddress(): SockAddr {
+        // SocketCommon excludes concurrent readers.
         match (this.address) {
             case Some(address) => address
             case None => createAddress() // slowpath
@@ -500,6 +499,88 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return None
     }
 
+    @When[os == "Linux"]
+    unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
+        let sock = handle
+        let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
+        let deadline = deadlineFrom(timeout)
+        while (true) {
+            let n = SocketRuntime.recvNonBlock(sock, ptr, len, 0)
+            if (n >= 0) { return Int64(n) }
+            waitAfterRecvError(sock, deadline)
+        }
+        return 0
+    }
+
+    @When[os == "Linux"]
+    unsafe func writeRaw(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64,
+        timeout: ?Duration): Unit {
+        let sock = handle
+        writeAll(sock, len1, len2, timeout) { off1, n1, off2, n2 =>
+            unsafe {
+                if (n1 == 0) {
+                    SocketRuntime.sendNonBlock(sock, second + off2, n2, 0)
+                } else if (n2 == 0) {
+                    SocketRuntime.sendNonBlock(sock, first + off1, n1, 0)
+                } else {
+                    SocketRuntime.writevNonBlock(sock, first + off1, n1, second + off2, n2)
+                }
+            }
+        }
+    }
+
+    @When[os == "Linux"]
+    func writev(first: Array<Byte>, second: Array<Byte>, timeout: ?Duration): Unit {
+        if (first.isEmpty()) { return write(second, timeout) }
+        if (second.isEmpty()) { return write(first, timeout) }
+        let sock = handle
+        writeAll(sock, first.size, second.size, timeout) { off1, n1, off2, n2 =>
+            unsafe {
+                if (n1 == 0) {
+                    let b = acquireArrayRawData(second)
+                    let n = SocketRuntime.sendNonBlock(sock, b.pointer + off2, n2, 0)
+                    releaseArrayRawData(b)
+                    n
+                } else {
+                    let a = acquireArrayRawData(first)
+                    let b = acquireArrayRawData(second)
+                    let n = SocketRuntime.writevNonBlock(sock, a.pointer + off1, n1, b.pointer + off2, n2)
+                    releaseArrayRawData(b)
+                    releaseArrayRawData(a)
+                    n
+                }
+            }
+        }
+    }
+
+    // Limit each result to Int32 and account for progress across the boundary
+    // without adding the two user-supplied lengths. No pins survive submit().
+    @When[os == "Linux"]
+    private func writeAll(sock: Int64, len1: Int64, len2: Int64, timeout: ?Duration,
+        submit: (Int64, UInt32, Int64, UInt32) -> Int32): Unit {
+        let deadline = deadlineFrom(timeout)
+        var off1 = 0
+        var off2 = 0
+        while (off1 < len1 || off2 < len2) {
+            if (off1 != 0 || off2 != 0) {
+                if (let Some(end) <- deadline) { remainingTimeout(end, ErrnoLabel.Write) }
+            }
+            let n1 = boundedSocketSize(len1 - off1, Int64(Int32.Max))
+            let n2 = boundedSocketSize(len2 - off2, Int64(Int32.Max) - n1)
+            let n = Int64(submit(off1, UInt32(n1), off2, UInt32(n2)))
+            if (n < 0) {
+                waitAfterSendError(sock, deadline)
+            } else if (n == 0) {
+                throw SocketException("Failed to write: socket made no progress.")
+            } else if (n <= n1) {
+                off1 += n
+            } else {
+                off1 += n1
+                off2 += n - n1
+            }
+        }
+    }
+
     public override func accept(timeout: ?Duration): ?DopraTcpSocketImpl {
         let (h, _) = acceptImpl(timeout)
         return DopraTcpSocketImpl(AtomicInt64(h))
@@ -530,6 +611,128 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
     }
 }
 
+// SocketHolder keeps the descriptor alive through each read/write session. Only
+// the non-blocking syscall borrows array storage, never a readiness wait.
+@When[os == "Linux"]
+class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
+    private init(_handle: AtomicInt64) {
+        super(_handle)
+    }
+
+    public override func write(buffer: Array<Byte>, timeout: ?Duration): Unit {
+        let deadline = deadlineFrom(timeout)
+        let immediate = timeout == Duration.Zero
+        let sock = handle
+        var offset = 0
+        while (offset < buffer.size) {
+            // A zero timeout still permits consecutive successful non-blocking writes.
+            if (!immediate) {
+                if (let Some(end) <- deadline) { remainingTimeout(end, ErrnoLabel.Write) }
+            }
+            let size = UInt32(socketChunkSize(buffer.size - offset))
+            let n = unsafe {
+                let data = acquireArrayRawData(buffer)
+                let rc = SocketRuntime.sendNonBlock(sock, data.pointer + offset, size, 0)
+                releaseArrayRawData(data)
+                rc
+            }
+            if (n > 0) {
+                offset += Int64(n)
+            } else if (n == 0) {
+                SocketException.throwClosedException()
+            } else {
+                waitAfterSendError(sock, deadline)
+            }
+        }
+    }
+
+    public override func read(buffer: Array<Byte>, timeout: ?Duration): ?Int64 {
+        let deadline = deadlineFrom(timeout)
+        let sock = handle
+        let size = UInt32(socketChunkSize(buffer.size))
+        while (true) {
+            let n = unsafe {
+                let data = acquireArrayRawData(buffer)
+                let rc = SocketRuntime.recvNonBlock(sock, data.pointer, size, 0)
+                releaseArrayRawData(data)
+                rc
+            }
+            if (n >= 0) { return Int64(n) }
+            waitAfterRecvError(sock, deadline)
+        }
+        return None
+    }
+
+    public override func receiveFrom(buffer: Array<Byte>, timeout: ?Duration): ?(SocketAddress, Int64) {
+        let deadline = deadlineFrom(timeout)
+        let sock = handle
+        let size = UInt32(socketChunkSize(buffer.size))
+        // The exclusive reader owns the address scratch space. Pass a fresh
+        // copy of its capacity each time, since recvfrom overwrites socklen_t.
+        let storage = ensureAddress()
+        unsafe { setFamily(storage.ptr, 0) }
+        while (true) {
+            var addr = storage
+            let n = unsafe {
+                let source = CPointer<SockAddr>(inout addr)
+                let data = acquireArrayRawData(buffer)
+                let rc = SocketRuntime.recvFromNonBlock(sock, data.pointer, size, 0, source)
+                releaseArrayRawData(data)
+                rc
+            }
+            // Zero is a valid datagram. Preserve the runtime's count on truncation.
+            if (n >= 0) { return (unsafe { addr.toSocketAddress() }, Int64(n)) }
+            waitAfterRecvError(sock, deadline)
+        }
+        return None
+    }
+
+    public override func send(buffer: Array<Byte>, timeout: ?Duration, destination: SocketAddress): Int64 {
+        if (buffer.isEmpty()) {
+            throw SocketException("Cannot send an empty payload to a datagram socket.")
+        }
+        if (sendAddress.isNull()) { sendAddress = SockAddr().ptr }
+        var addr = SockAddr(destination, sendAddress)
+        let deadline = deadlineFrom(timeout)
+        let sock = handle
+        let size = UInt32(buffer.size)
+        while (true) {
+            let n = unsafe {
+                let dest = CPointer<SockAddr>(inout addr)
+                let data = acquireArrayRawData(buffer)
+                let rc = SocketRuntime.sendToNonBlock(sock, data.pointer, size, 0, dest)
+                releaseArrayRawData(data)
+                rc
+            }
+            if (n >= 0) { return Int64(n) }
+            waitAfterSendError(sock, deadline)
+        }
+        return 0
+    }
+
+    // A writer can run concurrently with a reader. Keep their scratch buffers separate.
+    private var sendAddress = CPointer<Unit>()
+
+    public override func accept(timeout: ?Duration): ?DopraOtherSocketImpl {
+        let (h, _) = acceptImpl(timeout)
+        return DopraOtherSocketImpl(AtomicInt64(h))
+    }
+
+    public override unsafe func dispose(): Unit {
+        LibC.free(sendAddress)
+        address?.free()
+        SocketRuntime.close(handle)
+        handle = -1
+    }
+
+    protected override func onHandleReplaced(_: Int64): Unit {}
+
+    public static redef func create(net: SocketNet, kind: AddressFamily, mode: SocketMode): DopraOtherSocketImpl {
+        return DopraOtherSocketImpl(AtomicInt64(createSocket(net, kind, mode)))
+    }
+}
+
+@When[os != "Linux"]
 class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     private let socketBufferPtr: SocketBufferPtr
 
@@ -711,10 +914,6 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
 
             return Int64(writeLen)
         }
-    }
-
-    public override func shutdown(): Unit {
-        super.shutdown()
     }
 
     public override unsafe func dispose(): Unit {
