@@ -197,6 +197,20 @@ struct SocketRuntime {
         return -1
     }
 
+    @When[os == "macOS" || os == "iOS"]
+    @Frozen
+    static unsafe func writevNonBlock(handle: Int64, first: CPointer<Byte>, len1: UInt32,
+        second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32 {
+        error.write(0)
+        return netSockWritevNonBlock(
+            netSockFdGet(handle),
+            UInt64(first.toUIntNative()),
+            len1,
+            UInt64(second.toUIntNative()),
+            len2
+        )
+    }
+
     @Frozen
     static unsafe func recvNonBlock(handle: Int64, buf: CPointer<UInt8>, len: UInt32, flags: Int32): Int32 {
         netSockRecvNonBlock(handle, UInt64(buf.toUIntNative()), len, flags)

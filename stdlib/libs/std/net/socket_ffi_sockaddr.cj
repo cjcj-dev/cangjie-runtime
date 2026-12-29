@@ -133,6 +133,7 @@ struct SockAddr {
 
     @When[backend == "cjnative"]
     private unsafe func setIpv4(addr: Array<UInt8>, port: UInt16) {
+        setSunLen(ptr, socket_address_in_len)
         setFamily(ptr, AF_INET)
         setPort(port)
         for (i in 0..SOCK_ADDR_IPV4_LEN) {
@@ -143,6 +144,7 @@ struct SockAddr {
 
     @When[backend == "cjnative"]
     private unsafe func setIpv6(addr: Array<UInt8>, port: UInt16, scopeId: UInt32) {
+        setSunLen(ptr, socket_address_in6_len)
         setFamily(ptr, AF_INET6)
         setPort(port)
         CPointer<UInt32>(ptr).write(1, UInt32(0)) // sin6_flowinfo

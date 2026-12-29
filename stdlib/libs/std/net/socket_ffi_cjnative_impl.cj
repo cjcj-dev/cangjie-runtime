@@ -496,7 +496,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return None
     }
 
-    @When[os == "Linux" || os == "Windows"]
+    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
         let sock = handle
         let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
@@ -509,7 +509,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return 0
     }
 
-    @When[os == "Linux" || os == "Windows"]
+    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     unsafe func writeRaw(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64,
         timeout: ?Duration): Unit {
         let sock = handle
@@ -526,7 +526,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         }
     }
 
-    @When[os == "Linux" || os == "Windows"]
+    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     func writev(first: Array<Byte>, second: Array<Byte>, timeout: ?Duration): Unit {
         if (first.isEmpty()) { return write(second, timeout) }
         if (second.isEmpty()) { return write(first, timeout) }
@@ -552,7 +552,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 
     // Limit each result to Int32 and account for progress across the boundary
     // without adding the two user-supplied lengths. No pins survive submit().
-    @When[os == "Linux" || os == "Windows"]
+    @When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
     private func writeAll(sock: Int64, len1: Int64, len2: Int64, timeout: ?Duration,
         submit: (Int64, UInt32, Int64, UInt32, CPointer<Int32>) -> Int32): Unit {
         let deadline = deadlineFrom(timeout)
@@ -611,7 +611,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 
 // SocketHolder keeps the descriptor alive through each read/write session. Only
 // the non-blocking syscall borrows array storage, never a readiness wait.
-@When[os == "Linux"]
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     private init(_handle: AtomicInt64) {
         super(_handle)
@@ -730,7 +730,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     }
 }
 
-@When[os != "Linux"]
+@When[os != "Linux" && os != "macOS" && os != "iOS"]
 class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
     private let socketBufferPtr: SocketBufferPtr
 

@@ -8,13 +8,13 @@
 
 package std.net
 
-@When[backend == "cjnative" && os != "Linux" && os != "WASI" && arch != "wasm32"]
+@When[backend == "cjnative" && os != "Linux" && os != "macOS" && os != "iOS" && os != "WASI" && arch != "wasm32"]
 import rt_net.*
 
 // Opaque handle. The runtime owns the layout, reference count and storage.
 type SocketBufferPtr = CPointer<Unit>
 
-@When[backend == "cjnative" && os != "Linux" && os != "WASI" && arch != "wasm32"]
+@When[backend == "cjnative" && os != "Linux" && os != "macOS" && os != "iOS" && os != "WASI" && arch != "wasm32"]
 struct SocketBuffers {
     @Frozen
     static unsafe func create(handle: Int64, rBufSize: Int32, wBufSize: Int32): SocketBufferPtr {
