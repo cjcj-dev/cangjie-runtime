@@ -91,4 +91,26 @@ int32_t CJ_SOCKET_WritevNonBlock(int32_t fd, const void* first, uint32_t len1,
     }
     return (int32_t)n;
 }
+#elif defined(_WIN32)
+#include <stdint.h>
+#ifndef _WINSOCK2API_
+#include <winsock2.h>
+#endif
+
+int32_t CJ_SOCKET_WritevNonBlock(uint64_t sock, const void* first, uint32_t len1,
+    const void* second, uint32_t len2, int32_t* error)
+{
+    WSABUF bufs[2];
+    bufs[0].buf = (CHAR*)first;
+    bufs[0].len = (ULONG)len1;
+    bufs[1].buf = (CHAR*)second;
+    bufs[1].len = (ULONG)len2;
+    DWORD sent = 0;
+    if (WSASend((SOCKET)sock, bufs, 2, &sent, 0, NULL, NULL) == 0) {
+        *error = 0;
+        return (int32_t)sent;
+    }
+    *error = (int32_t)WSAGetLastError();
+    return -1;
+}
 #endif

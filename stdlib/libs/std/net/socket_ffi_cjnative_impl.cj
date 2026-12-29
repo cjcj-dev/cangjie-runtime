@@ -14,11 +14,8 @@ import std.time.MonoTime
 @When[backend == "cjnative"]
 type ActualPlatformSocket = DopraOtherSocketImpl
 
-@When[backend == "cjnative" && os != "Windows"]
+@When[backend == "cjnative"]
 type ActualTcpPlatformSocket = DopraTcpSocketImpl
-
-@When[backend == "cjnative" && os == "Windows"]
-type ActualTcpPlatformSocket = DopraOtherSocketImpl
 
 // here we repeat the generic instantiation trick to avoid virtual invocation
 // for read(), write() and accept()
@@ -499,7 +496,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return None
     }
 
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     unsafe func readRaw(ptr: CPointer<Byte>, size: Int64, timeout: ?Duration): Int64 {
         let sock = handle
         let len = if (size > Int64(Int32.Max)) { UInt32(Int32.Max) } else { UInt32(size) }
@@ -512,29 +509,29 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
         return 0
     }
 
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     unsafe func writeRaw(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64,
         timeout: ?Duration): Unit {
         let sock = handle
-        writeAll(sock, len1, len2, timeout) { off1, n1, off2, n2 =>
+        writeAll(sock, len1, len2, timeout) { off1, n1, off2, n2, err =>
             unsafe {
                 if (n1 == 0) {
                     SocketRuntime.sendNonBlock(sock, second + off2, n2, 0)
                 } else if (n2 == 0) {
                     SocketRuntime.sendNonBlock(sock, first + off1, n1, 0)
                 } else {
-                    SocketRuntime.writevNonBlock(sock, first + off1, n1, second + off2, n2)
+                    SocketRuntime.writevNonBlock(sock, first + off1, n1, second + off2, n2, err)
                 }
             }
         }
     }
 
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     func writev(first: Array<Byte>, second: Array<Byte>, timeout: ?Duration): Unit {
         if (first.isEmpty()) { return write(second, timeout) }
         if (second.isEmpty()) { return write(first, timeout) }
         let sock = handle
-        writeAll(sock, first.size, second.size, timeout) { off1, n1, off2, n2 =>
+        writeAll(sock, first.size, second.size, timeout) { off1, n1, off2, n2, err =>
             unsafe {
                 if (n1 == 0) {
                     let b = acquireArrayRawData(second)
@@ -544,7 +541,7 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
                 } else {
                     let a = acquireArrayRawData(first)
                     let b = acquireArrayRawData(second)
-                    let n = SocketRuntime.writevNonBlock(sock, a.pointer + off1, n1, b.pointer + off2, n2)
+                    let n = SocketRuntime.writevNonBlock(sock, a.pointer + off1, n1, b.pointer + off2, n2, err)
                     releaseArrayRawData(b)
                     releaseArrayRawData(a)
                     n
@@ -555,9 +552,9 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
 
     // Limit each result to Int32 and account for progress across the boundary
     // without adding the two user-supplied lengths. No pins survive submit().
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     private func writeAll(sock: Int64, len1: Int64, len2: Int64, timeout: ?Duration,
-        submit: (Int64, UInt32, Int64, UInt32) -> Int32): Unit {
+        submit: (Int64, UInt32, Int64, UInt32, CPointer<Int32>) -> Int32): Unit {
         let deadline = deadlineFrom(timeout)
         var off1 = 0
         var off2 = 0
@@ -567,9 +564,10 @@ class DopraTcpSocketImpl <: DopraSocketImpl<DopraTcpSocketImpl> {
             }
             let n1 = boundedSocketSize(len1 - off1, Int64(Int32.Max))
             let n2 = boundedSocketSize(len2 - off2, Int64(Int32.Max) - n1)
-            let n = Int64(submit(off1, UInt32(n1), off2, UInt32(n2)))
+            var err = 0i32
+            let n = Int64(submit(off1, UInt32(n1), off2, UInt32(n2), unsafe { CPointer<Int32>(inout err) }))
             if (n < 0) {
-                waitAfterSendError(sock, deadline)
+                waitAfterSendErrno(sock, deadline, if (err != 0) { err } else { getSocketError() })
             } else if (n == 0) {
                 throw SocketException("Failed to write: socket made no progress.")
             } else if (n <= n1) {

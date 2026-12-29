@@ -297,7 +297,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
     }
 
     // Native and vectored I/O use the same holder sessions as array I/O.
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     func readConnected(operation: (NS, ?Duration) -> Int64): Int64 {
         holder.read<Int64> { socket, state =>
             state.ensureConnected()
@@ -305,7 +305,7 @@ class SocketCommon<NS> <: Resource & ToString where NS <: PlatformSocket<NS> {
         } ?? 0
     }
 
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     func writeConnected(operation: (NS, ?Duration) -> Unit): Unit {
         holder.write<Unit> { socket, state =>
             state.ensureConnected()

@@ -9,7 +9,7 @@ if(TRIPLE MATCHES "^wasm32-(wasip[23])$")
     return()
 endif()
 
-# Native socket buffers and I/O live in rt_net. C also bridges optional Linux writev support.
+# Native socket buffers and I/O live in rt_net. C also bridges optional Linux/Windows writev support.
 set(libname cangjie-std-netFFI)
 add_library(${libname}-objs OBJECT utils.c)
 target_compile_options(${libname}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})

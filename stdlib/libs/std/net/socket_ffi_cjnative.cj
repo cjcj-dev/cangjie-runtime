@@ -104,6 +104,16 @@ private const LINUX_EAGAIN: Int32 = 11
 foreign func CJ_SOCKET_WritevNonBlock(fd: Int32, first: CPointer<Byte>, len1: UInt32,
     second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32
 
+@When[os == "Windows"]
+private const WIN_WSAEWOULDBLOCK: Int32 = 10035
+@When[os == "Windows"]
+private const WIN_WSAENOTSOCK: Int32 = 10038
+
+@When[os == "Windows"]
+@FastNative
+foreign func CJ_SOCKET_WritevNonBlock(sock: UInt64, first: CPointer<Byte>, len1: UInt32,
+    second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32
+
 // Pointers stay valid for the duration of each synchronous call. Only the native
 // runtime takes addresses as UInt64. WASI uses the platform's C pointer width.
 @When[backend == "cjnative" && os != "WASI" && arch != "wasm32"]
@@ -156,14 +166,35 @@ struct SocketRuntime {
     @When[os == "Linux"]
     @Frozen
     static unsafe func writevNonBlock(handle: Int64, first: CPointer<Byte>, len1: UInt32,
-        second: CPointer<Byte>, len2: UInt32): Int32 {
-        var error = 0i32
-        let n = CJ_SOCKET_WritevNonBlock(netSockFdGet(handle), first, len1, second, len2, CPointer<Int32>(inout error))
-        if (error != 0) {
+        second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32 {
+        var rawErr = 0i32
+        let n = CJ_SOCKET_WritevNonBlock(netSockFdGet(handle), first, len1, second, len2, CPointer<Int32>(inout rawErr))
+        if (rawErr != 0) {
             // Only the legacy sendmsg fallback needs to set the coroutine's errno.
-            let _ = netSockErrnoSet(if (error == LINUX_EAGAIN) { ERRNO_SOCK_EAGAIN } else { error })
+            let _ = netSockErrnoSet(if (rawErr == LINUX_EAGAIN) { ERRNO_SOCK_EAGAIN } else { rawErr })
         }
+        error.write(0)
         return n
+    }
+
+    @When[os == "Windows"]
+    @Frozen
+    static unsafe func writevNonBlock(handle: Int64, first: CPointer<Byte>, len1: UInt32,
+        second: CPointer<Byte>, len2: UInt32, error: CPointer<Int32>): Int32 {
+        let rawSock = UInt64(handle) & 0xFFFF_FFFFu64
+        let n = CJ_SOCKET_WritevNonBlock(rawSock, first, len1, second, len2, error)
+        if (n >= 0) {
+            return n
+        }
+        let wsaErr = error.read()
+        if (wsaErr == WIN_WSAENOTSOCK) {
+            error.write(0)
+            return sendNonBlock(handle, first, len1, 0)
+        }
+        if (wsaErr == WIN_WSAEWOULDBLOCK) {
+            error.write(ERRNO_SOCK_EAGAIN)
+        }
+        return -1
     }
 
     @Frozen
@@ -412,8 +443,10 @@ func getSocketError(): Int32 {
 }
 
 func socketProcessErrno(label: ErrnoLabel): Nothing {
-    let errno = getSocketError()
+    throwSocketErrno(label, getSocketError())
+}
 
+func throwSocketErrno(label: ErrnoLabel, errno: Int32): Nothing {
     // There is no EWOULDBLOCK/ ETIMEDOUT / EAGAIN in runtime, the socket is in NONBLOCK mode.
     if (errno == ERRNO_SOCK_TIMEOUT) {
         throw SocketTimeoutException("Failed to ${label}: ${label} timeout.")
@@ -440,7 +473,11 @@ func boundedSocketSize(size: Int64, limit: Int64): Int64 {
 // Report the syscall error before checking the deadline. Only EAGAIN
 // permits a wait, and all retries consume the same operation budget.
 func waitAfterSendError(sock: Int64, deadline: ?MonoTime): Unit {
-    if (getSocketError() != ERRNO_SOCK_EAGAIN) { socketProcessErrno(ErrnoLabel.Write) }
+    waitAfterSendErrno(sock, deadline, getSocketError())
+}
+
+func waitAfterSendErrno(sock: Int64, deadline: ?MonoTime, errno: Int32): Unit {
+    if (errno != ERRNO_SOCK_EAGAIN) { throwSocketErrno(ErrnoLabel.Write, errno) }
     let rc = unsafe {
         match (deadline) {
             case None => SocketRuntime.waitSend(sock)

@@ -345,7 +345,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * The caller must keep the entire region valid and exclusively writable until
      * the call returns, including while waiting for data. No array is pinned.
      */
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     public unsafe func readRaw(ptr: CPointer<Byte>, size: Int64): Int64 {
         checkNativeBuffer(ptr, size)
         if (size == 0) { throw IllegalArgumentException("Buffer is empty.") }
@@ -356,7 +356,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * Write all bytes from native memory without pinning an array. The caller
      * must keep the region valid and unchanged until the call returns.
      */
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     public unsafe func writeRaw(ptr: CPointer<Byte>, size: Int64): Unit {
         writev(ptr, size, CPointer<Byte>(), 0)
     }
@@ -365,7 +365,7 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
      * Write two native buffers in order under a single write timeout. Keep both
      * regions valid and unchanged until return. A zero length permits a null pointer.
      */
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     public unsafe func writev(first: CPointer<Byte>, len1: Int64, second: CPointer<Byte>, len2: Int64): Unit {
         checkNativeBuffer(first, len1)
         checkNativeBuffer(second, len2)
@@ -375,12 +375,12 @@ public class TcpSocket <: StreamingSocket & Equatable<TcpSocket> & Hashable {
     }
 
     /** Write both arrays in order without concatenating them or releasing the writer between buffers. */
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     public func writev(first: Array<Byte>, second: Array<Byte>): Unit {
         impl.writeConnected { socket, timeout => socket.writev(first, second, timeout) }
     }
 
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "Windows"]
     private static func checkNativeBuffer(ptr: CPointer<Byte>, size: Int64): Unit {
         if (size < 0 || (size > 0 && ptr.isNull())) {
             throw IllegalArgumentException("Invalid native socket buffer.")
