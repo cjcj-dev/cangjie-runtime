@@ -40,6 +40,17 @@ static inline int SysMkdir(const char* path, mode_t mode)
     return mkdir(path, mode);
 }
 
+static int64_t SaturatingAddSize(int64_t total, int64_t delta)
+{
+    if (delta <= 0) {
+        return total;
+    }
+    if (total > INT64_MAX - delta) {
+        return INT64_MAX;
+    }
+    return total + delta;
+}
+
 /* If get get directory size faied, return 0. */
 static int64_t GetDirectorySize(char* dirPath, int64_t pathLen)
 {
@@ -55,7 +66,7 @@ static int64_t GetDirectorySize(char* dirPath, int64_t pathLen)
     if (dirPtr == NULL) {
         return 0;
     }
-    totalSize += statbuf.st_size;
+    totalSize = SaturatingAddSize(totalSize, (int64_t)statbuf.st_size);
     struct dirent* dirInfo = NULL;
     dirPath[pathLen] = SLASH;
     while ((dirInfo = readdir(dirPtr)) != NULL) {
@@ -67,9 +78,9 @@ static int64_t GetDirectorySize(char* dirPath, int64_t pathLen)
             break;
         }
         if (S_ISDIR(statbuf.st_mode)) {
-            totalSize += GetDirectorySize(dirPath, newPathLen);
+            totalSize = SaturatingAddSize(totalSize, GetDirectorySize(dirPath, newPathLen));
         } else {
-            totalSize += statbuf.st_size;
+            totalSize = SaturatingAddSize(totalSize, (int64_t)statbuf.st_size);
         }
     }
     (void)closedir(dirPtr);
@@ -968,6 +979,11 @@ static FsError* CopyFileWithSourceMode(const char* srcPath, const char* dstPath,
         if (!S_ISREG(dstInfo.st_mode)) {
             return CopyFailResult(fd1, fd2, EINVAL);
         }
+        if (info.st_dev == dstInfo.st_dev && info.st_ino == dstInfo.st_ino) {
+            // Same underlying file (hard link or aliased path): fail before
+            // modifying permissions or truncating the source.
+            return CopyFailResult(fd1, fd2, EINVAL);
+        }
         // Two-phase mode application: converge the destination to the
         // regular permission bits of the source (no set-id bits) BEFORE the
         // truncate and write, so neither the stale content nor the new
@@ -1376,6 +1392,7 @@ static FsError* GetErrnoResult(void)
     char* errMsg = CJ_FS_ErrmesGet(savedErrno);
     FsError* result = (FsError*)malloc(sizeof(FsError));
     if (result == NULL) {
+        free(errMsg);
         return NULL;
     }
     result->rtnCode = -savedErrno;

@@ -206,13 +206,13 @@ public class StringReader<T> where T <: InputStream {
     private func ensureAvailable(required: Int64): Unit {
         while (required > inputBIS.availLen) {
             inputBIS.inBuf.copyTo(inputBIS.inBuf, inputBIS.curPos, 0, inputBIS.availLen)
+            inputBIS.curPos = 0
             var readNum = inputBIS
                 .inputStream
                 .read(inputBIS.inBuf.slice(inputBIS.availLen, inputBIS.inBuf.size - inputBIS.availLen))
             if (readNum <= 0) {
                 throw ContentFormatException("Invalid UTF-8 sequence: input stream ended prematurely.")
             }
-            inputBIS.curPos = 0
             inputBIS.availLen += readNum
         }
     }

@@ -275,10 +275,22 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
         if ((other.sec | Int64(other.ns)) == 0) {
             return this
         }
-        if (isSumOverflow(this.sec, other.sec)) {
+        var nsSum = Int64(this.ns) + Int64(other.ns)
+        let carry = if (nsSum >= NS_PER_SEC) {
+            nsSum -= NS_PER_SEC
+            1
+        } else {
+            0
+        }
+        if (isSumOverflow(this.sec, other.sec, carry)) {
             throw ArithmeticException("Duration value overflow.")
         }
-        return Duration.of(this.sec + other.sec, Int64(this.ns) + Int64(other.ns))
+        let sec = if (other.sec < 0) {
+            this.sec + (other.sec + carry)
+        } else {
+            (this.sec + other.sec) + carry
+        }
+        return Duration(sec, UInt32(nsSum))
     }
 
     /**
@@ -295,10 +307,22 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
         if ((other.sec | Int64(other.ns)) == 0) {
             return this
         }
-        if (checkSub(this.sec, other.sec)) {
+        var nsDiff = Int64(this.ns) - Int64(other.ns)
+        let borrow = if (nsDiff < 0) {
+            nsDiff += NS_PER_SEC
+            1
+        } else {
+            0
+        }
+        if (checkSub(this.sec, other.sec, borrow)) {
             throw ArithmeticException("Duration value overflow.")
         }
-        return Duration.of(this.sec - other.sec, Int64(this.ns) - Int64(other.ns))
+        let sec = if (other.sec < 0) {
+            this.sec - (other.sec + borrow)
+        } else {
+            (this.sec - other.sec) - borrow
+        }
+        return Duration(sec, UInt32(nsDiff))
     }
 
     /**
@@ -341,12 +365,12 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
      * @since 0.18.2
      */
     public operator func *(multiplier: Float64): Duration {
-        if (this == Zero || multiplier == FLOAT64_0) {
+        if (multiplier != multiplier) {
+            throw IllegalArgumentException("Operand value cannot be 'Float64.NaN'.")
+        } else if (this == Zero || multiplier == FLOAT64_0) {
             return Zero
         } else if (multiplier == FLOAT64_1) {
             return this
-        } else if (multiplier != multiplier) {
-            throw IllegalArgumentException("Operand value cannot be 'Float64.NaN'.")
         }
 
         let result = this.toFloat64Nanoseconds() * multiplier
@@ -418,15 +442,14 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
      * @throws ArithmeticException - If the divided value in nanoseconds is out of the range for 'Duration'.
      */
     public operator func /(divisor: Float64): Duration {
-        if (this == Zero) {
-            return Zero
-        }
         if (divisor == FLOAT64_0) {
             throw IllegalArgumentException("Divisor value cannot be '0.0'.")
-        } else if (divisor == FLOAT64_1) {
-            return this
         } else if (divisor != divisor) {
             throw IllegalArgumentException("Divisor value cannot be 'Float64.NaN'.")
+        } else if (this == Zero) {
+            return Zero
+        } else if (divisor == FLOAT64_1) {
+            return this
         }
         let result = this.toFloat64Nanoseconds() / divisor
         return getDurationByFloat64(result).getOrThrow({=> ArithmeticException("Duration value overflow.")})
@@ -638,9 +661,14 @@ func tryU64Add(left: UInt64, right: UInt64): ?UInt64 {
     return left + right
 }
 
-// return true if overflow
-func checkSub(left: Int64, right: Int64): Bool {
-    return (right > 0 && left <= Int64.Min + right) || (right < 0 && left >= Int64.Max + right)
+// return true if (left - right - borrow) overflows Int64, for borrow in {0, 1}
+func checkSub(left: Int64, right: Int64, borrow: Int64): Bool {
+    if (right > 0) {
+        return left < (Int64.Min + right) + borrow
+    } else if (right < 0) {
+        return left > Int64.Max + (right + borrow)
+    }
+    return borrow != 0 && left == Int64.Min
 }
 
 func toSecNsBase(num: UInt64): (UInt32, UInt32, UInt32) {
@@ -845,6 +873,12 @@ extend StringBuilder {
     }
 }
 
-func isSumOverflow(left: Int64, right: Int64): Bool {
-    return (right > 0 && left > MAX_INT64 - right) || (right < 0 && left < MIN_INT64 - right)
+// return true if (left + right + carry) overflows Int64, for carry in {0, 1}
+func isSumOverflow(left: Int64, right: Int64, carry: Int64): Bool {
+    if (right > 0) {
+        return left > MAX_INT64 - right - carry
+    } else if (right < 0) {
+        return left < MIN_INT64 - (right + carry)
+    }
+    return carry != 0 && left == MAX_INT64
 }

@@ -93,38 +93,45 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
             }
             len -= count
         }
-        while (len > 0) {
-            if (availLen == 0) {
-                // Bypass staging for whole buffers. Leave a partial tail to the
-                // usual refill so seekable inputs keep their read-ahead position.
-                if (len >= inBuf.size) {
-                    let size = len - len % inBuf.size
-                    let n = inputStream.read(buffer.slice(count, size))
-                    if (n <= 0) {
-                        availLen = -1
+        try {
+            while (len > 0) {
+                if (availLen == 0) {
+                    // Bypass staging for whole buffers. Leave a partial tail to the
+                    // usual refill so seekable inputs keep their read-ahead position.
+                    if (len >= inBuf.size) {
+                        let size = len - len % inBuf.size
+                        let n = inputStream.read(buffer.slice(count, size))
+                        if (n <= 0) {
+                            availLen = -1
+                            break
+                        }
+                        count += n
+                        len -= n
+                        continue
+                    }
+                    fillInBuf()
+                    if (availLen == -1) {
                         break
                     }
-                    count += n
-                    len -= n
-                    continue
                 }
-                fillInBuf()
-                if (availLen == -1) {
-                    break
+
+                let copyLen = if (availLen <= len) {
+                    availLen
+                } else {
+                    len
                 }
-            }
 
-            let copyLen = if (availLen <= len) {
-                availLen
-            } else {
-                len
+                inBuf.copyTo(buffer, curPos, count, copyLen)
+                curPos += copyLen
+                availLen -= copyLen
+                count += copyLen
+                len -= copyLen
             }
-
-            inBuf.copyTo(buffer, curPos, count, copyLen)
-            curPos += copyLen
-            availLen -= copyLen
-            count += copyLen
-            len -= copyLen
+        } catch (e: Exception) {
+            if (count > 0) {
+                return count
+            }
+            throw e
         }
 
         count

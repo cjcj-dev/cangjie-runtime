@@ -14,7 +14,7 @@ import std.fs.Path
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
 foreign {
     func CJ_MRT_GetCommandLineArgs(): CPointer<CString>
-    func CJ_ENV_GetEnv(name: CString, value: CPointer<CString>): Int32
+    func CJ_ENV_GetEnv(name: CString, value: CPointer<CPointer<UInt8>>): Int32
     func CJ_ENV_SetEnv(name: CString, value: CString, overwrite: Int32): Int32
     func CJ_ENV_RemoveEnv(name: CString): Int32
     func CJ_ENV_GetAllEnv(values: CPointer<CPointer<CString>>): Int32
@@ -53,11 +53,11 @@ public func getVariables(): Array<(String, String)> {
 
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
 func nativeGetEnv(name: CString): ?String {
-    var value = CString(CPointer())
+    var value = CPointer<UInt8>()
     if (unsafe { CJ_ENV_GetEnv(name, inout value) } != 0) {
         throw EnvException("Failed to get process environment.")
     }
-    cStringToOption(value)
+    cStringToOption(CString(value))
 }
 
 @When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
