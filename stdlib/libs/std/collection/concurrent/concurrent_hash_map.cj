@@ -1415,10 +1415,20 @@ public class ConcurrentHashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hash
                 if (validBucket(i, entries)) {
                     return
                 }
-            } else if (let Some(preHT) <- curHT.pre.load()) {
-                let preIndex = i & (preHT.buckets.size - 1)
-                if (let Some(preEntries) <- preHT.buckets[preIndex].refList()) {
-                    if (validBucket(i, preEntries)) {
+            } else if (curHT.version != 0) {
+                if (let Some(preHT) <- curHT.pre.load()) {
+                    let preIndex = i & (preHT.buckets.size - 1)
+                    if (let Some(preEntries) <- preHT.buckets[preIndex].refList()) {
+                        if (validBucket(i, preEntries)) {
+                            return
+                        }
+                    }
+                }
+                // Migration may finish and detach pre after the first bucket lookup,
+                // or the old bucket may yield nothing before a concurrent update to
+                // curHT. Recheck curHT.buckets[i] before advancing.
+                if (let Some(entries) <- curHT.buckets[i].refList()) {
+                    if (validBucket(i, entries)) {
                         return
                     }
                 }
