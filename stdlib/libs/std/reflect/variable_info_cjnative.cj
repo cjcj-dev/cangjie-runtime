@@ -34,14 +34,14 @@ func getStaticFieldTypeInfo(info: CPointer<Unit>): TypeInfo {
     TypeInfo.getOrCreate(getStaticFieldType(info))
 }
 
-func getInstanceFieldAnnotationInfos(info: CPointer<Unit>): Collection<Annotation> {
+func getInstanceFieldAnnotationInfos(info: CPointer<Unit>): Array<Annotation> {
     match (getInstanceFieldAnnotations(info, TypeInfo.of<Array<Object>>()._info)) {
         case arr: Array<Annotation> => arr
         case _ => Array<Annotation>()
     }
 }
 
-func getStaticFieldAnnotationInfos(info: CPointer<Unit>): Collection<Annotation> {
+func getStaticFieldAnnotationInfos(info: CPointer<Unit>): Array<Annotation> {
     match (getStaticFieldAnnotations(info, TypeInfo.of<Array<Object>>()._info)) {
         case arr: Array<Annotation> => arr
         case _ => Array<Annotation>()
@@ -54,11 +54,11 @@ func getStaticFieldAnnotationInfos(info: CPointer<Unit>): Collection<Annotation>
 public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     let _isStruct: Bool // reserve for abi compatible
-    var _mutable: Option<Bool> = None
+    private let _mutable = AtomicOptionReference<ReflectBox<Bool>>(None)
     private let _name = AtomicOptionReference<ReflectName>(None)
-    var _typeInfo: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _declaringTypeInfo: CPointer<Unit>
 
     init(cp: CPointer<Unit>, declaringTypeInfo: CPointer<Unit>, isStruct!: Bool = false) {
@@ -84,9 +84,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      */
     public prop typeInfo: TypeInfo {
         get() {
-            getCachedReflectInfo(_typeInfo, {=> getInstanceFieldTypeInfo(_info, _declaringTypeInfo)}) {
-                ti: TypeInfo => _typeInfo = ti
-            }
+            getOrPublish(_typeInfo) { getInstanceFieldTypeInfo(_info, _declaringTypeInfo) }
         }
     }
 
@@ -95,9 +93,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getCachedReflectInfo(_modifiers, {=> ModifierInfo.byMask(getInstanceFieldModifier(_info))}) {
-                infos: Collection<ModifierInfo> => _modifiers = infos
-            }
+            getOrPublishBox(_modifiers) { ModifierInfo.byMask(getInstanceFieldModifier(_info)) }
         }
     }
 
@@ -106,9 +102,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getInstanceFieldAnnotationInfos(_info)}) {
-                infos: Collection<Annotation> => _annotations = infos
-            }
+            getOrPublish(_annotations) { ReflectArray(getInstanceFieldAnnotationInfos(_info)) }.view
         }
     }
 
@@ -116,9 +110,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      * Returns true if instance variable is 'mut'
      */
     public func isMutable(): Bool {
-        getCachedReflectInfo(_mutable, {=> ModifierInfo.isMutable(getInstanceFieldModifier(_info))}) {
-            mutable: Bool => _mutable = mutable
-        }
+        getOrPublishBox(_mutable) { ModifierInfo.isMutable(getInstanceFieldModifier(_info)) }
     }
 
     /**
@@ -198,11 +190,11 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
 public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     let _isStruct: Bool // reserve for abi compatible
-    var _mutable: Option<Bool> = None
-    var _name: Option<String> = None
-    var _typeInfo: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _mutable = AtomicOptionReference<ReflectBox<Bool>>(None)
+    private let _name = AtomicOptionReference<ReflectName>(None)
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _declaringTypeInfo: CPointer<Unit>
 
     init(cp: CPointer<Unit>, declaringTypeInfo: CPointer<Unit>) {
@@ -216,9 +208,9 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
      */
     public prop name: String {
         get() {
-            getCachedReflectInfo(_name, {=> getStaticFieldNameString(_info, "Internal error: failed to get static field name.")}) {
-                variableName: String => _name = variableName
-            }
+            getOrPublish(_name) {
+                ReflectName(getStaticFieldNameString(_info, "Internal error: failed to get static field name."))
+            }.value
         }
     }
 
@@ -227,9 +219,7 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
      */
     public prop typeInfo: TypeInfo {
         get() {
-            getCachedReflectInfo(_typeInfo, {=> getStaticFieldTypeInfo(_info)}) {
-                ti: TypeInfo => _typeInfo = ti
-            }
+            getOrPublish(_typeInfo) { getStaticFieldTypeInfo(_info) }
         }
     }
 
@@ -238,9 +228,7 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getCachedReflectInfo(_modifiers, {=> ModifierInfo.byMask(getStaticFieldModifier(_info))}) {
-                infos: Collection<ModifierInfo> => _modifiers = infos
-            }
+            getOrPublishBox(_modifiers) { ModifierInfo.byMask(getStaticFieldModifier(_info)) }
         }
     }
 
@@ -249,9 +237,7 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getStaticFieldAnnotationInfos(_info)}) {
-                infos: Collection<Annotation> => _annotations = infos
-            }
+            getOrPublish(_annotations) { ReflectArray(getStaticFieldAnnotationInfos(_info)) }.view
         }
     }
 
@@ -259,9 +245,7 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
      * Returns true if static variable is 'mut'
      */
     public func isMutable(): Bool {
-        getCachedReflectInfo(_mutable, {=> ModifierInfo.isMutable(getStaticFieldModifier(_info))}) {
-            mutable: Bool => _mutable = mutable
-        }
+        getOrPublishBox(_mutable) { ModifierInfo.isMutable(getStaticFieldModifier(_info)) }
     }
 
     /**
@@ -326,10 +310,10 @@ public class StaticVariableInfo <: Equatable<StaticVariableInfo> & Hashable & To
  */
 public class GlobalVariableInfo <: Equatable<GlobalVariableInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
-    var _mutable: Option<Bool> = None
-    var _name: Option<String> = None
-    var _typeInfo: Option<TypeInfo> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _mutable = AtomicOptionReference<ReflectBox<Bool>>(None)
+    private let _name = AtomicOptionReference<ReflectName>(None)
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
 
     init(cp: CPointer<Unit>) {
         _info = cp
@@ -340,35 +324,29 @@ public class GlobalVariableInfo <: Equatable<GlobalVariableInfo> & Hashable & To
      */
     public prop name: String {
         get() {
-            getCachedReflectInfo(_name, {=> getStaticFieldNameString(_info, "Internal error: failed to get global variable name.")}) {
-                variableName: String => _name = variableName
-            }
+            getOrPublish(_name) {
+                ReflectName(getStaticFieldNameString(_info, "Internal error: failed to get global variable name."))
+            }.value
         }
     }
 
     // variable type
     public prop typeInfo: TypeInfo {
         get() {
-            getCachedReflectInfo(_typeInfo, {=> getStaticFieldTypeInfo(_info)}) {
-                ti: TypeInfo => _typeInfo = ti
-            }
+            getOrPublish(_typeInfo) { getStaticFieldTypeInfo(_info) }
         }
     }
 
     // Annotation, when there is no data, size is 0. Note that this api does not guarantee a constant traversal order.
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getStaticFieldAnnotationInfos(_info)}) {
-                infos: Collection<Annotation> => _annotations = infos
-            }
+            getOrPublish(_annotations) { ReflectArray(getStaticFieldAnnotationInfos(_info)) }.view
         }
     }
 
     // Whether it is a variable modified by var. Calling setValue on a variable modified by let will throw an exception.
     public func isMutable(): Bool {
-        getCachedReflectInfo(_mutable, {=> ModifierInfo.isMutable(getStaticFieldModifier(_info))}) {
-            mutable: Bool => _mutable = mutable
-        }
+        getOrPublishBox(_mutable) { ModifierInfo.isMutable(getStaticFieldModifier(_info)) }
     }
 
     // get variable value

@@ -588,24 +588,39 @@ public class ArrayList<T> <: List<T> {
      */
     @Frozen
     public func add(all!: Collection<T>): Unit {
-        let cSize: Int64 = all.size
-        if (cSize <= 0) {
-            return
-        }
-
-        if (mySize + cSize > myData.size) {
-            grow(mySize + cSize)
-        }
-
         match (all) {
-            case arr: Array<T> => arr.copyTo(myData, 0, mySize, cSize)
-            case arr: ArrayList<T> => arr.myData.copyTo(myData, 0, mySize, cSize)
+            case arr: Array<T> =>
+                let cSize: Int64 = arr.size
+                if (cSize > 0) {
+                    if (mySize + cSize > myData.size) {
+                        grow(mySize + cSize)
+                    }
+                    arr.copyTo(myData, 0, mySize, cSize)
+                    mySize = mySize + cSize
+                    myVersion++
+                }
+            case arr: ArrayList<T> =>
+                let cSize: Int64 = arr.size
+                if (cSize > 0) {
+                    if (mySize + cSize > myData.size) {
+                        grow(mySize + cSize)
+                    }
+                    arr.myData.copyTo(myData, 0, mySize, cSize)
+                    mySize = mySize + cSize
+                    myVersion++
+                }
             case _ =>
                 let arr = all.toArray()
-                arr.copyTo(myData, 0, mySize, cSize)
+                let cSize: Int64 = arr.size
+                if (cSize > 0) {
+                    if (mySize + cSize > myData.size) {
+                        grow(mySize + cSize)
+                    }
+                    arr.copyTo(myData, 0, mySize, cSize)
+                    mySize = mySize + cSize
+                    myVersion++
+                }
         }
-        mySize = mySize + cSize
-        myVersion++
     }
     @Frozen
     @When[local_mode_api == "on"]
@@ -1041,7 +1056,7 @@ public class ArrayList<T> <: List<T> {
             return ArrayList<T>()
         }
 
-        let newSize: Int64 = (mySize + count - 1) / count
+        let newSize: Int64 = (mySize - 1) / count + 1
         var newData: Array<T> = Array<T>(newSize, repeat: unsafe { zeroValue<T>() })
         let oldLastIndex: Int64 = (newSize - 1) * count
         var j: Int64 = newSize - 1

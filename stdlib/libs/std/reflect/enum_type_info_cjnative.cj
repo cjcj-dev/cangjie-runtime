@@ -8,6 +8,13 @@
 package std.reflect
 
 import std.collection.*
+import std.sync.AtomicOptionReference
+
+@When[env != "ohos"]
+class EnumConstructors {
+    EnumConstructors(let constructors: ReflectArray<EnumConstructorInfo>,
+        let byTypeInfo: HashMap<UIntNative, EnumConstructorInfo>) {}
+}
 
 /**
  * Reflective information about an enum type.
@@ -16,8 +23,7 @@ import std.collection.*
  */
 @When[env != "ohos"]
 public class EnumTypeInfo <: TypeInfo {
-    var _constructors: Option<Collection<EnumConstructorInfo>> = None
-    var _constructorsByTypeInfo: Option<HashMap<UIntNative, EnumConstructorInfo>> = None
+    private let _constructors = AtomicOptionReference<EnumConstructors>(None)
 
     init(cp: CPointer<Unit>) {
         super(cp)
@@ -30,30 +36,26 @@ public class EnumTypeInfo <: TypeInfo {
      */
     public prop constructors: Collection<EnumConstructorInfo> {
         get() {
-            match (_constructors) {
-                case Some(res) => res
-                case None =>
-                    let infoList = ArrayList<EnumConstructorInfo>()
-                    let num = getNumOfEnumConstructorInfos(_info)
-                    for (index in 0..Int64(num)) {
-                        let ctorInfo = getEnumConstructorInfo(_info, UInt32(index))
-                        if (ctorInfo.isNull()) {
-                            throw InfoNotFoundException(
-                                "Failed to get enum constructors for type '${qualifiedName}': constructor info at index ${index} is null.")
-                        }
-                        let name: CString = CString(getEnumConstructorName(ctorInfo))
-                        infoList.add(EnumConstructorInfo(ctorInfo, _info, ctorName: name))
+            getOrPublish(_constructors) {
+                let infoList = ArrayList<EnumConstructorInfo>()
+                let num = getNumOfEnumConstructorInfos(_info)
+                for (index in 0..Int64(num)) {
+                    let ctorInfo = getEnumConstructorInfo(_info, UInt32(index))
+                    if (ctorInfo.isNull()) {
+                        throw InfoNotFoundException(
+                            "Failed to get enum constructors for type '${qualifiedName}': constructor info at index ${index} is null.")
                     }
-                    let infos = infoList.toArray()
-                    let infoMap = HashMap<UIntNative, EnumConstructorInfo>(infos.size) {
-                        idx =>
-                            let ctor = infos[idx]
-                            (ctor._info.toUIntNative(), ctor)
-                    }
-                    _constructors = infos
-                    _constructorsByTypeInfo = infoMap
-                    infos
-            }
+                    let name: CString = CString(getEnumConstructorName(ctorInfo))
+                    infoList.add(EnumConstructorInfo(ctorInfo, _info, ctorName: name))
+                }
+                let infos = infoList.toArray()
+                let infoMap = HashMap<UIntNative, EnumConstructorInfo>(infos.size) {
+                    idx =>
+                        let ctor = infos[idx]
+                        (ctor._info.toUIntNative(), ctor)
+                }
+                EnumConstructors(ReflectArray(infos), infoMap)
+            }.constructors.view
         }
     }
 
@@ -191,13 +193,13 @@ public class EnumTypeInfo <: TypeInfo {
     }
 
     func getCachedConstructor(ctorInfo: CPointer<Unit>): ?EnumConstructorInfo {
-        match (_constructorsByTypeInfo) {
-            case Some(map) =>
+        match (_constructors.load()) {
+            case Some(cached) =>
                 if (ctorInfo.isNull()) {
                     None
                 } else {
                     let ctorTypeInfo = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(ctorInfo) + 8).read() } // 8: offset of TypeInfo pointer
-                    map.get(ctorTypeInfo.toUIntNative())
+                    cached.byTypeInfo.get(ctorTypeInfo.toUIntNative())
                 }
             case None => None
         }
@@ -213,18 +215,18 @@ public class EnumTypeInfo <: TypeInfo {
 public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     let _enumTypeInfoPointer: CPointer<Unit>
-    var _name: ?String = None
-    var _qualifiedName: ?String = None
-    var _parameters: ?ReadOnlyList<TypeInfo> = None
-    var _annotations: ?Collection<Annotation> = None
-    var _constructorName: ?String = None
+    private let _name = AtomicOptionReference<ReflectName>(None)
+    private let _qualifiedName = AtomicOptionReference<ReflectName>(None)
+    private let _parameters = AtomicOptionReference<ArrayList<TypeInfo>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
+    private let _constructorName = AtomicOptionReference<ReflectName>(None)
 
     init(cp: CPointer<Unit>, enumTypeInfoPointer: CPointer<Unit>, ctorName!: ?CString = None) {
         _info = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(cp) + 8).read() }
         _enumTypeInfoPointer = enumTypeInfoPointer
         if (let Some(name) <- ctorName) {
             // for option-like Enum, constructorName may be prefixed with "N$_"
-            _constructorName = name.toString().removePrefix("N$_")
+            _constructorName.store(ReflectName(name.toString().removePrefix("N$_")))
         }
     }
 
@@ -235,12 +237,9 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            if (let Some(res) <- _annotations) {
-                return res
-            }
-            let infos = getTypeAnnotations(_info)
-            _annotations = infos
-            return infos
+            getOrPublish(_annotations) {
+                ReflectArray(getTypeAnnotations(_info))
+            }.view
         }
     }
 
@@ -263,13 +262,9 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
      */
     public prop name: String {
         get() {
-            match (_name) {
-                case Some(res) => res
-                case None =>
-                    let res = constructorName
-                    _name = res
-                    res
-            }
+            getOrPublish(_name) {
+                ReflectName(constructorName)
+            }.value
         }
     }
 
@@ -280,17 +275,13 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
      */
     public prop qualifiedName: String {
         get() {
-            match (_qualifiedName) {
-                case Some(res) => res
-                case None =>
-                    let sb = StringBuilder()
-                    sb.append(enumTypeInfo.qualifiedName)
-                    sb.append(".")
-                    sb.append(signature)
-                    let n = sb.toString()
-                    _qualifiedName = n
-                    n
-            }
+            getOrPublish(_qualifiedName) {
+                let sb = StringBuilder()
+                sb.append(enumTypeInfo.qualifiedName)
+                sb.append(".")
+                sb.append(signature)
+                ReflectName(sb.toString())
+            }.value
         }
     }
 
@@ -301,12 +292,8 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
      */
     public prop parameters: ReadOnlyList<TypeInfo> {
         get() {
-            match (_parameters) {
-                case Some(res) => res
-                case None =>
-                    let types = computeParameters()
-                    _parameters = types
-                    types
+            getOrPublish(_parameters) {
+                computeParameters()
             }
         }
     }
@@ -442,14 +429,10 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
 
     prop constructorName: String {
         get() {
-            match (_constructorName) {
-                case Some(res) => res
-                case None =>
-                    // for option-like Enum, strip "N$_" prefix
-                    let res = CString(getEnumConstructorName(_info)).toString().removePrefix("N$_")
-                    _constructorName = res
-                    res
-            }
+            getOrPublish(_constructorName) {
+                // for option-like Enum, strip "N$_" prefix
+                ReflectName(CString(getEnumConstructorName(_info)).toString().removePrefix("N$_"))
+            }.value
         }
     }
 

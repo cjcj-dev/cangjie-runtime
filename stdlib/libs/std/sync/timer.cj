@@ -40,7 +40,7 @@ public class Timer <: Equatable<Timer> & Hashable {
     private let scheduler: TimerScheduler
     let task: () -> ?Duration
     var endTime: MonoTime
-    var isEnabled = true
+    let isEnabled = AtomicBool(true)
 
     init(delay: Duration, task: () -> ?Duration) {
         let realDelay = if (delay > Duration.Zero) {
@@ -195,10 +195,7 @@ public class Timer <: Equatable<Timer> & Hashable {
      * Calling `cancel` more than once is equal to calling only once.
      */
     public func cancel(): Unit {
-        // Thread security does not need to be considered.
-        // Because the impact of repeatedly setting disable and increasing the number of cancels by 1 is controllable.
-        if (isEnabled) {
-            isEnabled = false
+        if (isEnabled.compareAndSwap(true, false)) {
             scheduler.addCancelCount()
         }
     }
@@ -225,7 +222,22 @@ public class Timer <: Equatable<Timer> & Hashable {
     }
 
     func reload(duration: Duration): Unit {
-        endTime = MonoTime.now() + duration
+        if (!isEnabled.load()) {
+            return
+        }
+        let realDelay = if (duration > Duration.Zero) {
+            duration
+        } else {
+            Duration.Zero
+        }
+        try {
+            endTime = MonoTime.now() + realDelay
+        } catch (_: ArithmeticException) {
+            endTime = MonoTime.now() + realDelay / 2
+        }
+        if (!isEnabled.load()) {
+            return
+        }
         scheduler.add(this)
     }
 }
@@ -392,6 +404,9 @@ class TimerScheduler {
     private let cancelCount = AtomicInt64(0)
 
     func add(timer: Timer) {
+        if (!timer.isEnabled.load()) {
+            return
+        }
         if (MonoTime.now() >= timer.endTime) {
             execute(timer)
             return
@@ -436,7 +451,7 @@ class TimerScheduler {
             return
         }
         let timer = heap.top()
-        if (!timer.isEnabled) {
+        if (!timer.isEnabled.load()) {
             heap.poll()
             cancelCount.fetchSub(1)
             return
@@ -449,12 +464,17 @@ class TimerScheduler {
             return
         }
         synchronized(monitor) {
-            monitor.wait(timeout: timer.endTime - time)
+            if (queue.isEmpty()) {
+                monitor.wait(timeout: timer.endTime - time)
+            }
         }
     }
 
     private func execute(timer: Timer) {
         spawn {
+            if (!timer.isEnabled.load()) {
+                return
+            }
             let duration = timer.task()
             if (let Some(d) <- duration) {
                 timer.reload(d)
@@ -472,7 +492,7 @@ class TimerScheduler {
         heap = TimerHeap()
         while (!source.isEmpty) {
             let timer = source.poll()
-            if (timer.isEnabled) {
+            if (timer.isEnabled.load()) {
                 heap.add(timer)
             }
         }

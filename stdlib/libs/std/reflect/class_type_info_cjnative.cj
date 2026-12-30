@@ -17,9 +17,9 @@ const constructorName = "init"
 
 public class ClassTypeInfo <: TypeInfo {
     private let _instanceVariables = AtomicOptionReference<ReflectArray<InstanceVariableInfo>>(None)
-    var _staticVariables: Option<Collection<StaticVariableInfo>> = None
-    var _superClass: Option<Option<ClassTypeInfo>> = None
-    var _sealedSubclasses: Option<Collection<ClassTypeInfo>> = None
+    private let _staticVariables = AtomicOptionReference<ReflectArray<StaticVariableInfo>>(None)
+    private let _superClass = AtomicOptionReference<ReflectBox<Option<ClassTypeInfo>>>(None)
+    private let _sealedSubclasses = AtomicOptionReference<ReflectArray<ClassTypeInfo>>(None)
 
     init(cp: CPointer<Unit>) {
         super(cp)
@@ -81,13 +81,9 @@ public class ClassTypeInfo <: TypeInfo {
      */
     public prop staticVariables: Collection<StaticVariableInfo> {
         get() {
-            match (_staticVariables) {
-                case Some(res) => res
-                case None =>
-                    let infos = getStaticVariableInfos(_info, "ClassTypeInfo")
-                    _staticVariables = infos
-                    infos
-            }
+            getOrPublish(_staticVariables) {
+                ReflectArray(getStaticVariableInfos(_info, "ClassTypeInfo"))
+            }.view
         }
     }
 
@@ -96,21 +92,17 @@ public class ClassTypeInfo <: TypeInfo {
      */
     public prop superClass: Option<ClassTypeInfo> {
         get() {
-            match (_superClass) {
-                case Some(res) => res
-                case None =>
-                    let info = if (qualifiedName == "Object") {
-                        None<ClassTypeInfo>
-                    } else {
-                        let pointer = getSuperTypeInfo(_info)
-                        if (pointer.isNull()) {
-                            throw InfoNotFoundException("Failed to get super class info for type '${qualifiedName}'.")
-                        }
-                        (getOrCreate(pointer) as ClassTypeInfo) ?? throw MisMatchException(
-                            "Super class info of '${qualifiedName}' is not a ClassTypeInfo.")
+            getOrPublishBox(_superClass) {
+                if (qualifiedName == "Object") {
+                    None<ClassTypeInfo>
+                } else {
+                    let pointer = getSuperTypeInfo(_info)
+                    if (pointer.isNull()) {
+                        throw InfoNotFoundException("Failed to get super class info for type '${qualifiedName}'.")
                     }
-                    _superClass = info
-                    info
+                    (getOrCreate(pointer) as ClassTypeInfo) ?? throw MisMatchException(
+                        "Super class info of '${qualifiedName}' is not a ClassTypeInfo.")
+                }
             }
         }
     }
@@ -120,17 +112,14 @@ public class ClassTypeInfo <: TypeInfo {
      */
     public prop sealedSubclasses: Collection<ClassTypeInfo> {
         get() {
-            match (_sealedSubclasses) {
-                case Some(res) => res
-                case None =>
-                    let res = if (!isSealed()) {
-                        Array<ClassTypeInfo>()
-                    } else {
-                        findSubtypeFromPackage<ClassTypeInfo>(this)
-                    }
-                    _sealedSubclasses = res
-                    res
-            }
+            getOrPublish(_sealedSubclasses) {
+                let res = if (!isSealed()) {
+                    Array<ClassTypeInfo>()
+                } else {
+                    findSubtypeFromPackage<ClassTypeInfo>(this)
+                }
+                ReflectArray(res)
+            }.view
         }
     }
 

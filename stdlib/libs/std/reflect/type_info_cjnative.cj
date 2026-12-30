@@ -112,6 +112,10 @@ class ReflectName {
     ReflectName(let value: String) {}
 }
 
+class ReflectBox<T> {
+    ReflectBox(let value: T) {}
+}
+
 class TypeMemo {
     TypeMemo(let uuid: Int32, let info: TypeInfo) {}
 }
@@ -121,6 +125,10 @@ class TypeMemo {
 class InstanceMembers {
     InstanceMembers(let functions: ReflectArray<InstanceFunctionInfo>, let properties: Collection<InstancePropertyInfo>,
         let constructors: Collection<ConstructorInfo>) {}
+}
+
+class StaticMembers {
+    StaticMembers(let functions: ReflectArray<StaticFunctionInfo>, let properties: Collection<StaticPropertyInfo>) {}
 }
 
 // Reflection exposes some cached arrays as collections. Keep their concrete
@@ -140,6 +148,20 @@ func publish<T>(slot: AtomicOptionReference<T>, value: T): T where T <: Object {
         return value
     }
     return slot.load().getOrThrow()
+}
+
+func getOrPublish<T>(slot: AtomicOptionReference<T>, load: () -> T): T where T <: Object {
+    if (let Some(cached) <- slot.load()) {
+        return cached
+    }
+    return publish(slot, load())
+}
+
+func getOrPublishBox<T>(slot: AtomicOptionReference<ReflectBox<T>>, load: () -> T): T {
+    if (let Some(cached) <- slot.load()) {
+        return cached.value
+    }
+    return publish(slot, ReflectBox(load())).value
 }
 
 /**
@@ -164,13 +186,11 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
     let _name = AtomicOptionReference<ReflectName>(None)
 
     let _members = AtomicOptionReference<InstanceMembers>(None)
-    var _staticFunctions: Option<Collection<StaticFunctionInfo>> = None
-
-    var _staticProperties: Option<Collection<StaticPropertyInfo>> = None
+    let _staticMembers = AtomicOptionReference<StaticMembers>(None)
 
     let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
-    var _superInterfaces: Option<Collection<InterfaceTypeInfo>> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
+    let _superInterfaces = AtomicOptionReference<ReflectArray<InterfaceTypeInfo>>(None)
+    let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
     var typeTemplate: TypeTemplate = TypeTemplate(CPointer<Unit>())
     var genericParams: Array<TypeInfo> = Array<TypeInfo>()
 
@@ -596,10 +616,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop staticFunctions: Collection<StaticFunctionInfo> {
         get() {
-            if (_staticFunctions.isNone()) {
-                getStaticFunctions()
-            }
-            _staticFunctions.getOrThrow()
+            staticMembers().functions.view
         }
     }
 
@@ -617,10 +634,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop staticProperties: Collection<StaticPropertyInfo> {
         get() {
-            if (_staticProperties.isNone()) {
-                getStaticFunctions()
-            }
-            _staticProperties.getOrThrow()
+            staticMembers().properties
         }
     }
 
@@ -645,34 +659,30 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop superInterfaces: Collection<InterfaceTypeInfo> {
         get() {
-            match (_superInterfaces) {
-                case Some(res) => res
-                case None =>
-                    let num = getNumOfInterface(_info)
-                    let interfaceList = ArrayList<InterfaceTypeInfo>()
-                    for (index in 0..num) {
-                        let pointer = getInterface(_info, UInt32(index))
-                        if (pointer == _info) {
-                            continue
-                        }
-                        interfaceList.add(
-                            (getOrCreate(pointer) as InterfaceTypeInfo) ?? throw MisMatchException(
-                                "Super interface info of '${qualifiedName}' is not an InterfaceTypeInfo."))
+            getOrPublish(_superInterfaces) {
+                let num = getNumOfInterface(_info)
+                let interfaceList = ArrayList<InterfaceTypeInfo>()
+                for (index in 0..num) {
+                    let pointer = getInterface(_info, UInt32(index))
+                    if (pointer == _info) {
+                        continue
                     }
-                    let anyType = (TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()
-                    var hasAny = false
-                    for (ti in interfaceList) {
-                        if (ti == anyType) {
-                            hasAny = true
-                        }
+                    interfaceList.add(
+                        (getOrCreate(pointer) as InterfaceTypeInfo) ?? throw MisMatchException(
+                            "Super interface info of '${qualifiedName}' is not an InterfaceTypeInfo."))
+                }
+                let anyType = (TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()
+                var hasAny = false
+                for (ti in interfaceList) {
+                    if (ti == anyType) {
+                        hasAny = true
                     }
-                    if (!hasAny) {
-                        interfaceList.add(anyType)
-                    }
-                    let infos = interfaceList.toArray()
-                    _superInterfaces = infos
-                    infos
-            }
+                }
+                if (!hasAny) {
+                    interfaceList.add(anyType)
+                }
+                ReflectArray(interfaceList.toArray())
+            }.view
         }
     }
 
@@ -681,12 +691,8 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            match (_modifiers) {
-                case Some(res) => res
-                case None =>
-                    let infos = ModifierInfo.byMask(getTypeInfoModifier(_info))
-                    _modifiers = infos
-                    infos
+            getOrPublishBox(_modifiers) {
+                ModifierInfo.byMask(getTypeInfoModifier(_info))
             }
         }
     }
@@ -855,7 +861,13 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
         return InstanceMembers(ReflectArray(instanceFuncs.toArray()), instanceProps.values(), constructors.toArray())
     }
 
-    func getStaticFunctions() {
+    private func staticMembers(): StaticMembers {
+        getOrPublish(_staticMembers) {
+            collectStaticMembers()
+        }
+    }
+
+    private func collectStaticMembers(): StaticMembers {
         let num = getNumOfStaticMethodInfos(_info)
         let staticFuncs = ArrayList<StaticFunctionInfo>()
         let staticProps = HashMap<String, StaticPropertyInfo>()
@@ -892,8 +904,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
                 staticFuncs.add(staticFunc)
             }
         }
-        _staticProperties = staticProps.values()
-        _staticFunctions = staticFuncs.toArray()
+        return StaticMembers(ReflectArray(staticFuncs.toArray()), staticProps.values())
     }
 }
 

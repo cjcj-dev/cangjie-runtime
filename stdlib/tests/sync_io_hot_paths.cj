@@ -141,7 +141,7 @@ private func checkByteBuffer(): Unit {
     check(output[0] == 11 && output[1] == 22 && output[2] == 33 && output[3] == 99, "copied bytes")
     check(buffer.read(Array<Byte>()) == 0, "empty destination at EOF")
     buffer.seek(Begin(10))
-    expectThrows<IndexOutOfBoundsException>({ => buffer.bytes(); () }, "out of bounds view")
+    check(buffer.bytes().size == 0, "empty view after seeking past the end")
     buffer.write([44])
     buffer.seek(Begin(9))
     check(buffer.read(output) == 2 && output[0] == 0 && output[1] == 44, "write after seeking past the end")
@@ -162,12 +162,7 @@ private func checkLocalByteBuffer(): Unit {
     check(buffer.read(output) == 3, "local short read")
     check(output[0] == 11 && output[1] == 22 && output[2] == 22 && output[3] == 99, "local copied bytes")
     buffer.seek(Begin(10))
-    try {
-        buffer.read(output)
-        throw IllegalStateException("local read after seeking past the end")
-    } catch (error: IllegalArgumentException) {
-        check(error.message.contains("got '-7'"), "local copy bounds message")
-    }
+    check(buffer.read(output) == 0, "local read after seeking past the end")
     buffer.write(localInput)
     buffer.seek(Begin(9))
     check(buffer.read(output) == 3 && output[0] == 0 && output[1] == 22 && output[2] == 22, "local sparse write")

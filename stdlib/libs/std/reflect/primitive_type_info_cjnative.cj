@@ -24,10 +24,10 @@ public class PrimitiveTypeInfo <: TypeInfo {
         this._name.store(primitiveName)
         this._members.store(InstanceMembers(ReflectArray(Array<InstanceFunctionInfo>()),
             Array<InstancePropertyInfo>(), Array<ConstructorInfo>()))
-        this._staticFunctions = Some(Array())
-        this._staticProperties = Some(Array())
-        this._superInterfaces = Some([(TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()])
-        this._modifiers = Some(Array())
+        this._staticMembers.store(StaticMembers(ReflectArray(Array<StaticFunctionInfo>()),
+            Array<StaticPropertyInfo>()))
+        this._superInterfaces.store(ReflectArray([(TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()]))
+        this._modifiers.store(ReflectBox(Array<ModifierInfo>()))
         this._annotations.store(ReflectArray(Array<Annotation>()))
     }
 

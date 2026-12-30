@@ -421,6 +421,12 @@ class ReadWriteLockImpl {
         }
     }
 
+    func checkNoReadLockHeld(): Unit {
+        if (let Some(hold) <- threadReadCount.get() && hold.count != 0) {
+            throw IllegalSynchronizationStateException("Cannot wait on write lock condition: read lock is held by current thread.")
+        }
+    }
+
     func writeUnlock(): Unit {
         // Case 1: the current does not hold write-mutex
         checkWriteLockStatus()

@@ -90,6 +90,7 @@ class ReadWriteLockCondition <: Condition {
         }
 
         lock.checkWriteLockStatus()
+        lock.checkNoReadLockHeld()
         let writeCount = lock.getWriteCount()
         let success = waitQueue.waitInLock({=> lock.writeUnlock(writeCount: writeCount)}, timeout: timeout) // release the lock and wait for `notify`
         lock.writeLock(writeCount: writeCount)

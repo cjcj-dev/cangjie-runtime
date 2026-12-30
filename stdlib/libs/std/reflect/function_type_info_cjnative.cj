@@ -9,15 +9,16 @@ package std.reflect
 
 import std.collection.ReadOnlyList
 import std.collection.ArrayList
+import std.sync.AtomicOptionReference
 
 /**
  * Reflective information about function types.
  */
 @When[env != "ohos"]
 public class FunctionTypeInfo <: TypeInfo {
-    var _parameters: ?ReadOnlyList<TypeInfo> = None<ReadOnlyList<TypeInfo>>
-    var _returnType: ?TypeInfo = None<TypeInfo>
-    var _signatureTypes: ?ReadOnlyList<TypeInfo> = None<ReadOnlyList<TypeInfo>>
+    private let _parameters = AtomicOptionReference<ArrayList<TypeInfo>>(None)
+    private let _returnType = AtomicOptionReference<TypeInfo>(None)
+    private let _signatureTypes = AtomicOptionReference<ArrayList<TypeInfo>>(None)
 
     init(cp: CPointer<Unit>) {
         super(cp)
@@ -30,23 +31,17 @@ public class FunctionTypeInfo <: TypeInfo {
      */
     public prop parameters: ReadOnlyList<TypeInfo> {
         get() {
-            if (let Some(params) <- _parameters) {
-                return params
+            getOrPublish(_parameters) {
+                let signatureTypes = getSignatureTypes()
+                let nums = signatureTypes.size - 1 // first type is return type, rest are parameter types
+                if (nums <= 0) {
+                    ArrayList<TypeInfo>()
+                } else {
+                    ArrayList<TypeInfo>(nums) {
+                        idx => signatureTypes[idx + 1]
+                    }
+                }
             }
-
-            let signatureTypes = getSignatureTypes()
-            let nums = signatureTypes.size - 1 // first type is return type, rest are parameter types
-            if (nums <= 0) {
-                let empty = ArrayList<TypeInfo>()
-                _parameters = empty
-                return empty
-            }
-
-            let params = ArrayList<TypeInfo>(nums) {
-                idx => signatureTypes[idx + 1]
-            }
-            _parameters = params
-            params
         }
     }
 
@@ -57,41 +52,31 @@ public class FunctionTypeInfo <: TypeInfo {
      */
     public prop returnType: TypeInfo {
         get() {
-            return if (let Some(ti) <- _returnType) {
-                ti
-            } else {
+            getOrPublish(_returnType) {
                 let signatureTypes = getSignatureTypes()
                 if (signatureTypes.size == 0) {
                     throw InfoNotFoundException("Failed to get function return type: signature types are empty for '${qualifiedName}'.")
                 }
-                let info = signatureTypes[0]
-                _returnType = info
-                info
+                signatureTypes[0]
             }
         }
     }
 
     private func getSignatureTypes(): ReadOnlyList<TypeInfo> {
-        if (let Some(types) <- _signatureTypes) {
-            return types
+        getOrPublish(_signatureTypes) {
+            let total: Int64 = Int64(getNumOfFunctionSignatureTypes(_info))
+            if (total == 0) {
+                ArrayList<TypeInfo>()
+            } else {
+                let arr = getFunctionSignatureTypes(_info)
+                ArrayList<TypeInfo>(total) {
+                    idx =>
+                        let slot = unsafe { CPointer<Byte>(arr) + 8 * idx } // TypeInfo pointer occupies 8 bytes
+                        let ti = unsafe { CPointer<CPointer<Unit>>(slot).read() }
+                        TypeInfo.getOrCreate(ti)
+                }
+            }
         }
-
-        let total: Int64 = Int64(getNumOfFunctionSignatureTypes(_info))
-        if (total == 0) {
-            let empty = ArrayList<TypeInfo>()
-            _signatureTypes = empty
-            return empty
-        }
-
-        let arr = getFunctionSignatureTypes(_info)
-        let types = ArrayList<TypeInfo>(total) {
-            idx =>
-                let slot = unsafe { CPointer<Byte>(arr) + 8 * idx } // TypeInfo pointer occupies 8 bytes
-                let ti = unsafe { CPointer<CPointer<Unit>>(slot).read() }
-                TypeInfo.getOrCreate(ti)
-        }
-        _signatureTypes = types
-        types
     }
 
     /**

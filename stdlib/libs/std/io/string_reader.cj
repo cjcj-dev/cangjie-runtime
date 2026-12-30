@@ -367,9 +367,7 @@ extend<T> StringReader<T> <: Seekable where T <: Seekable {
      */
     public prop position: Int64 {
         get() {
-            // Move the cursor back by the length of unread data in the buffer (inputBIS.availLen).
-            // This ensures that subsequent reads start at the correct position in the stream.            
-            seek(Current(-inputBIS.availLen))
+            inputBIS.position
         }
     }
 }

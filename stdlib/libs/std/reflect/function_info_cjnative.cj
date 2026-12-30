@@ -39,7 +39,7 @@ func getGenericParameters(info: CPointer<Unit>): ArrayList<GenericTypeInfo> {
     )
 }
 
-func getAnnotations(info: CPointer<Unit>): Collection<Annotation> {
+func getAnnotationArray(info: CPointer<Unit>): Array<Annotation> {
     match (getMethodAnnotations(info, TypeInfo.of<Array<Object>>()._info)) {
         case arr: Array<Annotation> => arr
         case _ => Array<Annotation>()
@@ -129,30 +129,18 @@ func checkStaticDeclaringType(thisType: TypeInfo, declaringTypeInfo: CPointer<Un
     }
 }
 
-func getCachedReflectInfo<T>(cache: Option<T>, load: () -> T, store: (T) -> Unit): T {
-    match (cache) {
-        case Some(res) => res
-        case None =>
-            let res = load()
-            store(res)
-            res
-    }
-}
-
 func getCachedGenericParameters(
     info: CPointer<Unit>,
-    cache: Option<Collection<GenericTypeInfo>>,
-    store: (Collection<GenericTypeInfo>) -> Unit
+    slot: AtomicOptionReference<ArrayList<GenericTypeInfo>>
 ): Collection<GenericTypeInfo> {
-    match (cache) {
-        case Some(params) => params
-        case None =>
-            let params = getGenericParameters(info)
-            if (params.size > 0) {
-                store(params)
-            }
-            params
+    if (let Some(params) <- slot.load()) {
+        return params
     }
+    let params = getGenericParameters(info)
+    if (params.size > 0) {
+        return publish(slot, params)
+    }
+    return params
 }
 
 func withMutableModifier(modifiers: Collection<ModifierInfo>): Collection<ModifierInfo> {
@@ -161,41 +149,28 @@ func withMutableModifier(modifiers: Collection<ModifierInfo>): Collection<Modifi
     array.toArray()
 }
 
-func getPropertyReturnTypeInfo(
-    cache: Option<TypeInfo>,
-    loadReturnType: () -> TypeInfo,
-    store: (TypeInfo) -> Unit
-): TypeInfo {
-    getCachedReflectInfo(cache, loadReturnType, store)
-}
-
 func getPropertyModifiers(
-    cache: Option<Collection<ModifierInfo>>,
+    slot: AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>,
     loadGetterModifiers: () -> Collection<ModifierInfo>,
-    mutable: Bool,
-    store: (Collection<ModifierInfo>) -> Unit
+    mutable: Bool
 ): Collection<ModifierInfo> {
-    getCachedReflectInfo(
-        cache,
-        {
-            =>
-                let getterModifiers = loadGetterModifiers()
-                if (mutable) {
-                    withMutableModifier(getterModifiers)
-                } else {
-                    getterModifiers
-                }
-        },
-        store
-    )
+    getOrPublishBox(slot) {
+        let getterModifiers = loadGetterModifiers()
+        if (mutable) {
+            withMutableModifier(getterModifiers)
+        } else {
+            getterModifiers
+        }
+    }
 }
 
 func getPropertyAnnotations(
-    cache: Option<Collection<Annotation>>,
-    loadGetterInfo: () -> CPointer<Unit>,
-    store: (Collection<Annotation>) -> Unit
+    slot: AtomicOptionReference<ReflectArray<Annotation>>,
+    loadGetterInfo: () -> CPointer<Unit>
 ): Collection<Annotation> {
-    getCachedReflectInfo(cache, {=> getAnnotations(loadGetterInfo())}, store)
+    getOrPublish(slot) {
+        ReflectArray(getAnnotationArray(loadGetterInfo()))
+    }.view
 }
 
 /**
@@ -205,10 +180,10 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
     let _info: CPointer<Unit>
     var _name: Option<String> = None
     private let _parameters = AtomicOptionReference<ArrayList<ParameterInfo>>(None)
-    var _returnType: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
-    var _genericParams: Option<Collection<GenericTypeInfo>> = None
+    private let _returnType = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
+    private let _genericParams = AtomicOptionReference<ArrayList<GenericTypeInfo>>(None)
     var _declaringTypeInfo: CPointer<Unit>
     init(cp: CPointer<Unit>, info: CPointer<Unit>) {
         _info = cp
@@ -217,9 +192,7 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
 
     public prop genericParams: Collection<GenericTypeInfo> {
         get() {
-            getCachedGenericParameters(_info, _genericParams) {
-                typeParameters: Collection<GenericTypeInfo> => _genericParams = Some(typeParameters)
-            }
+            getCachedGenericParameters(_info, _genericParams)
         }
     }
 
@@ -237,10 +210,7 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
      */
     public prop parameters: ReadOnlyList<ParameterInfo> {
         get() {
-            if (let Some(cached) <- _parameters.load()) {
-                return cached
-            }
-            return publish(_parameters, getParameters(_info))
+            getOrPublish(_parameters) { getParameters(_info) }
         }
     }
 
@@ -249,9 +219,7 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
      */
     public prop returnType: TypeInfo {
         get() {
-            getCachedReflectInfo(_returnType, {=> TypeInfo.getOrCreate(getMethodReturnType(_info))}) {
-                resultType: TypeInfo => _returnType = resultType
-            }
+            getOrPublish(_returnType) { TypeInfo.getOrCreate(getMethodReturnType(_info)) }
         }
     }
 
@@ -260,9 +228,7 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getCachedReflectInfo(_modifiers, {=> ModifierInfo.byMask(getMethodModifier(_info))}) {
-                modifierInfos: Collection<ModifierInfo> => _modifiers = modifierInfos
-            }
+            getOrPublishBox(_modifiers) { ModifierInfo.byMask(getMethodModifier(_info)) }
         }
     }
 
@@ -271,9 +237,7 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getAnnotations(_info)}) {
-                annotationInfos: Collection<Annotation> => _annotations = annotationInfos
-            }
+            getOrPublish(_annotations) { ReflectArray(getAnnotationArray(_info)) }.view
         }
     }
 
@@ -375,11 +339,11 @@ public class InstanceFunctionInfo <: Equatable<InstanceFunctionInfo> & Hashable 
 public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     var _name: Option<String> = None
-    var _parameters: Option<ArrayList<ParameterInfo>> = None
-    var _genericParams: Option<Collection<GenericTypeInfo>> = None
-    var _returnType: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _parameters = AtomicOptionReference<ArrayList<ParameterInfo>>(None)
+    private let _genericParams = AtomicOptionReference<ArrayList<GenericTypeInfo>>(None)
+    private let _returnType = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _declaringTypeInfo: CPointer<Unit>
     init(cp: CPointer<Unit>, declaringTypeInfo: CPointer<Unit>) {
         _info = cp
@@ -388,9 +352,7 @@ public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & To
 
     public prop genericParams: Collection<GenericTypeInfo> {
         get() {
-            getCachedGenericParameters(_info, _genericParams) {
-                staticTypeParams: Collection<GenericTypeInfo> => _genericParams = Some(staticTypeParams)
-            }
+            getCachedGenericParameters(_info, _genericParams)
         }
     }
 
@@ -408,9 +370,7 @@ public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & To
      */
     public prop parameters: ReadOnlyList<ParameterInfo> {
         get() {
-            getCachedReflectInfo(_parameters, {=> getParameters(_info)}) {
-                staticParameters: ArrayList<ParameterInfo> => _parameters = staticParameters
-            }
+            getOrPublish(_parameters) { getParameters(_info) }
         }
     }
 
@@ -419,9 +379,7 @@ public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & To
      */
     public prop returnType: TypeInfo {
         get() {
-            getCachedReflectInfo(_returnType, {=> TypeInfo.getOrCreate(getMethodReturnType(_info))}) {
-                staticReturnType: TypeInfo => _returnType = staticReturnType
-            }
+            getOrPublish(_returnType) { TypeInfo.getOrCreate(getMethodReturnType(_info)) }
         }
     }
 
@@ -430,9 +388,7 @@ public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & To
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getCachedReflectInfo(_modifiers, {=> ModifierInfo.byMask(getMethodModifier(_info))}) {
-                staticModifiers: Collection<ModifierInfo> => _modifiers = staticModifiers
-            }
+            getOrPublishBox(_modifiers) { ModifierInfo.byMask(getMethodModifier(_info)) }
         }
     }
 
@@ -441,9 +397,7 @@ public class StaticFunctionInfo <: Equatable<StaticFunctionInfo> & Hashable & To
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getAnnotations(_info)}) {
-                staticAnnotations: Collection<Annotation> => _annotations = staticAnnotations
-            }
+            getOrPublish(_annotations) { ReflectArray(getAnnotationArray(_info)) }.view
         }
     }
 
@@ -531,9 +485,9 @@ public class InstancePropertyInfo <: Equatable<InstancePropertyInfo> & Hashable 
     // must have value
     var _getterInfo: Option<InstanceFunctionInfo> = None
     var _setterInfo: Option<InstanceFunctionInfo> = None
-    var _typeInfo: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _declaringTypeInfo: CPointer<Unit>
 
     init(name: String, declaringTypeInfo: CPointer<Unit>) {
@@ -555,9 +509,7 @@ public class InstancePropertyInfo <: Equatable<InstancePropertyInfo> & Hashable 
      */
     public prop typeInfo: TypeInfo {
         get() {
-            getPropertyReturnTypeInfo(_typeInfo, {=> (_getterInfo?.returnType).getOrThrow()}) {
-                resolvedType: TypeInfo => _typeInfo = resolvedType
-            }
+            getOrPublish(_typeInfo) { (_getterInfo?.returnType).getOrThrow() }
         }
     }
 
@@ -566,9 +518,7 @@ public class InstancePropertyInfo <: Equatable<InstancePropertyInfo> & Hashable 
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getPropertyModifiers(_modifiers, {=> (_getterInfo?.modifiers).getOrThrow()}, isMutable()) {
-                resolvedModifiers: Collection<ModifierInfo> => _modifiers = resolvedModifiers
-            }
+            getPropertyModifiers(_modifiers, {=> (_getterInfo?.modifiers).getOrThrow()}, isMutable())
         }
     }
 
@@ -577,9 +527,7 @@ public class InstancePropertyInfo <: Equatable<InstancePropertyInfo> & Hashable 
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getPropertyAnnotations(_annotations, {=> _getterInfo.getOrThrow()._info}) {
-                resolvedAnnotations: Collection<Annotation> => _annotations = resolvedAnnotations
-            }
+            getPropertyAnnotations(_annotations, {=> _getterInfo.getOrThrow()._info})
         }
     }
 
@@ -684,9 +632,9 @@ public class StaticPropertyInfo <: Equatable<StaticPropertyInfo> & Hashable & To
     // must have value
     var _getterInfo: Option<StaticFunctionInfo> = None
     var _setterInfo: Option<StaticFunctionInfo> = None
-    var _typeInfo: Option<TypeInfo> = None
-    var _modifiers: Option<Collection<ModifierInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
+    private let _modifiers = AtomicOptionReference<ReflectBox<Collection<ModifierInfo>>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
     var _declaringTypeInfo: CPointer<Unit>
     init(name: String, declaringTypeInfo: CPointer<Unit>) {
         _name = name
@@ -707,9 +655,7 @@ public class StaticPropertyInfo <: Equatable<StaticPropertyInfo> & Hashable & To
      */
     public prop typeInfo: TypeInfo {
         get() {
-            getPropertyReturnTypeInfo(_typeInfo, {=> (_getterInfo?.returnType).getOrThrow()}) {
-                info: TypeInfo => _typeInfo = info
-            }
+            getOrPublish(_typeInfo) { (_getterInfo?.returnType).getOrThrow() }
         }
     }
 
@@ -718,9 +664,7 @@ public class StaticPropertyInfo <: Equatable<StaticPropertyInfo> & Hashable & To
      */
     public prop modifiers: Collection<ModifierInfo> {
         get() {
-            getPropertyModifiers(_modifiers, {=> (_getterInfo?.modifiers).getOrThrow()}, isMutable()) {
-                infos: Collection<ModifierInfo> => _modifiers = infos
-            }
+            getPropertyModifiers(_modifiers, {=> (_getterInfo?.modifiers).getOrThrow()}, isMutable())
         }
     }
 
@@ -729,9 +673,7 @@ public class StaticPropertyInfo <: Equatable<StaticPropertyInfo> & Hashable & To
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getPropertyAnnotations(_annotations, {=> _getterInfo.getOrThrow()._info}) {
-                infos: Collection<Annotation> => _annotations = infos
-            }
+            getPropertyAnnotations(_annotations, {=> _getterInfo.getOrThrow()._info})
         }
     }
 
@@ -812,9 +754,9 @@ public class StaticPropertyInfo <: Equatable<StaticPropertyInfo> & Hashable & To
  */
 public class ConstructorInfo <: Equatable<ConstructorInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
-    var _parameters: Option<ArrayList<ParameterInfo>> = None
-    var _annotations: Option<Collection<Annotation>> = None
-    private var _isAbstract: Option<Bool> = None
+    private let _parameters = AtomicOptionReference<ArrayList<ParameterInfo>>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
+    private let _isAbstract = AtomicOptionReference<ReflectBox<Bool>>(None)
     var _declaringTypeInfo: CPointer<Unit>
     init(infoPointer: CPointer<Unit>, declaringTypeInfo: CPointer<Unit>) {
         _info = infoPointer
@@ -826,9 +768,7 @@ public class ConstructorInfo <: Equatable<ConstructorInfo> & Hashable & ToString
      */
     public prop parameters: ReadOnlyList<ParameterInfo> {
         get() {
-            getCachedReflectInfo(_parameters, {=> getParameters(_info)}) {
-                constructorParameters: ArrayList<ParameterInfo> => _parameters = constructorParameters
-            }
+            getOrPublish(_parameters) { getParameters(_info) }
         }
     }
 
@@ -837,22 +777,15 @@ public class ConstructorInfo <: Equatable<ConstructorInfo> & Hashable & ToString
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getAnnotations(_info)}) {
-                constructorAnnotations: Collection<Annotation> => _annotations = constructorAnnotations
-            }
+            getOrPublish(_annotations) { ReflectArray(getAnnotationArray(_info)) }.view
         }
     }
 
     private prop isAbstract: Bool {
         get() {
-            match (_isAbstract) {
-                case Some(res) => res
-                case None =>
-                    let isDeclaringClassAbstract = ModifierInfo.isAbstract(getMethodModifier(_info)) ||
-                        ModifierInfo.isAbstract(getTypeInfoModifier(_declaringTypeInfo))
-
-                    _isAbstract = isDeclaringClassAbstract
-                    isDeclaringClassAbstract
+            getOrPublishBox(_isAbstract) {
+                ModifierInfo.isAbstract(getMethodModifier(_info)) ||
+                    ModifierInfo.isAbstract(getTypeInfoModifier(_declaringTypeInfo))
             }
         }
     }
@@ -915,10 +848,10 @@ public class ConstructorInfo <: Equatable<ConstructorInfo> & Hashable & ToString
 public class GlobalFunctionInfo <: Equatable<GlobalFunctionInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     var _name: ?String = None
-    var _parameters: Option<ArrayList<ParameterInfo>> = None
-    var _genericParams = Option<Collection<GenericTypeInfo>>.None
-    var _returnType: Option<TypeInfo> = None
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _parameters = AtomicOptionReference<ArrayList<ParameterInfo>>(None)
+    private let _genericParams = AtomicOptionReference<ArrayList<GenericTypeInfo>>(None)
+    private let _returnType = AtomicOptionReference<TypeInfo>(None)
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
 
     init(cp: CPointer<Unit>) {
         _info = cp
@@ -926,9 +859,7 @@ public class GlobalFunctionInfo <: Equatable<GlobalFunctionInfo> & Hashable & To
 
     public prop genericParams: Collection<GenericTypeInfo> {
         get() {
-            getCachedGenericParameters(_info, _genericParams) {
-                globalTypeParams: Collection<GenericTypeInfo> => _genericParams = Some(globalTypeParams)
-            }
+            getCachedGenericParameters(_info, _genericParams)
         }
     }
 
@@ -944,9 +875,7 @@ public class GlobalFunctionInfo <: Equatable<GlobalFunctionInfo> & Hashable & To
      */
     public prop parameters: ReadOnlyList<ParameterInfo> {
         get() {
-            getCachedReflectInfo(_parameters, {=> getParameters(_info)}) {
-                globalParameters: ArrayList<ParameterInfo> => _parameters = globalParameters
-            }
+            getOrPublish(_parameters) { getParameters(_info) }
         }
     }
 
@@ -955,18 +884,14 @@ public class GlobalFunctionInfo <: Equatable<GlobalFunctionInfo> & Hashable & To
      */
     public prop returnType: TypeInfo {
         get() {
-            getCachedReflectInfo(_returnType, {=> TypeInfo.getOrCreate(getMethodReturnType(_info))}) {
-                globalReturnType: TypeInfo => _returnType = globalReturnType
-            }
+            getOrPublish(_returnType) { TypeInfo.getOrCreate(getMethodReturnType(_info)) }
         }
     }
 
     // Annotation, when there is no data, size is 0. Note that this api does not guarantee a constant traversal order.
     public prop annotations: Collection<Annotation> {
         get() {
-            getCachedReflectInfo(_annotations, {=> getAnnotations(_info)}) {
-                globalAnnotations: Collection<Annotation> => _annotations = globalAnnotations
-            }
+            getOrPublish(_annotations) { ReflectArray(getAnnotationArray(_info)) }.view
         }
     }
 

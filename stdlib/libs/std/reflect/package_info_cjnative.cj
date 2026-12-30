@@ -23,6 +23,10 @@ const MODULE_SUFFIX = ".dylib"
 @When[os != "Windows" && os != "macOS" && os != "iOS"]
 const MODULE_SUFFIX = ".so"
 
+class PackageTypeInfos {
+    PackageTypeInfos(let publicInfos: ArrayList<TypeInfo>, let noPublicInfos: ArrayList<TypeInfo>) {}
+}
+
 /**
  * Contains the reflective information about packages.
  */
@@ -32,15 +36,13 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
     private static let mutex = Mutex()
 
     let _packageInfo: CPointer<Unit>
-    var _qualifiedName: ?String = None
-    var _name: ?String = None
+    private let _qualifiedName = AtomicOptionReference<ReflectName>(None)
+    private let _name = AtomicOptionReference<ReflectName>(None)
 
-    var _typeInfos: ?Collection<TypeInfo> = None
-    var _variables: ?Collection<GlobalVariableInfo> = None
-    var _functions: ?Collection<GlobalFunctionInfo> = None
-    var _version: ?String = None
-    var _rootPackage: ?PackageInfo = None
-    var _noPublicInfoList = ArrayList<TypeInfo>()
+    private let _typeInfos = AtomicOptionReference<PackageTypeInfos>(None)
+    private let _variables = AtomicOptionReference<ArrayList<GlobalVariableInfo>>(None)
+    private let _functions = AtomicOptionReference<ReflectArray<GlobalFunctionInfo>>(None)
+    private let _version = AtomicOptionReference<ReflectName>(None)
 
     init(cp: CPointer<Unit>) {
         _packageInfo = cp
@@ -116,14 +118,10 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
     // returns "a.b.c" when the package name is "a.b.c"
     public prop qualifiedName: String {
         get() {
-            match (_qualifiedName) {
-                case Some(res) => res
-                case None =>
-                    let name = CString(getPackageName(_packageInfo)).toString()
-                    let replacedName = name.replace("/", "::")
-                    _qualifiedName = replacedName
-                    replacedName
-            }
+            getOrPublish(_qualifiedName) {
+                let name = CString(getPackageName(_packageInfo)).toString()
+                ReflectName(name.replace("/", "::"))
+            }.value
         }
     }
 
@@ -131,17 +129,14 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
     // returns "c" when the package name is "a.b.c"
     public prop name: String {
         get() {
-            match (_name) {
-                case Some(res) => res
-                case None =>
-                    let name = if (let Some(index) <- qualifiedName.lastIndexOf(".")) {
-                        qualifiedName[index + 1..]
-                    } else {
-                        qualifiedName
-                    }
-                    _name = name
-                    name
-            }
+            getOrPublish(_name) {
+                let name = if (let Some(index) <- qualifiedName.lastIndexOf(".")) {
+                    qualifiedName[index + 1..]
+                } else {
+                    qualifiedName
+                }
+                ReflectName(name)
+            }.value
         }
     }
 
@@ -157,35 +152,36 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
 
     prop noPublicInfos: ArrayList<TypeInfo> {
         get() {
-            _noPublicInfoList
+            loadTypeInfos().noPublicInfos
+        }
+    }
+
+    private func loadTypeInfos(): PackageTypeInfos {
+        getOrPublish(_typeInfos) {
+            let infoList = ArrayList<TypeInfo>()
+            let noPublicList = ArrayList<TypeInfo>()
+            var subPackageInfo = _packageInfo
+            do {
+                let num = getPackageNumOfTypeInfos(subPackageInfo)
+                getTypeInfos(num, subPackageInfo, infoList, noPublicList)
+                subPackageInfo = getRelatedPackageInfo(subPackageInfo)
+            } while (!subPackageInfo.isNull())
+            PackageTypeInfos(infoList, noPublicList)
         }
     }
 
     // Get all type information of the current package
     public prop typeInfos: Collection<TypeInfo> {
         get() {
-            match (_typeInfos) {
-                case Some(res) => res
-                case None =>
-                    let infoList = ArrayList<TypeInfo>()
-                    var subPackageInfo = _packageInfo
-                    do {
-                        let num = getPackageNumOfTypeInfos(subPackageInfo)
-                        getTypeInfos(num, subPackageInfo, infoList)
-                        subPackageInfo = getRelatedPackageInfo(subPackageInfo)
-                    } while (!subPackageInfo.isNull())
-                    _typeInfos = infoList
-                    infoList
-            }
+            loadTypeInfos().publicInfos
         }
     }
 
     public prop version: String {
         get() {
-            match (_version) {
-                case Some(version) => version
-                case _ => CString(getPackageVersion(_packageInfo)).toString() // no need to free this pointer
-            }
+            getOrPublish(_version) {
+                ReflectName(CString(getPackageVersion(_packageInfo)).toString()) // no need to free this pointer
+            }.value
         }
     }
 
@@ -236,7 +232,8 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
         }
     }
 
-    func getTypeInfos(num: UInt32, subPackageInfo: CPointer<Unit>, infoList: ArrayList<TypeInfo>) {
+    func getTypeInfos(num: UInt32, subPackageInfo: CPointer<Unit>, infoList: ArrayList<TypeInfo>,
+        noPublicList: ArrayList<TypeInfo>) {
         for (i in 0..num) {
             let pointer = getPackageTypeInfo(subPackageInfo, i)
             if (pointer.isNull()) {
@@ -249,7 +246,7 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
 
             let info = TypeInfo.getOrCreate(pointer)
             if (!ModifierInfo.isPublic(getTypeInfoModifier(pointer))) {
-                _noPublicInfoList.add(info)
+                noPublicList.add(info)
             } else {
                 infoList.add(info)
             }
@@ -259,18 +256,15 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
     // Get all global variable information of the current package
     public prop variables: Collection<GlobalVariableInfo> {
         get() {
-            match (_variables) {
-                case Some(res) => res
-                case None =>
-                    let infoList = ArrayList<GlobalVariableInfo>()
-                    var subPackageInfo = _packageInfo
-                    do {
-                        let num = getPackageNumOfGlobalFieldInfos(subPackageInfo)
-                        getGlobalVariableInfos(num, subPackageInfo, infoList)
-                        subPackageInfo = getRelatedPackageInfo(subPackageInfo)
-                    } while (!subPackageInfo.isNull())
-                    _variables = infoList
-                    infoList
+            getOrPublish(_variables) {
+                let infoList = ArrayList<GlobalVariableInfo>()
+                var subPackageInfo = _packageInfo
+                do {
+                    let num = getPackageNumOfGlobalFieldInfos(subPackageInfo)
+                    getGlobalVariableInfos(num, subPackageInfo, infoList)
+                    subPackageInfo = getRelatedPackageInfo(subPackageInfo)
+                } while (!subPackageInfo.isNull())
+                infoList
             }
         }
     }
@@ -289,20 +283,16 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
     // Get all global function information of the current package
     public prop functions: Collection<GlobalFunctionInfo> {
         get() {
-            match (_functions) {
-                case Some(res) => res
-                case None =>
-                    let infoList = ArrayList<GlobalFunctionInfo>()
-                    var subPackageInfo = _packageInfo
-                    do {
-                        let num = getPackageNumOfGlobalMethodInfos(subPackageInfo)
-                        getGlobalFunctionInfos(num, subPackageInfo, infoList)
-                        subPackageInfo = getRelatedPackageInfo(subPackageInfo)
-                    } while (!subPackageInfo.isNull())
-                    let infos = infoList.toArray()
-                    _functions = infos
-                    infos
-            }
+            getOrPublish(_functions) {
+                let infoList = ArrayList<GlobalFunctionInfo>()
+                var subPackageInfo = _packageInfo
+                do {
+                    let num = getPackageNumOfGlobalMethodInfos(subPackageInfo)
+                    getGlobalFunctionInfos(num, subPackageInfo, infoList)
+                    subPackageInfo = getRelatedPackageInfo(subPackageInfo)
+                } while (!subPackageInfo.isNull())
+                ReflectArray(infoList.toArray())
+            }.view
         }
     }
 

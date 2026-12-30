@@ -677,7 +677,10 @@ public class LinkedList<T> <: Collection<T> {
     }
 
     public func forward(mark: LinkedListNode<T>): Iterator<T> {
-        if (let Some(_) <- mark._list) {
+        if (let Some(list) <- mark._list) {
+            if (!refEq(this, list)) {
+                throw IllegalArgumentException("The node is not a member of this LinkedList.")
+            }
             return LinkedListIterator<T>(this, mark, false)
         } else {
             throw IllegalStateException("Node does not belong to any LinkedList.")
@@ -685,7 +688,10 @@ public class LinkedList<T> <: Collection<T> {
     }
 
     public func backward(mark: LinkedListNode<T>): Iterator<T> {
-        if (let Some(_) <- mark._list) {
+        if (let Some(list) <- mark._list) {
+            if (!refEq(this, list)) {
+                throw IllegalArgumentException("The node is not a member of this LinkedList.")
+            }
             return LinkedListIterator<T>(this, mark, true)
         } else {
             throw IllegalStateException("Node does not belong to any LinkedList.")

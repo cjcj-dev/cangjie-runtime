@@ -607,7 +607,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
                     token.checkLength()
                     match (token) {
                         case FormatYear(n) => out.year(year, n)
-                        case FormatISOYear(n) => out.append(toISOYearString(n, year))
+                        case FormatISOYear(n) => out.append(toISOYearString(n))
                         case FormatMonth(n) =>
                             if (n <= 2) { out.number(m, n) }
                             else if (n == 3) { out.append(SHORT_MONTH_FORM[m - 1]) }
@@ -1030,9 +1030,9 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         return this.tz.offsetAt(d.sec - SECS_OF_UNIX_TO_AD1)
     }
 
-    private func toISOYearString(length: Int64, calendarYear: Int64): String {
+    private func toISOYearString(length: Int64): String {
         var yearAfter = isoWeek[0]
-        let isNegative = calendarYear < 0
+        let isNegative = yearAfter < 0
         if (isNegative) {
             yearAfter = -yearAfter
         }

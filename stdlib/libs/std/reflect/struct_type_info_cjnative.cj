@@ -16,7 +16,7 @@ import std.sync.AtomicOptionReference
  */
 public class StructTypeInfo <: TypeInfo {
     private let _instanceVariables = AtomicOptionReference<ReflectArray<InstanceVariableInfo>>(None)
-    var _staticVariables: Option<Collection<StaticVariableInfo>> = None
+    private let _staticVariables = AtomicOptionReference<ReflectArray<StaticVariableInfo>>(None)
 
     init(cp: CPointer<Unit>) {
         super(cp)
@@ -74,13 +74,9 @@ public class StructTypeInfo <: TypeInfo {
      */
     public prop staticVariables: Collection<StaticVariableInfo> {
         get() {
-            match (_staticVariables) {
-                case Some(res) => res
-                case None =>
-                    let infos = getStaticVariableInfos(_info, "StructTypeInfo")
-                    _staticVariables = infos
-                    infos
-            }
+            getOrPublish(_staticVariables) {
+                ReflectArray(getStaticVariableInfos(_info, "StructTypeInfo"))
+            }.view
         }
     }
 

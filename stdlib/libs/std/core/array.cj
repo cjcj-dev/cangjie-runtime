@@ -336,7 +336,7 @@ public struct Array<T> {
      */
     @Frozen
     public func slice(start: Int64, len: Int64): Array<T> {
-        if (start < 0 || len < 0 || (start + len) > this.len) {
+        if (start < 0 || len < 0 || start > this.len || len > this.len - start) {
             throw IndexOutOfBoundsException(arraySliceOutOfBoundsExceptionMessage(this.len, start, len))
         }
         return Array(this.rawptr, this.start + start, len)

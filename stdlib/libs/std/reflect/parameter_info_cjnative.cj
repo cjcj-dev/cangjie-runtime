@@ -15,10 +15,10 @@ import std.sync.AtomicOptionReference
  */
 public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
-    var _index: Option<Int64> = None
-    var _name: Option<String> = None
+    private let _index = AtomicOptionReference<ReflectBox<Int64>>(None)
+    private let _name = AtomicOptionReference<ReflectName>(None)
     private let _typeInfo = AtomicOptionReference<TypeInfo>(None)
-    var _annotations: Option<Collection<Annotation>> = None
+    private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
 
     init(cp: CPointer<Unit>) {
         _info = cp
@@ -29,12 +29,8 @@ public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
      */
     public prop index: Int64 {
         get() {
-            match (_index) {
-                case Some(res) => res
-                case None =>
-                    var parameterIndex = Int64(getParameterIndex(_info))
-                    _index = parameterIndex
-                    parameterIndex
+            getOrPublishBox(_index) {
+                Int64(getParameterIndex(_info))
             }
         }
     }
@@ -44,17 +40,13 @@ public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
      */
     public prop name: String {
         get() {
-            match (_name) {
-                case Some(res) => res
-                case None =>
-                    let pointer = getParameterName(_info)
-                    if (pointer.isNull()) {
-                        throw InfoNotFoundException("Failed to get parameter name.")
-                    }
-                    let parameterName = CString(pointer).toString()
-                    _name = parameterName
-                    parameterName
-            }
+            getOrPublish(_name) {
+                let pointer = getParameterName(_info)
+                if (pointer.isNull()) {
+                    throw InfoNotFoundException("Failed to get parameter name.")
+                }
+                ReflectName(CString(pointer).toString())
+            }.value
         }
     }
 
@@ -75,16 +67,13 @@ public class ParameterInfo <: Equatable<ParameterInfo> & Hashable & ToString {
      */
     public prop annotations: Collection<Annotation> {
         get() {
-            match (_annotations) {
-                case Some(res) => res
-                case None =>
-                    let infos = match (getParameterAnnotations(_info, TypeInfo.of<Array<Object>>()._info)) {
-                        case arr: Array<Annotation> => arr
-                        case _ => Array<Annotation>()
-                    }
-                    _annotations = infos
-                    infos
-            }
+            getOrPublish(_annotations) {
+                let infos = match (getParameterAnnotations(_info, TypeInfo.of<Array<Object>>()._info)) {
+                    case arr: Array<Annotation> => arr
+                    case _ => Array<Annotation>()
+                }
+                ReflectArray(infos)
+            }.view
         }
     }
 

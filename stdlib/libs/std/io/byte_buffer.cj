@@ -99,6 +99,9 @@ public class ByteBuffer <: IOStream & Seekable {
      * Returns a reference to the original Array, any modification changes the original Array.
      */
     public func bytes(): Array<Byte> {
+        if (_length <= 0) {
+            return Array<Byte>()
+        }
         return myData.slice(start, _length)
     }
 
@@ -111,7 +114,7 @@ public class ByteBuffer <: IOStream & Seekable {
      * @throws IllegalArgumentException - If the buffer is empty.
      */
     public func read(buffer: Array<Byte>): Int64 {
-        if (_length == 0) {
+        if (_length <= 0) {
             return 0
         }
         let bufSize = buffer.size
@@ -130,7 +133,7 @@ public class ByteBuffer <: IOStream & Seekable {
     }
     @When[local_mode_api == "on"]
     public exclave func read(this @local!, buffer: Array<Byte> @local!): Int64 {
-        if (_length == 0) {
+        if (_length <= 0) {
             return 0
         }
         let bufSize = buffer.size
@@ -157,7 +160,7 @@ public class ByteBuffer <: IOStream & Seekable {
      */
     @Frozen
     public func readByte(): ?Byte {
-        if (_length == 0) {
+        if (_length <= 0) {
             return None
         }
         let byteValue = myData[start]

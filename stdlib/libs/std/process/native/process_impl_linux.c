@@ -503,6 +503,9 @@ extern int64_t CJ_OS_GetUserTime(int32_t pid)
 extern int8_t CJ_OS_GetProcessAliveStatus(int32_t pid, int64_t lastTime)
 {
     int64_t newTime = CJ_OS_GetStartTimeFromBoot(pid);
+    if (newTime == ERROR_GET_PROCESS_TIME_FAILED) {
+        return PROCESS_STATUS_NOT_EXIST;
+    }
     if ((lastTime > 0 && lastTime == newTime) || (lastTime == 0 || newTime == 0)) {
         return PROCESS_STATUS_ALIVE;
     }

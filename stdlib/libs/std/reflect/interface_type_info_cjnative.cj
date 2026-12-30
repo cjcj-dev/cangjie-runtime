@@ -9,12 +9,13 @@
 package std.reflect
 
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 /**
  * Contains reflective information about interfaces.
  */
 public class InterfaceTypeInfo <: TypeInfo {
-    var _sealedSubtypes: Option<Collection<TypeInfo>> = None
+    private let _sealedSubtypes = AtomicOptionReference<ReflectArray<TypeInfo>>(None)
 
     init(cp: CPointer<Unit>) {
         super(cp)
@@ -46,17 +47,14 @@ public class InterfaceTypeInfo <: TypeInfo {
      */
     public prop sealedSubtypes: Collection<TypeInfo> {
         get() {
-            match (_sealedSubtypes) {
-                case Some(res) => res
-                case None =>
-                    let res = if (!isSealed()) {
-                        Array<TypeInfo>()
-                    } else {
-                        findSubtypeFromPackage<TypeInfo>(this)
-                    }
-                    _sealedSubtypes = res
-                    res
-            }
+            getOrPublish(_sealedSubtypes) {
+                let res = if (!isSealed()) {
+                    Array<TypeInfo>()
+                } else {
+                    findSubtypeFromPackage<TypeInfo>(this)
+                }
+                ReflectArray(res)
+            }.view
         }
     }
 

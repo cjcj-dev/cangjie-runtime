@@ -84,7 +84,7 @@ public class RawSocket {
         }
         set(v) {
             throwIfClosed()
-            this.readTimeout_ = v?.throwIfNegative("Read timeout")
+            this.readTimeout_ = v?.throwIfNegative("Read timeout").toNanosecondGranularity()
         }
     }
 
@@ -96,7 +96,7 @@ public class RawSocket {
         }
         set(v) {
             throwIfClosed()
-            this.writeTimeout_ = v?.throwIfNegative("Write timeout")
+            this.writeTimeout_ = v?.throwIfNegative("Write timeout").toNanosecondGranularity()
         }
     }
 

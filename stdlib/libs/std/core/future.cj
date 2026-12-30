@@ -118,8 +118,13 @@ public class Future<T> {
         }
         let isComplete = unsafe { futureIsComplete(this) }
         if (!isComplete) {
+            let timeoutNanos = if (timeout > MAX_TIMEOUT_DURATION) {
+                MAX_TIMEOUT_NS
+            } else {
+                timeout.toNanoseconds()
+            }
             // Wait for `ns` nanoseconds
-            unsafe { futureWait(this, timeout.toNanoseconds()) }
+            unsafe { futureWait(this, timeoutNanos) }
             // Check whether the future is complete
             let isCompleteAfterWait = unsafe { futureIsComplete(this) }
             if (!isCompleteAfterWait) {

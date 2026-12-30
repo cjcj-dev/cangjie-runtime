@@ -236,9 +236,10 @@ static int64_t GetDirectorySize(const wchar_t* wPath)
             totalSize += ((int64_t)fileData.nFileSizeHigh << 32) | fileData.nFileSizeLow; // Size is 32-bit
         } else if (isDir) {
             if (swprintf_s(dirPath, MAX_PATH_LEN, L"%s\\%s", wPath, fileData.cFileName) < 0) {
+                (void)FindClose(hFind);
                 return -1;
             }
-            int subSize = GetDirectorySize(dirPath);
+            int64_t subSize = GetDirectorySize(dirPath);
             if (subSize < 0) {
                 totalSize = -1;
                 break;
@@ -500,7 +501,7 @@ extern FsError* CJ_FS_NormalizePath(const char* path, char* realPath)
     DWORD dwRet = GetFinalPathNameByHandleW(hFile, temp, NORMALIZE_PATH_BUF_SIZE, FILE_NAME_NORMALIZED);
     CloseHandle(hFile);
 
-    if (dwRet > NORMALIZE_PATH_BUF_SIZE) {
+    if (dwRet == 0 || dwRet >= NORMALIZE_PATH_BUF_SIZE) {
         return GetLastErrorResult();
     }
     FsError* result = (FsError*)malloc(sizeof(FsError));

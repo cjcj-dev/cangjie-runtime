@@ -780,7 +780,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
         var addr = SockAddr(destination, sendAddress)
         let deadline = deadlineFrom(timeout)
         let sock = handle
-        let size = UInt32(buffer.size)
+        let size = UInt32(boundedSocketSize(buffer.size, Int64(Int32.Max)))
         while (true) {
             let n = unsafe {
                 let dest = CPointer<SockAddr>(inout addr)
