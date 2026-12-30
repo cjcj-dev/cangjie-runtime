@@ -208,7 +208,7 @@ public func CJ_LLVM_BlackHole(p: UInt32): UInt32 { return p }
 public func CJ_MCC_AssignGeneric(dst: UInt32, src: UInt32, typeInfo: UInt32): Unit {
     if (dst == 0u32 || src == 0u32 || typeInfo == 0u32) { return }
     let size = cjwTiSize(typeInfo)
-    if (size > CJW_OBJECT_HEADER_SIZE) { copyBytes(dst + CJW_OBJECT_HEADER_SIZE, src + CJW_OBJECT_HEADER_SIZE, size - CJW_OBJECT_HEADER_SIZE) }
+    if (size > 0u32) { copyBytes(dst + CJW_OBJECT_HEADER_SIZE, src + CJW_OBJECT_HEADER_SIZE, size) }
 }
 
 @C

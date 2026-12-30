@@ -410,19 +410,11 @@ static int32_t Redirect(const ProcessStartInfo* info, int32_t filedes[STD_COUNT]
     }
 
     // Step 4: Install 0/1/2 cleanly. Every srcFd[i] is now either == i or >= STD_COUNT.
-#if defined(__ANDROID__) || defined(__OHOS__)
-    FILE* stdStreams[STD_COUNT] = {stdin, stdout, stderr};
-#endif
     for (int32_t i = STDIN; i <= STDERR; i++) {
         if (inheritClosed[i]) {
             (void)close(i);
             continue;
         }
-#if defined(__ANDROID__) || defined(__OHOS__)
-        if (srcFd[i] != i) {
-            (void)fclose(stdStreams[i]);
-        }
-#endif
         if (srcFd[i] == i) {
             if (fcntl(i, F_SETFD, 0) < 0) {
                 WriteError(error[WRITE], &errno);
