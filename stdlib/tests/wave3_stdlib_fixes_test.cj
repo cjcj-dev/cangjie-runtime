@@ -187,6 +187,44 @@ func testResourcePoolIdleTrimAndInFlight(): Unit {
     pds2.close()
 }
 
+// 1c. Concurrent close() vs release() never strands unclosed connections or double-closes (Wave-4 P2)
+func testResourcePoolConcurrentCloseRelease(): Unit {
+    for (round in 0..40) {
+        let ds = MockDatasource()
+        let pds = PooledDatasource(ds)
+        pds.maxSize = 8
+        pds.maxIdleSize = 8
+        pds.maxLifeTime = Duration.minute * 5
+        pds.idleTimeout = Duration.minute * 5
+
+        let conns = ArrayList<Connection>()
+        for (_ in 0..8) {
+            conns.add(pds.connect())
+        }
+        let gate = Barrier(9)
+        let jobs = ArrayList<Future<Unit>>()
+        for (i in 0..8) {
+            let c = conns[i]
+            jobs.add(spawn {
+                gate.wait()
+                c.close()
+            })
+        }
+        let closer = spawn {
+            gate.wait()
+            pds.close()
+        }
+        for (j in jobs) {
+            j.get(Duration.second * 5)
+        }
+        closer.get(Duration.second * 5)
+
+        assertEq(ds.created.load(), 8, "round ${round}: created 8")
+        assertEq(ds.closed.load(), 8, "round ${round}: all 8 connections closed (no stranded idle entry)")
+        assertEq(ds.doubleClosed.load(), 0, "round ${round}: zero double-closed connections")
+    }
+}
+
 // 2. Decimal.toInt*/toUInt* scale <= -W overflow handling (Bug #2)
 func expectOverflow(name: String, f: () -> Unit): Unit {
     var threw = false
@@ -461,6 +499,7 @@ main(args: Array<String>): Int64 {
     let cases: Array<(String, () -> Unit)> = [
         ("1a_resource_pool_no_deadlock", testResourcePoolNoDeadlock),
         ("1b_resource_pool_idle_trim_and_inflight", testResourcePoolIdleTrimAndInFlight),
+        ("1c_resource_pool_concurrent_close_release", testResourcePoolConcurrentCloseRelease),
         ("2_decimal_scale_overflow", testDecimalScaleOverflow),
         ("3_array_step_overflow", testArrayStepOverflow),
         ("4_datetime_two_digit_negative_year", testDateTimeTwoDigitNegativeYear),

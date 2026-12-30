@@ -301,14 +301,15 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             return
         }
         ticker.cancel()
-        while (let Some(v) <- idleEntry.tryRemove()) {
-            synchronized(mux) {
+        let toClose = ArrayList<Entry<T>>()
+        synchronized(mux) {
+            while (let Some(v) <- idleEntry.tryRemove()) {
                 v.isIdle = false
+                toClose.add(v)
             }
-            if (v.isValid) {
-                v.isValid = false
-                this.discard(v)
-            }
+        }
+        for (v in toClose) {
+            this.discard(v)
         }
     }
 
