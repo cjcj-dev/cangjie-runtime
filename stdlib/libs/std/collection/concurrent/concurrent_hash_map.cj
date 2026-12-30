@@ -471,6 +471,13 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
         lockG.unlock(index)
     }
 
+    @OverflowWrapping
+    func freezePrevious(index: Int64): Unit {
+        if (buckets[index].refList().isNone() && let Some(p) <- pre.load()) {
+            p.freeze(index & (p.buckets.size - 1))
+        }
+    }
+
     /**
      * Gets the value associated with @p key from the hash table.
      */
@@ -517,6 +524,9 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     func migrate(start: Int64, end: Int64, step: Int64): Unit {
         if (let Some(preHT) <- pre.load()) {
+            for (index in start..end : step) {
+                freezePrevious(index)
+            }
             lockG.lock(start)
             try {
                 for (index in start..end : step) {
@@ -524,7 +534,6 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
                         continue
                     }
                     let preIndex = index & (preHT.buckets.size - 1) // Index of bucket remains to be migrated
-                    preHT.freeze(preIndex)
                     buckets[index].migrate(preHT.buckets[preIndex].refList(), buckets.size - 1, index)
                 }
             } finally {
@@ -541,13 +550,13 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
         return buckets[index].atomic_ref_entries
     }
 
-    // Caller owns this stripe and has already checked the freeze flag.
+    // Caller froze any predecessor bucket via freezePrevious(index), owns this
+    // stripe, and has already checked the freeze flag.
     @OverflowWrapping
     func entriesForView(index: Int64, cell: AtomicOptionReference<KVList<K, V>>): ?KVList<K, V> {
         if (let Some(list) <- cell.load()) { return list }
         if (let Some(previous) <- pre.load()) {
             let oldIndex = index & (previous.buckets.size - 1)
-            previous.freeze(oldIndex)
             if (let Some(old) <- previous.buckets[oldIndex].refList()) {
                 let migrated = old.migrate(buckets.size - 1, index)
                 cell.store(migrated)
@@ -558,6 +567,7 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
     }
 
     func tryGetBucket(index: Int64): Bool {
+        freezePrevious(index)
         lockG.lock(index)
         /* Tracks whether THIS function still owns the stripe mutex. On a
          * 'true' return the lock is handed over to the caller (whose
@@ -576,7 +586,6 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
 
             if (let Some(preHT) <- pre.load()) {
                 let preIndex = index & (preHT.buckets.size - 1) // Index of bucket remains to be migrated
-                preHT.freeze(preIndex)
                 buckets[index].migrate(preHT.buckets[preIndex].refList(), buckets.size - 1, index)
             }
 
@@ -602,6 +611,7 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
      */
     @OverflowWrapping
     func tryGetBucketWithEntries(index: Int64): (?KVList<K, V>, Bool) {
+        freezePrevious(index)
         lockG.lock(index)
         /* Tracks whether THIS function still owns the stripe mutex. On a
          * 'true' return the lock is handed over to the caller (whose
@@ -620,7 +630,6 @@ class HNode<K, V> where K <: Hashable & Equatable<K> {
 
             if (let Some(preHT) <- pre.load()) {
                 let preIndex = index & (preHT.buckets.size - 1) // Index of bucket remains to be migrated
-                preHT.freeze(preIndex)
                 buckets[index].migrate(preHT.buckets[preIndex].refList(), buckets.size - 1, index)
             }
 
@@ -1164,6 +1173,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             let flags = table.freezeFlags
             let cell = table.entryCell(index)
             let stripe = table.lockG.stripe(index)
+            table.freezePrevious(index)
             stripe.lock()
             try {
                 // The mask bounds index in both equally sized arrays.
@@ -1310,10 +1320,10 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         curHT.pre.store(None<HNode<K, V>>)
         var published = false
         try {
-            // Migration holds one stripe and only nests a lock on its predecessor.
-            // A delayed writer can still hold an older table after pre is detached.
-            // Give each version distinct mutexes so every nested lock strictly
-            // decreases the version, even across multiple resizes.
+            // Predecessor buckets are frozen before acquiring a stripe in this
+            // table, so migration never holds two stripes at once. Keeping
+            // distinct mutexes per generation still isolates delayed writers on
+            // older tables from newer generations (including reentrant callbacks).
             let stripes = MutexLockGroup(concurrencyLevel)
             head.store(HNode<K, V>(sz << 1, Some(curHT), stripes, newVersion))
             published = true
