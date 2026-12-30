@@ -215,19 +215,16 @@ public class EnumTypeInfo <: TypeInfo {
 public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & ToString {
     let _info: CPointer<Unit>
     let _enumTypeInfoPointer: CPointer<Unit>
-    private let _name = AtomicOptionReference<ReflectName>(None)
     private let _qualifiedName = AtomicOptionReference<ReflectName>(None)
     private let _parameters = AtomicOptionReference<ArrayList<TypeInfo>>(None)
     private let _annotations = AtomicOptionReference<ReflectArray<Annotation>>(None)
-    private let _constructorName = AtomicOptionReference<ReflectName>(None)
+    private let _constructorName: String
 
-    init(cp: CPointer<Unit>, enumTypeInfoPointer: CPointer<Unit>, ctorName!: ?CString = None) {
+    init(cp: CPointer<Unit>, enumTypeInfoPointer: CPointer<Unit>, ctorName!: CString) {
         _info = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(cp) + 8).read() }
         _enumTypeInfoPointer = enumTypeInfoPointer
-        if (let Some(name) <- ctorName) {
-            // for option-like Enum, constructorName may be prefixed with "N$_"
-            _constructorName.store(ReflectName(name.toString().removePrefix("N$_")))
-        }
+        // for option-like Enum, constructorName may be prefixed with "N$_"
+        _constructorName = ctorName.toString().removePrefix("N$_")
     }
 
     /**
@@ -262,9 +259,7 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
      */
     public prop name: String {
         get() {
-            getOrPublish(_name) {
-                ReflectName(constructorName)
-            }.value
+            _constructorName
         }
     }
 
@@ -429,10 +424,7 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
 
     prop constructorName: String {
         get() {
-            getOrPublish(_constructorName) {
-                // for option-like Enum, strip "N$_" prefix
-                ReflectName(CString(getEnumConstructorName(_info)).toString().removePrefix("N$_"))
-            }.value
+            _constructorName
         }
     }
 

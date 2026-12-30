@@ -887,7 +887,10 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
 
     public override func read(buffer: Array<UInt8>, timeout: ?Duration): ?Int64 {
         let timeoutNano = visibleStreamTimeout(timeout)?.toNanoseconds() ?? -1
-        let readLen: Int32 = unsafe { SocketBuffers.read(socketBufferPtr, 0, Int32(buffer.size), timeoutNano, 0) }
+        let readLen: Int32 = unsafe {
+            SocketBuffers.read(socketBufferPtr, 0, Int32(boundedSocketSize(buffer.size, Int64(Int32.Max))),
+                timeoutNano, 0)
+        }
         if (readLen < 0) {
             socketProcessErrno(ErrnoLabel.Read)
         }
@@ -929,7 +932,8 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             var addr = SockAddr()
             try {
                 let timeoutNano = timeout?.toNanoseconds() ?? -1
-                let r = SocketBuffers.recvFrom(socketBufferPtr, 0, Int32(buffer.size), timeoutNano,
+                let r = SocketBuffers.recvFrom(socketBufferPtr, 0,
+                    Int32(boundedSocketSize(buffer.size, Int64(Int32.Max))), timeoutNano,
                     CPointer<SockAddr>(inout addr), 0)
                 if (r < 0) {
                     socketProcessErrno(ErrnoLabel.Read)
@@ -971,12 +975,13 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
             // socket, and would be misreported as "Socket is already closed".
             throw SocketException("Cannot send an empty payload to a datagram socket.")
         }
+        let sendLen = Int32(boundedSocketSize(buffer.size, Int64(Int32.Max)))
         var copyLen: Int32 = 0
         unsafe {
             let bufCp = acquireArrayRawData(buffer)
             // bufCp.pointer copy to socketBufferPtr
             copyLen = SocketBuffers.copyIn(socketBufferPtr, bufCp.pointer, Int64(SOCK_WRITE_BUFFER_SIZE),
-                Int32(buffer.size))
+                sendLen)
             releaseArrayRawData(bufCp)
         }
         if (copyLen == 0) {
@@ -988,7 +993,7 @@ class DopraOtherSocketImpl <: DopraSocketImpl<DopraOtherSocketImpl> {
                 var addr = SockAddr(destination)
 
                 let timeoutNano = timeout?.toNanoseconds() ?? -1
-                let r = SocketBuffers.sendTo(socketBufferPtr, 0, Int32(buffer.size), timeoutNano,
+                let r = SocketBuffers.sendTo(socketBufferPtr, 0, sendLen, timeoutNano,
                     CPointer<SockAddr>(inout addr), 0)
                 addr.free()
                 r

@@ -36,11 +36,13 @@ public class ConsoleReader <: InputStream {
     @OverflowWrapping
     public func read(): ?Rune {
         synchronized(mutex) {
-            if (endIndex == startIndex && !readFromConsole()) {
-                return None
+            while (startIndex >= endIndex) {
+                if (!readFromConsole()) {
+                    return None
+                }
             }
 
-            let (rune, size): (Rune, Int64) = Rune.fromUtf8(buffer, startIndex)
+            let (rune, size): (Rune, Int64) = Rune.fromUtf8(buffer[..endIndex], startIndex)
             startIndex += size
             return rune
         }

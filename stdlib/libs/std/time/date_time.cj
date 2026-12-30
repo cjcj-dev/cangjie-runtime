@@ -1038,7 +1038,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         }
         var paddingLength = length
         if (length == 2) {
-            if ((yearAfter >= 1969 && yearAfter <= 1999) || yearAfter >= 2000 && yearAfter <= 2068) {
+            if (!isNegative && yearAfter >= 1969 && yearAfter <= 2068) {
                 // 1969 ~ 1999 -->  69 ~ 99
                 // 2000 ~ 2068 -->  00 ~ 68
                 return (yearAfter % 100).toString()

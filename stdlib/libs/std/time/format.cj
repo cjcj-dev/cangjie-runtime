@@ -228,7 +228,7 @@ struct DateBuffer {
     mut func year(value: Int64, width: Int64) {
         let y = if (value < 0) { -value } else { value }
         if (value < 0) { put(b'-') }
-        if (width == 2 && y >= 1969 && y <= 2068) {
+        if (width == 2 && value >= 1969 && value <= 2068) {
             // The legacy two-digit year token omits leading zeroes.
             number(y % 100, 1)
             return

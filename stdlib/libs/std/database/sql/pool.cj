@@ -27,6 +27,8 @@ class Entry<T> {
     var lastAccessed: Duration = Duration.Zero
     var poolResetCount: Int32 = 0
     var isValid: Bool = true
+    var isIdle: Bool = false
+    var discarded: Bool = false
 
     init(pool: Pool<T>, value: T) {
         this.pool = pool

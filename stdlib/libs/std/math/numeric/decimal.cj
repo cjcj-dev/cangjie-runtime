@@ -1417,6 +1417,25 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
         return true
     }
 
+    private func handleScaleOverflow<T>(
+        overflowHandling: OverflowStrategy,
+        minVal: T,
+        maxVal: T,
+        zeroVal: T,
+        typeName: String
+    ): T {
+        match (overflowHandling) {
+            case Throwing => throw OverflowException("Value out of ${typeName} range.")
+            case Wrapping => zeroVal
+            case Saturating =>
+                if (this.sign < 0) {
+                    minVal
+                } else {
+                    maxVal
+                }
+        }
+    }
+
     /**
      * Convert this Decimal to an Int8.
      * Any fractional part of this Decimal will be discarded,
@@ -1430,8 +1449,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toInt8(overflowHandling!: OverflowStrategy = Throwing): Int8 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -8) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -8) {
+            return handleScaleOverflow<Int8>(overflowHandling, Int8.Min, Int8.Max, 0, "Int8")
         }
 
         return this.toBigInt().toInt8(overflowHandling: overflowHandling)
@@ -1450,8 +1472,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toInt16(overflowHandling!: OverflowStrategy = Throwing): Int16 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -16) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -16) {
+            return handleScaleOverflow<Int16>(overflowHandling, Int16.Min, Int16.Max, 0, "Int16")
         }
 
         return this.toBigInt().toInt16(overflowHandling: overflowHandling)
@@ -1470,8 +1495,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toInt32(overflowHandling!: OverflowStrategy = Throwing): Int32 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -32) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -32) {
+            return handleScaleOverflow<Int32>(overflowHandling, Int32.Min, Int32.Max, 0, "Int32")
         }
 
         return this.toBigInt().toInt32(overflowHandling: overflowHandling)
@@ -1490,12 +1518,14 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toInt64(overflowHandling!: OverflowStrategy = Throwing): Int64 {
-        // return DECIMAL_ZERO in following cases:
+        // return 0 when:
         // 1. this.sign is 0
         // 2. this decimal only has fractional part, this.scale >= this.precision
-        // 3. a large number, which scale < 0 and -scale > Int.bitLen
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -64) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -64) {
+            return handleScaleOverflow<Int64>(overflowHandling, Int64.Min, Int64.Max, 0, "Int64")
         }
 
         return this.toBigInt().toInt64(overflowHandling: overflowHandling)
@@ -1519,8 +1549,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
             nativeLen = 32
         }
 
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || Int64(this.scale) <= -nativeLen) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (Int64(this.scale) <= -nativeLen) {
+            return handleScaleOverflow<IntNative>(overflowHandling, IntNative.Min, IntNative.Max, 0, "IntNative")
         }
 
         return this.toBigInt().toIntNative(overflowHandling: overflowHandling)
@@ -1539,8 +1572,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toUInt8(overflowHandling!: OverflowStrategy = Throwing): UInt8 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -8) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -8) {
+            return handleScaleOverflow<UInt8>(overflowHandling, UInt8.Min, UInt8.Max, 0, "UInt8")
         }
 
         return this.toBigInt().toUInt8(overflowHandling: overflowHandling)
@@ -1559,8 +1595,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toUInt16(overflowHandling!: OverflowStrategy = Throwing): UInt16 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -16) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -16) {
+            return handleScaleOverflow<UInt16>(overflowHandling, UInt16.Min, UInt16.Max, 0, "UInt16")
         }
 
         return this.toBigInt().toUInt16(overflowHandling: overflowHandling)
@@ -1579,8 +1618,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toUInt32(overflowHandling!: OverflowStrategy = Throwing): UInt32 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -32) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -32) {
+            return handleScaleOverflow<UInt32>(overflowHandling, UInt32.Min, UInt32.Max, 0, "UInt32")
         }
 
         return this.toBigInt().toUInt32(overflowHandling: overflowHandling)
@@ -1599,8 +1641,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
      * @since 0.46.1
      */
     public func toUInt64(overflowHandling!: OverflowStrategy = Throwing): UInt64 {
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || this.scale <= -64) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (this.scale <= -64) {
+            return handleScaleOverflow<UInt64>(overflowHandling, UInt64.Min, UInt64.Max, 0, "UInt64")
         }
 
         return this.toBigInt().toUInt64(overflowHandling: overflowHandling)
@@ -1624,8 +1669,11 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
             nativeLen = 32
         }
 
-        if (this.sign == 0 || Int64(this.scale) >= this.precision || Int64(this.scale) <= -nativeLen) {
+        if (this.sign == 0 || Int64(this.scale) >= this.precision) {
             return 0
+        }
+        if (Int64(this.scale) <= -nativeLen) {
+            return handleScaleOverflow<UIntNative>(overflowHandling, UIntNative.Min, UIntNative.Max, 0, "UIntNative")
         }
 
         return this.toBigInt().toUIntNative(overflowHandling: overflowHandling)

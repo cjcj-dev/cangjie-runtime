@@ -270,10 +270,15 @@ func delayStyleTick(interval: Duration): () -> ?Duration {
  * Tick Time: |  delay  | task ---| very very long task | task | task | task | task | task ---|
  */
 func burstStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
-    // the `lastTime' should be at `delay`
+    let realDelay = if (delay > Duration.Zero) {
+        delay
+    } else {
+        Duration.Zero
+    }
+    // the `lastTime' should be at `realDelay`
     let lastTime: Box<MonoTime>
     try {
-        lastTime = Box<MonoTime>(MonoTime.now() + delay)
+        lastTime = Box<MonoTime>(MonoTime.now() + realDelay)
     } catch (e: ArithmeticException) {
         // delay is too large, timer will never tick
         return {=> None}
@@ -284,7 +289,11 @@ func burstStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
             let now = MonoTime.now()
 
         // calculate the next tick time
-            let nextTime = lastTime.value + interval
+            let nextTime = try {
+                lastTime.value + interval
+            } catch (_: ArithmeticException) {
+                return interval
+            }
 
         // `nextTime - now` is the next interval
             if (nextTime >= now) {
@@ -307,10 +316,15 @@ func burstStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
  * Tick Time: |  delay  | task ---| very very long task | task -| task ---| task ---| task ---|
  */
 func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
+    let realDelay = if (delay > Duration.Zero) {
+        delay
+    } else {
+        Duration.Zero
+    }
     // `previousTick` starts at the first delayed tick.
     let previousTick: Box<MonoTime>
     try {
-        previousTick = Box<MonoTime>(MonoTime.now() + delay)
+        previousTick = Box<MonoTime>(MonoTime.now() + realDelay)
     } catch (e: ArithmeticException) {
         // delay is too large, timer will never tick
         return {=> None}
@@ -320,7 +334,11 @@ func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
         =>
             let currentTime = MonoTime.now()
 
-            var scheduledTick = previousTick.value + interval
+            var scheduledTick = try {
+                previousTick.value + interval
+            } catch (_: ArithmeticException) {
+                return interval
+            }
 
             if (scheduledTick >= currentTime) {
                 previousTick.value = scheduledTick
@@ -328,7 +346,12 @@ func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
             }
 
             while (scheduledTick < currentTime) {
-                scheduledTick += interval
+                try {
+                    scheduledTick += interval
+                } catch (_: ArithmeticException) {
+                    previousTick.value = currentTime
+                    return interval
+                }
             }
             previousTick.value = scheduledTick - interval
 
@@ -338,9 +361,14 @@ func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
 }
 
 func tickDuring(delay: Duration, period: Duration, nextTick: () -> ?Duration): () -> ?Duration {
+    let realDelay = if (delay > Duration.Zero) {
+        delay
+    } else {
+        Duration.Zero
+    }
     let firstTickTime: MonoTime
     try {
-        firstTickTime = MonoTime.now() + delay
+        firstTickTime = MonoTime.now() + realDelay
     } catch (e: ArithmeticException) {
         // delay is too large, timer will never tick
         return {=> None}
@@ -362,7 +390,12 @@ func tickDuring(delay: Duration, period: Duration, nextTick: () -> ?Duration): (
             }
 
             if (let Some(interval) <- nextTick()) {
-                if (now + interval > finalTime) {
+                let nextTickTime = try {
+                    now + interval
+                } catch (_: ArithmeticException) {
+                    return None
+                }
+                if (nextTickTime > finalTime) {
                     return None
                 }
                 return interval

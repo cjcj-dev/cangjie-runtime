@@ -1159,7 +1159,7 @@ public struct Array<T> {
         }
 
         if (len > 0) {
-            let newSize: Int64 = (len + count - 1) / count
+            let newSize: Int64 = (len - 1) / count + 1
             var newRawPtr = rawArrayAllocate<T>(newSize)
             rawArrayInitByValue(newRawPtr, newSize, unsafe { zeroValue<T>() })
             let oldLastIndex: Int64 = (newSize - 1) * count

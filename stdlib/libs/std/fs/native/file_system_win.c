@@ -499,11 +499,13 @@ extern FsError* CJ_FS_NormalizePath(const char* path, char* realPath)
     wchar_t temp[NORMALIZE_PATH_BUF_SIZE] = {0};
 
     DWORD dwRet = GetFinalPathNameByHandleW(hFile, temp, NORMALIZE_PATH_BUF_SIZE, FILE_NAME_NORMALIZED);
-    CloseHandle(hFile);
-
     if (dwRet == 0 || dwRet >= NORMALIZE_PATH_BUF_SIZE) {
+        DWORD err = (dwRet >= NORMALIZE_PATH_BUF_SIZE) ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
+        CloseHandle(hFile);
+        SetLastError(err);
         return GetLastErrorResult();
     }
+    CloseHandle(hFile);
     FsError* result = (FsError*)malloc(sizeof(FsError));
     if (result == NULL) {
         return NULL;
