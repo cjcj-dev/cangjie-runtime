@@ -898,6 +898,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             if (curHT.tryGetBucket(index)) {
                 try {
                     ret = curHT.buckets[index].copyAddIfAbsent(hash, key, value)
+                    countInc(ret, hash)
                 } finally {
                     // copyAddIfAbsent invokes the user-overridden == (entries.find)
                     // and performs bucket allocations, either of which may throw:
@@ -911,7 +912,6 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             index = hash & (curHT.buckets.size - 1)
         }
 
-        countInc(ret, hash)
         return ret
     }
 
@@ -1084,6 +1084,9 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             if (ready) {
                 try {
                     ret = curHT.buckets[index].copyPutWith(hash, key, value, entries, replaceOnly)
+                    if (!replaceOnly) {
+                        countInc(ret, hash)
+                    }
                 } finally {
                     // The stripe mutex must be released even if the operation
                     // throws, otherwise every later writer to this stripe
@@ -1094,9 +1097,6 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             }
             curHT = head.load()
             index = hash & (curHT.buckets.size - 1)
-        }
-        if (!replaceOnly) {
-            countInc(ret, hash)
         }
         return ret
     }
@@ -1139,6 +1139,9 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
                     // no previous table to fall back to (see copyRemoveWith)
                     let allowDrop = curHT.pre.load().isNone()
                     ret = curHT.buckets[index].copyRemoveWith(hash, key, predicate, entries, allowDrop)
+                    if (ret.isSome()) {
+                        counts[hash & (counts.size - 1)].fetchSub(1)
+                    }
                 } finally {
                     // predicate is a user callback and may throw: the stripe
                     // mutex must be released on every path.
@@ -1148,9 +1151,6 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             }
             curHT = head.load()
             index = hash & (curHT.buckets.size - 1)
-        }
-        if (ret.isSome()) {
-            counts[hash & (counts.size - 1)].fetchSub(1)
         }
         return ret
     }
@@ -1236,12 +1236,12 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
                 }
                 delta = table.buckets[index].rebaseView(hash, commitKey, result, current)
             } finally {
+                if (delta != 0) {
+                    counts[hash & (counts.size - 1)].fetchAdd(delta)
+                }
                 stripe.unlock()
             }
             break
-        }
-        if (delta != 0) {
-            counts[hash & (counts.size - 1)].fetchAdd(delta)
         }
         return result
     }

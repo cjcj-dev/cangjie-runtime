@@ -183,7 +183,7 @@ class ReadWriteLockImpl {
     //----------------------------------------------------------
     // Extra fields for "exclusive writer" state
     //----------------------------------------------------------
-    private let writeOwner = AtomicInt64(0)
+    private let writeOwner = AtomicInt64(NO_THREAD)
 
     //----------------------------------------------------------
     // Extra fields for "waiting writer" state
