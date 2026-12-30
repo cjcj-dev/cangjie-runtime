@@ -42,15 +42,28 @@ extern char* CJ_SOCKET_GetErrMessage(int n)
         return NULL;
     }
 #if defined(_GNU_SOURCE) && defined(__GLIBC__)
-    // GNU version of strerror_r returns char*, can be NULL on error
-    if (strerror_r(n, buf, BUF_SIZE) == NULL) {
-#else
-    // POSIX version of strerror_r returns int (0 on success, error code on failure)
-    if (strerror_r(n, buf, BUF_SIZE) != 0) {
-#endif
+    // GNU version of strerror_r returns char* which may point to a static string
+    // rather than buf. Copy into buf so the caller can always free() the result.
+    const char* msg = strerror_r(n, buf, BUF_SIZE);
+    if (msg == NULL) {
         free(buf);
         return NULL;
     }
+    if (msg != buf) {
+        size_t len = strlen(msg);
+        if (len >= BUF_SIZE) {
+            len = BUF_SIZE - 1;
+        }
+        memcpy(buf, msg, len);
+        buf[len] = '\0';
+    }
+#else
+    // POSIX version of strerror_r returns int (0 on success, error code on failure)
+    if (strerror_r(n, buf, BUF_SIZE) != 0) {
+        free(buf);
+        return NULL;
+    }
+#endif
 
     return buf;
 }

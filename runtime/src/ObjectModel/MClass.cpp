@@ -1956,6 +1956,9 @@ bool TypeInfo::IsEnumCtor() const
     if (!IsEnum() && !IsTempEnum()) {
         return false;
     }
+    if (GetSuperTypeInfo() == nullptr) {
+        return false;
+    }
     // Reflection-disabled enum constructors omit Reflection metadata (enumInfo == nullptr),
     // while reflection-enabled enum constructors with EnumCtorReflectInfo set MODIFIER_ENUM_CTOR.
     return enumInfo == nullptr || static_cast<bool>(enumInfo->GetModifier() & MODIFIER_ENUM_CTOR);
@@ -1970,12 +1973,14 @@ bool TypeInfo::IsOptionLikeRefEnum()
     }
     EnumInfo* enumInfo = GetEnumInfo();
     if (IsEnumCtor()) {
-        enumInfo = GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = GetSuperTypeInfo();
+        enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
     }
     if (enumInfo == nullptr || !enumInfo->IsEnumKind2()) {
         return false;
     }
-    if (!GetFieldType(0)->IsBool()) {
+    TypeInfo* firstField = GetFieldType(0);
+    if (firstField != nullptr && !firstField->IsBool()) {
         return true;
     }
     return false;
@@ -1998,7 +2003,7 @@ bool TypeInfo::IsZeroSizedEnum()
         return false;
     }
     TypeInfo* ctorTypeInfo = enumInfo->GetCtorTypeInfo(0);
-    if (ctorTypeInfo->GetInstanceSize() == 0) {
+    if (ctorTypeInfo != nullptr && ctorTypeInfo->GetInstanceSize() == 0) {
         return true;
     }
     return false;
@@ -2010,7 +2015,8 @@ bool TypeInfo::IsOptionLikeUnassociatedCtor()
     if (!IsEnumCtor()) {
         return false;
     }
-    EnumInfo* enumInfo = GetSuperTypeInfo()->GetEnumInfo();
+    TypeInfo* super = GetSuperTypeInfo();
+    EnumInfo* enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
     if (enumInfo == nullptr || !enumInfo->IsEnumKind2()) {
         return false;
     }
@@ -2019,7 +2025,11 @@ bool TypeInfo::IsOptionLikeUnassociatedCtor()
     bool hasPrefixedUnassociatedCtor = false;
     for (U32 idx = 0; idx < num; idx++) {
         TypeInfo* ctorTi = enumInfo->GetCtorTypeInfo(idx);
-        CString ctorName = CString(enumInfo->GetEnumCtor(idx)->GetName());
+        EnumCtorInfo* ctor = enumInfo->GetEnumCtor(idx);
+        if (ctorTi == nullptr || ctor == nullptr || ctor->GetName() == nullptr) {
+            continue;
+        }
+        CString ctorName = CString(ctor->GetName());
         if (ctorTi->GetUUID() == GetUUID()) {
             // N$_ explicitly marks an unassociated constructor.
             if (ctorName.StartWith("N$_")) {
@@ -2043,11 +2053,14 @@ bool TypeInfo::IsEnumKind0()
     }
     EnumInfo* enumInfo = nullptr;
     if (IsEnumCtor()) {
-        enumInfo = GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = GetSuperTypeInfo();
+        enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
     } else {
         enumInfo = GetEnumInfo();
     }
-    CHECK_DETAIL(enumInfo != nullptr, "EnumInfo is nullptr.");
+    if (enumInfo == nullptr) {
+        return false;
+    }
     return enumInfo->IsEnumKind0();
 }
 
@@ -2058,11 +2071,14 @@ bool TypeInfo::IsEnumKind1()
     }
     EnumInfo* enumInfo = nullptr;
     if (IsEnumCtor()) {
-        enumInfo = GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = GetSuperTypeInfo();
+        enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
     } else {
         enumInfo = GetEnumInfo();
     }
-    CHECK_DETAIL(enumInfo != nullptr, "EnumInfo is nullptr.");
+    if (enumInfo == nullptr) {
+        return false;
+    }
     return enumInfo->IsEnumKind1();
 }
 
@@ -2157,13 +2173,15 @@ U32 TypeInfo::GetNumOfEnumCtor()
     if ((IsGenericTypeInfo() && !GetSourceGeneric()->ReflectIsEnable()) || !ReflectIsEnable()) {
         return 0;
     }
-    return GetEnumInfo()->GetNumOfEnumCtor();
+    EnumInfo* ei = GetEnumInfo();
+    return ei != nullptr ? ei->GetNumOfEnumCtor() : 0;
 }
 
 EnumCtorInfo* TypeInfo::GetEnumCtor(U32 idx)
 {
     CHECK_DETAIL(IsEnum() || IsTempEnum(), "To get the Enum's constructor, but the type is not Enum.");
-    return GetEnumInfo()->GetEnumCtor(idx);
+    EnumInfo* ei = GetEnumInfo();
+    return ei != nullptr ? ei->GetEnumCtor(idx) : nullptr;
 }
 
 void* TypeInfo::GetAnnotations(TypeInfo* arrayTi)
@@ -2174,9 +2192,11 @@ void* TypeInfo::GetAnnotations(TypeInfo* arrayTi)
     }
     if (IsEnum() || IsTempEnum()) {
         if (!IsEnumCtor()) {
-            return GetEnumInfo()->GetAnnotations(arrayTi);
+            EnumInfo* ei = GetEnumInfo();
+            return ei != nullptr ? ei->GetAnnotations(arrayTi) : MapleRuntime::GetAnnotations(0, arrayTi);
         }
-        EnumInfo* ei = GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = GetSuperTypeInfo();
+        EnumInfo* ei = super != nullptr ? super->GetEnumInfo() : nullptr;
         if (ei == nullptr) {
             return MapleRuntime::GetAnnotations(0, arrayTi);
         }
@@ -2186,19 +2206,22 @@ void* TypeInfo::GetAnnotations(TypeInfo* arrayTi)
         }
         U32 num = ei->GetNumOfEnumCtor();
         if (IsGenericTypeInfo()) {
-            EnumInfo* sourceEi = GetSuperTypeInfo()->GetSourceGeneric()->GetEnumInfo();
+            TypeTemplate* sourceGeneric = super->GetSourceGeneric();
+            EnumInfo* sourceEi = sourceGeneric != nullptr ? sourceGeneric->GetEnumInfo() : nullptr;
             if (sourceEi == nullptr) {
                 return MapleRuntime::GetAnnotations(0, arrayTi);
             }
             for (U32 idx = 0; idx < num; idx++) {
-                if (ei->GetCtorTypeInfo(idx)->GetUUID() == GetUUID()) {
+                TypeInfo* ctorTi = ei->GetCtorTypeInfo(idx);
+                if (ctorTi != nullptr && ctorTi->GetUUID() == GetUUID()) {
                     return sourceEi->GetCtorAnnotations(idx, arrayTi);
                 }
             }
             return MapleRuntime::GetAnnotations(0, arrayTi);
         }
         for (U32 idx = 0; idx < num; idx++) {
-            if (ei->GetCtorTypeInfo(idx)->GetUUID() == GetUUID()) {
+            TypeInfo* ctorTi = ei->GetCtorTypeInfo(idx);
+            if (ctorTi != nullptr && ctorTi->GetUUID() == GetUUID()) {
                 return ei->GetCtorAnnotations(idx, arrayTi);
             }
         }

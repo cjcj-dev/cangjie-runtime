@@ -971,6 +971,7 @@ struct EnumDebugInfo {
     U32 modifier;
     U32 enumCtorInfoCnt;
 
+    void SetParsed() { modifier |= MODIFIER_ENUM_PARSED; }
     EnumCtorInfo* GetEnumCtor(U32 idx) const;
     void SetEnumCtors(void* ctors);
 };

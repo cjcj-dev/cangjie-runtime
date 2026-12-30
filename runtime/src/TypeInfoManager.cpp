@@ -1582,6 +1582,9 @@ void TypeInfoManager::SetEnumConstructors(EnumDebugInfo* enumDebugInfo, EnumInfo
                                           U32 argSize, TypeInfo* args[])
 {
     U32 enumCtorNum = ttEnumInfo->GetNumOfEnumCtor();
+    if (enumCtorNum == 0) {
+        return;
+    }
     size_t sizeOfEnumCtors = enumCtorNum * sizeof(EnumCtorInfo);
     uintptr_t enumCtorInfoAddr = Allocate(sizeOfEnumCtors);
     MapleRuntime::MemoryCopy(enumCtorInfoAddr, sizeOfEnumCtors,
@@ -1630,8 +1633,9 @@ void TypeInfoManager::ParseEnumInfo(TypeTemplate* tt, U32 argSize, TypeInfo* arg
     }
     if (!tt->ReflectIsEnable()) {
         EnumDebugInfo* enumDebugInfo = AllocateEnumDebugInfo(ttEnumInfo);
-        ti->SetEnumDebugInfo(enumDebugInfo);
         SetEnumConstructors(enumDebugInfo, ttEnumInfo, argSize, args);
+        enumDebugInfo->SetParsed();
+        ti->SetEnumDebugInfo(enumDebugInfo);
         return;
     }
     EnumInfo* enumInfo = AllocateEnumInfo(ttEnumInfo);

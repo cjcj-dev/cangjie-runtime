@@ -31,7 +31,6 @@ class PackageTypeInfos {
  * Contains the reflective information about packages.
  */
 public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
-    private static let filenameSet = HashSet<String>()
     private static let qualifiedNameMap = HashMap<String, PackageInfo>()
     private static let mutex = Mutex()
 
@@ -54,24 +53,27 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
             throw InfoNotFoundException("PackageInfo '${qualifiedName}' not found.")
         }
         synchronized(mutex) {
-            if (let Some(info) <- qualifiedNameMap.get(qualifiedName)) {
-                return info
-            }
             let replacedName = qualifiedName.replace("::", "/")
             let cname = unsafe { LibC.mallocCString(replacedName) }
             var infoPointer = CPointer<Unit>()
             try {
                 infoPointer = getPackageByQualifiedName(cname.getChars())
-                if (infoPointer.isNull()) {
-                    throw InfoNotFoundException("Cannot find specified package '${qualifiedName}'.")
-                }
-
-                let info = PackageInfo(infoPointer)
-                qualifiedNameMap.add(info.qualifiedName, info)
-                info
             } finally {
                 unsafe { LibC.free(cname) }
             }
+            if (infoPointer.isNull()) {
+                qualifiedNameMap.remove(qualifiedName)
+                throw InfoNotFoundException("Cannot find specified package '${qualifiedName}'.")
+            }
+            if (let Some(cached) <- qualifiedNameMap.get(qualifiedName)) {
+                if (cached._packageInfo == infoPointer) {
+                    return cached
+                }
+                qualifiedNameMap.remove(qualifiedName)
+            }
+            let info = PackageInfo(infoPointer)
+            qualifiedNameMap.add(info.qualifiedName, info)
+            info
         }
     }
 
@@ -87,10 +89,6 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
         }
 
         synchronized(mutex) {
-            if (filenameSet.contains(realPath.fileName)) {
-                throw ReflectException("File '${path}' is already loaded.")
-            }
-
             let cpath = unsafe { LibC.mallocCString(realPath.toString()) }
             try {
                 let info: CPointer<Unit> = loadPackage(cpath.getChars())
@@ -105,8 +103,9 @@ public class PackageInfo <: Equatable<PackageInfo> & Hashable & ToString {
                 } else if (result == REPEATED_FILENAME_LOAD) {
                     throw ReflectException("File '${path}' is already loaded.")
                 } else {
-                    filenameSet.add(realPath.fileName)
-                    PackageInfo(info)
+                    let pkgInfo = PackageInfo(info)
+                    qualifiedNameMap.add(pkgInfo.qualifiedName, pkgInfo)
+                    pkgInfo
                 }
             } finally {
                 unsafe { LibC.free(cpath) }

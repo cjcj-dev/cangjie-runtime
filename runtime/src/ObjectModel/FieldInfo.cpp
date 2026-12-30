@@ -653,9 +653,13 @@ BaseObject* VArrayToAny(TypeInfo* fieldTi, Uptr fieldAddr)
 
 I32 GetEnumTag(ObjRef obj, TypeInfo* ti)
 {
+    if (obj == nullptr || ti == nullptr) {
+        return 0;
+    }
     EnumInfo* enumInfo = ti->GetEnumInfo();
     if (ti->IsEnumCtor()) {
-        enumInfo = ti->GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = ti->GetSuperTypeInfo();
+        enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
     }
     if (enumInfo == nullptr) {
         // The type does not carry valid enum information: keep the default tag.
@@ -670,6 +674,9 @@ I32 GetEnumTag(ObjRef obj, TypeInfo* ti)
         auto field = obj->LoadRef(TYPEINFO_PTR_SIZE);
         for (U32 idx = 0; idx < ctorNum; idx++) {
             TypeInfo* ctorTi = enumInfo->GetCtorTypeInfo(idx);
+            if (ctorTi == nullptr) {
+                continue;
+            }
             if ((ctorTi->IsOptionLikeUnassociatedCtor() && field == nullptr) ||
                 (!ctorTi->IsOptionLikeUnassociatedCtor() && field != nullptr)) {
                 tag = static_cast<I32>(idx);

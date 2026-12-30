@@ -118,13 +118,13 @@ func signalHandler(sig: Int32, _: CPointer<Unit>, _: CPointer<Unit>): Bool {
     if (sig <= 0 || sig >= SignalManager.MAX_SIG_NUM) {
         return false
     }
-    let slot = SignalManager.sigSlot[Int64(sig)]
-    synchronized(mtx) {
-        for (fn in slot) {
-            let result = fn(sig)
-            if (result) {
-                return true
-            }
+    let handlers = synchronized(mtx) {
+        SignalManager.sigSlot[Int64(sig)].toArray()
+    }
+    for (fn in handlers) {
+        let result = fn(sig)
+        if (result) {
+            return true
         }
     }
     return false

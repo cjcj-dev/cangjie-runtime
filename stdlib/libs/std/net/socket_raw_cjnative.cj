@@ -12,7 +12,7 @@ package std.net
 import std.time.MonoTime
 
 @When[os == "Windows"]
-import std.sync.AtomicBool
+import std.sync.{AtomicBool, Mutex}
 
 /*
  * This API supplies users with the basic functionality to create and use sockets of different domains and types.
@@ -527,19 +527,28 @@ class RawSocketImpl {
     var isBound: Bool = false
     protected var socketBufferPtr: SocketBufferPtr = CPointer<Unit>()
     var bufferInitialized: AtomicBool = AtomicBool(false)
+    private let bufferInitMutex = Mutex()
 
     init(sockFd: Int64) {
         this.sockFd = sockFd
     }
 
     func bufferInit() {
-        if (bufferInitialized.compareAndSwap(false, true)) {
+        if (bufferInitialized.load()) {
+            return
+        }
+        synchronized(bufferInitMutex) {
+            if (bufferInitialized.load()) {
+                return
+            }
             let readBufferSize = SOCK_READ_BUFFER_SIZE
             let writeBufferSize = SOCK_WRITE_BUFFER_SIZE
-            socketBufferPtr = unsafe { SocketBuffers.create(this.sockFd, readBufferSize, writeBufferSize) }
-            if (socketBufferPtr.isNull()) {
+            let ptr = unsafe { SocketBuffers.create(this.sockFd, readBufferSize, writeBufferSize) }
+            if (ptr.isNull()) {
                 throw SocketException("Failed to initialize socket read and write buffer.")
             }
+            socketBufferPtr = ptr
+            bufferInitialized.store(true)
         }
     }
 
@@ -593,6 +602,11 @@ class RawSocketImpl {
             socketProcessErrno(ErrnoLabel.Connect)
         }
         this.sockFd = sockFd
+        synchronized(bufferInitMutex) {
+            if (!socketBufferPtr.isNull()) {
+                unsafe { SocketBuffers.setHandle(socketBufferPtr, sockFd) }
+            }
+        }
     }
 
     func sendTo(addr: Array<Byte>, buffer: Array<Byte>, flags: Int32, timeout: Int64): Unit {

@@ -346,7 +346,7 @@ void CJFileLoader::RegisterTypeInfoCreatedByFE(BaseFile* baseFile)
         }
     }
     std::lock_guard<std::recursive_mutex> catalogLock(catalogMutex);
-    staticGIs = std::move(selectedStaticGIs);
+    staticGIs.insert(staticGIs.end(), selectedStaticGIs.begin(), selectedStaticGIs.end());
 }
 
 void CJFileLoader::RegisterOuterTypeExtensions(BaseFile* baseFile)

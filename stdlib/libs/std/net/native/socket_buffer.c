@@ -99,15 +99,25 @@ extern void CJ_SOCKET_BufferSetHandle(SocketBuffer* sockBuf, long long newHandle
     atomic_store_explicit(&sockBuf->handle, newHandle, memory_order_release);
 }
 
+static bool CJ_SocketDecreaseRef(SocketBuffer* sockBuf);
+
 static bool CJ_SocketIncreaseRef(SocketBuffer* sockBuf)
 {
-    int item = atomic_fetch_add(&sockBuf->count, 1);
-    long long handle = atomic_load(&sockBuf->handle);
-    if (handle == -1 || item == 0) {
-        atomic_fetch_sub(&sockBuf->count, 1);
+    if (sockBuf == NULL) {
         return true;
     }
-    return false;
+    int item = atomic_load(&sockBuf->count);
+    while (item > 0) {
+        if (atomic_compare_exchange_weak(&sockBuf->count, &item, item + 1)) {
+            long long handle = atomic_load(&sockBuf->handle);
+            if (handle == -1) {
+                (void)CJ_SocketDecreaseRef(sockBuf);
+                return true;
+            }
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool CJ_SocketDecreaseRef(SocketBuffer* sockBuf)

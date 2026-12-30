@@ -65,15 +65,19 @@ public class FunctionTypeInfo <: TypeInfo {
     private func getSignatureTypes(): ReadOnlyList<TypeInfo> {
         getOrPublish(_signatureTypes) {
             let total: Int64 = Int64(getNumOfFunctionSignatureTypes(_info))
-            if (total == 0) {
+            if (total <= 0) {
                 ArrayList<TypeInfo>()
             } else {
                 let arr = getFunctionSignatureTypes(_info)
-                ArrayList<TypeInfo>(total) {
-                    idx =>
-                        let slot = unsafe { CPointer<Byte>(arr) + 8 * idx } // TypeInfo pointer occupies 8 bytes
-                        let ti = unsafe { CPointer<CPointer<Unit>>(slot).read() }
-                        TypeInfo.getOrCreate(ti)
+                if (arr.isNull()) {
+                    ArrayList<TypeInfo>()
+                } else {
+                    ArrayList<TypeInfo>(total) {
+                        idx =>
+                            let slot = unsafe { CPointer<Byte>(arr) + 8 * idx } // TypeInfo pointer occupies 8 bytes
+                            let ti = unsafe { CPointer<CPointer<Unit>>(slot).read() }
+                            TypeInfo.getOrCreate(ti)
+                    }
                 }
             }
         }

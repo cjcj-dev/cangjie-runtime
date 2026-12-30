@@ -45,7 +45,12 @@ public class EnumTypeInfo <: TypeInfo {
                         throw InfoNotFoundException(
                             "Failed to get enum constructors for type '${qualifiedName}': constructor info at index ${index} is null.")
                     }
-                    let name: CString = CString(getEnumConstructorName(ctorInfo))
+                    let namePtr = getEnumConstructorName(ctorInfo)
+                    if (namePtr.isNull()) {
+                        throw InfoNotFoundException(
+                            "Failed to get enum constructors for type '${qualifiedName}': constructor name at index ${index} is null.")
+                    }
+                    let name: CString = CString(namePtr)
                     infoList.add(EnumConstructorInfo(ctorInfo, _info, ctorName: name))
                 }
                 let infos = infoList.toArray()
@@ -146,8 +151,16 @@ public class EnumTypeInfo <: TypeInfo {
         if (ctorInfo.isNull()) {
             throw IllegalTypeException("Failed to destruct enum '${qualifiedName}': enum constructor info is null.")
         }
-        let ctor = getCachedConstructor(ctorInfo) ?? EnumConstructorInfo(ctorInfo, _info,
-            ctorName: CString(getEnumConstructorName(ctorInfo)))
+        let ctor = match (getCachedConstructor(ctorInfo)) {
+            case Some(cached) => cached
+            case None =>
+                let namePtr = getEnumConstructorName(ctorInfo)
+                if (namePtr.isNull()) {
+                    throw IllegalTypeException(
+                        "Failed to destruct enum '${qualifiedName}': enum constructor name is null.")
+                }
+                EnumConstructorInfo(ctorInfo, _info, ctorName: CString(namePtr))
+        }
 
         let arrOpt = getAssociatedValues(instance, TypeInfo.of<Array<Any>>()._info) as Array<Any>
         let arr = arrOpt.getOrThrow()
@@ -199,6 +212,9 @@ public class EnumTypeInfo <: TypeInfo {
                     None
                 } else {
                     let ctorTypeInfo = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(ctorInfo) + 8).read() } // 8: offset of TypeInfo pointer
+                    if (ctorTypeInfo.isNull()) {
+                        return None
+                    }
                     cached.byTypeInfo.get(ctorTypeInfo.toUIntNative())
                 }
             case None => None
@@ -221,7 +237,17 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
     private let _constructorName: String
 
     init(cp: CPointer<Unit>, enumTypeInfoPointer: CPointer<Unit>, ctorName!: CString) {
-        _info = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(cp) + 8).read() }
+        if (cp.isNull()) {
+            throw InfoNotFoundException("Failed to create EnumConstructorInfo: constructor info pointer is null.")
+        }
+        let ctorTypeInfo = unsafe { CPointer<CPointer<Unit>>(CPointer<Byte>(cp) + 8).read() }
+        if (ctorTypeInfo.isNull()) {
+            throw InfoNotFoundException("Failed to create EnumConstructorInfo: constructor TypeInfo pointer is null.")
+        }
+        if (ctorName.isNull()) {
+            throw InfoNotFoundException("Failed to create EnumConstructorInfo: constructor name is null.")
+        }
+        _info = ctorTypeInfo
         _enumTypeInfoPointer = enumTypeInfoPointer
         // for option-like Enum, constructorName may be prefixed with "N$_"
         _constructorName = ctorName.toString().removePrefix("N$_")
@@ -333,7 +359,13 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
         if (let Some(cached) <- enumInfo.getCachedConstructor(ctorInfo)) {
             return cached
         }
-        let name: CString = CString(getEnumConstructorName(ctorInfo))
+        let namePtr = getEnumConstructorName(ctorInfo)
+        if (namePtr.isNull()) {
+            let instanceType = TypeInfo.of(instance)
+            throw IllegalTypeException(
+                "Failed to resolve enum constructor name for instance type '${instanceType.qualifiedName}'.")
+        }
+        let name: CString = CString(namePtr)
         EnumConstructorInfo(ctorInfo, enumInfo._info, ctorName: name)
     }
 
@@ -448,7 +480,13 @@ public class EnumConstructorInfo <: Equatable<EnumConstructorInfo> & Hashable & 
 
     func computeParameters(): ArrayList<TypeInfo> {
         let total: Int64 = Int64(getNumOfFieldTypes(_info))
+        if (total <= 0) {
+            return ArrayList<TypeInfo>()
+        }
         let arr: CPointer<Unit> = getFieldTypes(_info)
+        if (arr.isNull()) {
+            return ArrayList<TypeInfo>()
+        }
         ArrayList<TypeInfo>(total) {
             idx =>
                 let rawIdx = idx

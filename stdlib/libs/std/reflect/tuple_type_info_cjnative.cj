@@ -24,7 +24,13 @@ public class TupleTypeInfo <: TypeInfo {
     public prop elements: ReadOnlyList<TypeInfo> {
         get() {
             let count: Int64 = Int64(getNumOfFieldTypes(_info))
+            if (count <= 0) {
+                return ArrayList<TypeInfo>()
+            }
             let arr: CPointer<Unit> = getFieldTypes(_info)
+            if (arr.isNull()) {
+                return ArrayList<TypeInfo>()
+            }
             return ArrayList<TypeInfo>(count) {
                 idx =>
                     let info = unsafe { CPointer<Byte>(arr) + 8 * idx } /* Tuple element type occupies 8 bytes */

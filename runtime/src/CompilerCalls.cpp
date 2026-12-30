@@ -1872,17 +1872,27 @@ extern "C" const char* MCC_GetEnumConstructorName(EnumCtorInfo* ti)
 
 extern "C" EnumCtorInfo* MCC_GetEnumConstructorInfoFromAny(ObjRef obj)
 {
+    if (obj == nullptr) {
+        return nullptr;
+    }
     TypeInfo* ti = obj->GetTypeInfo();
-    if (!ti->IsEnum() && !ti->IsTempEnum()) {
+    if (ti == nullptr || (!ti->IsEnum() && !ti->IsTempEnum())) {
         return nullptr;
     }
     EnumInfo* enumInfo = ti->GetEnumInfo();
     if (ti->IsEnumCtor()) {
-        enumInfo = ti->GetSuperTypeInfo()->GetEnumInfo();
+        TypeInfo* super = ti->GetSuperTypeInfo();
+        enumInfo = super != nullptr ? super->GetEnumInfo() : nullptr;
+    }
+    if (enumInfo == nullptr) {
+        return nullptr;
     }
 
     I32 tag = FieldInitializer::GetEnumTag(obj, ti);
-    return enumInfo->GetEnumCtor(tag);
+    if (tag < 0 || static_cast<U32>(tag) >= enumInfo->GetNumOfEnumCtor()) {
+        return nullptr;
+    }
+    return enumInfo->GetEnumCtor(static_cast<U32>(tag));
 }
 
 #ifndef CJCJ_SELFHOST_LOADER_EH_LEAF
@@ -2025,15 +2035,26 @@ extern "C" ObjRef MCC_GetAssociatedValues(ObjRef obj, TypeInfo* arrayTi)
             // The object's TypeInfo(ti) is the enum's TypeInfo.
             // Read the tag, and get constructor's TypeInfo based on the tag.
             EnumInfo* enumInfo = ti->GetEnumInfo();
-            I32 tag = FieldInitializer::GetEnumTag(obj, ti);
-            ti = enumInfo->GetCtorTypeInfo(tag);
-            fieldNum = ti->GetFieldNum();
+            if (enumInfo == nullptr) {
+                fieldNum = 0;
+            } else {
+                I32 tag = FieldInitializer::GetEnumTag(obj, ti);
+                TypeInfo* ctorTi = (tag >= 0 && static_cast<U32>(tag) < enumInfo->GetNumOfEnumCtor())
+                    ? enumInfo->GetCtorTypeInfo(static_cast<U32>(tag))
+                    : nullptr;
+                if (ctorTi == nullptr) {
+                    fieldNum = 0;
+                } else {
+                    ti = ctorTi;
+                    fieldNum = ti->GetFieldNum();
+                }
+            }
         }
-        if (!ti->IsZeroSizedEnum()) {
+        if (fieldNum > 0 && !ti->IsZeroSizedEnum()) {
             if (ti->IsOptionLikeUnassociatedCtor()) {
                 // 2: the unassociated constructor in option-like enum, fieldtypes has two element,
                 //    they are placeholder, not part of associatd values, need skip them.
-                fieldNum -= 2;
+                fieldNum = fieldNum >= 2 ? static_cast<U16>(fieldNum - 2) : 0;
             } else {
                 fieldNum -= 1;
             }
