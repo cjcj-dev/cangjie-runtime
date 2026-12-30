@@ -614,7 +614,7 @@ static void CollectInheritedFds(FdCleanupPlan* plan, int32_t keepFd)
      * the fallback: slow but correct, and the child still gets the list
      * as its fast path. Non-Darwin BSDs (no libproc.h) go there directly. */
 
-    bool probeOk;
+    bool probeOk = false;
     int32_t probeLimit = plan->ceiling;
 #if defined(__APPLE__) && !defined(__ios__) /* proc_pidinfo: macOS only, iOS has no libproc.h */
     int listed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
