@@ -190,10 +190,22 @@ public class StringBuilder <: ToString {
         if (this.data.size - this.endIndex >= minCapacity) {
             return
         }
+        if (minCapacity > Int64.Max - this.endIndex) {
+            throw OverflowException("StringBuilder capacity exceeds Int64.Max.")
+        }
+        let required = this.endIndex + minCapacity
         let oldCapacity = this.data.size
-        var newCapacity = oldCapacity + (oldCapacity >> 1)
-        if (newCapacity < this.endIndex + minCapacity) {
-            newCapacity = this.endIndex + minCapacity + (oldCapacity >> 1)
+        var newCapacity = if (oldCapacity > Int64.Max - (oldCapacity >> 1)) {
+            Int64.Max
+        } else {
+            oldCapacity + (oldCapacity >> 1)
+        }
+        if (newCapacity < required) {
+            newCapacity = if (required > Int64.Max - (oldCapacity >> 1)) {
+                Int64.Max
+            } else {
+                required + (oldCapacity >> 1)
+            }
         }
         let itemData: Array<UInt8> @local! = Array<UInt8>(newCapacity, repeat: 0) @local!
         this.data.copyTo(itemData, 0, 0, this.endIndex)
@@ -273,10 +285,12 @@ public class StringBuilder <: ToString {
     }
 
     // Keep allocation and the backing array write barrier on the cold path.
-    @OverflowWrapping
     private func appendGrowing(src: Array<Byte>, len: Int64): Unit {
+        if (len > Int64.Max - endIndex) {
+            throw OverflowException("StringBuilder capacity exceeds Int64.Max.")
+        }
         let required = endIndex + len
-        let doubled = data.size * 2
+        let doubled = if (data.size > (Int64.Max >> 1)) { Int64.Max } else { data.size << 1 }
         let capacity = if (doubled < required) { required } else { doubled }
         let next = Array<Byte>(rawArrayAllocate<Byte>(capacity), 0, capacity)
         data.copyTo(next, 0, 0, endIndex)
@@ -671,10 +685,18 @@ public class StringBuilder <: ToString {
         if (this.data.size - this.endIndex >= additional) {
             return
         }
+        if (additional > Int64.Max - this.endIndex) {
+            throw OverflowException("StringBuilder capacity exceeds Int64.Max.")
+        }
+        let required = this.endIndex + additional
         let oldCapacity = this.data.size
-        var newCapacity = oldCapacity + (oldCapacity >> 1)
-        if (newCapacity < this.endIndex + additional) {
-            newCapacity = this.endIndex + additional
+        var newCapacity = if (oldCapacity > Int64.Max - (oldCapacity >> 1)) {
+            Int64.Max
+        } else {
+            oldCapacity + (oldCapacity >> 1)
+        }
+        if (newCapacity < required) {
+            newCapacity = required
         }
         let newRaw = rawArrayAllocate<UInt8>(newCapacity)
         if (this.endIndex > 0) {
@@ -692,12 +714,15 @@ public class StringBuilder <: ToString {
         expand(minCapacity)
     }
 
-    @OverflowWrapping
     private func expand(minCapacity: Int64): Unit {
+        if (minCapacity > Int64.Max - this.endIndex) {
+            throw OverflowException("StringBuilder capacity exceeds Int64.Max.")
+        }
+        let required = this.endIndex + minCapacity
         let oldCapacity = this.data.size
-        var newCapacity = oldCapacity * 2
-        if (newCapacity < this.endIndex + minCapacity) {
-            newCapacity = this.endIndex + minCapacity
+        var newCapacity = if (oldCapacity > (Int64.Max >> 1)) { Int64.Max } else { oldCapacity << 1 }
+        if (newCapacity < required) {
+            newCapacity = required
         }
         let newRaw = rawArrayAllocate<UInt8>(newCapacity)
         if (this.endIndex > 0) {
