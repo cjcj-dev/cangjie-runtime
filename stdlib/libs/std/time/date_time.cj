@@ -1673,30 +1673,19 @@ struct DateTimeParser {
             throw TimeParseException("Duplicate year format.")
         }
         var isPositive = 1
-        var parsedYear = 0
         if (!this.isEnd() && get(0) == r'-') {
             isPositive = -1
             this.move(1)
         }
-        this.parseLen = if (length < 5 && length != 2) {
-            4
+        let parsedYear = if (length == 2) {
+            // The legacy yy and YY formats omit the leading zero for 2000..2009.
+            let year = if (isPositive == 1) { parseExtraInteger(1) } else { parseInteger(2) }
+            if (year >= 69) { year + 1900 } else { year + 2000 }
         } else {
-            length
+            parseInteger(max(4, length))
         }
-        if (this.getLenToParse() >= this.parseLen) {
-            parsedYear = this.getInteger() /* throw TimeParseException if parsing fails */
-            if (length == 2) { /* Special path when the year represented by two digits. */
-                if (parsedYear >= 69) {
-                    parsedYear += 1900
-                } else {
-                    parsedYear += 2000
-                }
-            }
-            this.move(this.parseLen)
-            return isPositive * parsedYear
-        } else {
-            throw TimeParseException("Failed to parse at index ${index}: invalid year value.")
-        }
+        this.move(this.parseLen)
+        return isPositive * parsedYear
     }
 
     mut func parseMonth(value: Int64, length: Int64): Int64 {
@@ -1813,6 +1802,9 @@ struct DateTimeParser {
             throw TimeParseException("Duplicate ISO week format.")
         }
         let isoWeek = parseExtraInteger(length)
+        if (isoWeek < 1 || isoWeek > 53) {
+            throw TimeParseException("Invalid ISO week: expected 1 to 53.")
+        }
         this.move(this.parseLen)
         return isoWeek
     }
@@ -2031,19 +2023,12 @@ struct DateTimeParser {
                 case _ => throw TimeParseException("Zone offset must start with '+' or '-'.")
             }
             this.move(1)
-            if (this.getLenToParse() > 1 && this.get(0).isAsciiNumber() && this.get(1).isAsciiNumber()) {
-                this.parseLen = 2
-                let zoneOffset = getInteger() * SECS_PER_HOUR * isPositive
-                this.move(parseLen)
-                return zoneOffset
-            } else if (this.getLenToParse() > 0 && this.get(0).isAsciiNumber()) {
-                this.parseLen = 1
-                let zoneOffset = getInteger() * SECS_PER_HOUR * isPositive
-                this.move(parseLen)
-                return zoneOffset
-            } else {
-                throw TimeParseException("Invalid offset format.")
+            let zoneOffset = parseExtraInteger(1) * SECS_PER_HOUR * isPositive
+            if (zoneOffset < MIN_OFFSET || zoneOffset > MAX_OFFSET) {
+                throw TimeParseException("Invalid hour in offset: expected -24 to 25.")
             }
+            this.move(parseLen)
+            return zoneOffset
         }
         parseOffset(value, length)
     }

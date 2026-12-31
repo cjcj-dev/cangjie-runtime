@@ -42,8 +42,8 @@ private func dates() {
         "default negative year round trip")
     check(before.format("y yyy") == "-0004 -0004", "year token minimum width")
     let short = DateTime.ofUTC(year: -2025, month: 2, dayOfMonth: 1)
-    check(short.format("yy") == "-25" && DateTime.parse(short.format("yy-MM-ddOOOO"), "yy-MM-ddOOOO") == short,
-        "signed short year")
+    check(short.format("yy") == "-2025", "negative years retain all digits")
+    check(DateTime.parse("-25-02-01Z", "yy-MM-ddOOOO") == short, "signed short year input")
     check(DateTime.parse("-0004-02-29T00:00:00Z") == before, "negative year")
     check(DateTime.ofUTC(year: 12345, month: 1, dayOfMonth: 1).format("yyyy-MM-dd") == "12345-01-01",
         "expanded year")
@@ -62,6 +62,38 @@ private func dates() {
     expect<IllegalArgumentException> { dt.format("yyyy-MMMMM"); () }
     expect<IllegalArgumentException> { DateTime.parse("bad", "yyyy-MMMMM"); () }
     expect<TimeParseException> { DateTime.parse("2024-01-01 01", "yyyy-MM-dd dd"); () }
+}
+
+private func dateFields() {
+    let week = "yyyy-MM-dd WW"
+    expect<TimeParseException> { DateTime.parse("2021-01-01 00", week); () }
+    expect<TimeParseException> { DateTime.parse("2021-01-04 0", "yyyy-MM-dd W"); () }
+    expect<TimeParseException> { DateTime.parse("2021-01-01 54", week); () }
+    expect<TimeParseException> { DateTime.parse("2021-01-01 01", week); () }
+    check(DateTime.parse("2021-01-01 53", week).isoWeek == (2020, 53), "last ISO week")
+    check(DateTime.parse("2021-01-04 01", week).isoWeek == (2021, 1), "first ISO week")
+
+    let gmt = "yyyy-MM-dd Z"
+    for (offset in ["GMT+26", "GMT+27", "GMT-25", "GMT-99"]) {
+        expect<TimeParseException> { DateTime.parse("2020-01-01 ${offset}", gmt); () }
+    }
+    for ((offset, hours) in [("GMT-24", -24), ("GMT+25", 25), ("GMT+8", 8), ("GMT+08", 8)]) {
+        check(DateTime.parse("2020-01-01 ${offset}", gmt).zoneOffset == Duration.hour * hours, offset)
+    }
+
+    for (year in 1969..=2068) {
+        let date = DateTime.of(year: year, month: 1, dayOfMonth: 1)
+        let text = date.format("yy-MM-dd")
+        check(DateTime.parse(text, "yy-MM-dd") == date, "short year ${text}")
+    }
+    let first = DateTime.ofUTC(year: 2005, month: 1, dayOfMonth: 1)
+    check(first.format("yy-MM-dd") == "5-01-01", "legacy short year with separators")
+    let iso = "yyyy-MM-dd YY WW OOOO"
+    check(DateTime.parse(first.format(iso), iso) == first, "short ISO year at a year boundary")
+    check(DateTime.parse("05-01-01", "yy-MM-dd").year == 2005, "padded short year")
+    check(DateTime.parse("01-01-0", "MM-dd-yy").year == 2000, "short year at end")
+    check(DateTime.parse("050101", "yyMMdd").year == 2005, "adjacent numeric fields")
+    expect<TimeParseException> { DateTime.parse("5-01-01", "yyyy-MM-dd"); () }
 }
 
 private class ShortInput <: InputStream {
@@ -156,6 +188,7 @@ private func files(dir: String) {
 // Optional second argument is a FIFO fed with 10000 copies of "pipe\n".
 main(args: Array<String>) {
     dates()
+    dateFields()
     streams()
     files(args[0])
     if (args.size > 1) {
