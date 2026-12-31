@@ -3516,7 +3516,7 @@ func mod(thisInt: UInt64, thisArr: Array<UInt32>, thatInt: UInt64, thatArr: Arra
 
 func modOption(int: UInt64, intArr: Array<UInt32>, m: ?BigInt): (UInt64, Array<UInt32>) {
     if (let Some(m_) <- m) {
-        if (!isNoLessThan(m_.int, m_.intArr, int, intArr)) {
+        if (isNoLessThan(int, intArr, m_.int, m_.intArr)) {
             return mod(int, intArr, m_.int, m_.intArr)
         }
     }

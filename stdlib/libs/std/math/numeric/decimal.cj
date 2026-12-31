@@ -1176,24 +1176,12 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
                 x.add(format.divWithPrecision(x, temPre, roundingMode: HalfEven)), temPre, HalfEven)
             xPre *= 2
         } while (xPre < expectedPre + 2)
-        var res: Decimal
-        if (ctxPre == 0) {
-            res = if (expectedPre == 0) {
-                Decimal(x._value, checkScaleOverFlow(Int64(x._scale) - Int64(-formattedScale / 2)), x._precision)
-            } else {
-                Decimal(x.value, checkScaleOverFlow(Int64(x._scale) - Int64(-formattedScale / 2)), x._precision)
-                    .roundWithPrecision(expectedPre, roundingMode: roundingMode)
-            }
-            if (this.sub(res.pow(2)).compare(Decimal(BIGINT_ZERO, 0)) != EQ) {
-                return this.sqrtWithPrecision(34, roundingMode: HalfEven)
-            }
-        } else {
-            res = if (expectedPre == 0) {
-                Decimal(x._value, checkScaleOverFlow(Int64(x._scale) - Int64(-formattedScale / 2)), x._precision)
-            } else {
-                Decimal(x._value, checkScaleOverFlow(Int64(x._scale) - Int64(-formattedScale / 2)), x._precision)
-                    .roundWithPrecision(precision, roundingMode: roundingMode)
-            }
+        let rootScale = checkScaleOverFlow(Int64(x._scale) + Int64(formattedScale) / 2)
+        let rootPrecision = if (ctxPre == 0) { expectedPre } else { precision }
+        var res = Decimal(x._value, rootScale, x._precision)
+            .roundWithPrecision(rootPrecision, roundingMode: roundingMode)
+        if (ctxPre == 0 && this.sub(res.pow(2)).compare(Decimal(BIGINT_ZERO, 0)) != EQ) {
+            return this.sqrtWithPrecision(34, roundingMode: HalfEven)
         }
         if (res.scale != expectedScale) {
             res = (res
@@ -1241,7 +1229,7 @@ public struct Decimal <: Comparable<Decimal> & Hashable & ToString {
                 return "0"
             }
 
-            let appTailZeroNum = Int64(-this._scale)
+            let appTailZeroNum = -Int64(this._scale)
             var decimalStrArr: Array<Byte> = Array<Byte>(unscaleValStrArr.size + appTailZeroNum, repeat: b'0')
             unscaleValStrArr.copyTo(decimalStrArr, 0, 0, unscaleValStrArr.size)
             return String.fromUtf8(decimalStrArr)
@@ -2350,13 +2338,8 @@ public func sqrt(d: Decimal): Decimal {
             x.add(format.divWithPrecision(x, temPre, roundingMode: HalfEven)))
         xPre *= 2
     } while (xPre < expectedPre + 2)
-    var res: Decimal
-    res = if (expectedPre == 0) {
-        Decimal(x.value, checkScaleOverFlow(Int64(x.scale) - Int64(-formattedScale / 2)), x.precision)
-    } else {
-        Decimal(x.value, checkScaleOverFlow(Int64(x.scale) - Int64(-formattedScale / 2)), x.precision)
-            .roundWithPrecision(expectedPre)
-    }
+    let rootScale = checkScaleOverFlow(Int64(x.scale) + Int64(formattedScale) / 2)
+    var res = Decimal(x.value, rootScale, x.precision).roundWithPrecision(expectedPre)
     if (d.sub(res.pow(2)).compare(Decimal(BIGINT_ZERO, 0)) != EQ) {
         return d.sqrtWithPrecision(34, roundingMode: RoundingMode.HalfEven)
     }
