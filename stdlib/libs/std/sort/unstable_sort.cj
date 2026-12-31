@@ -235,7 +235,7 @@ extend<T> Array<T> where T <: Comparable<T> {
         }
         this.swap(b, end)
 
-        if (b - first >= pointNum * pointNum) {
+        if (pointNum == 0 || (b - first) / pointNum >= pointNum) {
             return (b - 1, b + 1)
         } else {
             // When the number of traversal times is less than the square of the number of pivot
@@ -385,7 +385,7 @@ extend<T> Array<T> {
             case _ => leftScan++
         }
         this.swap(leftScan, end)
-        if (leftScan - firstPivotEqual >= pivotEqualCount * pivotEqualCount) {
+        if (pivotEqualCount == 0 || (leftScan - firstPivotEqual) / pivotEqualCount >= pivotEqualCount) {
             return (leftScan - 1, leftScan + 1)
         } else {
             // When the number of traversal times is less than the square of the number of pivotValue

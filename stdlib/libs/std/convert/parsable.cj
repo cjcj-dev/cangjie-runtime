@@ -1809,10 +1809,375 @@ func tryParseFloat32(data: String): Option<Float32> {
     return None
 }
 
+// Compare the exact magnitude of a valid finite decimal/hex float string against
+// a binary16 midpoint m = sig * 2^exp2 (odd sig in [1, 4095], exp2 in [-25, 4]).
+@OverflowWrapping
+private func cmpExactAbsToDyadic(data: String, sig: Int64, exp2: Int64): Int64 {
+    let bytes = unsafe { data.rawData() }
+    var start = 0
+    var end = bytes.size
+    while (start < end && isAsciiWsByte(bytes[start])) {
+        start++
+    }
+    while (end > start && isAsciiWsByte(bytes[end - 1])) {
+        end--
+    }
+    if (start < end && (bytes[start] == b'+' || bytes[start] == b'-')) {
+        start++
+    }
+    if (start + 2 <= end && bytes[start] == b'0' && (bytes[start + 1] == b'x' || bytes[start + 1] == b'X')) {
+        // Hex float: 0x<hex>[.<hex>][p|P[+|-]<dec>]
+        start += 2
+        var pPos = end
+        var i = start
+        while (i < end) {
+            if (bytes[i] == b'p' || bytes[i] == b'P') {
+                pPos = i
+                break
+            }
+            i++
+        }
+        var pVal: Int64 = 0
+        if (pPos < end) {
+            var pIdx = pPos + 1
+            var pNeg = false
+            if (pIdx < end && (bytes[pIdx] == b'+' || bytes[pIdx] == b'-')) {
+                pNeg = bytes[pIdx] == b'-'
+                pIdx++
+            }
+            while (pIdx < end) {
+                let c = bytes[pIdx]
+                if (c >= b'0' && c <= b'9') {
+                    if (pVal < 1_000_000_000) {
+                        pVal = pVal * 10 + Int64(c - b'0')
+                    }
+                }
+                pIdx++
+            }
+            if (pNeg) {
+                pVal = -pVal
+            }
+        }
+        // Scan hex mantissa to find MSB exponent and top bits
+        var seenDot = false
+        var firstNz = -1
+        var xExpHex: Int64 = 0
+        var firstVal: Int64 = 0
+        i = start
+        while (i < pPos) {
+            let c = bytes[i]
+            if (c == b'.') {
+                seenDot = true
+            } else {
+                let d = if (c >= b'0' && c <= b'9') {
+                    Int64(c - b'0')
+                } else if (c >= b'a' && c <= b'f') {
+                    Int64(c - b'a') + 10
+                } else if (c >= b'A' && c <= b'F') {
+                    Int64(c - b'A') + 10
+                } else {
+                    -1
+                }
+                if (d >= 0) {
+                    if (firstNz < 0) {
+                        if (d == 0) {
+                            if (seenDot) {
+                                xExpHex--
+                            }
+                        } else {
+                            firstNz = i
+                            firstVal = d
+                            if (seenDot) {
+                                xExpHex--
+                            }
+                        }
+                    } else if (!seenDot) {
+                        xExpHex++
+                    }
+                }
+            }
+            i++
+        }
+        if (firstNz < 0) {
+            return -1
+        }
+        let firstMsb = if (firstVal >= 8) { 3 } else if (firstVal >= 4) { 2 } else if (firstVal >= 2) { 1 } else { 0 }
+        let xMsbExp = xExpHex * 4 + firstMsb + pVal
+        var sigBits = 0
+        var tmpSig = sig
+        while (tmpSig > 0) {
+            sigBits++
+            tmpSig >>= 1
+        }
+        let mMsbExp = (sigBits - 1) + exp2
+        if (xMsbExp < mMsbExp) {
+            return -1
+        }
+        if (xMsbExp > mMsbExp) {
+            return 1
+        }
+        // Extract top `sigBits` bits starting from firstMsb of firstVal, plus sticky bit.
+        var bitsRead = firstMsb + 1
+        var xTop: Int64 = firstVal
+        var sticky = false
+        if (bitsRead > sigBits) {
+            let extra = bitsRead - sigBits
+            if ((xTop & ((1 << extra) - 1)) != 0) {
+                sticky = true
+            }
+            xTop >>= extra
+            bitsRead = sigBits
+        }
+        i = firstNz + 1
+        while (i < pPos) {
+            let c = bytes[i]
+            let d = if (c >= b'0' && c <= b'9') {
+                Int64(c - b'0')
+            } else if (c >= b'a' && c <= b'f') {
+                Int64(c - b'a') + 10
+            } else if (c >= b'A' && c <= b'F') {
+                Int64(c - b'A') + 10
+            } else {
+                -1
+            }
+            if (d >= 0) {
+                if (bitsRead < sigBits) {
+                    let need = sigBits - bitsRead
+                    if (need >= 4) {
+                        xTop = (xTop << 4) | d
+                        bitsRead += 4
+                    } else {
+                        let drop = 4 - need
+                        xTop = (xTop << need) | (d >> drop)
+                        if ((d & ((1 << drop) - 1)) != 0) {
+                            sticky = true
+                        }
+                        bitsRead = sigBits
+                    }
+                } else if (d != 0) {
+                    sticky = true
+                }
+            }
+            i++
+        }
+        if (bitsRead < sigBits) {
+            xTop <<= (sigBits - bitsRead)
+        }
+        if (xTop < sig) {
+            return -1
+        }
+        if (xTop > sig) {
+            return 1
+        }
+        return if (sticky) { 1 } else { 0 }
+    }
+
+    // Decimal float: build exact canonical decimal digits of m = sig * 2^exp2.
+    var lsd = VArray<UInt8, $32>(repeat: 0)
+    var len = 0
+    var tmp = sig
+    while (tmp > 0) {
+        lsd[len] = UInt8(tmp % 10)
+        tmp /= 10
+        len++
+    }
+    if (exp2 > 0) {
+        for (_ in 0..exp2) {
+            var carry: Int64 = 0
+            for (k in 0..len) {
+                let v = Int64(lsd[k]) * 2 + carry
+                lsd[k] = UInt8(v % 10)
+                carry = v / 10
+            }
+            while (carry > 0) {
+                lsd[len] = UInt8(carry % 10)
+                carry /= 10
+                len++
+            }
+        }
+    } else if (exp2 < 0) {
+        for (_ in 0..(-exp2)) {
+            var carry: Int64 = 0
+            for (k in 0..len) {
+                let v = Int64(lsd[k]) * 5 + carry
+                lsd[k] = UInt8(v % 10)
+                carry = v / 10
+            }
+            while (carry > 0) {
+                lsd[len] = UInt8(carry % 10)
+                carry /= 10
+                len++
+            }
+        }
+    }
+    let baseExp10 = if (exp2 < 0) { exp2 } else { 0 }
+    let mExp10 = baseExp10 + (len - 1)
+    var trim = 0
+    while (trim < len && lsd[trim] == 0) {
+        trim++
+    }
+    var mDigits = VArray<UInt8, $32>(repeat: 0)
+    let mLen = len - trim
+    for (k in 0..mLen) {
+        mDigits[k] = lsd[len - 1 - k]
+    }
+
+    var ePos = end
+    var i = start
+    while (i < end) {
+        if (bytes[i] == b'e' || bytes[i] == b'E') {
+            ePos = i
+            break
+        }
+        i++
+    }
+    var expVal: Int64 = 0
+    if (ePos < end) {
+        var eIdx = ePos + 1
+        var eNeg = false
+        if (eIdx < end && (bytes[eIdx] == b'+' || bytes[eIdx] == b'-')) {
+            eNeg = bytes[eIdx] == b'-'
+            eIdx++
+        }
+        while (eIdx < end) {
+            let c = bytes[eIdx]
+            if (c >= b'0' && c <= b'9') {
+                if (expVal < 1_000_000_000) {
+                    expVal = expVal * 10 + Int64(c - b'0')
+                }
+            }
+            eIdx++
+        }
+        if (eNeg) {
+            expVal = -expVal
+        }
+    }
+
+    var seenDot = false
+    var firstNz = -1
+    var xExp10: Int64 = 0
+    i = start
+    while (i < ePos) {
+        let c = bytes[i]
+        if (c == b'.') {
+            seenDot = true
+        } else if (c >= b'0' && c <= b'9') {
+            if (firstNz < 0) {
+                if (c == b'0') {
+                    if (seenDot) {
+                        xExp10--
+                    }
+                } else {
+                    firstNz = i
+                    if (seenDot) {
+                        xExp10--
+                    }
+                }
+            } else if (!seenDot) {
+                xExp10++
+            }
+        }
+        i++
+    }
+    if (firstNz < 0) {
+        return -1
+    }
+    xExp10 += expVal
+    if (xExp10 < mExp10) {
+        return -1
+    }
+    if (xExp10 > mExp10) {
+        return 1
+    }
+
+    var j = 0
+    i = firstNz
+    while (i < ePos) {
+        let c = bytes[i]
+        if (c >= b'0' && c <= b'9') {
+            let d = c - b'0'
+            if (j < mLen) {
+                if (d < mDigits[j]) {
+                    return -1
+                }
+                if (d > mDigits[j]) {
+                    return 1
+                }
+                j++
+            } else if (d != 0) {
+                return 1
+            }
+        }
+        i++
+    }
+    if (j < mLen) {
+        return -1
+    }
+    return 0
+}
+
+// Rounding through binary64 is exact for binary16 unless the binary64 result
+// lands on a binary16 midpoint (normal, subnormal, underflow, or overflow).
+@OverflowWrapping
+private func roundedFloat16(data: String, value: Float64): Float16 {
+    if (value.isNaN()) {
+        return Float16.NaN
+    }
+    let bits = value.toBits()
+    let signBit = (bits >> 63) & 1u64
+    let absBits = bits & 0x7fff_ffff_ffff_ffffu64
+    let exp64 = Int64((absBits >> 52) & 0x7ffu64)
+    let frac64 = absBits & 0x000f_ffff_ffff_ffffu64
+    if (exp64 >= 1009 && exp64 <= 1038) {
+        if ((frac64 & 0x0000_03ff_ffff_ffffu64) != 0x0000_0200_0000_0000u64) {
+            return Float16(value)
+        }
+        let sig = Int64((1u64 << 11) | (frac64 >> 41))
+        let exp2 = exp64 - 1034
+        let lowerBits = UInt16((signBit << 15) | (UInt64(exp64 - 1008) << 10) | (frac64 >> 42))
+        let upperBits = lowerBits + 1u16
+        let cmp = cmpExactAbsToDyadic(data, sig, exp2)
+        if (cmp < 0) {
+            return Float16.fromBits(lowerBits)
+        } else if (cmp > 0) {
+            return Float16.fromBits(upperBits)
+        }
+        return Float16(value)
+    }
+    if (exp64 >= 998 && exp64 <= 1008) {
+        let e64 = exp64 - 1023
+        let shift = 27 - e64
+        let isMid = if (exp64 == 998) {
+            frac64 == 0u64
+        } else {
+            (frac64 & ((1u64 << shift) - 1u64)) == 0u64 && (frac64 & (1u64 << shift)) != 0u64
+        }
+        if (!isMid) {
+            return Float16(value)
+        }
+        let sig = if (exp64 == 998) {
+            1
+        } else {
+            Int64(((1u64 << 52) | frac64) >> shift)
+        }
+        let k = UInt64((sig - 1) >> 1)
+        let lowerBits = UInt16((signBit << 15) | k)
+        let upperBits = UInt16((signBit << 15) | (k + 1u64))
+        let cmp = cmpExactAbsToDyadic(data, sig, -25)
+        if (cmp < 0) {
+            return Float16.fromBits(lowerBits)
+        } else if (cmp > 0) {
+            return Float16.fromBits(upperBits)
+        }
+        return Float16(value)
+    }
+    return Float16(value)
+}
+
 func parseFloat16(data: String): Float16 {
     let (status, value) = parseFloat64Core(data)
     if (status == 0) {
-        return Float16.fromFloat64(value)
+        return roundedFloat16(data, value)
     }
     throwFloatParseError(status)
 }
@@ -1820,7 +2185,7 @@ func parseFloat16(data: String): Float16 {
 func tryParseFloat16(data: String): Option<Float16> {
     let (status, value) = parseFloat64Core(data)
     if (status == 0) {
-        return Some(Float16.fromFloat64(value))
+        return Some(roundedFloat16(data, value))
     }
     return None
 }
@@ -1831,25 +2196,19 @@ interface FloatParsable<T> {
 
 extend Float16 <: FloatParsable<Float16> {
     public static func fromFloat64(n: Float64): Float16 {
-        if (n >= Float64(MINVAL_F16) && n <= Float64(MAXVAL_F16)) {
-            Float16(n)
-        } else if (n > 0.0) {
-            Float16_INF
-        } else {
-            -Float16_INF
+        if (n.isNaN()) {
+            return Float16.NaN
         }
+        return Float16(n)
     }
 }
 
 extend Float32 <: FloatParsable<Float32> {
     public static func fromFloat64(n: Float64): Float32 {
-        if (n >= Float64(Float32.Min) && n <= Float64(Float32.Max)) {
-            Float32(n)
-        } else if (n > 0.0) {
-            Float32_INF
-        } else {
-            -Float32_INF
+        if (n.isNaN()) {
+            return Float32.NaN
         }
+        return Float32(n)
     }
 }
 

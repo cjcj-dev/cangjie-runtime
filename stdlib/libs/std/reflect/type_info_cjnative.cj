@@ -90,16 +90,23 @@ class TypeTemplateParser {
         var strs: ArrayList<String> = ArrayList<String>()
         var start = begin
         var idx = begin
+        var parenDepth = 0
         while (idx < end) {
-            if (name[idx] == b'<') {
+            if (name[idx] == b'(') {
+                parenDepth++
+            } else if (name[idx] == b')') {
+                if (parenDepth > 0) {
+                    parenDepth--
+                }
+            } else if (name[idx] == b'<') {
                 let nestedTemplateName = String.fromUtf8(name[start..idx]).trimAscii()
                 idx = parseGenericString(name, idx + 1, end, nestedTemplateName)
-            } else if (name[idx] == b'>') {
+            } else if (name[idx] == b'>' && (idx == begin || name[idx - 1] != b'-')) {
                 strs.add(String.fromUtf8(name[start..idx]).trimAscii())
                 templates.add(templateName)
                 data.add(strs)
                 return idx
-            } else if (name[idx] == b',') {
+            } else if (name[idx] == b',' && parenDepth == 0) {
                 strs.add(String.fromUtf8(name[start..idx]).trimAscii())
                 start = idx + 1
             }
@@ -681,14 +688,16 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
                             "Super interface info of '${qualifiedName}' is not an InterfaceTypeInfo."))
                 }
                 let anyType = (TypeInfo.of<Any>() as InterfaceTypeInfo).getOrThrow()
-                var hasAny = false
-                for (ti in interfaceList) {
-                    if (ti == anyType) {
-                        hasAny = true
+                if (this != anyType) {
+                    var hasAny = false
+                    for (ti in interfaceList) {
+                        if (ti == anyType) {
+                            hasAny = true
+                        }
                     }
-                }
-                if (!hasAny) {
-                    interfaceList.add(anyType)
+                    if (!hasAny) {
+                        interfaceList.add(anyType)
+                    }
                 }
                 ReflectArray(interfaceList.toArray())
             }.view

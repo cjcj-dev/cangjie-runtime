@@ -198,6 +198,9 @@ func charToNumber(chs: Rune): UInt64 {
 }
 
 func charsToInteger(chars: Array<Rune>, formatBaseNum: UInt64): Option<UInt64> {
+    if (chars.isEmpty()) {
+        return Option<UInt64>.None
+    }
     var maxAbsVal: UInt64 = MAXVAL_UI64
     var num: UInt64 = 0
     for (ch in chars) {
@@ -228,7 +231,7 @@ func charsToInteger(chars: Array<Rune>, formatBaseNum: UInt64): Option<UInt64> {
  * @since 0.17.4
  */
 func unicodeToChar(data: Array<Rune>): Option<Rune> {
-    if (data.size < 5 || data[3] != r'{' || data[data.size - 2] != r'}') {
+    if (data.size < 7 || data[3] != r'{' || data[data.size - 2] != r'}') {
         return None
     }
     match (charsToInteger(data[4..(data.size - 2)], 16)) {

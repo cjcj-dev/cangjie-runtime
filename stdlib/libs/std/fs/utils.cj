@@ -174,8 +174,12 @@ func toAbsolutePath(path: Path): Path {
     if (isAbsolutePath(raw) || raw.size == 2 && raw[1] == b':') {
         return path
     }
-    if (raw.size > 1 && raw[1] == b':') {
-        return canonicalize(Path(CURRENT_PATH_STRING)).join(raw[2..])
+    if (raw.size > 1 && raw[0].isAsciiLetter() && raw[1] == b':') {
+        let drive = raw[..2]
+        if (exists(drive)) {
+            return canonicalize(Path(drive)).join(raw[2..])
+        }
+        return Path("${drive}\\").join(raw[2..])
     }
     return canonicalize(Path(CURRENT_PATH_STRING)).join(raw)
 }
@@ -189,8 +193,16 @@ func toAbsolutePath(path: Path @local!): Path @local! {
         if (isAbsolutePath(raw) || raw.size == 2 && raw[1] == b':') {
             return path
         }
-        if (raw.size > 1 && raw[1] == b':') {
-            return canonicalize(Path(".") @local!).join(raw[2..])
+        if (raw.size > 1 && raw[0].isAsciiLetter() && raw[1] == b':') {
+            let drive = raw[..2]
+            if (exists(drive)) {
+                return canonicalize(Path(drive) @local!).join(raw[2..])
+            }
+            let rootBytes: Array<Byte> @local! = Array<Byte>(3, repeat: 0)
+            rootBytes[0] = raw[0]
+            rootBytes[1] = b':'
+            rootBytes[2] = b'\\'
+            return (Path(unsafe { String.fromUtf8Unchecked(rootBytes) }) @local!).join(raw[2..])
         }
         canonicalize(Path(".") @local!).join(raw)
     }
@@ -622,8 +634,14 @@ func processPathHeader(rawPath: String, canonicalPath: Array<Byte>): String {
     } else if (rawPath.startsWith(UNC_PACH_PREFIX)) {
         canonicalPath[2] = b'.'
         return String.fromUtf8(canonicalPath)
-    } else {
+    } else if (canonicalPath.size >= 8 && canonicalPath[..8].equalsIgnoreCaseAndSlash("\\\\?\\UNC\\")) {
+        canonicalPath[6] = b'\\'
+        canonicalPath[7] = b'\\'
+        return String.fromUtf8(canonicalPath[6..])
+    } else if (canonicalPath.size >= 4 && canonicalPath[..4].equalsIgnoreCaseAndSlash("\\\\?\\")) {
         return String.fromUtf8(canonicalPath[4..])
+    } else {
+        return String.fromUtf8(canonicalPath)
     }
 }
 
@@ -635,8 +653,14 @@ func processPathHeader(rawPath: String @local?, canonicalPath: Array<Byte> @loca
         } else if (rawPath.startsWith(UNC_PACH_PREFIX)) {
             canonicalPath[2] = b'.'
             return String.fromUtf8(canonicalPath)
-        } else {
+        } else if (canonicalPath.size >= 8 && canonicalPath[..8].equalsIgnoreCaseAndSlash("\\\\?\\UNC\\")) {
+            canonicalPath[6] = b'\\'
+            canonicalPath[7] = b'\\'
+            return String.fromUtf8(canonicalPath[6..])
+        } else if (canonicalPath.size >= 4 && canonicalPath[..4].equalsIgnoreCaseAndSlash("\\\\?\\")) {
             return String.fromUtf8(canonicalPath[4..])
+        } else {
+            return String.fromUtf8(canonicalPath)
         }
     }
 }

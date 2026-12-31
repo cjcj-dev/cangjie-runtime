@@ -40,30 +40,42 @@ public func parseParameterTypes(parameters: String): Array<TypeInfo> {
     var parentheses = 0
     var angleBrackets = 0
     var startChar = 0
-    for (index in 0..parameterTypes.size - 1) {
-        if (parentheses < 0 || angleBrackets < 0) {
-            throw IllegalArgumentException(
-                "Invalid value for 'parameterTypes': does not comply with the specifications.")
-        }
+    for (index in 0..parameterTypes.size) {
         match (parameterTypes[index]) {
             case '(' => parentheses++
             case ')' => parentheses--
             case '<' => angleBrackets++
-            case '>' => angleBrackets--
+            case '>' =>
+                if (index == 0 || parameterTypes[index - 1] != b'-') {
+                    angleBrackets--
+                }
             case _ => ()
+        }
+        if (parentheses < 0 || angleBrackets < 0) {
+            throw IllegalArgumentException(
+                "Invalid value for 'parameterTypes': does not comply with the specifications.")
         }
         if (parentheses != 0 || angleBrackets != 0 || parameterTypes[index] != b',') {
             continue
         }
-        let str = parameterTypes[startChar..index]
-        if (str.trimAscii().isEmpty()) {
+        let str = parameterTypes[startChar..index].trimAscii()
+        if (str.isEmpty()) {
             throw IllegalArgumentException(
                 "Invalid value for 'parameterTypes': does not comply with the specifications.")
         }
-        arr.add(TypeInfo.get(str.trimAscii()))
+        arr.add(TypeInfo.get(str))
         startChar = index + 1
     }
-    arr.add(TypeInfo.get(parameterTypes[startChar..].trimAscii()))
+    if (parentheses != 0 || angleBrackets != 0) {
+        throw IllegalArgumentException(
+            "Invalid value for 'parameterTypes': does not comply with the specifications.")
+    }
+    let tail = parameterTypes[startChar..].trimAscii()
+    if (tail.isEmpty()) {
+        throw IllegalArgumentException(
+            "Invalid value for 'parameterTypes': does not comply with the specifications.")
+    }
+    arr.add(TypeInfo.get(tail))
     return arr.toArray()
 }
 

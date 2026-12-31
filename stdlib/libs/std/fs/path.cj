@@ -323,12 +323,7 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
 
     @When[os == "Windows"]
     private func checkWindowsLeadingVolumeName(path: String): Bool {
-        if (let Some(indexOfColon) <- path.indexOf(":")) {
-            if (indexOfColon == 1) {
-                return true
-            }
-        }
-        return false
+        return path.size >= 2 && path[0].isAsciiLetter() && path[1] == b':'
     }
 
     public func normalize(): Path {

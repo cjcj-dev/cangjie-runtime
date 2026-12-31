@@ -18,6 +18,35 @@ import std.time.MonoTime
 const TIMER_BLOCK_BUFFER_SIZE = 1 << 7 // the initial size of the buffer in the TimerBlock.
 const TIMER_LIST_DEFAULT_CAPACITY = 16 // the initial capacity of TimerList
 
+private let MAX_MONO_TIME: MonoTime = computeMaxMonoTime()
+
+private func computeMaxMonoTime(): MonoTime {
+    var cur = MonoTime.now()
+    var secBit: Int64 = 1 << 62
+    while (secBit > 0) {
+        try {
+            cur = cur + (Duration.second * secBit)
+        } catch (_: ArithmeticException) {}
+        secBit >>= 1
+    }
+    var nsBit: Int64 = 1 << 29
+    while (nsBit > 0) {
+        try {
+            cur = cur + (Duration.nanosecond * nsBit)
+        } catch (_: ArithmeticException) {}
+        nsBit >>= 1
+    }
+    return cur
+}
+
+private func saturatingDeadline(now: MonoTime, delay: Duration): MonoTime {
+    try {
+        return now + delay
+    } catch (_: ArithmeticException) {
+        return MAX_MONO_TIME
+    }
+}
+
 /**
  * Timer is used to execute a specified task one or more times at a specified time point or after a specified interval.
  * 1. Each Timer creates a new thread to execute the task associated with the Timer.
@@ -40,9 +69,16 @@ public class Timer <: Equatable<Timer> & Hashable {
     private let scheduler: TimerScheduler
     let task: () -> ?Duration
     var endTime: MonoTime
+    private let maxEndTime: ?MonoTime
     let isEnabled = AtomicBool(true)
+    let inScheduler = AtomicBool(false)
+    let cancelAccounted = AtomicBool(false)
 
     init(delay: Duration, task: () -> ?Duration) {
+        this(delay, None, task)
+    }
+
+    init(delay: Duration, maxEndTime: ?MonoTime, task: () -> ?Duration) {
         let realDelay = if (delay > Duration.Zero) {
             delay
         } else {
@@ -51,11 +87,8 @@ public class Timer <: Equatable<Timer> & Hashable {
 
         this.scheduler = TimerScheduler.getScheduler(id)
         this.task = task
-        try {
-            this.endTime = MonoTime.now() + realDelay
-        } catch (e: ArithmeticException) {
-            this.endTime = MonoTime.now() + realDelay / 2
-        }
+        this.maxEndTime = maxEndTime
+        this.endTime = saturatingDeadline(MonoTime.now(), realDelay)
 
         this.scheduler.add(this)
     }
@@ -145,9 +178,9 @@ public class Timer <: Equatable<Timer> & Hashable {
             case Burst => burstStyleTick(delay, interval)
             case Skip => skipStyleTick(delay, interval)
         }
-        let nextTick = tickDuring(delay, period, innerTick)
+        let (nextTick, cutoff) = tickDuringWithCutoff(delay, period, innerTick)
 
-        Timer(delay) {
+        Timer(delay, cutoff) {
             task()
             nextTick()
         }
@@ -196,7 +229,12 @@ public class Timer <: Equatable<Timer> & Hashable {
      */
     public func cancel(): Unit {
         if (isEnabled.compareAndSwap(true, false)) {
-            scheduler.addCancelCount()
+            if (inScheduler.load() && cancelAccounted.compareAndSwap(false, true)) {
+                scheduler.addCancelCount()
+                if (!inScheduler.load() && cancelAccounted.compareAndSwap(true, false)) {
+                    scheduler.subCancelCount()
+                }
+            }
         }
     }
 
@@ -230,11 +268,13 @@ public class Timer <: Equatable<Timer> & Hashable {
         } else {
             Duration.Zero
         }
-        try {
-            endTime = MonoTime.now() + realDelay
-        } catch (_: ArithmeticException) {
-            endTime = MonoTime.now() + realDelay / 2
+        let nextEnd = saturatingDeadline(MonoTime.now(), realDelay)
+        if (let Some(cutoff) <- maxEndTime) {
+            if (nextEnd > cutoff) {
+                return
+            }
         }
+        endTime = nextEnd
         if (!isEnabled.load()) {
             return
         }
@@ -345,7 +385,7 @@ func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
                 return scheduledTick - currentTime
             }
 
-            while (scheduledTick < currentTime) {
+            while (scheduledTick <= currentTime) {
                 try {
                     scheduledTick += interval
                 } catch (_: ArithmeticException) {
@@ -360,7 +400,7 @@ func skipStyleTick(delay: Duration, interval: Duration): () -> ?Duration {
     }
 }
 
-func tickDuring(delay: Duration, period: Duration, nextTick: () -> ?Duration): () -> ?Duration {
+func tickDuringWithCutoff(delay: Duration, period: Duration, nextTick: () -> ?Duration): (() -> ?Duration, ?MonoTime) {
     let realDelay = if (delay > Duration.Zero) {
         delay
     } else {
@@ -371,37 +411,42 @@ func tickDuring(delay: Duration, period: Duration, nextTick: () -> ?Duration): (
         firstTickTime = MonoTime.now() + realDelay
     } catch (e: ArithmeticException) {
         // delay is too large, timer will never tick
-        return {=> None}
+        return ({=> None}, None)
     }
     let finalTime: MonoTime
     try {
         finalTime = firstTickTime + period
     } catch (e: ArithmeticException) {
         // tick until cancel
-        return {=> nextTick()}
+        return ({=> nextTick()}, None)
     }
 
-    return {
+    let fn = {
         =>
             let now = MonoTime.now()
         // last tick time <= finalTime
             if (now > finalTime) {
-                return None
+                return Option<Duration>.None
             }
 
             if (let Some(interval) <- nextTick()) {
                 let nextTickTime = try {
                     now + interval
                 } catch (_: ArithmeticException) {
-                    return None
+                    return Option<Duration>.None
                 }
                 if (nextTickTime > finalTime) {
-                    return None
+                    return Option<Duration>.None
                 }
-                return interval
+                return Option<Duration>.Some(interval)
             }
-            return None
+            return Option<Duration>.None
     }
+    return (fn, Some(finalTime))
+}
+
+func tickDuring(delay: Duration, period: Duration, nextTick: () -> ?Duration): () -> ?Duration {
+    tickDuringWithCutoff(delay, period, nextTick)[0]
 }
 
 func tickTimes(count: Int64, nextTick: () -> ?Duration): () -> ?Duration {
@@ -423,11 +468,7 @@ class TimerScheduler {
         schedulers = Array<TimerScheduler>(SCHEDULER_COUNT) {_ => TimerScheduler()}
     }
     static func getScheduler(id: Int64) {
-        if (id < 0) {
-            schedulers[(0 - id) % SCHEDULER_COUNT]
-        } else {
-            schedulers[id % SCHEDULER_COUNT]
-        }
+        schedulers[Int64(UInt64(id) & UInt64(SCHEDULER_COUNT - 1))]
     }
 
     private let queue = TimerQueue()
@@ -442,6 +483,14 @@ class TimerScheduler {
         }
         if (MonoTime.now() >= timer.endTime) {
             execute(timer)
+            return
+        }
+        timer.inScheduler.store(true)
+        if (!timer.isEnabled.load()) {
+            timer.inScheduler.store(false)
+            if (timer.cancelAccounted.compareAndSwap(true, false)) {
+                cancelCount.fetchSub(1)
+            }
             return
         }
         synchronized(monitor) {
@@ -486,14 +535,21 @@ class TimerScheduler {
         let timer = heap.top()
         if (!timer.isEnabled.load()) {
             heap.poll()
-            cancelCount.fetchSub(1)
+            timer.inScheduler.store(false)
+            if (timer.cancelAccounted.compareAndSwap(true, false)) {
+                cancelCount.fetchSub(1)
+            }
             return
         }
 
         let time = MonoTime.now()
         if (time >= timer.endTime) {
-            execute(timer)
             heap.poll()
+            timer.inScheduler.store(false)
+            if (timer.cancelAccounted.compareAndSwap(true, false)) {
+                cancelCount.fetchSub(1)
+            }
+            execute(timer)
             return
         }
         synchronized(monitor) {
@@ -519,15 +575,27 @@ class TimerScheduler {
         cancelCount.fetchAdd(1)
     }
 
+    func subCancelCount() {
+        cancelCount.fetchSub(1)
+    }
+
     private func clearCancelledTimers() {
-        cancelCount.store(0)
         let source = heap
         heap = TimerHeap()
+        var removed: Int64 = 0
         while (!source.isEmpty) {
             let timer = source.poll()
             if (timer.isEnabled.load()) {
                 heap.add(timer)
+            } else {
+                timer.inScheduler.store(false)
+                if (timer.cancelAccounted.compareAndSwap(true, false)) {
+                    removed++
+                }
             }
+        }
+        if (removed > 0) {
+            cancelCount.fetchSub(removed)
         }
     }
 }
