@@ -40,10 +40,11 @@ public struct LibC {
             throw IllegalArgumentException("Invalid argument 'count': must be non-negative, got ${count}.")
         }
         let itemSize = sizeOf<T>()
-        if (UIntNative.Max / itemSize < UIntNative(count)) {
+        // Compare as UInt64: on 32-bit targets count may not fit UIntNative.
+        if (UInt64(UIntNative.Max / itemSize) < UInt64(count)) {
             return CPointer<T>()
         }
-        let size = UIntNative(count) * sizeOf<T>()
+        let size = UIntNative(count) * itemSize
         return CPointer<T>(unsafe { malloc(size) })
     }
 
