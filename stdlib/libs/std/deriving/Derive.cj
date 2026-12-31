@@ -21,14 +21,14 @@ public macro Derive(rawOptions: Tokens, input: Tokens): Tokens {
         diagReport(if (error) { DiagReportLevel.ERROR } else { DiagReportLevel.WARNING }, at, message, "")
     })
 
-    let includes = getChildMessages(DeriveIncludeName).iterator()
+    let includes = getChildMessages(DeriveIncludeData.Key).iterator()
         .filterMap { it => DeriveIncludeData.fromMessage(it) }
         .map { it => Identifier(it.includedId) } |> collectArray
-    let excludes = getChildMessages(DeriveExcludeName).iterator()
+    let excludes = getChildMessages(DeriveExcludeData.Key).iterator()
         .filterMap { it => DeriveExcludeData.fromMessage(it) }
         .map { it => Identifier(it.excludedId) } |>
         collectArray
-    let ordering = getChildMessages(DeriveOrderName).iterator()
+    let ordering = getChildMessages(DeriveOrderData.Key).iterator()
         .filterMap { it => DeriveOrderData.fromMessage(it) }
         .map { it => it.members } |>
         flatten |>

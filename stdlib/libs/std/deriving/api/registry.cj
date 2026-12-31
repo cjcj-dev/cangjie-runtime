@@ -63,10 +63,7 @@ public func findDerivings(
 }
 
 public func interfacesBySimpleName(simpleName: String): Array<QualifiedName> {
-    Registration.find(simpleName).iterator()
-        .flatMap { it => it.deriving.supportedInterfaces.iterator() }
-        .filter { it => it.simpleName.value == simpleName } |>
-        collectArray
+    Registration.interfacesBySimpleName(simpleName)
 }
 
 struct Registration <: Equatable<Registration> & Hashable {
@@ -88,11 +85,9 @@ struct Registration <: Equatable<Registration> & Hashable {
         all.get(name)
     }
 
-    static func find(simpleName: String): Array<Registration> {
-        all.values().iterator()
-            .filter { it => it.deriving.supportedInterfaces
-                .iterator().any { iface => iface.simpleName.value == simpleName }
-            } |>
+    static func interfacesBySimpleName(simpleName: String): Array<QualifiedName> {
+        all.keys().iterator()
+            .filter { it => it.simpleName.value == simpleName } |>
             collectArray
     }
 

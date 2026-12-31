@@ -40,7 +40,7 @@ struct DeriveExcludeData <: DerivingMacroMessage<DeriveExcludeData> {
     ) {}
 
     public static prop Key: String {
-        get() { DeriveIncludeName }
+        get() { DeriveExcludeName }
     }
 
     public func sendMessage() {

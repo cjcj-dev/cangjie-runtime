@@ -88,15 +88,17 @@ public struct Token <: ToBytes {
     }
 
     public func addPosition(fileID: UInt32, line: Int32, column: Int32): Token {
-        return Token(this.kind, this.value, fileID, line, column, isSingleQuote: this.isSingleQuote_)
+        var token = Token(kind, value, fileID, line, column, isSingleQuote: isSingleQuote_)
+        token.delimiterNum = delimiterNum
+        return token
     }
 
     func addPosition(position: ASTFormat_Position) {
-        return Token(this.kind, this.value, position.fileId, position.line, position.column, isSingleQuote: this.isSingleQuote_)
+        return addPosition(position.fileId, position.line, position.column)
     }
 
     func addPosition(position: Position) {
-        return Token(this.kind, this.value, position.fileID, position.line, position.column, isSingleQuote: this.isSingleQuote_)
+        return addPosition(position.fileID, position.line, position.column)
     }
 
     // Returns true if and only if the two token's kind id, value, position are identical.
@@ -192,16 +194,9 @@ public struct Token <: ToBytes {
 }
 
 func refreshPos(token: Token, f: UInt32, l: Int32, c: Int32): Token {
-    var tk: Token
     if (let Some(macroObjPtr) <- MACRO_OBJECT.get()) {
         let pos = getMacroPosition(macroObjPtr)
-        tk = Token(token.kind, token.value, pos[0], pos[1], pos[2])
-        tk.delimiterNum = token.delimiterNum
-        tk.isSingleQuote = token.isSingleQuote
-        return tk
+        return token.addPosition(pos[0], pos[1], pos[2])
     }
-    tk = Token(token.kind, token.value, f, l, c)
-    tk.delimiterNum = token.delimiterNum
-    tk.isSingleQuote = token.isSingleQuote
-    return tk
+    return token.addPosition(f, l, c)
 }

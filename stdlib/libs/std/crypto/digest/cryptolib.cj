@@ -49,6 +49,7 @@ public func digest<T>(algorithm: T, data: String): Array<Byte> where T <: Digest
 }
 
 public func digest<T>(algorithm: T, input: InputStream): Array<Byte> where T <: Digest {
+    algorithm.reset()
     var buffer = Array<Byte>(algorithm.blockSize, repeat: 0)
     while (true) {
         var len = input.read(buffer)

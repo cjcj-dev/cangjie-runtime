@@ -142,11 +142,11 @@ class StepIterator<T> <: Iterator<T> {
     private var index: Int64 = 0
 
     /*
-     * Iterator.
+     * Yield the first element, then skip count - 1 elements between results.
      *
-     * @param it Step count elements in Iterable<T>.
-     * @param count Step count elements.
-     * @throws IllegalArgumentException if count is less than zero.
+     * @param it The source iterator.
+     * @param count The stride between successive results.
+     * @throws IllegalArgumentException if count is zero or negative.
      *
      */
     init(it: Iterator<T>, count: Int64) {

@@ -62,7 +62,7 @@ class PushbackTokensIterator {
     }
 
     unsafe func rewindTo(index: Int64) {
-        if (index < 0 || index >= tokens.size) {
+        if (index < 0 || index > tokens.size) {
             throw IndexOutOfBoundsException(
                 "Index '${index}' is out of bounds, current tokens size is '${tokens.size}'.")
         }

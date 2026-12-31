@@ -46,6 +46,7 @@ public struct Types {
 
     private static func isSame(a: RefType, b: RefType): Bool {
         a.identifier.value == b.identifier.value &&
+            a.typeArguments.size == b.typeArguments.size &&
             (a.typeArguments |> zip(b.typeArguments) |> all<(TypeNode, TypeNode)> { tt =>
                 let (a, b) = tt
                 isSame(a, b)

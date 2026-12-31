@@ -2275,17 +2275,17 @@ main(): Int64 {
 public func step(count: Int64): Iterator<T>
 ```
 
-功能：迭代器每次调用 next() 跳过特定个数。
+功能：返回一个从首个元素开始按固定步长取值的迭代器。
 
-当 count 小于等于 0 时，抛出异常。当 count 大于 0 时，每次调用 next() 跳过 count 次，直到迭代器为空。
+迭代器在相邻两次取值之间跳过 `count - 1` 个元素。例如，`step(1)` 返回所有元素，`step(2)` 每隔一个元素取值一次。
 
 参数：
 
-- count: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64) - 每次调用 next() 要跳过的个数。
+- count: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64) - 取值的步长，必须为正数。
 
 返回值：
 
-- [Iterator](../../core/core_package_api/core_package_classes.md#class-iteratort)\<T> - 返回一个新迭代器，这个迭代器每次调用 next() 会跳过特定个数。
+- [Iterator](../../core/core_package_api/core_package_classes.md#class-iteratort)\<T> - 具有指定步长的新迭代器。
 
 异常：
 
@@ -2299,7 +2299,7 @@ public func step(count: Int64): Iterator<T>
 main(): Int64 {
     var arr: Array<Int64> = [1, 2, 3, 4, 5]
 
-    /* 获取迭代器对象，每次调用 next() 会跳过两个元素 */
+    /* 从首个元素开始，每隔一个元素取值一次 */
     var iter = arr.iterator()
     var iter1 = iter.step(2)
 

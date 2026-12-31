@@ -8,6 +8,8 @@ public func digest<T>(algorithm: T, data: Array<Byte>): Array<Byte> where T <: D
 
 Function: Provides a generic digest function that performs digest computation using the specified digest algorithm.
 
+The function resets `algorithm` before processing the input and again after successfully computing the digest.
+
 Parameters:
 
 - algorithm: T - The specific digest algorithm.
@@ -69,6 +71,8 @@ public func digest<T>(algorithm: T, data: String): Array<Byte> where T <: Digest
 
 Function: Provides a generic digest function that performs digest computation using the specified digest algorithm.
 
+The function resets `algorithm` before processing the input and again after successfully computing the digest.
+
 > **Note:**
 >
 > This will be deprecated in future versions. Use [digest\<T>(T, Array\<Byte>) where T <: Digest](./digest_package_funcs.md#func-digesttt-arraybyte-where-t--digest) instead.
@@ -89,6 +93,8 @@ public func digest<T>(algorithm: T, input: InputStream): Array<Byte> where T <: 
 ```
 
 Function: Provides a generic digest function that performs digest computation on data from an InputStream using the specified digest algorithm. When the digest function calls input.read() to read data, it will stop reading when it returns 0, which means the InputStream has been read to the end.
+
+The function resets `algorithm` before processing the input and again after successfully computing the digest.
 
 Parameters:
 

@@ -2273,17 +2273,17 @@ Execution Result:
 public func step(count: Int64): Iterator<T>
 ```
 
-Function: Skips a specified number of elements each time next() is called on the iterator.
+Function: Returns an iterator that yields elements at a fixed stride, starting with the first element.
 
-Throws an exception when count ≤ 0. When count > 0, each call to next() skips 'count' elements until the iterator is exhausted.
+The iterator skips `count - 1` elements between successive results. For example, `step(1)` yields every element and `step(2)` yields every other element.
 
 Parameters:
 
-- count: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64) - The number of elements to skip per next() call.
+- count: [Int64](../../core/core_package_api/core_package_intrinsics.md#int64) - The stride between successive results. Must be positive.
 
 Returns:
 
-- [Iterator](../../core/core_package_api/core_package_classes.md#class-iteratort)\<T> - Returns a new iterator that skips the specified number of elements per next() call.
+- [Iterator](../../core/core_package_api/core_package_classes.md#class-iteratort)\<T> - A new iterator with the specified stride.
 
 Exceptions:
 
@@ -2297,7 +2297,7 @@ Example:
 main(): Int64 {
     var arr: Array<Int64> = [1, 2, 3, 4, 5]
 
-    /* Obtain an iterator object that skips two elements per next() call */
+    /* Yield the first element and every other element after it */
     var iter = arr.iterator()
     var iter1 = iter.step(2)
 

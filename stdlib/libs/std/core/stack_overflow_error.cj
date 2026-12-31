@@ -40,24 +40,17 @@ public class StackOverflowError <: Error {
         if (FoldedFlag == TopFolded) {
             eprintln("\t ... Some frames are not displayed ...")
         }
-        // When stack overflow occurs, the first frame does not have a valid line number.Therefor the line number is not displayed.
-        var packageDelimiter: String = if (traceElementArray[0].declaringClass.isEmpty()) {
-            ""
-        } else {
-            "."
-        }
-        eprintln(
-            "\t at ${traceElementArray[0].declaringClass}${packageDelimiter}${traceElementArray[0].methodName}(${traceElementArray[0].fileName})"
-        )
-        for (i in 1..traceElementArray.size) {
-            packageDelimiter = if (traceElementArray[i].declaringClass.isEmpty()) {
-                ""
+        for (i in 0..traceElementArray.size) {
+            let frame = traceElementArray[i]
+            let packageDelimiter = if (frame.declaringClass.isEmpty()) { "" } else { "." }
+            // The first frame of a stack overflow has no reliable line number.
+            if (i == 0) {
+                eprintln("\t at ${frame.declaringClass}${packageDelimiter}${frame.methodName}(${frame.fileName})")
             } else {
-                "."
+                eprintln(
+                    "\t at ${frame.declaringClass}${packageDelimiter}${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
+                )
             }
-            eprintln(
-                "\t at ${traceElementArray[i].declaringClass}${packageDelimiter}${traceElementArray[i].methodName}(${traceElementArray[i].fileName}:${traceElementArray[i].lineNumber})"
-            )
         }
         if (FoldedFlag == BottomFolded) {
             eprintln("\t ... Some frames are not displayed ...")

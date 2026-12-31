@@ -8,6 +8,8 @@ public func digest<T>(algorithm: T, data: Array<Byte>): Array<Byte> where T <: D
 
 功能：提供 digest 泛型函数，实现用指定的摘要算法进行摘要运算。
 
+函数在处理输入前重置 `algorithm`，并在成功计算摘要后再次重置。
+
 参数：
 
 - algorithm: T - 具体的摘要算法。
@@ -74,6 +76,8 @@ public func digest<T>(algorithm: T, input: InputStream): Array<Byte> where T <: 
 ```
 
 功能：提供 digest 泛型函数，实现用指定的摘要算法对 InputStream 里的数据进行摘要运算。当 digest 函数调用 input.read() 读取数据返回值为 0 时，digest 函数会认为 InputStream 已经读取完毕，不会继续读取。
+
+函数在处理输入前重置 `algorithm`，并在成功计算摘要后再次重置。
 
 参数：
 
@@ -148,6 +152,8 @@ public func digest<T>(algorithm: T, data: String): Array<Byte> where T <: Digest
 ```
 
 功能：提供 digest 泛型函数，实现用指定的摘要算法进行摘要运算。
+
+函数在处理输入前重置 `algorithm`，并在成功计算摘要后再次重置。
 
 > **注意：**
 >

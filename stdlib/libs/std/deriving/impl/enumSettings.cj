@@ -25,15 +25,15 @@ func settingsForEnum(
         includedSet.contains(Identifier(p.identifier))
     } |> collectArray
 
-    let namedAttributesMap = HashMap(includedProperties |>
-        map { p: PropDecl =>
-            let att = TargetNamedAttribute.PropertyAttribute(p)
-            (att.identifier, att)
-        } |> collectArray)
+    let attributes = includedProperties |>
+        map { p: PropDecl => TargetNamedAttribute.PropertyAttribute(p) }
 
     let namedAttributes = if (inputOptions.ordering.isEmpty()) {
-        includedProperties |> map { p: PropDecl => namedAttributesMap[Identifier(p.identifier)] } |> collectArray
-    } else { inputOptions.ordering |> map { id: Identifier => namedAttributesMap[id] } |> collectArray }
+        attributes |> collectArray
+    } else {
+        let byName = attributes |> associateBy<TargetNamedAttribute> { attr => attr.identifier }
+        applyFieldsOrder(byName, inputOptions.ordering, includedSet, inputOptions.excluded |> collectHashSet)
+    }
 
     let settings = DerivingSettings(
         mapInterfaceSettings(enumDecl.generics(), inputOptions.origin, logger),
