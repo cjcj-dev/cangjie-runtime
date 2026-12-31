@@ -104,7 +104,6 @@ private func literalType(expr: LitConstExpr): ?TypeNode {
         case TokenKind.BOOL_LITERAL => Types.BoolType
         case TokenKind.RUNE_LITERAL => Types.CharType
         case TokenKind.UNIT_LITERAL => Types.UnitType
-        // JString?
         case _ => None
     }
 }
@@ -128,9 +127,6 @@ private func integerLiteralType(value: String): TypeNode {
     if (value.endsWith("u32")) {
         return PrimitiveType(quote(UInt32))
     }
-    if (value.endsWith("i64")) {
-        return Types.Int64Type
-    }
     if (value.endsWith("u64")) {
         return PrimitiveType(quote(UInt64))
     }
@@ -143,9 +139,6 @@ private func floatLiteralType(value: String): TypeNode {
     }
     if (value.endsWith("f16")) {
         return PrimitiveType(quote(Float16))
-    }
-    if (value.endsWith("f64")) {
-        return Types.Float64Type
     }
     return Types.Float64Type
 }
@@ -161,20 +154,16 @@ extend LitConstExpr {
 }
 
 private func tupleType(tuple: TupleLiteral, scope: Scope): ?TypeNode {
-    let componentTypes = tuple.elements |>
-        map<Expr, ?TypeNode> { e => constExprType(e, scope) } |>
-        collectArray
-
-    if (componentTypes |> any<?TypeNode> { it => it.isNone() }) {
+    let elements = tuple.elements
+    let componentTypes = elements |>
+        filterMap<Expr, TypeNode> { e => constExprType(e, scope) } |>
+        collectArrayList
+    if (componentTypes.size != elements.size) {
         return None
     }
 
     let tt = TupleType()
-
-    tt.types = componentTypes |>
-        map<?TypeNode, TypeNode> { it => it.getOrThrow() } |>
-        collectArrayList
-
+    tt.types = componentTypes
     return tt
 }
 
@@ -204,9 +193,7 @@ private func unaryType(op: UnaryExpr, scope: Scope): ?TypeNode {
 
 private func arrayType(array: ArrayLiteral, scope: Scope): ?TypeNode {
     let elementType = array.elements |>
-        map<Expr, ?TypeNode> { element => constExprType(element, scope) } |>
-        filter<?TypeNode> { it => it.isSome() } |>
-        map<?TypeNode, TypeNode> { it => it.getOrThrow() } |>
+        filterMap<Expr, TypeNode> { element => constExprType(element, scope) } |>
         myReduce<TypeNode> { a, b =>
             unionApprox(a, b)
         }

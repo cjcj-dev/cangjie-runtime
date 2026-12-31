@@ -24,9 +24,7 @@ func resolveFields(body: Body): Array<(VarDecl, ?TypeNode)> {
     bodyDecl(body, classScope)
 
     body.declsUnwrapped() |>
-        map<Decl, ?VarDecl> { d => d as VarDecl } |>
-        filter<?VarDecl> { v => v.isSome() } |>
-        map<?VarDecl, VarDecl> { d => d.getOrThrow() } |>
+        filterMap<Decl, VarDecl> { d => d as VarDecl } |>
         map<VarDecl, (VarDecl, ?TypeNode)> { v =>
             (v, classScope.lookup(v.identifier).resolvedType)
         } |> collectArray

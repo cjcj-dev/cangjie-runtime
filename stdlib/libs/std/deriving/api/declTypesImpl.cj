@@ -76,16 +76,13 @@ extend DerivingTarget {
 
     public prop superTypeNames: Array<QualifiedName> {
         get() {
-            superTypes |> map<TypeNode, ?QualifiedName> { superType =>
+            superTypes |> filterMap<TypeNode, QualifiedName> { superType =>
                 match (superType) {
                     case ref: RefType => Some(QualifiedName(ref.identifier))
                     case q: QualifiedType => Some(QualifiedName(q))
                     case _ => Option<QualifiedName>.None
                 }
-            } |>
-            filter { it: ?QualifiedName => it.isSome() } |>
-            map { it: ?QualifiedName => it.getOrThrow() } |>
-            collectArray
+            } |> collectArray
         }
     }
 

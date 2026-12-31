@@ -49,10 +49,11 @@ public func findDerivings(
         collectHashMap
 
     let resolved = names |> groupBy<?Registration, QualifiedName> { name => registrations[name] } |>
-        filter { it: (?Registration, Array<QualifiedName>) =>
-            it[0].isSome()
-        } |> map { it: (?Registration, Array<QualifiedName>) =>
-            (it[0].getOrThrow().deriving, it[1])
+        filterMap<(?Registration, Array<QualifiedName>), (Deriving, Array<QualifiedName>)> { group =>
+            match (group) {
+                case (Some(registration), interfaces) => Some((registration.deriving, interfaces))
+                case _ => None
+            }
         } |> collectArray
 
     let unresolved = registrations |> filter { it: (QualifiedName, ?Registration) => it[1].isNone() } |>
@@ -76,8 +77,8 @@ struct Registration <: Equatable<Registration> & Hashable {
     private static let all = HashMap<QualifiedName, Registration>()
 
     static func register(name: QualifiedName, candidate: Registration) {
-        if (all.addIfAbsent(name, candidate).isSome()) {
-            alreadyRegistered(name, candidate.deriving, all[name])
+        if (let Some(existing) <- all.addIfAbsent(name, candidate)) {
+            alreadyRegistered(name, candidate.deriving, existing)
         }
     }
 
