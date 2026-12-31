@@ -407,7 +407,9 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
                     lastParseIdx = idx + 1
                 case ',' =>
                     let isPrimitive = checkPrimitive(qualifiedName[lastParseIdx..idx])[0]
-                    if (dotNum == 0 && !isPrimitive && qualifiedName[lastParseIdx..idx] != "Tuple") {
+                    // The segment is empty after a nested generic, as in Pair<Box<Int64>,Int64>.
+                    if (lastParseIdx != idx && dotNum == 0 && !isPrimitive &&
+                        qualifiedName[lastParseIdx..idx] != "Tuple") {
                         sb.append("std.core.")
                     }
                     sb.append(qualifiedName[lastParseIdx..idx])

@@ -172,7 +172,7 @@ extend String <: ToTokens {
         let charArray = this.toRuneArray()
         // If the multiline string is """\n abc""", the value of token should be " abc", need to remove prefix("""\n) and suffix(""").
         if (charArray.size > 6 && this.startsWith("\"\"\"\n") && this.endsWith("\"\"\"")) {
-            return Token(TokenKind.MULTILINE_STRING, String(charArray[4..(this.size - 3)])).toTokens()
+            return Token(TokenKind.MULTILINE_STRING, String(charArray[4..(charArray.size - 3)])).toTokens()
         }
         let kind = if (this.contains("\n")) {
             TokenKind.MULTILINE_STRING
@@ -196,7 +196,7 @@ extend String <: ToTokens {
             // if the multi raw string is ##"abc"##, the prefix is "##\"" and the len of the string must be more than 6.
             let fixlen = prefix.size
             if ((charArray.size > fixlen * 2) && this.startsWith(prefix) && this.endsWith(suffix)) {
-                var tk = Token(TokenKind.MULTILINE_RAW_STRING, String(charArray[fixlen..(this.size - fixlen)]))
+                var tk = Token(TokenKind.MULTILINE_RAW_STRING, String(charArray[fixlen..(charArray.size - fixlen)]))
                 tk.delimiterNum = delimiterNum
                 return tk.toTokens()
             }

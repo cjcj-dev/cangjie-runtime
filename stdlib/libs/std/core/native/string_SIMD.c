@@ -270,12 +270,12 @@ int64_t StrStrN(const uint8_t* org, int64_t ol, const uint8_t* sub,
     const int64_t search_limit = ol - sl;
     const uint8_t sub_first = sub[0];
     const uint8_t sub_last = sub[sl - 1];
-    const int64_t cmp_len_middle = sl - 2;
 
     for (int64_t i = 0; i <= search_limit; ++i) {
         if (org[i] == sub_first && org[i + sl - 1] == sub_last) {
-            if (cmp_len_middle <= 0 || memcmpFunc(org + i + 1, sub + 1, cmp_len_middle)) {
-                return i; 
+            // MemCmpN excludes the first and last bytes itself.
+            if (memcmpFunc(org + i + 1, sub + 1, sl)) {
+                return i;
             }
         }
     }
@@ -294,8 +294,8 @@ int64_t FastStrstr(const uint8_t* org, int64_t ol, const uint8_t* sub, int64_t s
         case SIZE_0:
             return SIZE_0;
         case SIZE_1: {
-            const uint8_t* res = (const uint8_t*)strchr((const char*)org, sub[0]);
-            return ((res != NULL) && (res < org + ol)) ? res - org : -1;
+            const uint8_t* res = (const uint8_t*)memchr(org, sub[0], (size_t)ol);
+            return res != NULL ? res - org : -1;
         }
         case SIZE_2:
             result = StrStrN(org, ol, sub, SIZE_2, MemCmp0);

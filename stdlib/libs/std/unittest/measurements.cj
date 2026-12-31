@@ -441,7 +441,7 @@ public enum PerfCounter <: ToString {
             case HW_BRANCH_INSTRUCTIONS => "retired branch CPU instructions"
             case HW_BRANCH_MISSES => "branch prediction failures"
             case HW_BUS_CYCLES => "bus cycles"
-            case HW_STALLED_CYCLES_FRONTEND => "CPU cycles was wasted on waiting in fronted phase of CPU pipeline"
+            case HW_STALLED_CYCLES_FRONTEND => "CPU cycles was wasted on waiting in frontend phase of CPU pipeline"
             case HW_STALLED_CYCLES_BACKEND => "CPU cycles was wasted on waiting in backend phase of CPU pipeline"
             case HW_REF_CPU_CYCLES => "frequency independent CPU cycles"
             case SW_CPU_CLOCK => "per-CPU clock time"
