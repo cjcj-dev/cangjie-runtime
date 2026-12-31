@@ -151,20 +151,13 @@ extend Rune <: ToTokens {
     }
 }
 
-func countDelimiter(charArray: Array<Rune>): (UInt16, String, String) {
-    var delimiterNum: UInt16 = 0
-    var prefix = "\""
-    var suffix = "\""
-    for (c in charArray) {
-        if (c == r'#') {
-            delimiterNum++
-            prefix = "#" + prefix
-            suffix = suffix + "#"
-        } else {
-            break
-        }
+func countDelimiter(charArray: Array<Rune>): (Int64, String, String) {
+    var delimiterNum = 0
+    while (delimiterNum < charArray.size && charArray[delimiterNum] == r'#') {
+        delimiterNum++
     }
-    return (delimiterNum, prefix, suffix)
+    let hashes = "#" * delimiterNum
+    return (delimiterNum, hashes + "\"", "\"" + hashes)
 }
 
 extend String <: ToTokens {
@@ -191,13 +184,14 @@ extend String <: ToTokens {
             return Token(TokenKind.SINGLE_QUOTED_STRING_LITERAL, " " + this).toTokens()
         }
         // If the multi raw string is #"abc"#, the value of token should be "abc", need to remove prefix(#") and suffix("#).
-        if (charArray.size > 4 && this.startsWith("#") && this.endsWith("#")) {
+        if (charArray.size >= 4 && this.startsWith("#") && this.endsWith("#")) {
             let (delimiterNum, prefix, suffix) = countDelimiter(charArray)
-            // if the multi raw string is ##"abc"##, the prefix is "##\"" and the len of the string must be more than 6.
+            // if the multi raw string is ##"abc"##, the prefix is "##\"" and the len of the string must be at least 6.
+            // Token.delimiterNum is a UInt16; text with more hashes than that is an ordinary string.
             let fixlen = prefix.size
-            if ((charArray.size > fixlen * 2) && this.startsWith(prefix) && this.endsWith(suffix)) {
+            if (delimiterNum <= Int64(UInt16.Max) && charArray.size >= fixlen * 2 && this.startsWith(prefix) && this.endsWith(suffix)) {
                 var tk = Token(TokenKind.MULTILINE_RAW_STRING, String(charArray[fixlen..(charArray.size - fixlen)]))
-                tk.delimiterNum = delimiterNum
+                tk.delimiterNum = UInt16(delimiterNum)
                 return tk.toTokens()
             }
         }

@@ -234,8 +234,8 @@ class CustomCheckResult <: AssertExpectCheckResult {
         DataModelStruct().add(field<PrettyText>("custom", custom)).add(field<CheckResultKind>("kind", kind))
     }
 
-    public static func tryToDeserialize(dms: DataModelStruct): ?DiffCheckResult {
-        DiffCheckResult(
+    public static func tryToDeserialize(dms: DataModelStruct): ?CustomCheckResult {
+        CustomCheckResult(
             CheckResultKind.deserialize(dms.tryGet("kind") ?? return None),
             PrettyText.deserialize(dms.tryGet("custom") ?? return None)
         )

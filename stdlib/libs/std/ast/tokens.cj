@@ -558,6 +558,8 @@ class ConcatTokens <: Tokens {
     /* Invariant: by construction, the `tokens` field inherited from Tokens is always empty. */
     /* Invariant: `cachedSize` is the `leftChild.size + rightChild.size` */
 
+    /* Invariant: the children are never mutated, so snapshots can share them. */
+
     /* Fields */
     private let leftChild: Tokens
     private var rightChild: Tokens
@@ -571,9 +573,29 @@ class ConcatTokens <: Tokens {
         // and red-black trees. This makes a difference, because successive concatenation
         // tends to create left-leaning trees: (((ts1 + ts2) + ts3) + ts4) + ...
 
-        leftChild = lc
-        rightChild = rc
+        // Tokens are mutable, so later appends to an operand must not reach this tree.
+        leftChild = snapshotTokens(lc)
+        rightChild = snapshotTokens(rc)
         cachedSize = leftChild.size + rightChild.size
+    }
+
+    /** Wraps children that are already immutable. */
+    private init(frozenLeft: Tokens, frozenRight: Tokens, size: Int64) {
+        leftChild = frozenLeft
+        rightChild = frozenRight
+        cachedSize = size
+    }
+
+    private static func snapshotTokens(ts: Tokens): Tokens {
+        match (ts) {
+            case concat: ConcatTokens => ConcatTokens(concat.leftChild, concat.rightChild, concat.cachedSize)
+            case _ => Tokens(Array<Token>(ts.size, {i => ts.get(i)}))
+        }
+    }
+
+    private func appendFrozen(ts: Tokens): Unit {
+        rightChild = ConcatTokens(rightChild, ts, rightChild.size + ts.size)
+        cachedSize += ts.size
     }
 
     /* Methods */
@@ -641,15 +663,13 @@ class ConcatTokens <: Tokens {
 
     /** Returns current ConcatTokens which is the result of concatenating leftChild + rightChild + tks. */
     public override func append(tks: Tokens): Tokens {
-        rightChild = rightChild + tks
-        cachedSize += tks.size
+        appendFrozen(snapshotTokens(tks))
         return this
     }
 
     /** Returns current ConcatTokens which is the result of concatenating leftChild + rightChild + tk. */
     public override func append(tk: Token): Tokens {
-        rightChild = rightChild + tk
-        cachedSize += 1
+        appendFrozen(Tokens([tk]))
         return this
     }
 }

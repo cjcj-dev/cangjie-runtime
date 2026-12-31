@@ -99,7 +99,7 @@ func containsSlash(path: String): Bool {
 
 @When[os != "Windows"]
 func isHandleValid(fileHandle: FileHandle): Bool {
-    return fileHandle > 0
+    return fileHandle >= 0
 }
 
 @When[os != "Windows"]

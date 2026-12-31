@@ -39,8 +39,8 @@ public class Matcher {
     }
 
     /**
-     * Attempts to match the entire region against the pattern.
-     * @return MatchData's Option where the entire region matches this matcher's pattern.
+     * Attempts to match the entire input, not just the region, against the pattern.
+     * @return MatchData's Option where the entire input matches, or None if the region starts after 0.
      */
     public func fullMatch(): Option<MatchData> {
         if (begin != 0) {

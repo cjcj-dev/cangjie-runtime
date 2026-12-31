@@ -34,6 +34,10 @@ struct UInt128 {
         if (shiftcount >= 128 || shiftcount < 0) {
             return None
         }
+        // wrappingShr masks its count, so the carry below would be `_lo` instead of 0.
+        if (shiftcount == 0) {
+            return this
+        }
         if (shiftcount < 64) {
             let hi = _hi.wrappingShl(shiftcount) | _lo.wrappingShr(64 - shiftcount)
             let lo = _lo.wrappingShl(shiftcount)
@@ -46,6 +50,10 @@ struct UInt128 {
     public func checkedShr(shiftcount: UInt64): ?UInt128 {
         if (shiftcount >= 128 || shiftcount < 0) {
             return None
+        }
+        // wrappingShl masks its count, so the carry below would be `_hi` instead of 0.
+        if (shiftcount == 0) {
+            return this
         }
         if (shiftcount < 64) {
             let lo = _lo.wrappingShr(shiftcount) | _hi.wrappingShl(64 - shiftcount)

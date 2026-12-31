@@ -373,6 +373,11 @@ class ParserHelper {
         if (args[i].size < 2) {
             return (1, true)
         }
+        // Options are ASCII letters: ':' only marks a value, and a multi-byte rune cannot be sliced as a key.
+        let option = args[i][1]
+        if (option == b':' || option >= 0x80) {
+            return (1, true)
+        }
         var size: Int64 = shortStr.size
         var key: String = args[i][0..2]
         let index: Int64 = shortStr.indexOf(key[1]) ?? -1

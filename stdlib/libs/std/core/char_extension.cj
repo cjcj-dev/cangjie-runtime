@@ -206,6 +206,12 @@ extend Rune {
      */
     @OverflowWrapping
     public static func getPreviousFromUtf8(arr: Array<UInt8>, index: Int64): (Rune, Int64) {
+        if (index <= 0) {
+            throw IllegalArgumentException("Invalid index '${index}': no UTF-8 byte precedes it.")
+        }
+        if (index > arr.size) {
+            throw IndexOutOfBoundsException("Index '${index}' is out of bounds: size is '${arr.size}'.")
+        }
         var i: Int64 = index - 1
         var nowByte: UInt8
         var res: (Rune, Int64) = (r'\0', -1)
@@ -219,7 +225,8 @@ extend Rune {
                 break
             }
         }
-        if (res[0] == r'\0' && res[1] == -1) {
+        // Also reject a continuation byte at `index - 1` that the rune found at `i` does not contain.
+        if (res[1] == -1 || i + res[1] < index) {
             throw IllegalArgumentException("Invalid UTF-8 byte sequence: no valid UTF-8 code found before index '${index}'.")
         }
         return res

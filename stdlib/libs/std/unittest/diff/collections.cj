@@ -130,14 +130,26 @@ extend<T> HashSet<T> <: AssertPrintableCollection<HashSet<T>> where T <: Equatab
     }
 }
 
+// Byte length of the displayed prefix. Long strings are cut near 20 bytes, never inside a UTF-8 sequence.
+func trimmedEnd(value: String): Int64 {
+    if (value.size <= 21) {
+        return value.size
+    }
+    var end = 20
+    while (end > 0 && (value[end] & 0xC0) == 0x80) {
+        end--
+    }
+    end
+}
+
 // AssertPrintableMap couldn't be used directly in extend for maps due to CHIR-related bug in the compiler
 // (in this case CHIR reports "chir checker error")
 interface AssertPrintableMap<C, K, V> where C <: Map<K, V>, K <: Equatable<K> & Hashable, V <: Equatable<V> {
     static func prepareKey(k: K) {
         runIfToStringOrPlaceholder(k) { kStr =>
-            let kStrTrimmed = if (kStr.size > 21 || kStr.contains("\n")) {
-                kStr[0..20].replace("\n", " ") + "..."
-            } else { kStr }
+            let end = trimmedEnd(kStr)
+            let singleLine = kStr[0..end].replace("\n", " ")
+            let kStrTrimmed = if (end < kStr.size) { singleLine + "..." } else { singleLine }
             match (k) {
                 case _: String => quoteString(kStrTrimmed)
                 case _ => kStrTrimmed
@@ -224,11 +236,12 @@ extend PrettyPrinter {
     }
 
     func pprintTrimmedValue(value: String): PrettyPrinter {
-        if (value.size > 21) {
-            colored(YELLOW, value[0..20]).append("...")
-        } else {
-            colored(YELLOW, value)
+        let end = trimmedEnd(value)
+        colored(YELLOW, value[0..end])
+        if (end < value.size) {
+            append("...")
         }
+        this
     }
 
     func pprintElementDiff<T>(leftValue: T, rightValue: T, leftPrefix: String, rightPrefix: String, index: String,
