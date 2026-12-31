@@ -3095,6 +3095,11 @@ func unstableSort<T>(data: Array<T>, compare: (T, T) -> Ordering): Unit {
     data.introSort(0, data.size - 1, data.depth(), compare)
 }
 
+func shouldCompactPivotEquals(distance: Int64, equalCount: Int64): Bool {
+    // Compare distance < equalCount² without overflowing Int64 on large partitions.
+    return equalCount > 0 && distance / equalCount < equalCount
+}
+
 extend<T> Array<T> {
     // the value range of the parameter: 0 <= begin < end <= array.size - 1
     // end - begin >= 1
@@ -3193,7 +3198,7 @@ extend<T> Array<T> {
             case _ => left++
         }
         this.swap(left, finish)
-        if (left - firstEqual >= pivotEqualCount * pivotEqualCount) {
+        if (!shouldCompactPivotEquals(left - firstEqual, pivotEqualCount)) {
             return (left - 1, left + 1)
         } else {
             let upper = left

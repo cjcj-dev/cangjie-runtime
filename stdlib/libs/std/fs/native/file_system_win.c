@@ -1235,6 +1235,42 @@ extern bool CJ_FS_FileWrite(HANDLE fd, const char* buffer, size_t maxLen)
     return true;
 }
 
+static FsError* RestoreRenameBackup(const wchar_t* backup, const wchar_t* destination, DWORD retryErr)
+{
+    if (MoveFileW(backup, destination) != FALSE) {
+        SetLastError(retryErr);
+        return GetLastErrorResult();
+    }
+
+    // The destination was not restored. Preserve the rollback error even if
+    // we cannot allocate the more detailed recovery message.
+    FsError* result = GetLastErrorResult();
+    if (result == NULL) {
+        return NULL;
+    }
+    char* path = Wchar2Char(backup);
+    if (path == NULL) {
+        return result;
+    }
+    static const char format[] = "Rename retry failed (error %lu). Rollback failed (error %lu). "
+        "Original destination backup: '%s'";
+    size_t capacity = strlen(path) + sizeof(format) + 2 * 10; // Up to ten digits per DWORD.
+    char* message = (char*)malloc(capacity);
+    if (message == NULL) {
+        free(path);
+        return result;
+    }
+    int length = CJStdFormat(message, capacity, format, retryErr, (DWORD)(-result->rtnCode), path);
+    free(path);
+    if (length < 0) {
+        free(message);
+        return result;
+    }
+    free(result->msg);
+    result->msg = message;
+    return result;
+}
+
 extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath)
 {
     /* move the source file */
@@ -1337,13 +1373,11 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
     }
 
     if (MoveFileExW(source, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) == FALSE) {
-        DWORD savedErr = GetLastError();
-        (void)MoveFileW(backup, destination);
+        FsError* result = RestoreRenameBackup(backup, destination, GetLastError());
         free((void*)backup);
         free((void*)source);
         free((void*)destination);
-        SetLastError(savedErr);
-        return GetLastErrorResult();
+        return result;
     }
 
     if ((dstAttr & FILE_ATTRIBUTE_REPARSE_POINT) && (dstAttr & FILE_ATTRIBUTE_DIRECTORY)) {
