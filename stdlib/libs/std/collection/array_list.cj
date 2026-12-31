@@ -1612,6 +1612,9 @@ public class ArrayList<T> <: List<T> {
         if (myData.size - mySize >= additional) {
             return
         }
+        if (additional > Int64.Max - mySize) {
+            throw OverflowException("The required capacity exceeds the maximum allowed Int64.Max.")
+        }
 
         grow(mySize + additional)
         myVersion++
@@ -2017,7 +2020,11 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     private func grow(minCapacity: Int64, startIndex!: Int64 = 0): Unit {
         let oldCapacity: Int64 = myData.size
-        var newCapacity: Int64 = oldCapacity + (oldCapacity >> 1)
+        var newCapacity: Int64 = if (oldCapacity > Int64.Max - (oldCapacity >> 1)) {
+            Int64.Max
+        } else {
+            oldCapacity + (oldCapacity >> 1)
+        }
         if (newCapacity < minCapacity) {
             newCapacity = minCapacity
         }
@@ -2029,7 +2036,11 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     private exclave func grow(this @local!, minCapacity: Int64, startIndex!: Int64 = 0): Unit {
         let oldCapacity: Int64 = myData.size
-        var newCapacity: Int64 = oldCapacity + (oldCapacity >> 1)
+        var newCapacity: Int64 = if (oldCapacity > Int64.Max - (oldCapacity >> 1)) {
+            Int64.Max
+        } else {
+            oldCapacity + (oldCapacity >> 1)
+        }
         if (newCapacity < minCapacity) {
             newCapacity = minCapacity
         }

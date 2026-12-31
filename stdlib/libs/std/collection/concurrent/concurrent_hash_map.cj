@@ -1254,7 +1254,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
     @OverflowWrapping
     private func tryResizeWithTable(hash: Int64, curHT: HNode<K, V>): Unit {
         let sz = curHT.buckets.size
-        if ((counts[hash & (counts.size - 1)].load() << COUNT_SIZE) < sz) {
+        if (sz >= MAX_SIZE || counts[hash & (counts.size - 1)].load() < (sz >> COUNT_SIZE)) {
             return
         }
         /* Migrate all elements in previous hashtable, before resizing */

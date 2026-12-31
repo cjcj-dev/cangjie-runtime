@@ -860,7 +860,7 @@ class StringLazySplitIterator <: Iterator<String> {
             this.itemStart = index + this.separatorLen
             return res
         }
-        if (removeEmpty && this.itemIndex < this.itemArr.size && resLen != 1) {
+        if (removeEmpty && this.itemIndex < this.itemArr.size && this.maxSplits != 1) {
             var index: Int64 = 0
             while (this.itemIndex < this.itemArr.size) {
                 index = this.itemArr[this.itemIndex]

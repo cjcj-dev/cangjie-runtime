@@ -38,10 +38,12 @@ void CJ_CORE_HashStr(const uint8_t* str, int64_t strSize, uint32_t* hash, uint32
 void CJ_CORE_HashStrRev(const uint8_t* str, int64_t strSize, uint32_t* hash, uint32_t* pow)
 {
     uint32_t hashV = 0;
-    int64_t j = strSize - 1;
-    while (j >= 0) {
-        hashV = hashV * PRIME_RK + (uint32_t)str[j];
-        j--;
+    if (strSize > 0) {
+        int64_t j = strSize - 1;
+        while (j >= 0) {
+            hashV = hashV * PRIME_RK + (uint32_t)str[j];
+            j--;
+        }
     }
     uint64_t i = (uint64_t)strSize;
     uint32_t powV = 1;
@@ -61,6 +63,9 @@ int64_t CJ_CORE_RabinKarp(Strptr* org, Strptr* sub, uint32_t hashP, uint32_t pow
 {
     if (sub->size < 0 || org->size < 0 || org->size < sub->size) {
         return -1;
+    }
+    if (sub->size == 0) {
+        return 0;
     }
     uint32_t hashO = 0;
     int64_t i;
@@ -88,6 +93,9 @@ int64_t CJ_CORE_RabinKarpR(Strptr* org, Strptr* sub, uint32_t hashP, uint32_t po
 {
     if (sub->size < 0 || org->size < 0 || (org->size - sub->size) < 0) {
         return -1;
+    }
+    if (sub->size == 0) {
+        return org->size;
     }
     uint32_t hashO = 0;
     int64_t i;
@@ -120,14 +128,12 @@ int64_t CJ_CORE_IndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
 
 int64_t CJ_CORE_LastIndexOfByte(const uint8_t* orgStr, int64_t orgSize, uint8_t pat)
 {
-    if (orgSize < 0) {
+    if (orgSize <= 0 || orgStr == NULL) {
         return -1;
     }
-    const uint8_t* start = (const uint8_t*)orgStr + orgSize - 1;
-    const uint8_t* end = (const uint8_t*)orgStr;
-    for (; start >= end; start--) {
-        if (*start == pat) {
-            return start - orgStr;
+    for (int64_t i = orgSize; i-- > 0;) {
+        if (orgStr[i] == pat) {
+            return i;
         }
     }
     return -1;
@@ -177,8 +183,8 @@ int64_t* CJ_CORE_CountAndIndexOfByte(const uint8_t* orgStr, int64_t orgSize, uin
     int64_t n;
     int64_t i = 0;
     int64_t total = 0;
-    // On 32-bit targets sizeof(size_t) == 4, guard the multiplication against wrap-around.
-    if ((uint64_t)(orgSize + 1) > (uint64_t)(SIZE_MAX / sizeof(int64_t))) {
+    // Guard both (orgSize + 1) and the multiplication against overflow.
+    if ((uint64_t)orgSize >= (uint64_t)(SIZE_MAX / sizeof(int64_t))) {
         return NULL;
     }
     int64_t* result = (int64_t*)malloc(sizeof(int64_t) * (size_t)(orgSize + 1));

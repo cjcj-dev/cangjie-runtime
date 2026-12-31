@@ -20,6 +20,8 @@
 #define LOW_5_MASK 0b00011111 /* 0x1f */
 #define LOW_4_MASK 0b00001111 /* 0x0f */
 #define LOW_3_MASK 0b00000111 /* 0x07 */
+#define UTF8_SURROGATE_MIN 0xD800
+#define UTF8_SURROGATE_MAX 0xDFFF
 #define UTF8_4_MAX 0x10FFFF
 #define UTF8_3_MAX 0xFFFF
 #define UTF8_2_MAX 0x07FF
@@ -35,6 +37,9 @@
 
 int64_t CJ_CORE_FromCharToUtf8(uint32_t c, uint8_t* itemBytes)
 {
+    if (c >= UTF8_SURROGATE_MIN && c <= UTF8_SURROGATE_MAX) {
+        return -1;
+    }
     if (c <= UTF8_1_MAX) {
         itemBytes[SUBSCRIPT_0] = (uint8_t)c;
         return LENTH_1;

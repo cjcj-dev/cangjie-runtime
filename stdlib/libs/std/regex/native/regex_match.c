@@ -939,6 +939,9 @@ extern int64_t CJ_REGEX_Count(RegexHandle* handle, const unsigned char* subject,
     while (startOffset != PCRE2_UNSET && startOffset <= end &&
         (matchResult = Match(state, &re, handle, subject, length, startOffset, matchData)) > 0) {
         const PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(matchData);
+        if (ovector[1] > end) {
+            break;
+        }
         startOffset = NextMatchOffset(subject, length, ovector, utf);
         count++;
     }

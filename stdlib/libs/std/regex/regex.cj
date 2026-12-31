@@ -178,6 +178,9 @@ struct BytePattern {
         }
         while (cursor <= end) {
             let pos = next(input, cursor) ?? break
+            if (pos.end > end) {
+                break
+            }
             count++
             cursor = pos.end
         }

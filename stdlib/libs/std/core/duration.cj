@@ -586,12 +586,13 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
 
     private func getResult(div: Int64): ?Int64 {
         let (second, nanosecond) = toSameSign()
-        if (second > 0 && second > (Int64.Max - nanosecond) / div) {
+        let subUnit = nanosecond * div / NS_PER_SEC
+        if (second > 0 && second > (Int64.Max - subUnit) / div) {
             return None
-        } else if (second < 0 && second < (Int64.Min - nanosecond) / div) {
+        } else if (second < 0 && second < (Int64.Min - subUnit) / div) {
             return None
         }
-        return second * div + nanosecond * div / NS_PER_SEC
+        return second * div + subUnit
     }
 
     private func toSameSign(): (Int64, Int64) {

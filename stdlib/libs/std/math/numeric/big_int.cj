@@ -1406,8 +1406,8 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
         let mostSignificantUInt32 = intArr[intArr.size - 1]
         let bitLen = 32 - leadingZeros(mostSignificantUInt32)
         // 32/8 = 4
-        let byteArr = if ((bitLen & 0b111) == 0 && (mostSignificantUInt32 ^ (1 << (bitLen - 1))) == 0 && isAllZero(
-            intArr[..intArr.size - 1])) {
+        let byteArr = if ((bitLen & 0b111) == 0 && (mostSignificantUInt32 ^ (1 << (bitLen - 1))) == 0 &&
+            int == 0 && isAllZero(intArr[..intArr.size - 1])) {
             Array<Byte>(intArr.size * 4 + Int64(bitLen / 8) + 4, repeat: 0)
         } else {
             Array<Byte>(intArr.size * 4 + Int64(bitLen / 8) + 5, repeat: 0)
@@ -1859,7 +1859,8 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
             return (0, EMPTY_ARRAY, false)
         }
         if (this.intArr.size == 0 && thatArr.size == 0) {
-            return (this.int / thatInt, EMPTY_ARRAY, this.negSign != thatNegSign)
+            let q = this.int / thatInt
+            return (q, EMPTY_ARRAY, q != 0 && this.negSign != thatNegSign)
         }
         let c = compareAbsArr(this.intArr, thatArr, 0)
         if (c == 0) {
@@ -1950,13 +1951,15 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
             return (0, EMPTY_ARRAY, false, 0, EMPTY_ARRAY, false)
         }
         if (this.intArr.size == 0 && thatArr.size == 0) {
-            return (this.int / thatInt, EMPTY_ARRAY, this.negSign != thatNegSign, this.int % thatInt, EMPTY_ARRAY, this
-                    .negSign)
+            let q = this.int / thatInt
+            let rem = this.int % thatInt
+            return (q, EMPTY_ARRAY, q != 0 && this.negSign != thatNegSign, rem, EMPTY_ARRAY, rem != 0 && this.negSign)
         }
         let c = compareAbsArr(this.intArr, thatArr, 0)
         if (c == 0) {
             if (this.int >= thatInt) {
-                return (1, EMPTY_ARRAY, this.negSign != thatNegSign, this.int - thatInt, EMPTY_ARRAY, this.negSign)
+                let rem = this.int - thatInt
+                return (1, EMPTY_ARRAY, this.negSign != thatNegSign, rem, EMPTY_ARRAY, rem != 0 && this.negSign)
             }
             return (0, EMPTY_ARRAY, false, this.int, this.intArr.clone(), this.negSign)
         }
@@ -2002,7 +2005,9 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
         } else {
             (rInt, rArr, remInt, remArr) = knuthDivAndMod(thatInt, thatArr)
         }
-        return (rInt, rArr, this.negSign != thatNegSign, remInt, remArr, this.negSign)
+        let qNegSign = !(rInt == 0 && rArr.size == 0) && (this.negSign != thatNegSign)
+        let remNegSign = !(remInt == 0 && remArr.size == 0) && this.negSign
+        return (rInt, rArr, qNegSign, remInt, remArr, remNegSign)
     }
 
     // if the bit length of the abs of divisor exceeds 64 bits

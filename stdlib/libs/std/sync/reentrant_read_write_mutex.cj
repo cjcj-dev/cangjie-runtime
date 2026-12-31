@@ -139,6 +139,7 @@ class ReadWriteLockImpl {
                                 //          32bit             32bit
     private static let SHARE_UNIT: UInt64 = 1 << 32
     private static let WRITE_UNIT: UInt64 = 1
+    private static let MAX_WRITE_COUNT: Int64 = 0xFFFFFFFF
     private static let NO_THREAD = -1
 
     init(isFair!: Bool) {
@@ -161,6 +162,10 @@ class ReadWriteLockImpl {
     }
 
     private func incWriteCount(writeCount!: Int64 = 1): Unit {
+        let currWriteCount = decodeWriteCount(state.load())
+        if (writeCount < 0 || writeCount > MAX_WRITE_COUNT - currWriteCount) {
+            throw IllegalSynchronizationStateException("Maximum write lock count exceeded.")
+        }
         state.fetchAdd(WRITE_UNIT * UInt64(writeCount))
     }
 
@@ -335,6 +340,9 @@ class ReadWriteLockImpl {
     }
 
     func writeLock(writeCount!: Int64 = 1): Unit {
+        if (writeCount < 1 || writeCount > MAX_WRITE_COUNT) {
+            throw IllegalSynchronizationStateException("Maximum write lock count exceeded.")
+        }
         let currThread = Thread.currentThread.id
         // Case 1: write-mutex is held by the current thread
         if (writeOwner.load() == currThread) {

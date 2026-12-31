@@ -61,21 +61,60 @@ static char* ExpandStr(char* strDest, size_t oldsize, size_t newsize)
     return buffer;
 }
 
-static char* ReadUntil(FILE* fp, int32_t tag, size_t* readLen)
+static char* ReadUntil(FILE* fp, int32_t tag, size_t* readLen, bool* isOom)
 {
-    char* buffer = (char*)calloc(BUF_LEN, sizeof(char));
-    if (buffer == NULL) {
+    if (isOom != NULL) {
+        *isOom = false;
+    }
+
+    int32_t first = fgetc(fp);
+    if (first == EOF) {
+        return NULL;
+    }
+    if (first == tag) {
+        char* empty = (char*)calloc(1, sizeof(char));
+        if (empty == NULL) {
+            if (isOom != NULL) {
+                *isOom = true;
+            }
+            return NULL;
+        }
+        if (readLen != NULL) {
+            *readLen = 0;
+        }
+        return empty;
+    }
+    if (first < 0 || first > UCHAR_MAX) {
         return NULL;
     }
 
+    char* buffer = (char*)calloc(BUF_LEN, sizeof(char));
+    if (buffer == NULL) {
+        if (isOom != NULL) {
+            *isOom = true;
+        }
+        return NULL;
+    }
+
+    buffer[0] = (char)first;
     size_t lenth = BUF_LEN;
     size_t i;
-    for (i = 0;; i++) {
+    for (i = 1;; i++) {
         if (i >= (lenth - 1)) {
+            if (lenth > SIZE_MAX / EXPAND_MUL) {
+                free(buffer);
+                if (isOom != NULL) {
+                    *isOom = true;
+                }
+                return NULL;
+            }
             char* oldbuf = buffer;
             buffer = ExpandStr(oldbuf, lenth, lenth * EXPAND_MUL);
             if (buffer == NULL) {
                 free(oldbuf);
+                if (isOom != NULL) {
+                    *isOom = true;
+                }
                 return NULL;
             }
 
@@ -92,11 +131,6 @@ static char* ReadUntil(FILE* fp, int32_t tag, size_t* readLen)
             return NULL;
         }
         buffer[i] = (char)c;
-    }
-
-    if (strlen(buffer) == 0) {
-        free(buffer);
-        return NULL;
     }
 
     if (readLen != NULL) {
@@ -127,8 +161,14 @@ static char** GetEnvironmentSnapshot(int32_t pid)
     EnvListNode* before = envListHead;
     size_t envCount = 0;
     for (;;) {
-        char* env = ReadUntil(fp, 0, NULL);
+        bool isOom = false;
+        char* env = ReadUntil(fp, 0, NULL, &isOom);
         if (env == NULL) {
+            if (isOom) {
+                FreeList(envListHead, true);
+                (void)fclose(fp);
+                return NULL;
+            }
             break;
         }
 
@@ -213,7 +253,7 @@ static char* GetProcessCmdline(int32_t pid, size_t* cmdLen)
         return NULL;
     }
 
-    char* cmdLine = ReadUntil(fp, EOF, cmdLen);
+    char* cmdLine = ReadUntil(fp, EOF, cmdLen, NULL);
     if (cmdLine == NULL) {
         (void)fclose(fp);
         return NULL;

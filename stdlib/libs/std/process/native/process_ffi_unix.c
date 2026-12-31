@@ -172,14 +172,21 @@ extern bool CJ_OS_FileWrite(int32_t fd, const char* buffer, size_t maxLen)
     while (remainingLen > 0) {
         bool entered = EnterBlockingSyscall();
         ssize_t writeSize = write(fd, (char*)ptr, remainingLen);
+        int writeErr = (writeSize < 0) ? ReadThreadErrno() : 0;
         ExitBlockingSyscall(entered);
-        if (writeSize <= 0) {
+        if (writeSize < 0) {
+            if (writeErr == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (writeSize == 0) {
             break;
         }
         remainingLen -= (size_t)writeSize;
         ptr += writeSize;
     }
-    return (int64_t)remainingLen == 0;
+    return remainingLen == 0;
 }
 
 extern int64_t CJ_OS_CloseFile(int32_t fd)
@@ -710,7 +717,9 @@ static void CloseInheritedFds(const FdCleanupPlan* plan, int32_t keepFd)
 #endif
     if (plan->hasExactList) {
         for (size_t i = 0; i < plan->fdCount; i++) {
-            (void)close(plan->fds[i]); /* fd 0/1/2 are never in the list */
+            if (plan->fds[i] != keepFd) {
+                (void)close(plan->fds[i]); /* fd 0/1/2 are never in the list */
+            }
         }
         return;
     }
@@ -856,9 +865,10 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     int32_t filedes[STD_COUNT][WR_COUNT] = {
         {INVALID_FD, INVALID_FD}, {INVALID_FD, INVALID_FD}, {INVALID_FD, INVALID_FD}};
     if (InitFiledes(info, filedes) < 0) {
+        int32_t savedErr = errno;
         CloseFiledes(filedes);
-        processData->errMessage = GetErrMessage(errno);
-        processData->errCode = errno;
+        processData->errMessage = GetErrMessage(savedErr);
+        processData->errCode = savedErr;
         return processData;
     }
 
@@ -881,11 +891,12 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     // Allocate memory before fork() to avoid calling non-async-signal-safe functions in child process
     char** arguments = CopyTwoDimensionalArray(info->arguments, info->argSize);
     if (arguments == NULL) {
+        int32_t savedErr = errno;
         CloseFiledes(filedes);
         (void)close(error[READ]);
         (void)close(error[WRITE]);
-        processData->errMessage = GetErrMessage(errno);
-        processData->errCode = errno;
+        processData->errMessage = GetErrMessage(savedErr);
+        processData->errCode = savedErr;
         return processData;
     }
 
@@ -893,12 +904,13 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     if (info->environment != NULL) {
         environment = CopyTwoDimensionalArray(info->environment, info->envSize);
         if (environment == NULL) {
+            int32_t savedErr = errno;
             FreeTwoDimensionalArray(arguments);
             CloseFiledes(filedes);
             (void)close(error[READ]);
             (void)close(error[WRITE]);
-            processData->errMessage = GetErrMessage(errno);
-            processData->errCode = errno;
+            processData->errMessage = GetErrMessage(savedErr);
+            processData->errCode = savedErr;
             return processData;
         }
     }
@@ -912,13 +924,14 @@ extern ProcessRtnData* CJ_OS_StartProcess(ProcessStartInfo* info)
     // Create a child process.
     pid_t pid = fork();
     if (pid < 0) {
+        int32_t savedErr = errno;
         FreeTwoDimensionalArray(arguments);
         FreeTwoDimensionalArray(environment);
         CloseFiledes(filedes);
         (void)close(error[READ]);
         (void)close(error[WRITE]);
-        processData->errMessage = GetErrMessage(errno);
-        processData->errCode = errno;
+        processData->errMessage = GetErrMessage(savedErr);
+        processData->errCode = savedErr;
         return processData;
     }
 
@@ -1089,6 +1102,10 @@ char** GetCurrentProcessEnvironment(int32_t pid)
 
     for (size_t i = 0; i < envCount; i++) {
         environment[i] = strdup(environ[i]);
+        if (environment[i] == NULL) {
+            FreeTwoDimensionalArray(environment);
+            return NULL;
+        }
     }
 
     return environment;

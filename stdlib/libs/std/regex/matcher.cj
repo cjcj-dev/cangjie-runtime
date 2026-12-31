@@ -164,6 +164,9 @@ public class Matcher {
         }
         let md = regex.findFrom(input, begin, group: false) ?? return replaced
         let position = md.matchPosition()
+        if (position.start < begin || position.end > end) {
+            return replaced
+        }
         let delta = replacement.size - (position.end - position.start)
         let size = replaced.size + delta
         let sb = if (size > 0) { StringBuilder(size) } else { StringBuilder() }
@@ -173,8 +176,8 @@ public class Matcher {
         let result = sb.toString()
         let next = regex.nextMatchOffset(input, position)
         // Keep the public region in bounds after the final empty match.
-        replacedAtEnd = next > input.size
-        begin = if (replacedAtEnd) { input.size } else { next }
+        replacedAtEnd = next > end
+        begin = if (replacedAtEnd) { end } else { next }
         replaceOffset += delta
         replacedOption = result
         return result

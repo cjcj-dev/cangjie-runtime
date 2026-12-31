@@ -89,12 +89,12 @@ extern int32_t CJ_STRTOF_LEN(const uint8_t* ptr, size_t len, float* out)
 
 extern double* CJ_STRTOD(char* str)
 {
-    if (str == NULL) {
+    if (str == NULL || *str == '\0') {
         return NULL;
     }
     char* p = NULL;
     double value = ParseCLocale(str, &p, 0);
-    if (p == NULL || strlen(p) > 0) {
+    if (p == NULL || p == str || *p != '\0') {
         return NULL;
     }
     double* floatNumber = (double*)malloc(sizeof(double));
