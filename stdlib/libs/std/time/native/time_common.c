@@ -6,6 +6,7 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -179,9 +180,13 @@ extern int64_t CJ_TIME_ReadAllBytesFromFile(const char* path, int64_t pathLen, c
     if (fp == NULL) {
         return -1;
     }
-    int64_t size = (int64_t)fread(buf, 1, (size_t)bufLen, fp);
+    size_t readSize = fread(buf, 1, (size_t)bufLen, fp);
+    int hasError = ferror(fp);
     (void)fclose(fp);
-    return size;
+    if (hasError != 0) {
+        return -1;
+    }
+    return (int64_t)readSize;
 }
 
 #include <time.h>
@@ -201,11 +206,11 @@ extern int64_t CJ_TIME_GetLocalTimeOffset(void)
 // convert 4 bytes to int
 static int readInt(const uint8_t src[4])
 {
-    int result = (src[0] << 24) |
-        ((int)src[1] << 16) |
-        ((int)src[2] << 8) |
-        (int)src[3];
-    return result;
+    uint32_t result = ((uint32_t)src[0] << 24) |
+        ((uint32_t)src[1] << 16) |
+        ((uint32_t)src[2] << 8) |
+        (uint32_t)src[3];
+    return (int)result;
 }
 #endif
 
@@ -226,38 +231,48 @@ extern uint8_t* CJ_TIME_GetTzDataById(const char* id, int64_t* len)
         return NULL;
     }
     int dataStartIdx = readInt(headerBuf + 16);
+    if (dataStartIdx < TZ_HEADER_BYTES) {
+        close(fd);
+        return NULL;
+    }
 
     uint8_t buf[TZ_ZONE_BYTES];
 
-    while(1) {
+    while (1) {
+        off_t curPos = lseek(fd, 0, SEEK_CUR);
+        if (curPos < 0 || dataStartIdx < curPos || dataStartIdx - curPos < TZ_ZONE_BYTES) {
+            close(fd);
+            return NULL;
+        }
         if (read(fd, buf, TZ_ZONE_BYTES) != TZ_ZONE_BYTES) {
             close(fd);
             return NULL;
         }
 
-        off_t curPos = lseek(fd, 0, SEEK_CUR);
-        if (curPos >= dataStartIdx) {
-            close(fd);
-            return NULL;
+        size_t nameLen = 0;
+        while (nameLen < TZ_ZONE_BYTES && buf[nameLen] != '\0') {
+            nameLen++;
         }
-
-        if (strcmp((const char *)buf, id) == 0) {
+        if (nameLen < TZ_ZONE_BYTES && strncmp((const char *)buf, id, nameLen + 1) == 0) {
             break;
         }
     }
 
     int offset = readInt(buf + 40);
     int length = readInt(buf + 44);
+    if (offset < 0 || length <= 0 || offset > INT_MAX - dataStartIdx) {
+        close(fd);
+        return NULL;
+    }
     int realOffset = offset + dataStartIdx;
 
-    uint8_t* tzData = malloc(length);
+    uint8_t* tzData = malloc((size_t)length);
     if (!tzData) {
         close(fd);
         return NULL;
     }
 
-    lseek(fd, realOffset, SEEK_SET);
-    if (read(fd, tzData, length) != length) {
+    if (lseek(fd, realOffset, SEEK_SET) < 0 || read(fd, tzData, (size_t)length) != length) {
         free(tzData);
         close(fd);
         return NULL;

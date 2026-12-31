@@ -152,6 +152,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
             this.root._parent = newNode
             splitNode(newNode, this.root, 0)
             this.root = newNode
+            this.modCount++
         }
         return insertEntry(key, value)
     }
@@ -804,6 +805,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
             var child = node.children[index]
             if (child.entrySize == MAX_ENTRY_SIZE) {
                 splitNode(node, child, index)
+                this.modCount++
                 let middle = node.entries[index]
                 if (key == middle.key) {
                     let oldValue = middle.value

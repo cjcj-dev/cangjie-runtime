@@ -255,7 +255,7 @@ extern int32_t CJ_SOCKET_BufferRCopy(SocketBuffer* sockBuf, const char* arrBuf, 
         (void)CJ_SocketDecreaseRef(sockBuf);
         return -1;
     }
-    bool copied = CJStdCopy((void*)arrBuf, (size_t)bufLen, sockBuf->rBuf, (size_t)copyLen);
+    bool copied = CJStdCopy((void*)arrBuf, (size_t)copyLen, sockBuf->rBuf, (size_t)copyLen);
     (void)CJ_SocketDecreaseRef(sockBuf); // The value 0 is not returned because subsequent operations are not affected.
     if (copied) {
         return copyLen;
