@@ -15,10 +15,8 @@ public func parseExpr(input: Tokens): Expr {
     let node = unsafe {
         try {
             parse(input, {
-                p: CPointer<UInt8> => return CJ_AST_ParseExpr(match (MACRO_OBJECT.get()) {
-                    case Some(ptr) => ptr
-                    case None => CPointer<Unit>()
-                }, p, CPointer<Int64>())
+                p: CPointer<UInt8> =>
+                    CJ_AST_ParseExpr(MACRO_OBJECT.get() ?? CPointer<Unit>(), p, CPointer<Int64>())
             })
         } catch (e: Exception) {
             throw ParseASTException("Failed to parse expr.")
@@ -37,10 +35,7 @@ public func parseExprFragment(input: Tokens, startFrom!: Int64 = 0): (Expr, Int6
                 startFrom,
                 {
                     p: CPointer<UInt8>, sizeRef: CPointer<Int64> => return CJ_AST_ParseExpr(
-                        match (MACRO_OBJECT.get()) {
-                            case Some(ptr) => ptr
-                            case None => CPointer<Unit>()
-                        }, p, sizeRef)
+                        MACRO_OBJECT.get() ?? CPointer<Unit>(), p, sizeRef)
                 }
             )
         } catch (e: Exception) {
@@ -52,14 +47,8 @@ public func parseExprFragment(input: Tokens, startFrom!: Int64 = 0): (Expr, Int6
 }
 
 func generateExprAST(exprNode: Option<ASTFormat_Expr>): Expr {
-    var expr = match (exprNode) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var exprBase = match (expr.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Expression has no base information.")
-    }
+    let expr = exprNode ?? throw ParseASTException()
+    let exprBase = expr.GetBase() ?? throw ParseASTException("Expression has no base information.")
     var astKind: String = exprBase.GetAstKind()
     var astNode = match (astKind) {
         case "block" => createBlock(expr)
@@ -115,10 +104,7 @@ func createBlock(expr: ASTFormat_Expr): Expr {
 }
 
 func generateBlock(blockOption: Option<ASTFormat_Block>): Block {
-    var block = match (blockOption) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let block = blockOption ?? throw ParseASTException()
     var lCurl: Token = Token()
     if (isValidPosition(block.GetLeftCurlPos())) {
         lCurl = Token(TokenKind.LCURL).addPosition(block.GetLeftCurlPos())
@@ -141,10 +127,7 @@ func generateBlock(blockOption: Option<ASTFormat_Block>): Block {
 }
 
 func createBinaryExpr(expr: ASTFormat_Expr): Expr {
-    var biExpr = match (expr.GetExprAsBinaryExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let biExpr = expr.GetExprAsBinaryExpr() ?? throw ParseASTException()
     var lexpr = generateExprAST(biExpr.GetLeftExpr())
     var rexpr = generateExprAST(biExpr.GetRightExpr())
     var op = Token(getTokenKind(biExpr.GetOperatorKind())).addPosition(biExpr.GetOperatorPos())
@@ -152,20 +135,14 @@ func createBinaryExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createUnaryExpr(expr: ASTFormat_Expr): Expr {
-    var unExpr = match (expr.GetExprAsUnaryExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let unExpr = expr.GetExprAsUnaryExpr() ?? throw ParseASTException()
     var childExpr = generateExprAST(unExpr.GetExpr())
     var op = Token(getTokenKind(unExpr.GetOperatorKind())).addPosition(unExpr.GetOperatorPos())
     return UnaryExpr(op, childExpr)
 }
 
 func createIsExpr(expr: ASTFormat_Expr): Expr {
-    var isExpr = match (expr.GetExprAsIsExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let isExpr = expr.GetExprAsIsExpr() ?? throw ParseASTException()
     var exprNode = generateExprAST(isExpr.GetExpr())
     var op = Token(TokenKind.IS).addPosition(isExpr.GetIsPos())
     var ty = generateTypeAST(isExpr.GetIsType())
@@ -173,10 +150,7 @@ func createIsExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createAsExpr(expr: ASTFormat_Expr): Expr {
-    var asExpr = match (expr.GetExprAsAsExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let asExpr = expr.GetExprAsAsExpr() ?? throw ParseASTException()
     var exprNode = generateExprAST(asExpr.GetExpr())
     var op = Token(TokenKind.AS).addPosition(asExpr.GetAsPos())
     var ty = generateTypeAST(asExpr.GetAsType())
@@ -184,10 +158,7 @@ func createAsExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createParenExpr(expr: ASTFormat_Expr): Expr {
-    var parenExpr = match (expr.GetExprAsParenExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let parenExpr = expr.GetExprAsParenExpr() ?? throw ParseASTException()
     var childExpr = generateExprAST(parenExpr.GetExpr())
     var lParen = Token(TokenKind.LPAREN).addPosition(parenExpr.GetLeftParenPos())
     var rParen = Token(TokenKind.RPAREN).addPosition(parenExpr.GetRightParenPos())
@@ -195,10 +166,7 @@ func createParenExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createLitConstExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var litExpr = match (expr.GetExprAsLitConstExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let litExpr = expr.GetExprAsLitConstExpr() ?? throw ParseASTException()
     var litConstKind = TokenKindHelper.getLiteralConstKind(litExpr.GetLiteralConstKind())
     if (litConstKind == TokenKind.STRING_LITERAL) {
         // Determine the TokenKind Based on StringKind
@@ -217,10 +185,7 @@ func createLitConstExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Exp
 }
 
 func createCallExpr(expr: ASTFormat_Expr): Expr {
-    var callExpr = match (expr.GetExprAsCallExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let callExpr = expr.GetExprAsCallExpr() ?? throw ParseASTException()
     var childExpr = generateExprAST(callExpr.GetBaseFunc())
     var lParen = Token(TokenKind.LPAREN).addPosition(callExpr.GetLeftParenPos())
     let argSrc = callExpr.GetArgs()
@@ -236,10 +201,7 @@ func createRefExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func generateRefExpr(ref: Option<ASTFormat_RefExpr>) {
-    var refExpr = match (ref) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let refExpr = ref ?? throw ParseASTException()
     var identifier = match (refExpr.GetRef()) {
         case Some(v) => match (v.GetIdentifier()) {
             case "this" => Token(TokenKind.THIS).addPosition(v.GetIdentifierPos())
@@ -275,10 +237,7 @@ func generateRefExpr(ref: Option<ASTFormat_RefExpr>) {
 }
 
 func createReturnExpr(expr: ASTFormat_Expr): Expr {
-    var retExpr = match (expr.GetExprAsReturnExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let retExpr = expr.GetExprAsReturnExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.RETURN).addPosition(retExpr.GetReturnPos())
     var exprNode = try {
         Some<Expr>(generateExprAST(retExpr.GetExpr()))
@@ -289,30 +248,21 @@ func createReturnExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createThrowExpr(expr: ASTFormat_Expr): Expr {
-    var throwExpr = match (expr.GetExprAsThrowExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let throwExpr = expr.GetExprAsThrowExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.THROW).addPosition(getNodeBeginPos(throwExpr.GetBase()))
     var exprNode = generateExprAST(throwExpr.GetExpr())
     return ThrowExpr(keyWord, exprNode)
 }
 
 func createPerformExpr(expr: ASTFormat_Expr): Expr {
-    var performExpr = match (expr.GetExprAsPerformExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let performExpr = expr.GetExprAsPerformExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.PERFORM).addPosition(getNodeBeginPos(performExpr.GetBase()))
     var exprNode = generateExprAST(performExpr.GetExpr())
     return PerformExpr(keyWord, exprNode)
 }
 
 func createResumeExpr(expr: ASTFormat_Expr): Expr {
-    var resumeExpr = match(expr.GetExprAsResumeExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let resumeExpr = expr.GetExprAsResumeExpr() ?? throw ParseASTException()
     var resume_ = Token(TokenKind.RESUME).addPosition(getNodeBeginPos(resumeExpr.GetBase()))
     var with_ = None<Token>
     var withExpr_ = None<Expr>
@@ -334,10 +284,7 @@ func createResumeExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createAssignExpr(expr: ASTFormat_Expr): Expr {
-    var assignExpr = match (expr.GetExprAsAssignExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let assignExpr = expr.GetExprAsAssignExpr() ?? throw ParseASTException()
     var lexpr = generateExprAST(assignExpr.GetLeftValue())
     var rexpr = generateExprAST(assignExpr.GetRightExpr())
     var op = Token(getTokenKind(assignExpr.GetAssignOp())).addPosition(assignExpr.GetAssignPos())
@@ -345,10 +292,7 @@ func createAssignExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createMemberAccess(expr: ASTFormat_Expr): Expr {
-    var ma = match (expr.GetExprAsMemberAccess()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let ma = expr.GetExprAsMemberAccess() ?? throw ParseASTException()
     var postfixExpr = generateExprAST(ma.GetBaseExpr())
     var dot = Token(TokenKind.DOT).addPosition(ma.GetDotPos())
     var ident = createIdentToken(ma.GetField()).addPosition(ma.GetFieldPos())
@@ -369,28 +313,19 @@ func createMemberAccess(expr: ASTFormat_Expr): Expr {
 }
 
 func createOptionalExpr(expr: ASTFormat_Expr): Expr {
-    var oe = match (expr.GetExprAsOptionalExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let oe = expr.GetExprAsOptionalExpr() ?? throw ParseASTException()
     var baseExpr = generateExprAST(oe.GetBaseExpr())
     var quest = Token(TokenKind.QUEST).addPosition(oe.GetQuestPos())
     return OptionalExpr(baseExpr, quest)
 }
 
 func createOptionalChainExpr(expr: ASTFormat_Expr): Expr {
-    var oce = match (expr.GetExprAsOptionalChainExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let oce = expr.GetExprAsOptionalChainExpr() ?? throw ParseASTException()
     return generateExprAST(oce.GetExpr())
 }
 
 func createIfExpr(expr: ASTFormat_Expr): Expr {
-    var ie = match (expr.GetExprAsIfExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let ie = expr.GetExprAsIfExpr() ?? throw ParseASTException()
     var ifTk = Token(TokenKind.IF).addPosition(ie.GetIfPos())
     var elseTk = Token()
     if (ie.GetHasElse()) {
@@ -418,14 +353,8 @@ func createLetPatternExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase) {
 }
 
 func generateMatchCase(mc: Option<ASTFormat_MatchCase>) {
-    var matchCase = match (mc) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var base = match (matchCase.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let matchCase = mc ?? throw ParseASTException()
+    let base = matchCase.GetBase() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.CASE).addPosition(base.GetBegin())
     let patSrc = matchCase.GetPatterns()
     var patterns = ArrayList<Pattern>(patSrc.size, {i => generatePatternAST(patSrc[i])})
@@ -447,14 +376,8 @@ func generateMatchCase(mc: Option<ASTFormat_MatchCase>) {
 }
 
 func generateMatchCaseOther(mco: Option<ASTFormat_MatchCaseOther>) {
-    var matchCaseOther = match (mco) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var base = match (matchCaseOther.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let matchCaseOther = mco ?? throw ParseASTException()
+    let base = matchCaseOther.GetBase() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.CASE).addPosition(base.GetBegin())
     // in matchCaseOther, a boolean-typed conditional expression is mandatory
     var expr = Some<Expr>(generateExprAST(matchCaseOther.GetMatchExpr()))
@@ -464,10 +387,7 @@ func generateMatchCaseOther(mco: Option<ASTFormat_MatchCaseOther>) {
 }
 
 func createMatchExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var me = match (expr.GetExprAsMatchExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let me = expr.GetExprAsMatchExpr() ?? throw ParseASTException()
     var keyWord: Token = Token(TokenKind.MATCH).addPosition(exprBase.GetBegin())
     var lParen: Token = Token()
     var rParen: Token = Token()
@@ -492,10 +412,7 @@ func createMatchExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
 }
 
 func createWhileExpr(expr: ASTFormat_Expr): Expr {
-    var whileExpr = match (expr.GetExprAsWhileExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let whileExpr = expr.GetExprAsWhileExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.WHILE).addPosition(whileExpr.GetWhilePos())
     var lParen = Token(TokenKind.LPAREN).addPosition(whileExpr.GetLeftParenPos())
     var cond = generateExprAST(whileExpr.GetCondExpr())
@@ -505,10 +422,7 @@ func createWhileExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createDoWhileExpr(expr: ASTFormat_Expr): Expr {
-    var doWhileExpr = match (expr.GetExprAsDoWhileExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let doWhileExpr = expr.GetExprAsDoWhileExpr() ?? throw ParseASTException()
     var doTK: Token = Token(TokenKind.DO).addPosition(doWhileExpr.GetDoPos())
     var block = generateBlock(doWhileExpr.GetBody())
     var whileTK: Token = Token(TokenKind.WHILE).addPosition(doWhileExpr.GetWhilePos())
@@ -519,19 +433,10 @@ func createDoWhileExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createLambdaExpr(lambdaExpr: ASTFormat_LambdaExpr): LambdaExpr {
-    var funcBody = match (lambdaExpr.GetBody()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let funcBody = lambdaExpr.GetBody() ?? throw ParseASTException()
     var funcParams: ArrayList<FuncParam> = generateFuncParams(funcBody)
-    var blockNode = match (funcBody.GetBody()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var base = match (lambdaExpr.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let blockNode = funcBody.GetBody() ?? throw ParseASTException()
+    let base = lambdaExpr.GetBase() ?? throw ParseASTException()
     var lCurl = Token(TokenKind.LCURL).addPosition(base.GetBegin())
     var nodes: ArrayList<Node> = ArrayList<Node>()
     var body = blockNode.GetBody()
@@ -547,18 +452,12 @@ func createLambdaExpr(lambdaExpr: ASTFormat_LambdaExpr): LambdaExpr {
 }
 
 func createLambdaExpr(expr: ASTFormat_Expr): Expr {
-    var lambdaExpr = match (expr.GetExprAsLambdaExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let lambdaExpr = expr.GetExprAsLambdaExpr() ?? throw ParseASTException()
     return createLambdaExpr(lambdaExpr)
 }
 
 func createSpawnExpr(expr: ASTFormat_Expr): Expr {
-    var spawnExpr = match (expr.GetExprAsSpawnExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let spawnExpr = expr.GetExprAsSpawnExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.SPAWN).addPosition(spawnExpr.GetSpawnPos())
     var lParen = Token()
     var rParen = Token()
@@ -572,18 +471,13 @@ func createSpawnExpr(expr: ASTFormat_Expr): Expr {
         }
         rParen = Token(TokenKind.RPAREN).addPosition(spawnExpr.GetRightParenPos())
     }
-    var task = match (generateExprAST(spawnExpr.GetTaskExpr()) as LambdaExpr) {
-        case Some(v) => v
-        case None => throw ParseASTException("The task of 'SpawnExpr' is not a 'LambdaExpr'.")
-    }
+    let task = (generateExprAST(spawnExpr.GetTaskExpr()) as LambdaExpr) ??
+        throw ParseASTException("The task of 'SpawnExpr' is not a 'LambdaExpr'.")
     return SpawnExpr(keyWord, lParen, context, rParen, task)
 }
 
 func createSynchronizedExpr(expr: ASTFormat_Expr): Expr {
-    var syncExpr = match (expr.GetExprAsSynchronizedExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let syncExpr = expr.GetExprAsSynchronizedExpr() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.SYNCHRONIZED).addPosition(syncExpr.GetSyncPos())
     var lParen = Token(TokenKind.LPAREN).addPosition(syncExpr.GetLeftParenPos())
     var mutex = generateExprAST(syncExpr.GetMutexExpr())
@@ -593,20 +487,14 @@ func createSynchronizedExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createTrailingClosureExpr(expr: ASTFormat_Expr): Expr {
-    var trailExpr = match (expr.GetExprAsTrailingClosureExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let trailExpr = expr.GetExprAsTrailingClosureExpr() ?? throw ParseASTException()
     var exprNode = generateExprAST(trailExpr.GetExpr())
     var lambdaExpr = createLambdaExpr(trailExpr.GetLambda().getOrThrow())
     return TrailingClosureExpr(exprNode, lambdaExpr)
 }
 
 func createTypeConvExpr(expr: ASTFormat_Expr): Expr {
-    var typeConvExpr = match (expr.GetExprAsTypeConvExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let typeConvExpr = expr.GetExprAsTypeConvExpr() ?? throw ParseASTException()
 
     var ty = (generateTypeAST(typeConvExpr.GetType()) as PrimitiveType).getOrThrow()
     var lParen = Token(TokenKind.LPAREN).addPosition(typeConvExpr.GetLeftParenPos())
@@ -616,10 +504,7 @@ func createTypeConvExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createForInExpr(expr: ASTFormat_Expr): Expr {
-    var forInExpr = match (expr.GetExprAsForInExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let forInExpr = expr.GetExprAsForInExpr() ?? throw ParseASTException()
     var forTk = Token(TokenKind.FOR).addPosition(getNodeBeginPos(forInExpr.GetBase()))
     var lParen = Token(TokenKind.LPAREN).addPosition(forInExpr.GetLeftParenPos())
     var pattern = generatePatternAST(forInExpr.GetPattern())
@@ -639,10 +524,7 @@ func createForInExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createPrimitiveTypeExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var primitiveTypeExpr = match (expr.GetExprAsPrimitiveTypeExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let primitiveTypeExpr = expr.GetExprAsPrimitiveTypeExpr() ?? throw ParseASTException()
     let typeKind = primitiveTypeExpr.GetKind()
     let beginPos = exprBase.GetBegin()
     var kind = Token(TokenKindHelper.getPrimitiveTypeTokenKind(typeKind)).addPosition(beginPos)
@@ -652,10 +534,7 @@ func createPrimitiveTypeExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase)
 }
 
 func createExclaveExpr(expr: ASTFormat_Expr): Expr {
-    var exclaveExpr = match (expr.GetExprAsExclaveExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let exclaveExpr = expr.GetExprAsExclaveExpr() ?? throw ParseASTException()
     var exclaveToken = Token(TokenKind.EXCLAVE).addPosition(exclaveExpr.GetExclavePos())
     var block = generateBlock(exclaveExpr.GetBody())
     var node = ExclaveExpr(exclaveToken, block)
@@ -663,10 +542,7 @@ func createExclaveExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createArrayLiteral(expr: ASTFormat_Expr): Expr {
-    var arrayLiteral = match (expr.GetExprAsArrayLit()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let arrayLiteral = expr.GetExprAsArrayLit() ?? throw ParseASTException()
     let lSquare: Token = Token(TokenKind.LSQUARE).addPosition(arrayLiteral.GetLeftCurlPos())
     let childs = arrayLiteral.GetChildren()
     var elements = ArrayList<Expr>(childs.size, {i => generateExprAST(childs[i])})
@@ -679,10 +555,7 @@ func createArrayLiteral(expr: ASTFormat_Expr): Expr {
 }
 
 func createTupleLiteral(expr: ASTFormat_Expr): Expr {
-    var tupleLiteral = match (expr.GetExprAsTupleLit()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let tupleLiteral = expr.GetExprAsTupleLit() ?? throw ParseASTException()
     let lParen: Token = Token(TokenKind.LPAREN).addPosition(tupleLiteral.GetLeftParenPos())
     let childs = tupleLiteral.GetChildren()
     var elements = ArrayList<Expr>(childs.size, {i => generateExprAST(childs[i])})
@@ -695,10 +568,7 @@ func createTupleLiteral(expr: ASTFormat_Expr): Expr {
 }
 
 func createRangeExpr(expr: ASTFormat_Expr): Expr {
-    var rangeExpr = match (expr.GetExprAsRangeExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let rangeExpr = expr.GetExprAsRangeExpr() ?? throw ParseASTException()
     var start = try {
         Some<Expr>(generateExprAST(rangeExpr.GetStartExpr()))
     } catch (e: ParseASTException) {
@@ -726,10 +596,7 @@ func createRangeExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createSubscriptExpr(expr: ASTFormat_Expr): Expr {
-    var subscriptExpr = match (expr.GetExprAsSubscriptExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let subscriptExpr = expr.GetExprAsSubscriptExpr() ?? throw ParseASTException()
     var postfixExpr = generateExprAST(subscriptExpr.GetBaseExpr())
     var lSquare: Token = Token(TokenKind.LSQUARE).addPosition(subscriptExpr.GetLeftSquarePos())
     let childs = subscriptExpr.GetIndexExprs()
@@ -739,10 +606,7 @@ func createSubscriptExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createJumpExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var jumpExpr = match (expr.GetExprAsJumpExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let jumpExpr = expr.GetExprAsJumpExpr() ?? throw ParseASTException()
     var tk = TokenKind.BREAK
     if (!jumpExpr.GetIsBreak()) {
         tk = TokenKind.CONTINUE
@@ -752,20 +616,14 @@ func createJumpExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
 }
 
 func createIncOrDecExpr(expr: ASTFormat_Expr): Expr {
-    var incOrDecExpr = match (expr.GetExprAsIncOrDecExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let incOrDecExpr = expr.GetExprAsIncOrDecExpr() ?? throw ParseASTException()
     var kind = Token(getTokenKind(incOrDecExpr.GetOperatorKind())).addPosition(incOrDecExpr.GetOperatorPos())
     var exprNode = generateExprAST(incOrDecExpr.GetExpr())
     return IncOrDecExpr(kind, exprNode)
 }
 
 func createTryExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var tryExpr = match (expr.GetExprAsTryExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let tryExpr = expr.GetExprAsTryExpr() ?? throw ParseASTException()
     var tryToken: Token = Token(TokenKind.TRY).addPosition(exprBase.GetBegin())
     let childs = tryExpr.GetResourceSpec()
     var resourceSpec = ArrayList<VarDecl>(childs.size, {i => createVarDeclNode(childs[i])})
@@ -802,10 +660,7 @@ func createTryExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
     var cbs: ArrayList<Block> = ArrayList<Block>(catchBlocks.size, {i => generateBlock(catchBlocks[i])})
     var handlers = ArrayList<Handler>(tryExpr.GetHandlers().size);
     for (item in tryExpr.GetHandlers()) {
-        var fbHandler = match (item) {
-            case Some(v) => v
-            case None => throw ParseASTException("Failed to get a handler in 'TryExpr'.")
-        }
+        let fbHandler = item ?? throw ParseASTException("Failed to get a handler in 'TryExpr'.")
         var handle_ = Token(TokenKind.HANDLE).addPosition(fbHandler.GetHandlerPos())
         var commandPattern = generatePatternAST(fbHandler.GetCommandPattern())
         var handleBlock = generateBlock(fbHandler.GetHandleBlock())
@@ -825,10 +680,7 @@ func createTryExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
 }
 
 func createQuoteExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
-    var quoteExpr = match (expr.GetExprAsQuoteExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let quoteExpr = expr.GetExprAsQuoteExpr() ?? throw ParseASTException()
     let lParen: Token = Token(TokenKind.LPAREN).addPosition(quoteExpr.GetLeftParenPos())
     let childs = quoteExpr.GetExprs()
     var elements = ArrayList<Expr>(childs.size, {i => generateExprAST(childs[i])})
@@ -838,10 +690,7 @@ func createQuoteExpr(expr: ASTFormat_Expr, exprBase: ASTFormat_NodeBase): Expr {
 }
 
 func createQuoteToken(expr: ASTFormat_Expr): Expr {
-    var tkp = match (expr.GetExprAsTokenPart()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let tkp = expr.GetExprAsTokenPart() ?? throw ParseASTException()
     var tks = Tokens()
     for (tk in tkp.GetTokens()) {
         match (tk) {
@@ -870,14 +719,8 @@ func createWildcardExpr(exprBase: ASTFormat_NodeBase): Expr {
 }
 
 func createArrayExpr(expr: ASTFormat_Expr): Expr {
-    var arrayExpr = match (expr.GetExprAsArrayExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var ty = match (generateTypeAST(arrayExpr.GetType()) as VArrayType) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let arrayExpr = expr.GetExprAsArrayExpr() ?? throw ParseASTException()
+    let ty = (generateTypeAST(arrayExpr.GetType()) as VArrayType) ?? throw ParseASTException()
     var lParen: Token = Token(TokenKind.LPAREN).addPosition(arrayExpr.GetLeftParenPos())
     var args: ArrayList<Argument> = ArrayList<Argument>()
     for (arg in arrayExpr.GetArgs()) {
@@ -888,12 +731,7 @@ func createArrayExpr(expr: ASTFormat_Expr): Expr {
 }
 
 func createMacroExpandExpr(expr: ASTFormat_Expr) {
-    var me = match (expr.GetExprAsMacroExpandExpr()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the 'MacroExpandExpr' node.")
-    }
-    return match (createMacroExpand(me.GetInvocation()) as Expr) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to create the 'MacroExpandExpr' node.")
-    }
+    let me = expr.GetExprAsMacroExpandExpr() ?? throw ParseASTException("Failed to get the 'MacroExpandExpr' node.")
+    return (createMacroExpand(me.GetInvocation()) as Expr) ??
+        throw ParseASTException("Failed to create the 'MacroExpandExpr' node.")
 }

@@ -19,26 +19,20 @@ public func parseDecl(input: Tokens, astKind!: String = ""): Decl {
                 parse(
                     input,
                     {
-                        p: CPointer<UInt8> => return CJ_AST_ParsePrimaryConstructor(match (MACRO_OBJECT.get()) {
-                            case Some(ptr) => ptr
-                            case None => CPointer<Unit>()
-                        }, p)
+                        p: CPointer<UInt8> =>
+                            CJ_AST_ParsePrimaryConstructor(MACRO_OBJECT.get() ?? CPointer<Unit>(), p)
                     }
                 )
             }
             case "PropMemberDecl" => unsafe {
                 parse(input, {
-                    p: CPointer<UInt8> => return CJ_AST_ParsePropMemberDecl(match (MACRO_OBJECT.get()) {
-                        case Some(ptr) => ptr
-                        case None => CPointer<Unit>()
-                    }, p)
+                    p: CPointer<UInt8> =>
+                        CJ_AST_ParsePropMemberDecl(MACRO_OBJECT.get() ?? CPointer<Unit>(), p)
                 })
             }
             case _ => unsafe { parse(input, {
-                p: CPointer<UInt8> => return CJ_AST_ParseDecl(match (MACRO_OBJECT.get()) {
-                    case Some(ptr) => ptr
-                    case None => CPointer<Unit>()
-                }, p, CPointer<Int64>())
+                p: CPointer<UInt8> =>
+                    CJ_AST_ParseDecl(MACRO_OBJECT.get() ?? CPointer<Unit>(), p, CPointer<Int64>())
             }) }
         }
     } catch (e: Exception) {
@@ -109,18 +103,9 @@ func parseFuncParam(input: Tokens): FuncParam {
 }
 
 func generateDeclAST(declNode: Option<ASTFormat_Decl>): Decl {
-    var decl = match (declNode) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var declBase = match (decl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var nodeBase = match (declBase.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let decl = declNode ?? throw ParseASTException()
+    let declBase = decl.GetBase() ?? throw ParseASTException()
+    let nodeBase = declBase.GetBase() ?? throw ParseASTException()
     var astKind: String = nodeBase.GetAstKind()
     var astNode = match (astKind) {
         case "main_decl" => createMainDecl(decl, createDeclBase(Token(TokenKind.MAIN), declBase))
@@ -198,10 +183,7 @@ func generateGenericInfo(generic: Option<ASTFormat_Generic>) {
 }
 
 func createClassDecl(decl: ASTFormat_Decl, declNode: Decl): ClassDecl {
-    var classDecl = match (decl.GetDeclAsClassDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let classDecl = decl.GetDeclAsClassDecl() ?? throw ParseASTException()
     var up: Token = Token()
     if (isValidPosition(classDecl.GetUpperBoundPos())) {
         up = Token(TokenKind.UPPERBOUND).addPosition(classDecl.GetUpperBoundPos())
@@ -216,10 +198,7 @@ func createClassDecl(decl: ASTFormat_Decl, declNode: Decl): ClassDecl {
             case _ => ()
         }
     }
-    var classbody = match (classDecl.GetBody()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let classbody = classDecl.GetBody() ?? throw ParseASTException()
     var lcurl: Token = Token(TokenKind.LCURL).addPosition(classbody.GetLeftCurlPos())
     let declSrc = classbody.GetDecls()
     var declList = ArrayList<Decl>(declSrc.size, {i => generateDeclAST(declSrc[i])})
@@ -228,10 +207,7 @@ func createClassDecl(decl: ASTFormat_Decl, declNode: Decl): ClassDecl {
 }
 
 func createStrucDecl(decl: ASTFormat_Decl, declNode: Decl): StructDecl {
-    var strucDecl = match (decl.GetDeclAsStructDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let strucDecl = decl.GetDeclAsStructDecl() ?? throw ParseASTException()
     var up: Token = Token()
     if (isValidPosition(strucDecl.GetUpperBoundPos())) {
         up = Token(TokenKind.UPPERBOUND).addPosition(strucDecl.GetUpperBoundPos())
@@ -246,10 +222,7 @@ func createStrucDecl(decl: ASTFormat_Decl, declNode: Decl): StructDecl {
             case _ => ()
         }
     }
-    var structbody = match (strucDecl.GetBody()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let structbody = strucDecl.GetBody() ?? throw ParseASTException()
     var lcurl: Token = Token(TokenKind.LCURL).addPosition(structbody.GetLeftCurlPos())
     let declSrc = structbody.GetDecls()
     var declList = ArrayList<Decl>(declSrc.size, {i => generateDeclAST(declSrc[i])})
@@ -258,10 +231,7 @@ func createStrucDecl(decl: ASTFormat_Decl, declNode: Decl): StructDecl {
 }
 
 func createInterfaceDecl(decl: ASTFormat_Decl, declNode: Decl): InterfaceDecl {
-    var interfaceDecl = match (decl.GetDeclAsInterfaceDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let interfaceDecl = decl.GetDeclAsInterfaceDecl() ?? throw ParseASTException()
     var up: Token = Token()
     if (isValidPosition(interfaceDecl.GetUpperBoundPos())) {
         up = Token(TokenKind.UPPERBOUND).addPosition(interfaceDecl.GetUpperBoundPos())
@@ -276,10 +246,7 @@ func createInterfaceDecl(decl: ASTFormat_Decl, declNode: Decl): InterfaceDecl {
             case _ => ()
         }
     }
-    var interfacebody = match (interfaceDecl.GetBody()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let interfacebody = interfaceDecl.GetBody() ?? throw ParseASTException()
     var lcurl: Token = Token(TokenKind.LCURL).addPosition(interfacebody.GetLeftCurlPos())
     let declSrc = interfacebody.GetDecls()
     var declList = ArrayList<Decl>(declSrc.size, {i => generateDeclAST(declSrc[i])})
@@ -288,10 +255,7 @@ func createInterfaceDecl(decl: ASTFormat_Decl, declNode: Decl): InterfaceDecl {
 }
 
 func createEnumDecl(decl: ASTFormat_Decl, declNode: Decl): EnumDecl {
-    var em = match (decl.GetDeclAsEnumDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let em = decl.GetDeclAsEnumDecl() ?? throw ParseASTException()
     var up: Token = Token()
     if (isValidPosition(em.GetUpperBoundPos())) {
         up = Token(TokenKind.UPPERBOUND).addPosition(em.GetUpperBoundPos())
@@ -324,10 +288,7 @@ func createEnumDecl(decl: ASTFormat_Decl, declNode: Decl): EnumDecl {
 }
 
 func createExtendDecl(decl: ASTFormat_Decl, declNode: Decl): ExtendDecl {
-    var ed = match (decl.GetDeclAsExtendDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let ed = decl.GetDeclAsExtendDecl() ?? throw ParseASTException()
     var extendTy = match (ed.GetExtendedType()) {
         case Some(v) => generateTypeAST(v)
         case None => throw ParseASTException()
@@ -354,10 +315,7 @@ func createExtendDecl(decl: ASTFormat_Decl, declNode: Decl): ExtendDecl {
 }
 
 func createFuncDecl(decl: ASTFormat_Decl, declBase: ASTFormat_DeclBase): Decl {
-    var fd = match (decl.GetDeclAsFuncDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let fd = decl.GetDeclAsFuncDecl() ?? throw ParseASTException()
     let declNode = if (fd.GetIsGetter() || fd.GetIsSetter()) {
         createDeclBase(Token(), declBase)
     } else {
@@ -375,10 +333,7 @@ func createFuncParam(decl: ASTFormat_Decl): Decl {
 }
 
 func createThisParamDecl(decl: ASTFormat_Decl): Decl {
-    var tp = match (decl.GetDeclAsThisParam()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let tp = decl.GetDeclAsThisParam() ?? throw ParseASTException()
     var thisTok = Token(TokenKind.THIS).addPosition(tp.GetThisPos())
     var modal = createModalInfo(tp.GetModal())
     var comma = Token()
@@ -389,44 +344,28 @@ func createThisParamDecl(decl: ASTFormat_Decl): Decl {
 }
 
 func createMacroExpandParam(decl: ASTFormat_Decl): Decl {
-    let pm = match (decl.GetDeclAsMacroExpandParam()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    return match (createMacroExpand(pm.GetInvocation(), isDecl: false, isFuncParam: true) as FuncParam) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to create the 'MacroExpandParam' node.")
-    }
+    let pm = decl.GetDeclAsMacroExpandParam() ?? throw ParseASTException()
+    return (createMacroExpand(pm.GetInvocation(), isDecl: false, isFuncParam: true) as FuncParam) ??
+        throw ParseASTException("Failed to create the 'MacroExpandParam' node.")
 }
 
 func createFuncParam(param: Option<ASTFormat_FuncParam>, index: Int64, length: Int64): FuncParam {
-    var pm = match (param) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let pm = param ?? throw ParseASTException()
     var astKind = pm.GetNodeBase().getOrThrow().GetAstKind()
     if (astKind == "macro_expand_param") {
         let declBase = pm.GetBase().getOrThrow().GetBase().getOrThrow()
         let annoSrc = declBase.GetAnnotations()
         var annos: ArrayList<Annotation> = ArrayList<Annotation>(annoSrc.size, {i => createAnnotation(annoSrc[i])})
-        var mep = match (pm.GetMacroParamAsMacroExpandParam()) {
-            case Some(v) => v
-            case None => throw ParseASTException("Failed to get the 'MacroExpandParam' node.")
-        }
+        let mep = pm.GetMacroParamAsMacroExpandParam() ??
+            throw ParseASTException("Failed to get the 'MacroExpandParam' node.")
         return match (createMacroExpand(mep.GetInvocation(), isDecl: false, isFuncParam: true) as FuncParam) {
             case Some(v) => v.annotations.add(all: annos, at: 0)
                             v
             case None => throw ParseASTException("Failed to create the 'MacroExpandParam' node.")
         }
     }
-    var varDecl = match (pm.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var declBase = match (varDecl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let varDecl = pm.GetBase() ?? throw ParseASTException()
+    let declBase = varDecl.GetBase() ?? throw ParseASTException()
     var keyTk = Token()
     if (pm.GetHasLetOrVar()) {
         if (varDecl.GetIsVar()) {
@@ -480,14 +419,8 @@ func generateFuncParams(funcBody: ASTFormat_FuncBody): ArrayList<FuncParam> {
 }
 
 func createThisParam(paramList: ?ASTFormat_FuncParamList): ?ThisParam {
-    var pl = match (paramList) {
-        case Some(v) => v
-        case None => return None<ThisParam>
-    }
-    var tp = match (pl.GetThisParam()) {
-        case Some(v) => v
-        case None => return None<ThisParam>
-    }
+    let pl = paramList ?? return None<ThisParam>
+    let tp = pl.GetThisParam() ?? return None<ThisParam>
     var thisTok = Token(TokenKind.THIS).addPosition(tp.GetThisPos())
     var modal = createModalInfo(tp.GetModal())
     var comma = Token()
@@ -498,16 +431,10 @@ func createThisParam(paramList: ?ASTFormat_FuncParamList): ?ThisParam {
 }
 
 func generateCommonFuncDecl(funcDecl: ?ASTFormat_FuncDecl, declNode: Decl) {
-    var fd = match (funcDecl) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let fd = funcDecl ?? throw ParseASTException()
     var (funcParams, colon, ty, block, lParen, rParen) = createFuncBody(fd.GetFuncBody())
     var funcDeclNode = FuncDecl(declNode, lParen, funcParams, rParen, colon, ty, block)
-    var fb = match (fd.GetFuncBody()) {
-        case Some(v) => v
-        case None => ASTFormat_FuncBody(Array<UInt8>(0, repeat: 0), 0)
-    }
+    let fb = fd.GetFuncBody() ?? ASTFormat_FuncBody(Array<UInt8>(0, repeat: 0), 0)
     var (param, constraint, commaPos, isGeneric) = generateGenericInfo(fb.GetGeneric())
     match (param) {
         case Some(v) => funcDeclNode.genericParam = v
@@ -526,10 +453,7 @@ func generateCommonFuncDecl(funcDecl: ?ASTFormat_FuncDecl, declNode: Decl) {
 }
 
 func createFuncBody(funcBody: Option<ASTFormat_FuncBody>) {
-    var fb = match (funcBody) {
-        case Some(v) => v
-        case None => ASTFormat_FuncBody(Array<UInt8>(0, repeat: 0), 0)
-    }
+    let fb = funcBody ?? ASTFormat_FuncBody(Array<UInt8>(0, repeat: 0), 0)
     // create function parameters
     var funcParams: ArrayList<FuncParam> = generateFuncParams(fb)
     var colon = Token()
@@ -568,41 +492,26 @@ func createFuncBody(funcBody: Option<ASTFormat_FuncBody>) {
 }
 
 func createMainDecl(decl: ASTFormat_Decl, declNode: Decl): MainDecl {
-    var md = match (decl.GetDeclAsMainDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let md = decl.GetDeclAsMainDecl() ?? throw ParseASTException()
     var (funcParams, colon, ty, block, lParen, rParen) = createFuncBody(md.GetFuncBody())
     return MainDecl(declNode, lParen, funcParams, rParen, colon, ty, block)
 }
 
 func createMacroDecl(decl: ASTFormat_Decl, declNode: Decl): MacroDecl {
-    var mod = match (decl.GetDeclAsMacroDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let mod = decl.GetDeclAsMacroDecl() ?? throw ParseASTException()
     var (funcParams, colon, ty, block, lParen, rParen) = createFuncBody(mod.GetFuncBody())
     return MacroDecl(declNode, lParen, funcParams, rParen, colon, ty, block)
 }
 
 func createPrimaryCtorDecl(decl: ASTFormat_Decl, declNode: Decl): PrimaryCtorDecl {
-    var pcd = match (decl.GetDeclAsPrimaryCtorDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let pcd = decl.GetDeclAsPrimaryCtorDecl() ?? throw ParseASTException()
     var (funcParams, _, _, block, lParen, rParen) = createFuncBody(pcd.GetFuncBody())
     return PrimaryCtorDecl(declNode, lParen, funcParams, rParen, block)
 }
 
 func createVarDeclNode(decl: Option<ASTFormat_VarDecl>): VarDecl {
-    var varDecl = match (decl) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var declBase = match (varDecl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let varDecl = decl ?? throw ParseASTException()
+    let declBase = varDecl.GetBase() ?? throw ParseASTException()
     var colon = Token()
     var ty = try {
         var declTy = generateTypeAST(varDecl.GetType())
@@ -639,14 +548,8 @@ func createVarDecl(decl: ASTFormat_Decl): Decl {
 }
 
 func createVarWithPatternDecl(decl: ASTFormat_Decl): Decl {
-    var varWithPattern = match (decl.GetDeclAsVarWithPatternDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var declBase = match (varWithPattern.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let varWithPattern = decl.GetDeclAsVarWithPatternDecl() ?? throw ParseASTException()
+    let declBase = varWithPattern.GetBase() ?? throw ParseASTException()
     var pattern = Some<Pattern>(generatePatternAST(varWithPattern.GetPattern()))
     var colon = Token()
     var ty = try {
@@ -676,18 +579,9 @@ func createVarWithPatternDecl(decl: ASTFormat_Decl): Decl {
 }
 
 func createPropDecl(decl: ASTFormat_Decl) {
-    var propDecl = match (decl.GetDeclAsPropDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var varDecl = match (propDecl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var declBase = match (varDecl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let propDecl = decl.GetDeclAsPropDecl() ?? throw ParseASTException()
+    let varDecl = propDecl.GetBase() ?? throw ParseASTException()
+    let declBase = varDecl.GetBase() ?? throw ParseASTException()
     var colon = Token(TokenKind.COLON).addPosition(propDecl.GetColonPos())
     var ty = generateTypeAST(varDecl.GetType())
     var lCurl = Token(TokenKind.LCURL).addPosition(propDecl.GetLeftCurlPos())
@@ -715,10 +609,7 @@ func createPropDecl(decl: ASTFormat_Decl) {
 }
 
 func createTypeAliasDecl(decl: ASTFormat_Decl, declBase: ASTFormat_DeclBase) {
-    var typeAliasDecl = match (decl.GetDeclAsTypeAliasDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let typeAliasDecl = decl.GetDeclAsTypeAliasDecl() ?? throw ParseASTException()
     var keyWord = Token(TokenKind.TYPE).addPosition(declBase.GetKeywordPos())
     var assign: Token = Token(TokenKind.ASSIGN).addPosition(typeAliasDecl.GetAssignPos())
     var ty = generateTypeAST(typeAliasDecl.GetType())
@@ -729,10 +620,7 @@ func createMacroExpandDecl(decl: ASTFormat_Decl) {
     var declBase = decl.GetBase().getOrThrow()
     let annoSrc = declBase.GetAnnotations()
     var annos: ArrayList<Annotation> = ArrayList<Annotation>(annoSrc.size, {i => createAnnotation(annoSrc[i])})
-    var me = match (decl.GetDeclAsMacroExpandDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the 'MacroExpandDecl' node.")
-    }
+    let me = decl.GetDeclAsMacroExpandDecl() ?? throw ParseASTException("Failed to get the 'MacroExpandDecl' node.")
     return match (createMacroExpand(me.GetInvocation(), isDecl: true) as Decl) {
         case Some(v) => v.annotations.add(all: annos, at: 0)
                         v

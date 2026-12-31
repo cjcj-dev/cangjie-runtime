@@ -87,10 +87,8 @@ public func parseProgram(input: Tokens): Program {
     let node = unsafe {
         try {
             parse(input, {
-                p: CPointer<UInt8> => return CJ_AST_ParseTopLevel(match (MACRO_OBJECT.get()) {
-                    case Some(ptr) => ptr
-                    case None => CPointer<Unit>()
-                }, p)
+                p: CPointer<UInt8> =>
+                    CJ_AST_ParseTopLevel(MACRO_OBJECT.get() ?? CPointer<Unit>(), p)
             })
         } catch (e: Exception) {
             throw ParseASTException("Failed to parse program.")
@@ -109,14 +107,8 @@ func addPositionInfo(node: Node, nodeBase: ASTFormat_NodeBase) {
 }
 
 func generateNode(n: Option<ASTFormat_Node>): Node {
-    var node = match (n) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var nodeBase = match (node.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let node = n ?? throw ParseASTException()
+    let nodeBase = node.GetBase() ?? throw ParseASTException()
     var astKind: String = nodeBase.GetAstKind()
     if (EXPR_LIST.contains(astKind)) {
         return generateExprAST(node.GetRootAsExpr())
@@ -223,10 +215,7 @@ func escapeQuotedStringBody(s: String): String {
 // @throws ParseASTException if the annotation is missing, or if the annotation
 // identifier is not a valid identifier.
 func createAnnotation(anno: Option<ASTFormat_Annotation>): Annotation {
-    var annotation = match (anno) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let annotation = anno ?? throw ParseASTException()
     let atKind = if (annotation.GetIsCompileTimeVisible()) {
         TokenKind.AT_EXCL
     } else {
@@ -279,23 +268,14 @@ func createAnnotation(anno: Option<ASTFormat_Annotation>): Annotation {
 }
 
 func createModifier(modifier: Option<ASTFormat_Modifier>): Modifier {
-    var mod = match (modifier) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let mod = modifier ?? throw ParseASTException()
     var kind = Token(getTokenKind(mod.GetKind())).addPosition(getNodeBeginPos(mod.GetBase()))
     return Modifier(kind)
 }
 
 func createArgument(arg: Option<ASTFormat_FuncArg>): Argument {
-    var argument = match (arg) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var nodeBase = match (argument.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let argument = arg ?? throw ParseASTException()
+    let nodeBase = argument.GetBase() ?? throw ParseASTException()
     var inout_: Token = Token()
     if (argument.GetWithInout()) {
         inout_ = Token(TokenKind.INOUT).addPosition(nodeBase.GetBegin())
@@ -316,10 +296,7 @@ func createArgument(arg: Option<ASTFormat_FuncArg>): Argument {
 }
 
 func generateGenericParamTk(gp: Option<ASTFormat_GenericParamDecl>): (Token, Token) {
-    var genericParam = match (gp) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let genericParam = gp ?? throw ParseASTException()
     var ident = match (genericParam.GetBase()) {
         case Some(v) => createIdentToken(v.GetIdentifier()).addPosition(v.GetIdentifierPos())
         case None => throw ParseASTException()
@@ -332,10 +309,7 @@ func generateGenericParamTk(gp: Option<ASTFormat_GenericParamDecl>): (Token, Tok
 }
 
 func createGenericParam(gic: Option<ASTFormat_Generic>): Option<GenericParam> {
-    var generic = match (gic) {
-        case Some(v) => v
-        case None => return None
-    }
+    let generic = gic ?? return None
     if (generic.GetTypeParameters().isEmpty()) {
         return None
     }
@@ -360,10 +334,7 @@ func createGenericParam(gic: Option<ASTFormat_Generic>): Option<GenericParam> {
 }
 
 func createGenericConstraint(flag: Bool, cons: Option<ASTFormat_GenericConstraint>): GenericConstraint {
-    var constraint = match (cons) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let constraint = cons ?? throw ParseASTException()
     var keyword = Token()
     if (flag) {
         keyword = Token(TokenKind.WHERE).addPosition(constraint.GetWherePos())
@@ -383,10 +354,7 @@ func createGenericConstraint(flag: Bool, cons: Option<ASTFormat_GenericConstrain
 
 func createMacroExpand(nodeInvocation: Option<ASTFormat_MacroInvocation>, isDecl!: Bool = false,
     isFuncParam!: Bool = false): Node {
-    var invocation = match (nodeInvocation) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let invocation = nodeInvocation ?? throw ParseASTException()
     var pos = invocation.GetAtPos()
     var key = Token(TokenKind.AT).addPosition(pos)
     var packageIdentifier: Token = createQualifiedIdentToken(invocation.GetFullName()).addPosition(
@@ -656,10 +624,7 @@ func createImportContent(content: Option<ASTFormat_ImportContent>): ImportConten
 }
 
 func createImportList(imports: Option<ASTFormat_ImportSpec>): ImportList {
-    var imp = match (imports) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let imp = imports ?? throw ParseASTException()
     let kind = match (imp.GetReExport()) {
         case ReExportKind_REEXPORT_PUBLIC => TokenKind.PUBLIC
         case ReExportKind_REEXPORT_PROTECTED => TokenKind.PROTECTED
@@ -682,10 +647,7 @@ func createImportList(imports: Option<ASTFormat_ImportSpec>): ImportList {
 }
 
 func createProgram(file: Option<ASTFormat_File>): Program {
-    var f = match (file) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let f = file ?? throw ParseASTException()
     var ftrDirective: Option<FeaturesDirective> = createFeatureHeader(f.GetFeature())
     var pkgHeader: PackageHeader = createPackageHeader(f.GetPackage())
     let importSrc = f.GetImports()
@@ -696,18 +658,9 @@ func createProgram(file: Option<ASTFormat_File>): Program {
 }
 
 func createConstructor(decl: Option<ASTFormat_Decl>): Constructor {
-    var d = match (decl) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var db = match (d.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
-    var nb = match (db.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException()
-    }
+    let d = decl ?? throw ParseASTException()
+    let db = d.GetBase() ?? throw ParseASTException()
+    let nb = db.GetBase() ?? throw ParseASTException()
     var astKind: String = nb.GetAstKind()
     var annos: ArrayList<Annotation> = ArrayList<Annotation>()
     if (astKind == "macro_expand_decl") {

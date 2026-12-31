@@ -15,10 +15,8 @@ public func parsePattern(input: Tokens): Pattern {
     let node = unsafe {
         try {
             parse(input, {
-                p: CPointer<UInt8> => return CJ_AST_ParsePattern(match (MACRO_OBJECT.get()) {
-                    case Some(ptr) => ptr
-                    case None => CPointer<Unit>()
-                }, p, CPointer<Int64>())
+                p: CPointer<UInt8> =>
+                    CJ_AST_ParsePattern(MACRO_OBJECT.get() ?? CPointer<Unit>(), p, CPointer<Int64>())
             })
         } catch (e: Exception) {
             throw ParseASTException("Failed to parse pattern.")
@@ -37,10 +35,7 @@ public func parsePatternFragment(input: Tokens, startFrom!: Int64 = 0): (Pattern
                 startFrom,
                 {
                     p: CPointer<UInt8>, sizeRef: CPointer<Int64> => return CJ_AST_ParsePattern(
-                        match (MACRO_OBJECT.get()) {
-                            case Some(ptr) => ptr
-                            case None => CPointer<Unit>()
-                        }, p, sizeRef)
+                        MACRO_OBJECT.get() ?? CPointer<Unit>(), p, sizeRef)
                 }
             )
         } catch (e: Exception) {
@@ -52,14 +47,8 @@ public func parsePatternFragment(input: Tokens, startFrom!: Int64 = 0): (Pattern
 }
 
 func generatePatternAST(patternNode: Option<ASTFormat_Pattern>): Pattern {
-    var pattern = match (patternNode) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the pattern node.")
-    }
-    var nodeBase = match (pattern.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Pattern node has no base information.")
-    }
+    let pattern = patternNode ?? throw ParseASTException("Failed to get the pattern node.")
+    let nodeBase = pattern.GetBase() ?? throw ParseASTException("Pattern node has no base information.")
     var astKind: String = nodeBase.GetAstKind()
     var astNode = match (astKind) {
         case "var_pattern" => createVarPattern(pattern)
@@ -78,32 +67,19 @@ func generatePatternAST(patternNode: Option<ASTFormat_Pattern>): Pattern {
 }
 
 func createVarPattern(pattern: ASTFormat_Pattern): VarPattern {
-    var varPattern = match (pattern.GetPatternAsVarPattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the var pattern.")
-    }
-    var varDecl = match (varPattern.GetVarDecl()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the var declaration.")
-    }
-    var declBase = match (varDecl.GetBase()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the base of the var declaration.")
-    }
+    let varPattern = pattern.GetPatternAsVarPattern() ?? throw ParseASTException("Failed to get the var pattern.")
+    let varDecl = varPattern.GetVarDecl() ?? throw ParseASTException("Failed to get the var declaration.")
+    let declBase = varDecl.GetBase() ?? throw ParseASTException("Failed to get the base of the var declaration.")
     var indentifier = createIdentToken(declBase.GetIdentifier()).addPosition(declBase.GetIdentifierPos())
     return VarPattern(indentifier)
 }
 
 func createConstPattern(pattern: ASTFormat_Pattern): ConstPattern {
-    var constPattern = match (pattern.GetPatternAsConstPattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the constant pattern.")
-    }
+    let constPattern = pattern.GetPatternAsConstPattern() ??
+        throw ParseASTException("Failed to get the constant pattern.")
     var exprNode = generateExprAST(constPattern.GetLiteral())
-    var litConstExpr = match (exprNode as LitConstExpr) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the constant literal expression.")
-    }
+    let litConstExpr = (exprNode as LitConstExpr) ??
+        throw ParseASTException("Failed to get the constant literal expression.")
     return ConstPattern(litConstExpr)
 }
 
@@ -113,20 +89,16 @@ func createWildcardPattern(_: ASTFormat_Pattern, pos: ASTFormat_Position): Wildc
 }
 
 func createVarOrEnumPattern(pattern: ASTFormat_Pattern, pos: ASTFormat_Position): VarOrEnumPattern {
-    var varOrEnumPattern = match (pattern.GetPatternAsVarOrEnumPattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the var or enum pattern.")
-    }
+    let varOrEnumPattern = pattern.GetPatternAsVarOrEnumPattern() ??
+        throw ParseASTException("Failed to get the var or enum pattern.")
     var identifier = createIdentToken(varOrEnumPattern.GetIdentifier()).addPosition(pos)
     /* Need to support? generatePatternAST(varOrEnumPattern.GetPattern()) */
     return VarOrEnumPattern(identifier)
 }
 
 func createExceptTypePattern(pattern: ASTFormat_Pattern): ExceptTypePattern {
-    var exceptTypePattern = match (pattern.GetPatternAsExceptTypePattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the except type pattern.")
-    }
+    let exceptTypePattern = pattern.GetPatternAsExceptTypePattern() ??
+        throw ParseASTException("Failed to get the except type pattern.")
     var p = generatePatternAST(exceptTypePattern.GetPattern())
     var colon: Token = Token(TokenKind.COLON).addPosition(exceptTypePattern.GetColonPos())
     let typeSrc = exceptTypePattern.GetTypes()
@@ -139,10 +111,8 @@ func createExceptTypePattern(pattern: ASTFormat_Pattern): ExceptTypePattern {
 }
 
 func createCommandTypePattern(pattern: ASTFormat_Pattern): CommandTypePattern {
-    var commandTypePattern = match (pattern.GetPatternAsCommandTypePattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the command type pattern.")
-    }
+    let commandTypePattern = pattern.GetPatternAsCommandTypePattern() ??
+        throw ParseASTException("Failed to get the command type pattern.")
     var p = generatePatternAST(commandTypePattern.GetPattern())
     var colon: Token = Token(TokenKind.COLON).addPosition(commandTypePattern.GetColonPos())
     let typeSrc = commandTypePattern.GetTypes()
@@ -155,10 +125,7 @@ func createCommandTypePattern(pattern: ASTFormat_Pattern): CommandTypePattern {
 }
 
 func createTypePattern(pattern: ASTFormat_Pattern): TypePattern {
-    var typePattern = match (pattern.GetPatternAsTypePattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the type pattern.")
-    }
+    let typePattern = pattern.GetPatternAsTypePattern() ?? throw ParseASTException("Failed to get the type pattern.")
     var p = generatePatternAST(typePattern.GetPattern())
     var colon: Token = Token(TokenKind.COLON).addPosition(typePattern.GetColonPos())
     var ty: TypeNode = generateTypeAST(typePattern.GetType())
@@ -166,10 +133,7 @@ func createTypePattern(pattern: ASTFormat_Pattern): TypePattern {
 }
 
 func createEnumPattern(pattern: ASTFormat_Pattern): EnumPattern {
-    var enumPattern = match (pattern.GetPatternAsEnumPattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the enum pattern.")
-    }
+    let enumPattern = pattern.GetPatternAsEnumPattern() ?? throw ParseASTException("Failed to get the enum pattern.")
     var exprNode = match (enumPattern.GetRef()) {
         case Some(v) => generateExprAST(v)
         case None => throw ParseASTException("Constructor of 'EnumPattern' is not a 'RefExpr'.")
@@ -186,10 +150,8 @@ func createEnumPattern(pattern: ASTFormat_Pattern): EnumPattern {
 }
 
 func createTuplePattern(pattern: ASTFormat_Pattern): TuplePattern {
-    var tuplePattern = match (pattern.GetPatternAsTuplePattern()) {
-        case Some(v) => v
-        case None => throw ParseASTException("Failed to get the tuple pattern.")
-    }
+    let tuplePattern = pattern.GetPatternAsTuplePattern() ??
+        throw ParseASTException("Failed to get the tuple pattern.")
     var lParen: Token = Token(TokenKind.LPAREN).addPosition(tuplePattern.GetLeftParenPos())
     let patSrc = tuplePattern.GetPatterns()
     var patterns: ArrayList<Pattern> = ArrayList<Pattern>(patSrc.size, {i => generatePatternAST(patSrc[i])})
