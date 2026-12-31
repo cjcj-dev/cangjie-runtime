@@ -221,16 +221,7 @@ public open class Process {
         stdErr!: ProcessRedirect = Inherit,
         timeout!: ?Duration = None
     ): Int64 {
-        let subProcess: SubProcess = start(command, arguments, workingDirectory: workingDirectory,
-            environment: environment, stdIn: stdIn, stdOut: stdOut, stdErr: stdErr)
-        try {
-            return subProcess.wait(timeout: timeout)
-        } catch (e: TimeoutException) {
-            // Only a local reference is held here, so after the timeout the
-            // child would otherwise never be reaped on Unix.
-            reapSubProcessAfterTimeout(subProcess)
-            throw e
-        }
+        return executeImpl(command, arguments, workingDirectory, environment, stdIn, stdOut, stdErr, timeout)
     }
 
     /**
@@ -247,9 +238,7 @@ public open class Process {
         stdOut!: ProcessRedirect = Pipe,
         stdErr!: ProcessRedirect = Pipe
     ): (Int64, Array<Byte>, Array<Byte>) {
-        let subProcess: SubProcess = start(command, arguments, workingDirectory: workingDirectory,
-            environment: environment, stdIn: stdIn, stdOut: stdOut, stdErr: stdErr)
-        return subProcess.waitOutput()
+        return executeWithOutputImpl(command, arguments, workingDirectory, environment, stdIn, stdOut, stdErr)
     }
 
     /**
@@ -1333,9 +1322,12 @@ private func executeImpl(
     try {
         return subProcess.wait(timeout: timeout)
     } catch (e: TimeoutException) {
-        // Only a local reference is held here, so after the timeout the child
-        // would otherwise never be reaped on Unix.
-        reapSubProcessAfterTimeout(subProcess)
+        // Only this call owns the child. Release its pipes even if reaping fails.
+        try {
+            reapSubProcessAfterTimeout(subProcess)
+        } finally {
+            subProcess.closeStdStream()
+        }
         throw e
     }
 }
@@ -1383,5 +1375,8 @@ private func executeWithOutputImpl(
 ): (Int64, Array<Byte>, Array<Byte>) {
     let subProcess = launch(command, arguments, workingDirectory: workingDirectory, environment: environment,
         stdIn: stdIn, stdOut: stdOut, stdErr: stdErr)
+    // Capture exposes no stdin writer. Send EOF before waiting for a child
+    // that may keep stdout or stderr open until it finishes reading stdin.
+    closeStdInPipe(subProcess.stdInPipe)
     subProcess.waitOutput()
 }

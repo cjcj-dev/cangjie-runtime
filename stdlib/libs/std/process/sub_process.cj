@@ -201,13 +201,8 @@ private func subProcessWait(process: SubProcess, timeout: ?Duration): Int64 {
     return exitCode
 }
 
-// Best-effort reclamation for a SubProcess whose timed wait just expired while
-// the caller only holds a local reference (Process.execute / Process.run). Once
-// the TimeoutException propagates, the instance is unreachable and nobody will
-// ever call waitpid() on the child again, so on Unix it would stay a zombie
-// forever. Spawn a detached reaper that blocks until the child exits and then
-// discards the status. Because the instance is unreachable, this cannot steal
-// the exit status from a later wait() on the same object.
+// Only execute() and Process.run() abandon their child on timeout. A caller
+// holding a SubProcess can still use its pipes and wait again.
 @When[os == "Windows"]
 func reapSubProcessAfterTimeout(process: SubProcess): Unit {
     // Windows process handles do not create zombies, but execute() still must
@@ -283,17 +278,22 @@ private func subProcessWaitOutput(process: SubProcess): (Int64, Array<Byte>, Arr
     return (exitCode, outArr, errArr)
 }
 
-private func subProcessCloseStdStream(process: SubProcess): Unit {
-    synchronized(process._stdStreamMutex) {
-        if (let Some(stdInStream) <- (process._stdIn as ProcessOutputStream)) {
-            if (let Some(stdInPipeOutputStream) <- (stdInStream.outputStream as PipeOutputStream)) {
-                try {
-                    stdInPipeOutputStream.close()
-                } finally {
-                    stdInStream.outputStream = NullProcessStream()
-                }
+// The caller owns the process exclusively or holds its stream mutex.
+func closeStdInPipe(stream: OutputStream): Unit {
+    if (let Some(stdInStream) <- (stream as ProcessOutputStream)) {
+        if (let Some(stdInPipeOutputStream) <- (stdInStream.outputStream as PipeOutputStream)) {
+            try {
+                stdInPipeOutputStream.close()
+            } finally {
+                stdInStream.outputStream = NullProcessStream()
             }
         }
+    }
+}
+
+private func subProcessCloseStdStream(process: SubProcess): Unit {
+    synchronized(process._stdStreamMutex) {
+        closeStdInPipe(process._stdIn)
 
         if (let Some(stdOutStream) <- (process._stdOut as ProcessInputStream)) {
             if (let Some(stdOutPipeInputStream) <- (stdOutStream.inputStream as PipeInputStream)) {
