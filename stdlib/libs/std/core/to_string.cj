@@ -29,26 +29,52 @@ public interface ToString {
     }
 }
 
+// Complete the byte range and the negative two-digit range with immutable
+// triples. Slices of these constants require no per-conversion storage.
+const BYTE_TRIPLES: String = "100101102103104105106107108109110111112113114115116117118119120121122123124125126127128129" +
+    "130131132133134135136137138139140141142143144145146147148149150151152153154155156157158159" +
+    "160161162163164165166167168169170171172173174175176177178179180181182183184185186187188189" +
+    "190191192193194195196197198199200201202203204205206207208209210211212213214215216217218219" +
+    "220221222223224225226227228229230231232233234235236237238239240241242243244245246247248249" +
+    "250251252253254255"
+const NEGATIVE_TRIPLES: String = "-99-98-97-96-95-94-93-92-91-90-89-88-87-86-85-84-83-82-81-80-79-78-77-76-75-74-73-72-71-70" +
+    "-69-68-67-66-65-64-63-62-61-60-59-58-57-56-55-54-53-52-51-50-49-48-47-46-45-44-43-42-41-40" +
+    "-39-38-37-36-35-34-33-32-31-30-29-28-27-26-25-24-23-22-21-20-19-18-17-16-15-14-13-12-11-10"
+
+@Frozen
+@OverflowWrapping
+func smallUnsignedString(n: UInt32): String {
+    if (n < 10u32) {
+        return String(DIGITS100_STR.myData, DIGITS100_STR.start + n * 2u32 + 1u32, 1u32)
+    }
+    if (n < 100u32) {
+        return String(DIGITS100_STR.myData, DIGITS100_STR.start + n * 2u32, 2u32)
+    }
+    return String(BYTE_TRIPLES.myData, BYTE_TRIPLES.start + (n - 100u32) * 3u32, 3u32)
+}
+
+@Frozen
+@OverflowWrapping
+func smallNegativeString(magnitude: UInt32): String {
+    if (magnitude < 10u32) {
+        return String(NEG_DIGITS10_STR.myData, NEG_DIGITS10_STR.start + magnitude * 2u32, 2u32)
+    }
+    return String(NEGATIVE_TRIPLES.myData, NEGATIVE_TRIPLES.start + (99u32 - magnitude) * 3u32, 3u32)
+}
+
 extend Int64 <: ToString {
     @Frozen
     @OverflowWrapping
     public func toString(): String {
         if (this >= 0) {
-            if (this < 100) {
-                if (this < 10) {
-                    return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2 + 1), 1u32)
-                }
-                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2), 2u32)
-            }
+            if (this < 256) { return smallUnsignedString(UInt32(this)) }
             let unum = UInt64(this)
             let numLen = calcNumLen(unum)
             let raw = rawArrayAllocate<UInt8>(numLen)
             writeDigits64(unum, numLen, raw)
             return String(raw, 0u32, UInt32(numLen))
         } else {
-            if (this >= -9) {
-                return String(NEG_DIGITS10_STR.myData, NEG_DIGITS10_STR.start + UInt32((-this) * 2), 2u32)
-            }
+            if (this > -100) { return smallNegativeString(UInt32(-this)) }
             let unum = UInt64(-this)
             let numLen = 1 + calcNumLen(unum)
             let raw = rawArrayAllocate<UInt8>(numLen)
@@ -96,21 +122,14 @@ extend Int32 <: ToString {
     @OverflowWrapping
     public func toString(): String {
         if (this >= 0i32) {
-            if (this < 100i32) {
-                if (this < 10i32) {
-                    return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2i32 + 1i32), 1u32)
-                }
-                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2i32), 2u32)
-            }
+            if (this < 256) { return smallUnsignedString(UInt32(this)) }
             let unum = UInt32(this)
             let numLen = calcNumLen32(unum)
             let raw = rawArrayAllocate<UInt8>(numLen)
             writeDigits32(unum, numLen, raw)
             return String(raw, 0u32, UInt32(numLen))
         } else {
-            if (this >= -9i32) {
-                return String(NEG_DIGITS10_STR.myData, NEG_DIGITS10_STR.start + UInt32((-this) * 2i32), 2u32)
-            }
+            if (this > -100) { return smallNegativeString(UInt32(-this)) }
             let unum = UInt32(-this)
             let numLen = 1 + calcNumLen32(unum)
             let raw = rawArrayAllocate<UInt8>(numLen)
@@ -168,12 +187,7 @@ extend UInt64 <: ToString {
     @Frozen
     @OverflowWrapping
     public func toString(): String {
-        if (this < 100u64) {
-            if (this < 10u64) {
-                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u64 + 1u64), 1u32)
-            }
-            return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u64), 2u32)
-        }
+        if (this < 256) { return smallUnsignedString(UInt32(this)) }
         let numLen = calcNumLen(this)
         let raw = rawArrayAllocate<UInt8>(numLen)
         writeDigits64(this, numLen, raw)
@@ -207,12 +221,7 @@ extend UInt32 <: ToString {
     @Frozen
     @OverflowWrapping
     public func toString(): String {
-        if (this < 100u32) {
-            if (this < 10u32) {
-                return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u32 + 1u32), 1u32)
-            }
-            return String(DIGITS100_STR.myData, DIGITS100_STR.start + UInt32(this * 2u32), 2u32)
-        }
+        if (this < 256) { return smallUnsignedString(UInt32(this)) }
         let numLen = calcNumLen32(this)
         let raw = rawArrayAllocate<UInt8>(numLen)
         writeDigits32(this, numLen, raw)

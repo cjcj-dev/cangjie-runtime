@@ -869,17 +869,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             case val => Some(val)
         }
     }
-    // The vectorIndexByte32 intrinsic has no @local? form; the @local? indexOf degrades to a byte-by-byte scan.
     @Frozen
     @When[local_mode_api == "on"]
     public func indexOf(this @local?, b: Byte): Option<Int64> {
         let base = Int64(start)
-        let end = base + size
-        for (i in base..end) {
-            if (arrayGetUnchecked<UInt8>(this.myData, i) == b) {
-                return Some<Int64>(i - base)
-            }
-        }
+        let hit = scanByteLocal(myData, base, base + size, b)
+        if (hit >= 0) { return Some<Int64>(hit - base) }
         return None<Int64>
     }
 
@@ -901,78 +896,9 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     // Returns -1 if the specified byte is absent
     @Frozen
     private func indexOfImpl(b: Byte, fromIndex: Int64): Int64 {
-        return if (IS_SIMD_SUPPORTED) {
-            indexOfFast(b, fromIndex)
-        } else {
-            indexOfCommon(b, fromIndex)
-        }
-    }
-
-    @Frozen
-    @OverflowWrapping
-    private func indexOfCommon(b: Byte, fromIndex: Int64): Int64 {
-        for (i in fromIndex..size) {
-            if (arrayGetUnchecked(this.myData, Int64(start) + i) == b) {
-                return i
-            }
-        }
-        return -1
-    }
-
-    @Frozen
-    @OverflowWrapping
-    private func indexOfFast(b: Byte, fromIndex: Int64): Int64 {
-        var i = fromIndex
-        let rawptr = this.myData
-        var begin = Int64(this.start) + i
-        let len = size
-        while (i + 128 <= len) {
-            let r0 = vectorIndexByte32(rawptr, begin, b)
-            if (r0 != 32) {
-                return i + r0
-            }
-            let r1 = vectorIndexByte32(rawptr, begin + 32, b)
-            if (r1 != 32) {
-                return i + 32 + r1
-            }
-            let r2 = vectorIndexByte32(rawptr, begin + 64, b)
-            if (r2 != 32) {
-                return i + 64 + r2
-            }
-            let r3 = vectorIndexByte32(rawptr, begin + 96, b)
-            if (r3 != 32) {
-                return i + 96 + r3
-            }
-            i += 128
-            begin += 128
-        }
-        while (i + VECTOR_OFFSET_32 <= len) {
-            let vecCmpRes: Int64 = vectorIndexByte32(rawptr, begin, b)
-            if (vecCmpRes != 32) {
-                return i + vecCmpRes
-            }
-            i += VECTOR_OFFSET_32
-            begin += VECTOR_OFFSET_32
-        }
-        // Previously scanned lanes are known misses, so the final
-        // vector may overlap them without changing the first match.
-        if (i < len && i > fromIndex) {
-            let tail = len - VECTOR_OFFSET_32
-            let hit = vectorIndexByte32(rawptr, Int64(start) + tail, b)
-            return if (hit == VECTOR_OFFSET_32) { -1 } else { tail + hit }
-        }
-        while (i + 8 <= len) {
-            let flags = swarZeroByteFlags(swarRead8(rawptr, begin) ^ swarSplat(b))
-            if (flags != 0u64) { return i + swarFirstFlag(flags) }
-            begin += 8
-            i += 8
-        }
-        for (j in i..len) {
-            if (arrayGetUnchecked(rawptr, Int64(this.start) + j) == b) {
-                return j
-            }
-        }
-        return -1
+        let base = Int64(start)
+        let hit = scanByteInRange(myData, base + fromIndex, base + size, b)
+        return if (hit < 0) { -1 } else { hit - base }
     }
 
     // Returns the index of the first occurrence of the specified substring `str`.
@@ -2091,19 +2017,12 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
 
     @Frozen
     public func contains(str: String): Bool {
-        if (str.isEmpty()) {
-            return true
-        }
-        match (this.indexOf(str)) {
-            case None => false
-            case _ => true
-        }
+        return str.isEmpty() || indexOfString(str) >= 0
     }
     @Frozen
     @When[local_mode_api == "on"]
     public func contains(this @local?, str: String @local?): Bool {
-        // Empty pattern and over-long pattern are already handled by `indexOf`.
-        this.indexOf(str).isSome()
+        return str.isEmpty() || indexOfSubstrLocal(myData, Int64(start), size, str.myData, Int64(str.start), str.size, 0) >= 0
     }
 
     // Returns true if and only if this string starts with the given `prefix`.
@@ -3626,14 +3545,24 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
             let maxDelims = if (maxSplits > 0) { maxSplits - 1 } else { size }
             var count: Int64 = 0
             var cursor: Int64 = 0
-            // Avoid dispatching a separate search per field on short strings.
-            if (size <= 128) {
-                while (cursor < size && count < maxDelims && count < 32) {
-                    if (arrayGetUnchecked(myData, Int64(start) + cursor) == delim) {
-                        buf[count] = cursor
-                        count++
-                    }
-                    cursor++
+            // Collect all hits in each word. If the position cache fills mid-word,
+            // resume immediately after the last recorded separator.
+            let splat = swarSplat(delim)
+            while (cursor + 8 <= size && count < maxDelims && count < 32) {
+                let word = swarRead8(myData, Int64(start) + cursor)
+                var flags = swarZeroByteFlags(word ^ splat)
+                while (flags != 0u64 && count < maxDelims && count < 32) {
+                    buf[count] = cursor + swarFirstFlag(flags)
+                    count++
+                    flags &= flags - 1u64
+                }
+                cursor += 8
+            }
+            if (count == 32) {
+                cursor = buf[31] + 1
+                if (maxSplits < 0) {
+                    count += countOfByte(myData, Int64(start) + cursor, size - cursor, delim)
+                    cursor = size
                 }
             }
             while (count < maxDelims && cursor < size) {
@@ -3801,24 +3730,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         let endIndex = data.start + data.size
 
         var i = data.start
-        // Test four words with a single branch on long ASCII runs.
-        while (i + 32 <= endIndex) {
-            let word = swarRead8(arr, i) | swarRead8(arr, i + 8) |
-                swarRead8(arr, i + 16) | swarRead8(arr, i + 24)
-            if ((word & 0x8080_8080_8080_8080u64) != 0u64) { break }
-            i += 32
-        }
         while (i < endIndex) {
             let nowByte = arrayGetUnchecked<UInt8>(arr, i)
             match {
-                // Only skip words at code point boundaries. Resume the word
-                // scan after multibyte runs, including those crossing a word.
-                case nowByte < HIGH_1_UInt8 =>
-                    if (i + 8 <= endIndex && (swarRead8(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
-                        i += 8
-                    } else {
-                        i++
-                    }
+                case nowByte < HIGH_1_UInt8 => i = skipAscii(arr, i, endIndex)
                 case nowByte < HIGH_2_UInt8 => return false
                 case nowByte < HIGH_3_UInt8 =>
                     if (!checkUtf8Of2BytesWithoutException(arr, i, endIndex)) {
@@ -3901,14 +3816,38 @@ func scanByteInRange(arr: RawArray<UInt8>, base: Int64, end: Int64, target: UInt
             }
             pos += VECTOR_OFFSET_32
         }
-    } else if (end - pos >= 8) {
-        let splat: UInt64 = UInt64(target) * 0x0101_0101_0101_0101u64
-        while (pos + 8 <= end) {
-            if (swarZeroByteFlags(swarRead8(arr, pos) ^ splat) != 0u64) {
-                break
-            }
-            pos += 8
+        if (pos < end && pos > base) {
+            // Everything before pos is a known miss, so the final vector may overlap.
+            let tail = end - VECTOR_OFFSET_32
+            let lane = vectorIndexByte32(arr, tail, target)
+            return if (lane == VECTOR_OFFSET_32) { -1 } else { tail + lane }
         }
+    }
+    let splat = swarSplat(target)
+    while (pos + 8 <= end) {
+        let flags = swarZeroByteFlags(swarRead8(arr, pos) ^ splat)
+        if (flags != 0u64) { return pos + swarFirstFlag(flags) }
+        pos += 8
+    }
+    while (pos < end) {
+        if (arrayGetUnchecked<UInt8>(arr, pos) == target) {
+            return pos
+        }
+        pos++
+    }
+    return -1
+}
+
+@When[local_mode_api == "on"]
+@Frozen
+@OverflowWrapping
+func scanByteLocal(arr: RawArray<UInt8> @local?, base: Int64, end: Int64, target: UInt8): Int64 {
+    var pos = base
+    let splat = swarSplat(target)
+    while (pos + 8 <= end) {
+        let flags = swarZeroByteFlags(swarRead8Local(arr, pos) ^ splat)
+        if (flags != 0u64) { return pos + swarFirstFlag(flags) }
+        pos += 8
     }
     while (pos < end) {
         if (arrayGetUnchecked<UInt8>(arr, pos) == target) {
@@ -4173,28 +4112,26 @@ func indexOfSubstr(
         let hit = scanByteInRange(orgRaw, orgBase + startIndex, orgEnd, b)
         return if (hit < 0) { -1 } else { hit - orgBase }
     }
-    if (patLen == 2 && orgBase + startIndex + 9 <= orgEnd) {
+    // Short delimiters need only two word loads to reject eight starts.
+    // This byte filter works for ASCII and multibyte needles alike.
+    if (patLen <= 8 && orgLen - startIndex < 256 && orgLen - startIndex >= patLen + 7) {
         let first = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase))
-        let second = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + 1))
-        var i = orgBase + startIndex
-        // Dense delimiters often match in the first word. For long
-        // searches keep the SIMD probe available beyond this first word.
-        let limit = if (orgEnd - i >= 256) { i + 9 } else { orgEnd }
-        while (i + 9 <= limit) {
-            let miss = (swarRead8(orgRaw, i) ^ first) | (swarRead8(orgRaw, i + 1) ^ second)
-            if (swarHasZeroByte(miss)) {
-                return i - orgBase + swarFirstFlag(swarZeroByteFlags(miss))
+        let last = swarSplat(arrayGetUnchecked<UInt8>(patRaw, patBase + patLen - 1))
+        let tail = orgEnd - patLen - 7
+        var pos = orgBase + startIndex
+        while (true) {
+            let miss = (swarRead8(orgRaw, pos) ^ first) | (swarRead8(orgRaw, pos + patLen - 1) ^ last)
+            var flags = swarZeroByteFlags(miss)
+            while (flags != 0u64) {
+                let hit = pos + swarFirstFlag(flags)
+                if (patLen == 2 || firstSubstrDiff(orgRaw, hit + 1, patRaw, patBase + 1, patLen - 2) == patLen - 2) {
+                    return hit - orgBase
+                }
+                flags &= flags - 1u64
             }
-            i += 8
-        }
-        if (limit == orgEnd) {
-            let tail = orgEnd - 9
-            let miss = (swarRead8(orgRaw, tail) ^ first) | (swarRead8(orgRaw, tail + 1) ^ second)
-            return if (swarHasZeroByte(miss)) {
-                tail - orgBase + swarFirstFlag(swarZeroByteFlags(miss))
-            } else {
-                -1
-            }
+            if (pos == tail) { return -1 }
+            // Overlap only starts that were already rejected.
+            pos = if (pos + 8 > tail) { tail } else { pos + 8 }
         }
     }
     var off1 = patLen / 3
@@ -4396,6 +4333,10 @@ func indexOfSubstrLocal(
 ): Int64 {
     if (patLen <= 0 || patLen > orgLen || startIndex < 0 || startIndex > orgLen - patLen) {
         return -1
+    }
+    if (patLen == 1) {
+        let hit = scanByteLocal(orgRaw, orgBase + startIndex, orgBase + orgLen, arrayGetUnchecked(patRaw, patBase))
+        return if (hit < 0) { -1 } else { hit - orgBase }
     }
     var off1 = patLen / 3
     var off2 = (patLen * 2) / 3

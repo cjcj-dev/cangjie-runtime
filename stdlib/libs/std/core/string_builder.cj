@@ -241,11 +241,28 @@ public class StringBuilder <: ToString {
         this.endIndex += itemLen
     }
 
-    // Do not assign a local array to the plain field data (it confuses field metadata during GC scanning; SIGSEGV observed);
-    // uniformly follow the "format into a String @local! -> appendString copies the bytes" template.
+    // Format into the builder's current buffer, reacquiring it after growth.
     @When[local_mode_api == "on"]
+    @OverflowWrapping
+    private exclave func appendInteger(this @local!, value: UInt64, negative: Bool): Unit {
+        let width = calcNumLen(value) + if (negative) { 1 } else { 0 }
+        growLocal(width)
+        let pos = data.start + endIndex
+        if (negative) { arraySetUnchecked(data.rawptr, pos, b'-') }
+        writeDigits64Local(value, pos + width, data.rawptr)
+        endIndex += width
+    }
+
+    @When[local_mode_api == "on"]
+    @OverflowWrapping
     internal exclave func appendValue<T>(this @local!, v: T @local?): Unit where T <: ToString {
-        this.appendString(v.toString())
+        match (v) {
+            case n: Int64 => appendInteger(if (n < 0) { UInt64(-n) } else { UInt64(n) }, n < 0)
+            case n: Int32 => appendInteger(if (n < 0) { UInt64(-Int64(n)) } else { UInt64(n) }, n < 0)
+            case n: UInt64 => appendInteger(n, false)
+            case n: UInt32 => appendInteger(UInt64(n), false)
+            case _ => appendString(v.toString())
+        }
     }
 
     @OverflowWrapping
@@ -435,6 +452,15 @@ public class StringBuilder <: ToString {
 
     @Frozen
     @OverflowWrapping
+    private func appendPair(n: UInt32): Unit {
+        grow(2)
+        let src = Int64(DIGITS100_STR.start) + Int64(n) * 2
+        intrinsicBuiltInCopyTo<UInt8>(DIGITS100_STR.myData, data.rawptr, src, endIndex, 2)
+        endIndex += 2
+    }
+
+    @Frozen
+    @OverflowWrapping
     public func append(n: Int64): Unit {
         if (n >= 0 && n < 10) {
             this.grow(1)
@@ -442,6 +468,7 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
+        if (n >= 0 && n < 100) { return appendPair(UInt32(n)) }
         let negative = n < 0
         let value = if (negative) { UInt64(-n) } else { UInt64(n) }
         let width = calcNumLen(value) + if (negative) { 1 } else { 0 }
@@ -462,6 +489,7 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
+        if (n >= 0 && n < 100) { return appendPair(UInt32(n)) }
         let negative = n < 0
         let value = if (negative) { UInt32(-n) } else { UInt32(n) }
         let width = calcNumLen32(value) + if (negative) { 1 } else { 0 }
@@ -492,6 +520,7 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
+        if (n < 100) { return appendPair(UInt32(n)) }
         let width = calcNumLen(n)
         let pos = endIndex
         grow(width)
@@ -523,6 +552,7 @@ public class StringBuilder <: ToString {
             this.endIndex++
             return
         }
+        if (n < 100) { return appendPair(UInt32(n)) }
         let width = calcNumLen32(n)
         let pos = endIndex
         grow(width)

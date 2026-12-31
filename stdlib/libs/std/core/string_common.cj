@@ -265,33 +265,34 @@ func checkUtf8Of4BytesWithoutException(arr: RawArray<UInt8>, startIndex: Int64, 
     return (byte1 != 0xf0 || byte2 >= 0x90) && (byte1 != 0xf4 || byte2 < 0x90)
 }
 
-/**
- * The function validates the bytecode and throws an exception if it does not comply with the rules of utf8.
- * If no exception occurs, the number of characters is returned.
- *
- * @param arr : Checked bytecode
- * @throws IllegalArgumentException if Array<Byte> is an Invalid unicode scalar value.
- * @return Int64 : Number of characters
- */
+// Called on a known ASCII byte at a code point boundary. Stop exactly
+// at the first high bit so a multibyte sequence is always checked in full.
+@Frozen
+@OverflowWrapping
+func skipAscii(arr: RawArray<Byte>, start: Int64, end: Int64): Int64 {
+    var pos = start
+    while (pos + 32 <= end) {
+        let word = swarRead8(arr, pos) | swarRead8(arr, pos + 8) |
+            swarRead8(arr, pos + 16) | swarRead8(arr, pos + 24)
+        if ((word & 0x8080_8080_8080_8080u64) != 0u64) { break }
+        pos += 32
+    }
+    while (pos + 8 <= end) {
+        let flags = (swarRead8(arr, pos) >> 7) & SWAR_ONES
+        if (flags != 0u64) { return pos + swarFirstFlag(flags) }
+        pos += 8
+    }
+    while (pos < end && arrayGetUnchecked(arr, pos) < HIGH_1_UInt8) { pos++ }
+    return pos
+}
+
+// Keep the throwing decoder for precise diagnostics at the original array offset.
 func checkInvalid(arr: RawArray<Byte>, startIndex: Int64, endIndex: Int64): Unit {
     var i = startIndex
-    while (i + 32 <= endIndex) {
-        if ((swarRead8(arr, i) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8(arr, i + 8) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8(arr, i + 16) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8(arr, i + 24) & 0x8080_8080_8080_8080u64) != 0u64) {
-            break
-        }
-        i += 32
-    }
-    while (i + 8 <= endIndex &&
-        (swarRead8(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
-        i += 8
-    }
     while (i < endIndex) {
         var nowByte: UInt8 = arrayGetUnchecked<UInt8>(arr, i)
         match {
-            case nowByte < HIGH_1_UInt8 => i += 1
+            case nowByte < HIGH_1_UInt8 => i = skipAscii(arr, i, endIndex)
             case nowByte < HIGH_2_UInt8 => throw IllegalArgumentException("Invalid UTF-8: unexpected continuation byte '${nowByte}' at index '${i}' (missing leading byte).")
             case nowByte < HIGH_3_UInt8 =>
                 checkUtf8Of2Bytes(arr, i, endIndex)
@@ -309,23 +310,14 @@ func checkInvalid(arr: RawArray<Byte>, startIndex: Int64, endIndex: Int64): Unit
 @When[local_mode_api == "on"]
 func checkInvalid(arr: RawArray<Byte> @local?, startIndex: Int64, endIndex: Int64): Unit {
     var i = startIndex
-    while (i + 32 <= endIndex) {
-        if ((swarRead8Local(arr, i) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8Local(arr, i + 8) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8Local(arr, i + 16) & 0x8080_8080_8080_8080u64) != 0u64 ||
-            (swarRead8Local(arr, i + 24) & 0x8080_8080_8080_8080u64) != 0u64) {
-            break
-        }
-        i += 32
-    }
-    while (i + 8 <= endIndex &&
-        (swarRead8Local(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
-        i += 8
-    }
     while (i < endIndex) {
         var nowByte: UInt8 = arrayGetUnchecked<UInt8>(arr, i)
         match {
-            case nowByte < HIGH_1_UInt8 => i += 1
+            case nowByte < HIGH_1_UInt8 =>
+                while (i + 8 <= endIndex && (swarRead8Local(arr, i) & 0x8080_8080_8080_8080u64) == 0u64) {
+                    i += 8
+                }
+                while (i < endIndex && arrayGetUnchecked(arr, i) < HIGH_1_UInt8) { i++ }
             case nowByte < HIGH_2_UInt8 => throw IllegalArgumentException("Invalid UTF-8: unexpected continuation byte '${nowByte}' at index '${i}' (missing leading byte).")
             case nowByte < HIGH_3_UInt8 =>
                 checkUtf8Of2Bytes(arr, i, endIndex)

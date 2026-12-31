@@ -15,7 +15,7 @@ package std.collection
 
 /**
  * This class implements the Set interface. The underlying structure is a hash table.
- * (Actually, It is an instance of encapsulating HashMap.) . It is not an ordered set.
+ * Iteration follows physical slot order. The set is unordered.
  * Please note that, this class is asynchronous. When multiple threads access this class
  * at the same time and at least one thread modifies it,it may cause thread insecureness.
  *
@@ -26,18 +26,27 @@ package std.collection
  * @since 0.18.4
  */
 public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
-    /* hashMap */
-    private var myMap: HashMap<T, Unit>
+    // Same aligned 16-slot groups, hash mixing and load policy as HashMap.
+    // Only keys can contain references. The two metadata arrays are pointer-free.
+    private var ctrl: Array<UInt64>
+    private var hashes: Array<Int64>
+    private var keys: Array<T>
+    private var shift = 63u64
+    private var groupMask: Int64 = 0
+    private var growthLeft: Int64 = 0
+    private var count: Int64 = 0
+    var modCount: Int64 = 0
 
     /**
-     * Constructs a new, empty set; the backing @p HashSet instance has
-     * default initial capacity (16) and load factor (0.75).
+     * Constructs an empty set with lazy allocation and a load factor of 0.75.
      *
      * @since 0.18.4
      */
     @Frozen
     public init() {
-        myMap = HashMap<T, Unit>()
+        ctrl = Array<UInt64>()
+        hashes = Array<Int64>()
+        keys = Array<T>()
     }
 
     /**
@@ -49,12 +58,24 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public init(elements: Collection<T>) {
+        this()
         if (let Some(other) <- (elements as HashSet<T>)) {
-            this.myMap = other.myMap.compactClone()
+            let cap = tableSizeForCapacity(other.count)
+            if (cap == other.capacity) {
+                ctrl = other.ctrl.clone()
+                hashes = other.hashes.clone()
+                keys = other.keys.clone()
+                shift = other.shift
+                groupMask = other.groupMask
+                growthLeft = other.growthLeft
+                count = other.count
+            } else if (cap > 0) {
+                rebuild(cap, other.hashes, other.keys, other.count)
+            }
         } else {
-            this.myMap = HashMap<T, Unit>(elements.size)
+            initialize(elements.size)
             for (i in elements) {
-                this.myMap.putWithoutResize(i, ())
+                insert(i, false)
             }
         }
     }
@@ -68,9 +89,10 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public init(elements: Array<T>) {
-        this.myMap = HashMap<T, Unit>(elements.size)
+        this()
+        initialize(elements.size)
         for (i in elements) {
-            this.myMap.putWithoutResize(i, ())
+            insert(i, false)
         }
     }
 
@@ -83,19 +105,28 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public init(capacity: Int64) {
-        this.myMap = HashMap<T, Unit>(capacity)
+        this()
+        initialize(capacity)
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public exclave init(this @local!) {
-        myMap = HashMap<T, Unit>()
+        ctrl = Array<UInt64>(0, repeat: SWAR_HIGH) @local!
+        hashes = Array<Int64>(0, repeat: 0) @local!
+        keys = Array<T>(0, repeat: unsafe { zeroValue2<T>() }) @local!
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public exclave init(this @local!, capacity: Int64) {
-        myMap = HashMap<T, Unit>(capacity)
+        this()
+        if (capacity < 0) {
+            throw IllegalArgumentException("Invalid size of HashMap: ${capacity}.")
+        }
+        if (capacity > 0) {
+            rebuildLocal(tableSizeForCapacity(capacity))
+        }
     }
 
     /**
@@ -108,7 +139,14 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public init(size: Int64, initElement: (Int64) -> T) {
-        this.myMap = HashMap<T, Unit>(size, {i => (initElement(i), ())})
+        this()
+        if (size < 0) {
+            throw IllegalArgumentException(invalidSizeMessage(size))
+        }
+        initialize(size)
+        for (i in 0..size) {
+            add(initElement(i))
+        }
     }
 
     /**
@@ -120,14 +158,50 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @since 0.18.4
      */
     @Frozen
+    @OverflowWrapping
     public func contains(element: T): Bool {
-        return myMap.contains(element)
+        if (count == 0) { return false }
+        let h = mixHash(element.hashCode())
+        let splat = h2Tag(h) * SWAR_ONES
+        let controls = ctrl
+        let mask = groupMask
+        var group = Int64(UInt64(h) >> (shift & 63u64)) & mask
+        var step = 0
+        let version = modCount
+        // Keep the read-only path independent of insertion and tombstone tracking.
+        while (true) {
+            let lo = unsafe { controls.getUnchecked(group) }
+            let hi = unsafe { controls.getUnchecked(group + 1) }
+            var left = swarMatchH2(lo, splat)
+            var right = swarMatchH2(hi, splat)
+            while (left != 0u64) {
+                let slot = (group << 3) + swarFirstLane(left)
+                left &= left - 1u64
+                if (unsafe { hashes.getUnchecked(slot) } == h) {
+                    if (element == unsafe { keys.getUnchecked(slot) }) { return true }
+                    if (version != modCount) { return probe(element, h, false, true)[0] >= 0 }
+                }
+            }
+            while (right != 0u64) {
+                let slot = (group << 3) + 8 + swarFirstLane(right)
+                right &= right - 1u64
+                if (unsafe { hashes.getUnchecked(slot) } == h) {
+                    if (element == unsafe { keys.getUnchecked(slot) }) { return true }
+                    if (version != modCount) { return probe(element, h, false, true)[0] >= 0 }
+                }
+            }
+            if (swarHasEmpty2(lo, hi)) { return false }
+            step += 2
+            group = (group + step) & mask
+        }
+        return false
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public exclave func contains(this @local!, element: T @local!): Bool {
-        return myMap.contains(element)
+        let key: T @local? = element
+        return count != 0 && probeLocal(key, mixHash(key.hashCode()), false) >= 0
     }
 
     /**
@@ -158,7 +232,10 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func contains(all!: Collection<T>): Bool {
-        return myMap.contains(all: all)
+        for (key in all where !contains(key)) {
+            return false
+        }
+        return true
     }
 
     /**
@@ -171,19 +248,35 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func add(element: T): Bool {
-        return match (this.myMap.add(element, ())) {
-            case None => true
-            case _ => false
-        }
+        return insert(element, true)
     }
 
     @When[local_mode_api == "on"]
     @Frozen
+    @OverflowWrapping
     public exclave func add(this @local!, element: T @local!): Bool {
-        return match (this.myMap.add(element, ())) {
-            case None => true
-            case _ => false
+        let key: T @local? = element
+        let h = mixHash(key.hashCode())
+        if (hashes.size == 0) {
+            rebuildLocal(HASHMAP_MIN_CAPACITY)
         }
+        let found = probeLocal(key, h, true)
+        if (found >= 0) { return false }
+        var slot = !found
+        let cap = hashes.size
+        if (growthLeft == 0 && isEmptySlot(ctrl[slot >> 3], slot)) {
+            rebuildLocal(nextSetCapacity(cap, count))
+            slot = vacantSlotLocal(ctrl, h, shift, groupMask)
+        }
+        let wi = slot >> 3
+        let word = ctrl[wi]
+        if (isEmptySlot(word, slot)) { growthLeft-- }
+        ctrl[wi] = withSetTag(word, slot, h2Tag(h))
+        hashes[slot] = h
+        keys[slot] = element
+        count++
+        modCount++
+        return true
     }
 
     /**
@@ -195,10 +288,11 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func remove(element: T): Bool {
-        return match (myMap.remove(element)) {
-            case None => false
-            case _ => true
-        }
+        if (count == 0) { return false }
+        let slot = probe(element, mixHash(element.hashCode()), false, false)[0]
+        if (slot < 0) { return false }
+        erase(slot)
+        return true
     }
 
     /**
@@ -215,10 +309,10 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         // element into the front of each smaller table and makes probing quadratic, so size the table first.
         // The result holds at least all.size elements, hence this never exceeds the capacity reached anyway.
         if (let Some(other) <- (all as HashSet<T>) && other.size > this.size) {
-            this.myMap.reserve(other.size - this.size)
+            this.reserve(other.size - this.size)
         }
         for (i in all) {
-            this.myMap.add(i, ())
+            this.add(i)
         }
     }
 
@@ -228,8 +322,8 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @When[local_mode_api == "on"]
     @Frozen
     public exclave func add(this @local!, all!: HashSet<T> @local!): Unit {
-        for ((k, _) in all.myMap) {
-            this.myMap.add(k, ())
+        for (k in all) {
+            this.add(k)
         }
     }
 
@@ -242,7 +336,9 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func remove(all!: Collection<T>): Unit {
-        myMap.remove(all: all)
+        for (key in all) {
+            remove(key)
+        }
     }
 
     /**
@@ -254,7 +350,21 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func removeIf(predicate: (T) -> Bool): Unit {
-        this.myMap.removeIf({k, _ => predicate(k)})
+        var version = modCount
+        var i = 0
+        while (i < hashes.size && count > 0) {
+            if (unsafe { hashes.getUnchecked(i) } != 0) {
+                let drop = predicate(unsafe { keys.getUnchecked(i) })
+                if (version != modCount) {
+                    throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
+                }
+                if (drop) {
+                    erase(i)
+                    version = modCount
+                }
+            }
+            i++
+        }
     }
 
     /**
@@ -263,8 +373,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @since 0.18.4
      */
     @Frozen
+    @OverflowWrapping
     public func clear(): Unit {
-        this.myMap.clear()
+        if (count > 0) {
+            ctrl.fill(SWAR_HIGH)
+            hashes.fill(0)
+            keys.fill(unsafe { zeroValue<T>() })
+            growthLeft = maxLoadForCap(hashes.size)
+            count = 0
+        }
+        modCount++
     }
 
     /**
@@ -280,10 +398,7 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func retain(all!: Set<T>): Unit {
-        let it: HashMapIterator<T, Unit> = this.myMap.iterator()
-        for ((k, _) in it where !all.contains(k)) {
-            it.remove()
-        }
+        removeIf { key => !all.contains(key) }
     }
 
     /**
@@ -309,7 +424,15 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func reserve(additional: Int64): Unit {
-        this.myMap.reserve(additional)
+        if (additional <= 0 || additional <= maxLoadForCap(hashes.size) - count) {
+            return
+        }
+        let required = if (additional > HASHMAP_MAX_LOAD_LIMIT - count) {
+            HASHMAP_MAX_LOAD_LIMIT
+        } else {
+            count + additional
+        }
+        rebuild(tableSizeForCapacity(required), hashes, keys, count)
     }
 
     /**
@@ -322,16 +445,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @OverflowWrapping
     public func map<R>(transform: (T) -> R): HashSet<R> where R <: Hashable & Equatable<R> {
         var result: HashSet<R> = HashSet<R>(this.size)
-        if (myMap.count == 0) {
+        if (count == 0) {
             return result
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                result.add(transform(unsafe { es.getUnchecked(i).key }))
+                result.add(transform(unsafe { es.getUnchecked(i) }))
             }
             i++
         }
@@ -348,16 +471,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @OverflowWrapping
     public func filter(predicate: (T) -> Bool): HashSet<T> {
         var result: HashSet<T> = HashSet<T>(this.size)
-        if (myMap.count == 0) {
+        if (count == 0) {
             return result
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                let k = unsafe { es.getUnchecked(i).key }
+                let k = unsafe { es.getUnchecked(i) }
                 if (predicate(k)) {
                     result.add(k)
                 }
@@ -377,16 +500,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @OverflowWrapping
     public func filterMap<R>(transform: (T) -> Option<R>): HashSet<R> where R <: Hashable & Equatable<R> {
         var result: HashSet<R> = HashSet<R>(this.size)
-        if (myMap.count == 0) {
+        if (count == 0) {
             return result
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                match (transform(unsafe { es.getUnchecked(i).key })) {
+                match (transform(unsafe { es.getUnchecked(i) })) {
                     case Some(v) => result.add(v)
                     case None => ()
                 }
@@ -404,16 +527,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @When[env != "ohos"]
     @OverflowWrapping
     public func forEach(action: (T) -> Unit): Unit {
-        if (myMap.count == 0) {
+        if (count == 0) {
             return
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                action(unsafe { es.getUnchecked(i).key })
+                action(unsafe { es.getUnchecked(i) })
             }
             i++
         }
@@ -428,15 +551,15 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @When[env != "ohos"]
     @OverflowWrapping
     public func all(predicate: (T) -> Bool): Bool {
-        if (myMap.count == 0) {
+        if (count == 0) {
             return true
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
-            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && !predicate(unsafe { es.getUnchecked(i).key })) {
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && !predicate(unsafe { es.getUnchecked(i) })) {
                 return false
             }
             i++
@@ -453,15 +576,15 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @When[env != "ohos"]
     @OverflowWrapping
     public func any(predicate: (T) -> Bool): Bool {
-        if (myMap.count == 0) {
+        if (count == 0) {
             return false
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
-            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && predicate(unsafe { es.getUnchecked(i).key })) {
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && predicate(unsafe { es.getUnchecked(i) })) {
                 return true
             }
             i++
@@ -492,16 +615,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @OverflowWrapping
     public func fold<R>(initial: R, operation: (R, T) -> R): R {
         var result: R = initial
-        if (myMap.count == 0) {
+        if (count == 0) {
             return result
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                result = operation(result, unsafe { es.getUnchecked(i).key })
+                result = operation(result, unsafe { es.getUnchecked(i) })
             }
             i++
         }
@@ -517,11 +640,11 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @When[env != "ohos"]
     @OverflowWrapping
     public func reduce(operation: (T, T) -> T): Option<T> {
-        if (myMap.count == 0) {
+        if (count == 0) {
             return None<T>
         }
-        let hs = myMap.slots.hashes
-        let es = myMap.slots.entries
+        let hs = hashes
+        let es = keys
         let len = hs.size
         var i = 0
         var result: T = unsafe { zeroValue<T>() }
@@ -529,13 +652,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
             let h = unsafe { hs.getUnchecked(i) }
             i++
             if ((h & 1) != 0) {
-                result = unsafe { es.getUnchecked(i - 1).key }
+                result = unsafe { es.getUnchecked(i - 1) }
                 break
             }
         }
         while (i < len) {
             if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                result = operation(result, unsafe { es.getUnchecked(i).key })
+                result = operation(result, unsafe { es.getUnchecked(i) })
             }
             i++
         }
@@ -552,7 +675,7 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @Frozen
     public prop capacity: Int64 {
         get() {
-            return this.myMap.capacity
+            return hashes.size
         }
     }
 
@@ -565,13 +688,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func iterator(): Iterator<T> {
-        return this.myMap.keys().iterator()
+        return HashSetIterator<T>(this, hashes, keys)
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public exclave func iterator(this @local!): Iterator<T> @local! {
-        myMap.keys().iterator()
+        return HashSetIterator<T>(this, hashes, keys) @local!
     }
 
     /**
@@ -584,7 +707,7 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @Frozen
     public prop size: Int64 {
         get() {
-            return this.myMap.size
+            return count
         }
     }
 
@@ -597,13 +720,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      */
     @Frozen
     public func isEmpty(): Bool {
-        return myMap.isEmpty()
+        return count == 0
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public func isEmpty(this @local?): Bool {
-        return myMap.isEmpty()
+        return count == 0
     }
 
     /**
@@ -612,14 +735,33 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
      * @throws IndexOutOfBoundsException if "mySize" is out of bound.
      */
     @Frozen
+    @OverflowWrapping
     public func toArray(): Array<T> {
-        return myMap.keys().toArray()
+        let result = Array<T>(count, repeat: unsafe { zeroValue<T>() })
+        var index = 0
+        var wi = 0
+        while (index < count) {
+            var mask = !unsafe { ctrl.getUnchecked(wi) } & SWAR_HIGH
+            while (mask != 0u64) {
+                unsafe { result.setUnchecked(index, keys.getUnchecked((wi << 3) + swarFirstLane(mask))) }
+                index++
+                mask &= mask - 1u64
+            }
+            wi++
+        }
+        return result
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     public exclave func toArray(this @local!): Array<T> @local! {
-        return myMap.keys().toArray()
+        let result = Array<T>(count, repeat: unsafe { zeroValue2<T>() }) @local!
+        var index = 0
+        for (key in this) {
+            result[index] = key
+            index++
+        }
+        return result
     }
 
     /**
@@ -639,7 +781,7 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @Frozen
     public operator func &(other: ReadOnlySet<T>): HashSet<T> {
         let result = HashSet<T>(this.size)
-        for (key in this.myMap.keys() where other.contains(key)) {
+        for (key in this where other.contains(key)) {
             result.add(key)
         }
         return result
@@ -683,10 +825,276 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
     @Frozen
     public operator func -(other: ReadOnlySet<T>): HashSet<T> {
         let result = HashSet<T>(this.size)
-        for (key in this.myMap.keys() where !other.contains(key)) {
+        for (key in this where !other.contains(key)) {
             result.add(key)
         }
         return result
+    }
+
+    @Frozen
+    private func initialize(capacity: Int64): Unit {
+        if (capacity < 0) {
+            throw IllegalArgumentException(invalidCapacityMessage(capacity))
+        }
+        if (capacity > 0) {
+            rebuild(tableSizeForCapacity(capacity), hashes, keys, 0)
+        }
+    }
+
+    // A hit returns its slot. On a miss the complement encodes the insertion
+    // slot. For ordinary add, remember the first unequal key with the same
+    // full hash so the newest collision remains at the head, as in HashMap.
+    @Frozen
+    @OverflowWrapping
+    private func probe(key: T, h: Int64, inserting: Bool, readOnly: Bool): (Int64, Int64) {
+        let splat = h2Tag(h) * SWAR_ONES
+        let initial = modCount
+        while (true) {
+            let version = modCount
+            let controls = ctrl
+            let mask = groupMask
+            var group = Int64(UInt64(h) >> (shift & 63u64)) & mask
+            var step = 0
+            var tomb = -1
+            var head = -1
+            while (true) {
+                let lo = unsafe { controls.getUnchecked(group) }
+                let hi = unsafe { controls.getUnchecked(group + 1) }
+                var left = swarMatchH2(lo, splat)
+                var right = swarMatchH2(hi, splat)
+                while ((left | right) != 0u64) {
+                    let slot = firstSetSlot(group, left, right)
+                    if (left != 0u64) { left &= left - 1u64 } else { right &= right - 1u64 }
+                    if (unsafe { hashes.getUnchecked(slot) } == h) {
+                        let equal = key == unsafe { keys.getUnchecked(slot) }
+                        // A successful contains requires no further slot access.
+                        if (readOnly && equal) { return (slot, -1) }
+                        if (modCount != version) { break }
+                        if (equal) { return (slot, -1) }
+                        if (inserting && head < 0 && initial == version) { head = slot }
+                    }
+                }
+                if (modCount != version) { break }
+                if (swarHasEmpty2(lo, hi)) {
+                    if (!inserting) { return (-1, -1) }
+                    let target = if (tomb >= 0) { tomb } else {
+                        firstSetSlot(group, swarMatchEmpty(lo), swarMatchEmpty(hi))
+                    }
+                    return (!target, head)
+                }
+                if (inserting && tomb < 0 && ((lo | hi) & SWAR_HIGH) != 0u64) {
+                    tomb = firstSetSlot(group, lo & SWAR_HIGH, hi & SWAR_HIGH)
+                }
+                step += 2
+                group = (group + step) & mask
+            }
+            // Equality changed the table. Discard every candidate and restart
+            // from the new home group without invoking hashCode a second time.
+        }
+        return (-1, -1)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func insert(key: T, swapHead: Bool): Bool {
+        let h = mixHash(key.hashCode())
+        if (hashes.size == 0) {
+            rebuild(HASHMAP_MIN_CAPACITY, hashes, keys, 0)
+        }
+        let group = Int64(UInt64(h) >> (shift & 63u64)) & groupMask
+        let lo = unsafe { ctrl.getUnchecked(group) }
+        let hi = unsafe { ctrl.getUnchecked(group + 1) }
+        let splat = h2Tag(h) * SWAR_ONES
+        if (growthLeft > 0 && (swarMatchH2(lo, splat) | swarMatchH2(hi, splat)) == 0u64 &&
+            swarHasEmpty2(lo, hi)) {
+            let target = firstSetSlot(group, swarMatchEmpty(lo), swarMatchEmpty(hi))
+            let wi = target >> 3
+            let old = if (wi == group) { lo } else { hi }
+            unsafe {
+                ctrl.setUnchecked(wi, withSetTag(old, target, h2Tag(h)))
+                hashes.setUnchecked(target, h)
+                keys.setUnchecked(target, key)
+            }
+            growthLeft--
+            count++
+            modCount++
+            return true
+        }
+        let (found, head) = probe(key, h, true, false)
+        if (found >= 0) { return false }
+        var slot = !found
+        let grow = growthLeft == 0 && isEmptySlot(unsafe { ctrl.getUnchecked(slot >> 3) }, slot)
+        if (grow) {
+            rebuild(nextSetCapacity(hashes.size, count), hashes, keys, count)
+            slot = vacantSlot(ctrl, h, shift, groupMask)
+        }
+        let wi = slot >> 3
+        let word = unsafe { ctrl.getUnchecked(wi) }
+        if (isEmptySlot(word, slot)) { growthLeft-- }
+        unsafe {
+            ctrl.setUnchecked(wi, withSetTag(word, slot, h2Tag(h)))
+            hashes.setUnchecked(slot, h)
+            if (swapHead && !grow && head >= 0) {
+                keys.setUnchecked(slot, keys.getUnchecked(head))
+                keys.setUnchecked(head, key)
+            } else {
+                keys.setUnchecked(slot, key)
+            }
+        }
+        count++
+        modCount++
+        return true
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func erase(slot: Int64): Unit {
+        let wi = slot >> 3
+        let group = wi & !1
+        // A group that was full may have displaced keys in later groups.
+        let lo = unsafe { ctrl.getUnchecked(group) }
+        let hi = unsafe { ctrl.getUnchecked(group + 1) }
+        let tag = if (swarHasEmpty2(lo, hi)) {
+            growthLeft++
+            CTRL_EMPTY
+        } else {
+            CTRL_DELETED
+        }
+        let old = if (wi == group) { lo } else { hi }
+        unsafe {
+            ctrl.setUnchecked(wi, withSetTag(old, slot, tag))
+            hashes.setUnchecked(slot, 0)
+            keys.setUnchecked(slot, zeroValue<T>())
+        }
+        count--
+        modCount++
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func rebuild(cap: Int64, oldHashes: Array<Int64>, oldKeys: Array<T>, n: Int64): Unit {
+        if (cap == HASHMAP_MAX_CAPACITY) {
+            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+        }
+        // Pad an eight-slot table with an always-empty second control word.
+        // Its six-key load limit guarantees a free lane in the first word.
+        let words = if (cap == HASHMAP_MIN_CAPACITY) { 2 } else { cap >> 3 }
+        let newShift = if (cap == HASHMAP_MIN_CAPACITY) { 63u64 } else { shiftForCap(cap) + 3u64 }
+        let controls = Array<UInt64>(words, repeat: SWAR_HIGH)
+        let mixed = Array<Int64>(cap, repeat: 0)
+        let payload = Array<T>(cap, repeat: unsafe { zeroValue<T>() })
+        var moved = 0
+        var i = 0
+        while (moved < n) {
+            let h = unsafe { oldHashes.getUnchecked(i) }
+            if (h != 0) {
+                let slot = vacantSlot(controls, h, newShift, words - 2)
+                let wi = slot >> 3
+                unsafe {
+                    controls.setUnchecked(wi, withSetTag(controls.getUnchecked(wi), slot, h2Tag(h)))
+                    mixed.setUnchecked(slot, h)
+                    payload.setUnchecked(slot, oldKeys.getUnchecked(i))
+                }
+                moved++
+            }
+            i++
+        }
+        ctrl = controls
+        hashes = mixed
+        keys = payload
+        shift = newShift
+        groupMask = words - 2
+        growthLeft = maxLoadForCap(cap) - n
+        count = n
+        modCount++
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    private func probeLocal(this @local?, key: T @local?, h: Int64, inserting: Bool): Int64 {
+        let splat = h2Tag(h) * SWAR_ONES
+        while (true) {
+            let version = modCount
+            let controls = ctrl
+            let mask = groupMask
+            var group = Int64(UInt64(h) >> (shift & 63u64)) & mask
+            var step = 0
+            var tomb = -1
+            while (true) {
+                let lo = unsafe { controls.getUnchecked(group) }
+                let hi = unsafe { controls.getUnchecked(group + 1) }
+                var left = swarMatchH2(lo, splat)
+                var right = swarMatchH2(hi, splat)
+                while ((left | right) != 0u64) {
+                    let slot = firstSetSlot(group, left, right)
+                    if (left != 0u64) { left &= left - 1u64 } else { right &= right - 1u64 }
+                    if (unsafe { hashes.getUnchecked(slot) } == h) {
+                        let equal = key == unsafe { keys.getUnchecked(slot) }
+                        // A successful contains requires no further slot access.
+                        if (!inserting && equal) { return slot }
+                        if (modCount != version) { break }
+                        if (equal) { return slot }
+                    }
+                }
+                if (modCount != version) { break }
+                if (swarHasEmpty2(lo, hi)) {
+                    if (!inserting) { return -1 }
+                    let target = if (tomb >= 0) { tomb } else {
+                        firstSetSlot(group, swarMatchEmpty(lo), swarMatchEmpty(hi))
+                    }
+                    return !target
+                }
+                if (inserting && tomb < 0 && ((lo | hi) & SWAR_HIGH) != 0u64) {
+                    tomb = firstSetSlot(group, lo & SWAR_HIGH, hi & SWAR_HIGH)
+                }
+                step += 2
+                group = (group + step) & mask
+            }
+            // Equality changed the table. Discard every candidate and restart
+            // from the new home group without invoking hashCode a second time.
+        }
+        return -1
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    private exclave func rebuildLocal(this @local!, cap: Int64): Unit {
+        let n = count
+        if (cap == HASHMAP_MAX_CAPACITY) {
+            throw IllegalMemoryException("HashMap capacity limit exceeded.")
+        }
+        // Pad an eight-slot table with an always-empty second control word.
+        // Its six-key load limit guarantees a free lane in the first word.
+        let words = if (cap == HASHMAP_MIN_CAPACITY) { 2 } else { cap >> 3 }
+        let newShift = if (cap == HASHMAP_MIN_CAPACITY) { 63u64 } else { shiftForCap(cap) + 3u64 }
+        let controls = Array<UInt64>(words, repeat: SWAR_HIGH) @local!
+        let mixed = Array<Int64>(cap, repeat: 0) @local!
+        let payload = Array<T>(cap, repeat: unsafe { zeroValue2<T>() }) @local!
+        var moved = 0
+        var i = 0
+        while (moved < n) {
+            let h = unsafe { hashes.getUnchecked(i) }
+            if (h != 0) {
+                let slot = vacantSlotLocal(controls, h, newShift, words - 2)
+                let wi = slot >> 3
+                unsafe {
+                    controls.setUnchecked(wi, withSetTag(controls.getUnchecked(wi), slot, h2Tag(h)))
+                    mixed.setUnchecked(slot, h)
+                    payload.setUnchecked(slot, keys.getUnchecked(i))
+                }
+                moved++
+            }
+            i++
+        }
+        ctrl = controls
+        hashes = mixed
+        keys = payload
+        shift = newShift
+        groupMask = words - 2
+        growthLeft = maxLoadForCap(cap) - n
+        modCount++
     }
 }
 /**
@@ -718,5 +1126,139 @@ extend<T> HashSet<T> <: ToString where T <: ToString {
     @Frozen
     public func toString(): String {
         return collectionToString<HashSet<T>, T>(this)
+    }
+}
+
+@Frozen
+@OverflowWrapping
+func firstSetSlot(group: Int64, lo: UInt64, hi: UInt64): Int64 {
+    return (group << 3) + if (lo != 0u64) { swarFirstLane(lo) } else { 8 + swarFirstLane(hi) }
+}
+
+@Frozen
+func isEmptySlot(word: UInt64, slot: Int64): Bool {
+    return ((word >> UInt64((slot & 7) << 3)) & 0xffu64) == CTRL_EMPTY
+}
+
+@Frozen
+func withSetTag(word: UInt64, slot: Int64, tag: UInt64): UInt64 {
+    let bits = UInt64((slot & 7) << 3)
+    return (word & !(0xffu64 << bits)) | (tag << bits)
+}
+
+@Frozen
+func nextSetCapacity(cap: Int64, count: Int64): Int64 {
+    // Reclaim tombstones in place when at least cap/8 headroom remains.
+    return if (count > maxLoadForCap(cap) - (cap >> 3)) { cap << 1 } else { cap }
+}
+
+@Frozen
+@OverflowWrapping
+func vacantSlot(ctrl: Array<UInt64>, h: Int64, shift: UInt64, mask: Int64): Int64 {
+    var group = Int64(UInt64(h) >> (shift & 63u64)) & mask
+    var step = 0
+    while (true) {
+        let lo = unsafe { ctrl.getUnchecked(group) } & SWAR_HIGH
+        let hi = unsafe { ctrl.getUnchecked(group + 1) } & SWAR_HIGH
+        if ((lo | hi) != 0u64) { return firstSetSlot(group, lo, hi) }
+        step += 2
+        group = (group + step) & mask
+    }
+    return -1
+}
+
+@When[local_mode_api == "on"]
+@Frozen
+@OverflowWrapping
+func vacantSlotLocal(ctrl: Array<UInt64> @local?, h: Int64, shift: UInt64, mask: Int64): Int64 {
+    var group = Int64(UInt64(h) >> (shift & 63u64)) & mask
+    var step = 0
+    while (true) {
+        let lo = unsafe { ctrl.getUnchecked(group) } & SWAR_HIGH
+        let hi = unsafe { ctrl.getUnchecked(group + 1) } & SWAR_HIGH
+        if ((lo | hi) != 0u64) { return firstSetSlot(group, lo, hi) }
+        step += 2
+        group = (group + step) & mask
+    }
+    return -1
+}
+
+// Scan the live mixed hashes in slot order. Check the version on every
+// next(), including calls after exhaustion and after a resize.
+class HashSetIterator<T> <: Iterator<T> where T <: Hashable & Equatable<T> {
+    private let owner: HashSet<T>
+    private let hashes: Array<Int64>
+    private let keys: Array<T>
+    private let version: Int64
+    private var index: Int64 = 0
+
+    @Frozen
+    init(owner: HashSet<T>, hashes: Array<Int64>, keys: Array<T>) {
+        this.owner = owner
+        this.hashes = hashes
+        this.keys = keys
+        version = owner.modCount
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    exclave init(this @local!, owner: HashSet<T> @local!, hashes: Array<Int64> @local!, keys: Array<T> @local!) {
+        this.owner = owner
+        this.hashes = hashes
+        this.keys = keys
+        version = owner.modCount
+    }
+
+    @Frozen
+    @OverflowWrapping
+    public func next(): Option<T> {
+        if (version != owner.modCount) { throw ConcurrentModificationException() }
+        let hs = hashes
+        var i = index
+        while (i < hs.size) {
+            if (unsafe { hs.getUnchecked(i) } != 0) {
+                index = i + 1
+                return Option<T>.Some(unsafe { keys.getUnchecked(i) })
+            }
+            i++
+        }
+        index = i
+        return Option<T>.None
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    public exclave func next(this @local!): Option<T> @local! {
+        if (version != owner.modCount) { throw ConcurrentModificationException() }
+        let hs = hashes
+        var i = index
+        while (i < hs.size) {
+            if (unsafe { hs.getUnchecked(i) } != 0) {
+                index = i + 1
+                return Option<T>.Some(unsafe { keys.getUnchecked(i) }) @local!
+            }
+            i++
+        }
+        index = i
+        return Option<T>.None
+    }
+
+    @When[local_mode_api == "on"]
+    @Frozen
+    @OverflowWrapping
+    public exclave func next(this @local?): Option<T> @local? {
+        if (version != owner.modCount) { throw ConcurrentModificationException() }
+        let hs = hashes
+        while (index < hs.size) {
+            let slot = index
+            index++
+            if (unsafe { hs.getUnchecked(slot) } != 0) {
+                let key: T @local? = unsafe { keys.getUnchecked(slot) }
+                let item: Option<T> @local? = Option<T>.Some(key)
+                return item
+            }
+        }
+        return Option<T>.None
     }
 }
