@@ -24,7 +24,8 @@ extern char** environ;
 extern int64_t CJ_OS_ProcessorCount(void)
 {
 #if defined(__linux__)
-    return (int64_t)sysconf(_SC_NPROCESSORS_ONLN);
+    long count = sysconf(_SC_NPROCESSORS_ONLN);
+    return count < 1 ? 1 : (int64_t)count; // sysconf returns -1 on failure
 #else
     int numCPU = 0;
     size_t len = sizeof(numCPU);

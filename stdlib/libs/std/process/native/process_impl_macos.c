@@ -54,8 +54,10 @@ int64_t GetSystemTimeOrUserTime(int32_t pid, int8_t kind)
     }
     if (kind == TIMEKIND_USER) {
         return usage.ru_utime.tv_sec * SECOND_TO_MILLI_SECOND + usage.ru_utime.tv_usec / MILLI_SECOND_TO_MICRO_SECOND;
-    } else {
+    } else if (kind == TIMEKIND_SYSTEM) {
         return usage.ru_stime.tv_sec * SECOND_TO_MILLI_SECOND + usage.ru_stime.tv_usec / MILLI_SECOND_TO_MICRO_SECOND;
+    } else {
+        return ERROR_GET_PROCESS_TIME_FAILED;
     }
 #else
     // Zero-init and demand a complete struct: proc_pidinfo may return fewer bytes than

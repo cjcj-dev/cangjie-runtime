@@ -246,12 +246,12 @@ abstract class DopraSocketImpl<Self> <: PlatformSocket<Self> where Self <: Platf
         option: Int32
     ): IntNative {
         unsafe {
-            let rc = IntNative(SocketRuntime.getOptionInt(handle, level, option))
-            if (rc == -1) {
+            let rc = SocketRuntime.getOptionInt(handle, level, option)
+            if (SocketRuntime.isOptionIntError(rc)) {
                 let message = formatError(SocketRuntime.errnoGet())
                 throw SocketException("Failed to get socket option '${option}': ${message}.")
             }
-            return rc
+            return IntNative(rc)
         }
     }
 

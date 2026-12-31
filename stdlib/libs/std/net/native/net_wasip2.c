@@ -556,11 +556,16 @@ int CJ_SockOptionSet(int64_t sock, int level, int option, const void* value, int
     return setsockopt(fd, native, option, &input, sizeof(input)) < 0 ? fail(errno) : 0;
 }
 
+// Returns the value, or -1 on failure. An option can also hold -1: CJ_SockErrnoGet is 0 only after a success.
 int CJ_GetOptionInt(int64_t sock, int level, int option)
 {
-    int value;
+    int value = 0;
     int len = sizeof(value);
-    return CJ_SockOptionGet(sock, level, option, &value, &len) < 0 ? -1 : value;
+    if (CJ_SockOptionGet(sock, level, option, &value, &len) < 0) {
+        return -1;
+    }
+    socketError = 0;
+    return value;
 }
 
 int CJ_SetOptionInt(int64_t sock, int level, int option, int value)

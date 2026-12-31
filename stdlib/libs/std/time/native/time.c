@@ -18,13 +18,9 @@ typedef struct NativeClock {
 extern NativeClock CJ_TIME_Now(void)
 {
     struct timespec wallNow = {0, 0};
-#if defined(__wasi__)
     if (clock_gettime(CLOCK_REALTIME, &wallNow) != 0) {
         return (NativeClock){0, -1};
     }
-#else
-    (void)clock_gettime(CLOCK_REALTIME, &wallNow);
-#endif
     int64_t sec = wallNow.tv_sec;
     int64_t nanoSec = wallNow.tv_nsec;
 
@@ -35,13 +31,9 @@ extern NativeClock CJ_TIME_Now(void)
 extern NativeClock CJ_TIME_MonotonicNow(void)
 {
     struct timespec monoNow = {0, 0};
-#if defined(__wasi__)
     if (clock_gettime(CLOCK_MONOTONIC, &monoNow) != 0) {
         return (NativeClock){0, -1};
     }
-#else
-    (void)clock_gettime(CLOCK_MONOTONIC, &monoNow);
-#endif
     int64_t sec = monoNow.tv_sec;
     int64_t nanoSec = monoNow.tv_nsec;
 

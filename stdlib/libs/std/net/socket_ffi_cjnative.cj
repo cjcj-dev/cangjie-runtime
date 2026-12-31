@@ -291,6 +291,9 @@ struct SocketRuntime {
     }
 
     @Frozen
+    static unsafe func isOptionIntError(result: Int32): Bool { result == -1 }
+
+    @Frozen
     static unsafe func setOptionInt(sock: Int64, level: Int32, optname: Int32, optval: Int32): Int32 {
         netSetOptionInt(sock, level, optname, optval)
     }
@@ -432,6 +435,9 @@ struct SocketRuntime {
     static unsafe func getOptionInt(sock: Int64, level: Int32, optname: Int32): Int32 {
         CJ_GetOptionInt(sock, level, optname)
     }
+
+    // Call this right after getOptionInt: an option can hold -1, and the error is 0 only after a success.
+    static unsafe func isOptionIntError(result: Int32): Bool { result == -1 && CJ_SockErrnoGet() != 0 }
 
     static unsafe func setOptionInt(sock: Int64, level: Int32, optname: Int32, optval: Int32): Int32 {
         CJ_SetOptionInt(sock, level, optname, optval)

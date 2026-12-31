@@ -8,7 +8,7 @@ tests=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$tests/../../libs/std" && pwd)
 sdk=${CANGJIE_HOME:?Set CANGJIE_HOME to the SDK root}
 target=linux_x86_64_cjnative
-work=$(mktemp -d "$tests/.build.XXXXXXXX")
+work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export TMPDIR=$work CJCJ_LANG=en
@@ -25,6 +25,7 @@ run_package() {
     "./$pkg" || status=1
 }
 
+"$tests/run_cshim.sh" || status=1
 run_package time -lcangjie-std-timeFFI
 # Exercise saturation and failed insertions on a second deque with an allocatable
 # capacity limit. The original deque still runs the real Int64 reserve cases.

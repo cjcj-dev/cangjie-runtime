@@ -184,7 +184,7 @@ void CJ_RawAddressDestroy(void* addrPtr)
 
 uint32_t CJ_RawAddressLenGet(void* addrPtr)
 {
-    return ((struct SockAddr*)addrPtr)->addrLen;
+    return addrPtr != NULL ? ((struct SockAddr*)addrPtr)->addrLen : 0;
 }
 
 int32_t CJ_SOCKET_BufferClose(void* sockBuf, int64_t handle)
