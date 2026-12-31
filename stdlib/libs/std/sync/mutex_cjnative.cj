@@ -149,7 +149,7 @@ class MutexCondition <: Condition {
 
             let success = monitorWait(monitor, timeoutNanos - spentTime)
             if (!success) { // timeout
-                return false
+                return predicate()
             }
             spentTime = (MonoTime.now() - startTime).toNanoseconds()
         }

@@ -139,6 +139,7 @@ class ReadWriteLockImpl {
                                 //          32bit             32bit
     private static let SHARE_UNIT: UInt64 = 1 << 32
     private static let WRITE_UNIT: UInt64 = 1
+    private static let MAX_SHARE_COUNT: Int64 = 0xFFFFFFFF
     private static let MAX_WRITE_COUNT: Int64 = 0xFFFFFFFF
     private static let NO_THREAD = -1
 
@@ -178,7 +179,15 @@ class ReadWriteLockImpl {
     }
 
     private func incShareCount(): Unit {
-        state.fetchAdd(SHARE_UNIT)
+        while (true) {
+            let currState = state.load()
+            if (decodeShareCount(currState) >= MAX_SHARE_COUNT) {
+                throw IllegalSynchronizationStateException("Maximum read lock count exceeded.")
+            }
+            if (state.compareAndSwap(currState, currState + SHARE_UNIT)) {
+                return
+            }
+        }
     }
 
     private func decShareCount(): Unit {
@@ -258,6 +267,9 @@ class ReadWriteLockImpl {
                 if (decodeWriteCount(currState) != 0) {
                     throw IllegalSynchronizationStateException("Inconsistent state.")
                 }
+                if (decodeShareCount(currState) >= MAX_SHARE_COUNT) {
+                    throw IllegalSynchronizationStateException("Maximum read lock count exceeded.")
+                }
                 if (state.compareAndSwap(currState, currState + SHARE_UNIT)) { // Succeed
                     hold.count++
                     return
@@ -288,6 +300,9 @@ class ReadWriteLockImpl {
                 // Expected state: | share count | write count == 0 |
                 if (decodeWriteCount(currState) != 0) {
                     throw IllegalSynchronizationStateException("Inconsistent state.")
+                }
+                if (decodeShareCount(currState) >= MAX_SHARE_COUNT) {
+                    throw IllegalSynchronizationStateException("Maximum read lock count exceeded.")
                 }
                 let hold = readHold()
                 if (state.compareAndSwap(currState, currState + SHARE_UNIT)) { // Succeed
@@ -359,28 +374,42 @@ class ReadWriteLockImpl {
         if (let Some(hold) <- threadReadCount.get() && hold.count != 0) {
             throw IllegalSynchronizationStateException("Cannot acquire write lock: read lock is held by current thread.")
         }
+        // Fast path: uncontended write-mutex acquisition
+        if (state.compareAndSwap(0, WRITE_UNIT * UInt64(writeCount))) {
+            writeOwner.store(currThread)
+            return
+        }
+        // Contended path: keep `waitingWriters` elevated until acquisition or abort
+        // so fair-mode readers cannot barge before this writer acquires, and an
+        // exception during wait cannot leak `waitingWriters`.
+        waitingWriters.fetchAdd(1)
+        var acquired = false
+        try {
+            acquireWriteLockContended(currThread, writeCount)
+            acquired = true
+        } finally {
+            if (waitingWriters.fetchSub(1) == 1 && !acquired) {
+                readerSyncList.notifyAll()
+            }
+        }
+    }
+
+    private func acquireWriteLockContended(currThread: Int64, writeCount: Int64): Unit {
         while (true) {
             let currState = state.load()
             // Case 3: write-mutex is held by another thread
             if (decodeWriteCount(currState) > 0) {
-                // There is no need to increase `waitingWriters`
-                // because incoming readers are unable to hold the mutex.
                 writerSyncList.waitIf({=> getWriteCount() > 0})
             } else if (decodeShareCount(currState) > 0) { // Case 4: read-mutex is held
-                // Increase `waitingWriters` to prevent incoming readers holding the mutex
-                waitingWriters.fetchAdd(1)
                 writerSyncList.waitIf({=> getShareCount() > 0})
-                waitingWriters.fetchSub(1)
             } else { // Case 5: try to hold the write-mutex
-                // Excpeted state: | share count == 0 | write count == 0 |
+                // Expected state: | share count == 0 | write count == 0 |
                 if (currState != 0) {
                     throw IllegalSynchronizationStateException("Inconsistent state.")
                 }
                 if (state.compareAndSwap(currState, WRITE_UNIT * UInt64(writeCount))) { // Succeed
                     writeOwner.store(currThread)
                     return
-                } else { // Fail;
-                    // Do nothing; retry
                 }
             }
         }

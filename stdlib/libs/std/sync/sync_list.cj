@@ -95,15 +95,18 @@ class SyncList {
     // check prevents sleeping past the notification.
     private let hasWaiters = AtomicBool(false)
     private var head: ?SyncNode = None
+    private var tail: ?SyncNode = None
     private let m = Mutex()
 
     private func addWaiter(node: SyncNode) {
-        node.next = head
-        node.prev = None
-        if (let Some(current) <- head) {
-            current.prev = Some(node)
+        node.next = None
+        node.prev = tail
+        if (let Some(last) <- tail) {
+            last.next = Some(node)
+        } else {
+            head = Some(node)
         }
-        head = node
+        tail = Some(node)
         node.linked = true
     }
 
@@ -119,6 +122,8 @@ class SyncList {
         }
         if (let Some(next) <- node.next) {
             next.prev = node.prev
+        } else {
+            tail = node.prev
         }
         node.prev = None
         node.next = None

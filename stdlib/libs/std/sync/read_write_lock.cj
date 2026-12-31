@@ -99,6 +99,7 @@ class ReadWriteLockCondition <: Condition {
 
     public func waitUntil(predicate: () -> Bool): Unit {
         lock.checkWriteLockStatus()
+        lock.checkNoReadLockHeld()
         while (!predicate()) {
             wait()
         }
@@ -109,6 +110,7 @@ class ReadWriteLockCondition <: Condition {
             throw IllegalArgumentException("Invalid argument 'timeout': must be positive, got '${timeout}'.")
         }
         lock.checkWriteLockStatus()
+        lock.checkNoReadLockHeld()
 
         let startTime = MonoTime.now()
         var spentTime = Duration.Zero
@@ -119,7 +121,7 @@ class ReadWriteLockCondition <: Condition {
 
             let success = wait(timeout: timeout - spentTime)
             if (!success) { // timeout
-                return false
+                return predicate()
             }
             spentTime = MonoTime.now() - startTime
         }

@@ -56,7 +56,6 @@ public class ThreadGroup<T> <: Iterable<T> {
      */
     public func launch(task: () -> T): Unit {
         synchronized(mtx) {
-            unconsumed.fetchAdd(1)
             let future = spawn {
                 try {
                     completed.add(Ok(task()))
@@ -66,10 +65,11 @@ public class ThreadGroup<T> <: Iterable<T> {
                     completed.add(Err(e))
                 }
             }
-            futures.add(future)
+            unconsumed.fetchAdd(1)
             if (cancelled) {
                 future.cancel()
             }
+            futures.add(future)
         }
     }
 
@@ -100,20 +100,31 @@ public class ThreadGroup<T> <: Iterable<T> {
         for (_ in this) {}
     }
 
+    private func tryClaimUnconsumed(): Bool {
+        while (true) {
+            let cur = unconsumed.load()
+            if (cur == 0) {
+                return false
+            }
+            if (unconsumed.compareAndSwap(cur, cur - 1)) {
+                return true
+            }
+        }
+        return false
+    }
+
     func silentWaitForAll() {
-        while (unconsumed.load() != 0) {
+        while (tryClaimUnconsumed()) {
             completed.remove()
-            unconsumed.fetchSub(1)
         }
     }
 
     func nextResult(): Option<T> {
-        if (unconsumed.load() == 0) {
+        if (!tryClaimUnconsumed()) {
             return None
         }
 
         let result = completed.remove()
-        unconsumed.fetchSub(1)
 
         match (result) {
             case Ok(v) => return v
