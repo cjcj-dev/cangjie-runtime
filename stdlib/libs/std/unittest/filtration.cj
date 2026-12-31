@@ -146,7 +146,9 @@ private struct FilterOption {
         let s = if (exclude) { str[1..str.size] } else { str }
 
         let parts = s.split(SYM_DOT, 2)
-        if (parts.size == 1) {
+        if (parts.isEmpty()) {
+            FilterOption(_classRegex: "", _funcRegex: "", exclude: exclude)
+        } else if (parts.size == 1) {
             FilterOption(_classRegex: parts[0], exclude: exclude)
         } else {
             FilterOption(_classRegex: parts[0], _funcRegex: parts[1], exclude: exclude, isFuncFilter: true)

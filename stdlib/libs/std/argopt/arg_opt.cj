@@ -575,7 +575,8 @@ class ArgParser {
         }
     }
     func checkDuplicateLongOption(s: String) {
-        if (_longOptionSpecs.contains(s) || (s.size == 1 && _shortOptionSpecs.contains(Rune(s[0])))) {
+        let runes = s.toRuneArray()
+        if (_longOptionSpecs.contains(s) || (runes.size == 1 && _shortOptionSpecs.contains(runes[0]))) {
             throw IllegalArgumentException("Duplicate option '${s}'.")
         }
     }
@@ -648,12 +649,9 @@ class ArgParser {
     // Initialize and filter a list for argument specs that have no value, until first not NoValue option.
     func generateNoValueSpecForShortOption(runeArray: Array<Rune>): ArrayList<ArgumentSpec> {
         let arr: ArrayList<ArgumentSpec> = ArrayList<ArgumentSpec>()
-        let set = HashSet<Rune>() // cjlint-ignore !G.VAR.02
         for (c in runeArray) {
-            if (let Some(spec) <- _shortOptionSpecs.get(c) && !set.contains(c) && !_options.contains(spec.optionKey) &&
-                spec.mode == NoValue) { // cjlint-ignore !G.EXP.03 
+            if (let Some(spec) <- _shortOptionSpecs.get(c) && spec.mode == NoValue) {
                 arr.add(spec)
-                set.add(c)
             } else {
                 break
             }
@@ -668,15 +666,15 @@ class ArgParser {
             addOptionAndExecuteAction(key, "", spec)
         }
 
-        let cur = runeArray[0]
         if (runeArray.size - 1 == noValueSpecs.size) { // for last rune
-            let spec = _shortOptionSpecs.get(runeArray[runeArray.size - 1]) ?? throw ArgumentParseException(
-                "Unknown option '${cur}'.")
-            let key = String(runeArray[runeArray.size - 1])
+            let lastRune = runeArray[runeArray.size - 1]
+            let spec = _shortOptionSpecs.get(lastRune) ?? throw ArgumentParseException(
+                "Unknown option '${lastRune}'.")
+            let key = String(lastRune)
             match (spec.mode) {
                 case OptionalValue => addOptionAndExecuteAction(key, "", spec)
                 case RequiredValue =>
-                    let value = next ?? throw ArgumentParseException("Missing option value for '${cur}'.")
+                    let value = next ?? throw ArgumentParseException("Missing option value for '${lastRune}'.")
                     _index += 1
                     addOptionAndExecuteAction(key, value, spec)
                 case NoValue => throw ArgumentParseException(

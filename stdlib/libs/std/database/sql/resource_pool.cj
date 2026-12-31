@@ -16,7 +16,7 @@ import std.sync.{Timer, CatchupStyle, AtomicBool, Mutex}
 class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
     let mux = Mutex()
     let liveEntries = ArrayList<Entry<T>>()
-    var idleEntry: LinkedBlockingQueue<Entry<T>>
+    let idleEntry: LinkedBlockingQueue<Entry<T>>
     var options: Options<T>
     var ticker: Timer
     var entryCount: Int32
@@ -24,7 +24,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
 
     init(options: Options<T>) {
         this.options = options
-        idleEntry = LinkedBlockingQueue<Entry<T>>(Int64(options.maxSize))
+        idleEntry = LinkedBlockingQueue<Entry<T>>()
         entryCount = 0
         ticker = Timer.once(Duration.hour) {=> ()}
         backgroundCheckIdleLife()
@@ -36,29 +36,32 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
      */
     public mut prop maxSize: Int32 {
         get() {
-            options.maxSize
+            synchronized(mux) {
+                options.maxSize
+            }
         }
         set(value) {
+            let toDiscard = ArrayList<Entry<T>>()
             synchronized(mux) {
                 let newValue = if (value <= 0) {
                     Int32.Max
                 } else {
                     value
                 }
-                if (newValue > options.maxSize) {
-                    let newIdleEntry = LinkedBlockingQueue<Entry<T>>(Int64(newValue))
-                    while (true) {
-                        match (idleEntry.tryRemove()) {
-                            case Some(e) =>
-                                if (!newIdleEntry.tryAdd(e)) {
-                                    e.isIdle = false
-                                }
-                            case None => break
-                        }
-                    }
-                    idleEntry = newIdleEntry
-                }
                 options.maxSize = newValue
+                var excess = entryCount - newValue
+                while (excess > 0) {
+                    match (idleEntry.tryRemove()) {
+                        case Some(e) =>
+                            e.isIdle = false
+                            toDiscard.add(e)
+                            excess--
+                        case None => break
+                    }
+                }
+            }
+            for (e in toDiscard) {
+                this.discard(e)
             }
         }
     }
@@ -148,20 +151,30 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         }
     }
 
-    func getIdleEntry(timeout: Duration): Entry<T> {
+    func getIdleEntry(timeout: Duration): Option<Entry<T>> {
         if (let Some(v) <- idleEntry.remove(timeout)) {
-            let valid = synchronized(mux) {
+            let (closed, valid) = synchronized(mux) {
                 v.isIdle = false
-                v.isValid && !v.discarded
+                (isclosed.load(), v.isValid && !v.discarded)
+            }
+            if (closed) {
+                this.discard(v)
+                return None
             }
             if (valid) {
                 return v
             }
         } else {
+            if (isclosed.load()) {
+                return None
+            }
             throw SqlException("Acquired entries exceed maxSize '${maxSize}'.")
         }
 
         let canCreate = synchronized(mux) {
+            if (isclosed.load()) {
+                return None
+            }
             if (entryCount >= options.maxSize) {
                 false
             } else {
@@ -178,7 +191,9 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             return createEntry()
         } catch (e: Exception) {
             synchronized(mux) {
-                entryCount--
+                if (entryCount > 0) {
+                    entryCount--
+                }
             }
             throw e
         }
@@ -187,6 +202,9 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
     public func acquire(timeout: Duration): Option<Entry<T>> {
         let shouldCreate: Bool
         synchronized(mux) {
+            if (isclosed.load()) {
+                return None
+            }
             shouldCreate = idleEntry.size == 0 && entryCount < options.maxSize
             if (shouldCreate) {
                 entryCount++
@@ -207,13 +225,32 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         return getIdleEntry(timeout)
     }
 
-    func createEntry(): Entry<T> {
+    func createEntry(): Option<Entry<T>> {
         var value = options.constructor()
         match (value) {
             case Some(v) =>
                 let entry = Entry<T>(this, v)
-                synchronized(mux) {
-                    liveEntries.add(entry)
+                let closed = synchronized(mux) {
+                    if (isclosed.load()) {
+                        entry.discarded = true
+                        entry.isValid = false
+                        true
+                    } else {
+                        liveEntries.add(entry)
+                        false
+                    }
+                }
+                if (closed) {
+                    try {
+                        options.destructor(entry.value)
+                    } finally {
+                        synchronized(mux) {
+                            if (entryCount > 0) {
+                                entryCount--
+                            }
+                        }
+                    }
+                    return None
                 }
                 return entry
             case None => throw Exception("Internal error: failed to create entry from constructor.")
@@ -250,6 +287,8 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
                 false
             } else if (entry.isIdle) {
                 true
+            } else if (entryCount > options.maxSize || idleEntry.size >= Int64(options.maxSize)) {
+                false
             } else if (idleEntry.tryAdd(entry)) {
                 entry.isIdle = true
                 true
@@ -280,14 +319,19 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
                 entry.isValid = false
                 entry.isIdle = false
                 removeLiveEntryLocked(entry)
-                if (entryCount > 0) {
-                    entryCount--
-                }
                 true
             }
         }
         if (shouldDestroy) {
-            options.destructor(entry.value)
+            try {
+                options.destructor(entry.value)
+            } finally {
+                synchronized(mux) {
+                    if (entryCount > 0) {
+                        entryCount--
+                    }
+                }
+            }
         }
         return
     }
@@ -323,7 +367,12 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
 
     func appendLegalIdleEntry(v: Entry<T>, list: ArrayList<Entry<T>>): Unit {
         var idle = v.idleDuration()
-        if (idle > options.idleTimeout || Int32(list.size) >= options.maxIdleSize ||
+        let maxIdleLimit = if (options.maxIdleSize < options.maxSize) {
+            options.maxIdleSize
+        } else {
+            options.maxSize
+        }
+        if (idle > options.idleTimeout || Int32(list.size) >= maxIdleLimit ||
             DateTime.now().toUnixTimeStamp() - v.creationTime > options.maxLifeTime) {
             try {
                 v.isValid = false
