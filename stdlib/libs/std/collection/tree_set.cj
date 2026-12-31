@@ -175,6 +175,10 @@ public class TreeSet<T> <: OrderedSet<T> where T <: Comparable<T> {
      *
      */
     public func remove(all!: Collection<T>): Unit {
+        if (let Some(keys) <- (all as TreeSet<T>) && refEq(this, keys)) {
+            clear()
+            return
+        }
         myMap.remove(all: all)
     }
 

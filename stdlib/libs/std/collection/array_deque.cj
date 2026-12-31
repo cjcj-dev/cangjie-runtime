@@ -218,11 +218,12 @@ public class ArrayDeque<T> <: Deque<T> {
 
     @Frozen
     public func reserve(additional: Int64): Unit {
-        let free = _data.size - size
+        // Keep one slot empty so the tail never catches the head during insertion.
+        let free = _data.size - size - 1
         if (additional <= free) {
             return
         }
-        grow(size + additional)
+        grow(size + additional + 1)
         incModCount()
     }
 

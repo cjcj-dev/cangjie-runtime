@@ -69,7 +69,7 @@ private func validatedSliceStart(range: Range<Int64>, size: Int64): Int64 {
     if (start > size) {
         throw IndexOutOfBoundsException("Range start '${start}' is greater than size '${size}'.")
     }
-    if (range.start < 0) {
+    if (start < 0) {
         throw IndexOutOfBoundsException("Range start '${start}' is less than 0.")
     }
     return start
@@ -829,26 +829,18 @@ public class ArrayList<T> <: List<T> {
             throw IllegalArgumentException("Invalid step value '${range.step}': step must be 1.")
         }
 
-        var start: Int64 = range.start
-        var end: Int64 = range.end
-        if (range.isClosed) {
-            end = end + 1
+        let start = if (range.hasStart) { range.start } else { 0 }
+        var end = if (range.hasEnd) { range.end } else { mySize }
+        let closed = range.hasEnd && range.isClosed
+        // Validate the supplied end before converting it to an exclusive bound.
+        if (start < 0 || end < 0 || end > mySize || (closed && end == mySize)) {
+            throw IndexOutOfBoundsException("Invalid range: start '${start}', end '${end}', size '${this.size}'.")
         }
-
-        // If end is omitted, end = size of this ArrayList.
-        if (!range.hasEnd) {
-            end = this.mySize
+        if (closed) {
+            end++
         }
-        // If start is omitted, start = 0.
-        if (!range.hasStart) {
-            start = 0
-        }
-        // If start >= end, do nothing.
         if (start >= end) {
             return
-        }
-        if (start < 0 || end < 0 || end > this.mySize) {
-            throw IndexOutOfBoundsException("Invalid range: start '${start}', end '${end}', size '${this.size}'.")
         }
 
         let moveLen = this.mySize - end
@@ -872,27 +864,19 @@ public class ArrayList<T> <: List<T> {
             throw IllegalArgumentException("the value of the step should be r'1'")
         }
 
-        var start: Int64 = range.start
-        var end: Int64 = range.end
-        if (range.isClosed) {
-            end = end + 1
-        }
-
-        // If end is omitted, end = size of this ArrayList.
-        if (!range.hasEnd) {
-            end = this.mySize
-        }
-        // If start is omitted, start = 0.
-        if (!range.hasStart) {
-            start = 0
-        }
-        // If start >= end, do nothing.
-        if (start >= end) {
-            return
-        }
-        if (start < 0 || end < 0 || end > this.mySize) {
+        let start = if (range.hasStart) { range.start } else { 0 }
+        var end = if (range.hasEnd) { range.end } else { mySize }
+        let closed = range.hasEnd && range.isClosed
+        // Validate the supplied end before converting it to an exclusive bound.
+        if (start < 0 || end < 0 || end > mySize || (closed && end == mySize)) {
             throw IndexOutOfBoundsException(
                 "The size of ArrayList is ${this.size}, but the start is ${start} and the end is ${end}.")
+        }
+        if (closed) {
+            end++
+        }
+        if (start >= end) {
+            return
         }
 
         let moveLen = this.mySize - end
@@ -918,63 +902,79 @@ public class ArrayList<T> <: List<T> {
      */
     @Frozen
     public func removeIf(predicate: (T) -> Bool): Unit {
-        var i: Int64 = 0
         let lockVersion = myVersion
         let size = mySize
         let data = myData
-        for (j in 0..size) {
-            let item = unsafe { data.getUnchecked(j) }
-            let needDelete = predicate(item)
-            if (myVersion != lockVersion) {
-                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
-            }
-
-            if (!needDelete) {
-                if (i != j) {
-                    unsafe { data.setUnchecked(i, item) }
+        // Mark first so a throwing predicate cannot expose a half-compacted list.
+        let removed = Array<UInt64>((size + 63) >> 6, repeat: 0)
+        var firstRemoved = size
+        try {
+            for (j in 0..size) {
+                let item = unsafe { data.getUnchecked(j) }
+                let needDelete = predicate(item)
+                if (myVersion != lockVersion) {
+                    throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
                 }
+                if (needDelete) {
+                    if (firstRemoved == size) { firstRemoved = j }
+                    removed[j >> 6] |= 1u64 << (j & 63)
+                }
+            }
+        } finally {
+            myVersion++
+        }
+
+        if (firstRemoved == size) { return }
+        var i = firstRemoved
+        for (j in firstRemoved + 1..size) {
+            if ((removed[j >> 6] & (1u64 << (j & 63))) == 0) {
+                unsafe { data.setUnchecked(i, data.getUnchecked(j)) }
                 i++
             }
         }
-
-        if (i < size) {
-            let zero: T = unsafe { zeroValue<T>() }
-            for (j in i..size) {
-                unsafe { data.setUnchecked(j, zero) }
-            }
+        let zero: T = unsafe { zeroValue<T>() }
+        for (j in i..size) {
+            unsafe { data.setUnchecked(j, zero) }
         }
         mySize = i
-        myVersion++
     }
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func removeIf(this @local!, predicate: ((T @local!) -> Bool) @local?): Unit {
-        var i: Int64 = 0
-        let size = mySize
         let lockVersion = myVersion
-        for (j in 0..size) {
-            let itemLocal = unsafe { myData.getUnchecked(j) }
-            let needDelete = predicate(itemLocal)
-            if (myVersion != lockVersion) {
-                throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
-            }
-
-            if (!needDelete) {
-                if (i != j) {
-                    unsafe { myData.setUnchecked(i, itemLocal) }
+        let size = mySize
+        // Mark first so a throwing predicate cannot expose a half-compacted list.
+        let removed: Array<UInt64> @local! = Array<UInt64>((size + 63) >> 6, repeat: 0)
+        var firstRemoved = size
+        try {
+            for (j in 0..size) {
+                let item = unsafe { myData.getUnchecked(j) }
+                let needDelete = predicate(item)
+                if (myVersion != lockVersion) {
+                    throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
                 }
+                if (needDelete) {
+                    if (firstRemoved == size) { firstRemoved = j }
+                    removed[j >> 6] |= 1u64 << (j & 63)
+                }
+            }
+        } finally {
+            myVersion++
+        }
+
+        if (firstRemoved == size) { return }
+        var i = firstRemoved
+        for (j in firstRemoved + 1..size) {
+            if ((removed[j >> 6] & (1u64 << (j & 63))) == 0) {
+                unsafe { myData.setUnchecked(i, myData.getUnchecked(j)) }
                 i++
             }
         }
-
-        if (i < size) {
-            let zero: T @local! = unsafe { zeroValue2<T>() }
-            for (j in i..size) {
-                unsafe { myData.setUnchecked(j, zero) }
-            }
+        let zero: T @local! = unsafe { zeroValue2<T>() }
+        for (j in i..size) {
+            unsafe { myData.setUnchecked(j, zero) }
         }
         mySize = i
-        myVersion++
     }
 
     /**
@@ -1766,7 +1766,7 @@ public class ArrayList<T> <: List<T> {
 
         if (start > size) {
             throw IndexOutOfBoundsException("Range start '${start}' is greater than size '${size}'.")
-        } else if (range.start < 0) {
+        } else if (start < 0) {
             throw IndexOutOfBoundsException("Range start '${start}' is less than 0.")
         }
 

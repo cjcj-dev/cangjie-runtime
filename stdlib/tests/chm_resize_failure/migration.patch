@@ -12,10 +12,10 @@
 
  /**
   * The type of key-value. It is a tuple including:
-@@ -513,6 +518,12 @@
+@@ -468,6 +473,12 @@
+                         continue
                      }
                      let preIndex = index & (preHT.buckets.size - 1) // Index of bucket remains to be migrated
-                     preHT.freeze(preIndex)
 +                    if (migrationFault.compareAndSwap(true, false)) {
 +                        migrationStarted.dec()
 +                        publisherDeferred.waitUntilZero(timeout: Duration.second * 5)
@@ -25,7 +25,7 @@
                      buckets[index].migrate(preHT.buckets[preIndex].refList(), buckets.size - 1, index)
                  }
              } finally {
-@@ -1227,6 +1238,7 @@
+@@ -1228,6 +1239,7 @@
           * count is sticky: an aborted table retains its fallback and remains
           * usable, but never elects a publisher again (see HNode.migratedIndex). */
          if (curHT.migratedIndex.load() < concurrencyLevel) {

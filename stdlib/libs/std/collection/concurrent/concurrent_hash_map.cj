@@ -125,21 +125,6 @@ class KVList<K, V> where K <: Equatable<K> {
         return copy
     }
 
-    func copyRemove(hash: Int64, key: K, predicate: (V) -> Bool): (KVList<K, V>, ?V) {
-        // scan for the key without invoking the predicate per element,
-        // then apply the predicate once on the found element (keys are unique)
-        let i = contains(hash, key)
-        if (i == -1) {
-            return (this, None)
-        }
-        if (!predicate(myData[i][2])) {
-            return (this, None)
-        }
-
-        let copyList = copyRemoveUnChecked(i)
-        return (copyList, myData[i][2])
-    }
-
     func copyRemoveUnChecked(idx: Int64): KVList<K, V> {
         let newSize = mySize - 1
         let zero: KeyValue<K, V> = unsafe { zeroValue<KeyValue<K, V>>() }
@@ -148,25 +133,6 @@ class KVList<K, V> where K <: Equatable<K> {
         myData.copyTo(newArr, 0, 0, idx)
         myData.copyTo(newArr, idx + 1, idx, mySize - idx - 1)
         return KVList<K, V>(newArr, newSize)
-    }
-
-    func copyReplace(hash: Int64, key: K, predicate: (V) -> Bool, eval: (V) -> V): (KVList<K, V>, ?V) {
-        // scan for the key without invoking the predicate per element,
-        // then apply the predicate once on the found element (keys are unique)
-        let i = contains(hash, key)
-        if (i == -1) {
-            return (this, None)
-        }
-        if (!predicate(myData[i][2])) {
-            return (this, None)
-        }
-
-        // single-allocation copy instead of clone-then-write
-        let zero: KeyValue<K, V> = unsafe { zeroValue<KeyValue<K, V>>() }
-        let newArr = Array<KeyValue<K, V>>(myData.size, repeat: zero)
-        myData.copyTo(newArr, 0, 0, mySize)
-        newArr[i] = (hash, key, eval(myData[i][2]))
-        return (KVList<K, V>(newArr, mySize), myData[i][2])
     }
 
     // Project fields here to avoid boxing the full tuple in entryView.
@@ -320,50 +286,18 @@ struct Bucket<K, V> where K <: Equatable<K> {
         return 0
     }
 
-    func copyRemove(hash: Int64, key: K, predicate: (V) -> Bool): ?V {
-        if (let Some(entries) <- refList()) {
-            let (copyEntries, ret) = entries.copyRemove(hash, key, predicate)
-            atomic_ref_entries.store(copyEntries)
-            return ret
-        }
-        return None
-    }
-
-    /**
-     * Like copyRemove, but takes the bucket list loaded by tryGetBucket,
-     * avoiding a second atomic read of the bucket reference.
-     *
-     * @p allowDrop: when true and the bucket becomes empty, the list is dropped
-     * (stored as None) to avoid an allocation. This is only safe when the table
-     * has no previous table to fall back to; otherwise a None bucket would make
-     * readers look up the stale previous table.
-     */
-    func copyRemoveWith(hash: Int64, key: K, predicate: (V) -> Bool, entries: ?KVList<K, V>, allowDrop: Bool): ?V {
-        if (let Some(es) <- entries) {
-            if (allowDrop && es.size == 1) {
-                let i = es.contains(hash, key)
-                if (i == 0 && predicate(es[i][2])) {
+    // Only drop the last entry when there is no previous table to fall back to.
+    func copyRemoveWith(hash: Int64, key: K, entries: ?KVList<K, V>, allowDrop: Bool): ?V {
+        if (let Some(list) <- entries) {
+            let i = list.contains(hash, key)
+            if (i >= 0) {
+                if (allowDrop && list.size == 1) {
                     atomic_ref_entries.store(None)
-                    return es[i][2]
+                } else {
+                    atomic_ref_entries.store(list.copyRemoveUnChecked(i))
                 }
-                return None
+                return list.valueAt(i)
             }
-            let (copyEntries, ret) = es.copyRemove(hash, key, predicate)
-            if (allowDrop && copyEntries.size == 0) {
-                atomic_ref_entries.store(None)
-            } else {
-                atomic_ref_entries.store(copyEntries)
-            }
-            return ret
-        }
-        return None
-    }
-
-    func copyReplace(hash: Int64, key: K, predicate: (V) -> Bool, eval: (V) -> V): ?V {
-        if (let Some(entries) <- refList()) {
-            let (copyEntries, ret) = entries.copyReplace(hash, key, predicate, eval)
-            atomic_ref_entries.store(copyEntries)
-            return ret
         }
         return None
     }
@@ -925,7 +859,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      * - None: where @p key does not exist in the concurrent map.
      */
     public func remove(key: K): ?V {
-        return removeInternal(key, {_ => true})
+        return removeInternal(key)
     }
 
     /**
@@ -942,7 +876,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     @Deprecated[message: "Use member function `public func entryView(K, (MapEntryView<K, V>) -> Unit)` instead."]
     public func remove(key: K, predicate: (V) -> Bool): ?V {
-        return removeInternal(key, predicate)
+        return updateIfPresent(key, predicate, {_ => None})
     }
 
     /**
@@ -979,7 +913,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     @Deprecated[message: "Use member function `public func entryView(key: K, fn: (MapEntryView<K, V>)->Unit): ?V` instead."]
     public func replace(key: K, eval: (V) -> V): ?V {
-        return replaceInternel(key, {_ => true}, eval)
+        return updateIfPresent(key, {_ => true}, {v => Some(eval(v))})
     }
 
     /**
@@ -998,11 +932,11 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
      */
     @Deprecated[message: "Use member function `public func entryView(key: K, fn: (MapEntryView<K, V>)->Unit): ?V` instead."]
     public func replace(key: K, predicate: (V) -> Bool, eval: (V) -> V): ?V {
-        return replaceInternel(key, predicate, eval)
+        return updateIfPresent(key, predicate, {v => Some(eval(v))})
     }
 
     public func entryView(key: K, fn: (MapEntryView<K, V>) -> Unit): ?V {
-        return entryViewInternal(key, fn)
+        return entryViewInternal(key, fn, conditional: false)
     }
 
     /**
@@ -1102,31 +1036,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
     }
 
     @OverflowWrapping
-    private func replaceInternel(key: K, predicate: (V) -> Bool, eval: (V) -> V): ?V {
-        let hash = key.hashCode()
-        var ret = None<V>
-        var curHT = head.load()
-        var index = hash & (curHT.buckets.size - 1)
-        while (true) {
-            let ready = curHT.tryGetBucket(index)
-            if (ready) {
-                try {
-                    ret = curHT.buckets[index].copyReplace(hash, key, predicate, eval)
-                } finally {
-                    // predicate/eval are user callbacks and may throw: the
-                    // stripe mutex must be released on every path.
-                    curHT.lockG.unlock(index)
-                }
-                break
-            }
-            curHT = head.load()
-            index = hash & (curHT.buckets.size - 1)
-        }
-        return ret
-    }
-
-    @OverflowWrapping
-    private func removeInternal(key: K, predicate: (V) -> Bool): Option<V> {
+    private func removeInternal(key: K): Option<V> {
         let hash = key.hashCode()
         var ret = None<V>
         var curHT = head.load()
@@ -1138,13 +1048,11 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
                     // dropping an emptied bucket to None is only safe when the table has
                     // no previous table to fall back to (see copyRemoveWith)
                     let allowDrop = curHT.pre.load().isNone()
-                    ret = curHT.buckets[index].copyRemoveWith(hash, key, predicate, entries, allowDrop)
+                    ret = curHT.buckets[index].copyRemoveWith(hash, key, entries, allowDrop)
                     if (ret.isSome()) {
                         counts[hash & (counts.size - 1)].fetchSub(1)
                     }
                 } finally {
-                    // predicate is a user callback and may throw: the stripe
-                    // mutex must be released on every path.
                     curHT.lockG.unlock(index)
                 }
                 break
@@ -1155,15 +1063,28 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
         return ret
     }
 
+    // Use the same reentrant commit as entryView, but return the value seen by
+    // the predicate and leave nested writes alone if the predicate rejects it.
+    private func updateIfPresent(key: K, predicate: (V) -> Bool, update: (V) -> ?V): ?V {
+        return entryViewInternal(key, { view =>
+            if (let Some(value) <- view.value && predicate(value)) {
+                view.value = update(value)
+            }
+        }, conditional: true)
+    }
+
     @OverflowWrapping
-    func entryViewInternal(key: K, fn: (MapEntryView<K, V>) -> Unit): ?V {
+    private func entryViewInternal(key: K, fn: (MapEntryView<K, V>) -> Unit, conditional!: Bool): ?V {
         let hash = key.hashCode()
         var curHT = head.load()
-        tryResizeWithTable(hash, curHT)
+        if (!conditional) {
+            tryResizeWithTable(hash, curHT)
+        }
         // Allocate the callback's (possibly escaping) view before taking the stripe.
         let view = ConcurrentHashMapEntryView<K, V>(key, None)
         let valueKey = key is String || key is Int64
         var delta = 0
+        var original = None<V>
         var result = None<V>
         var commitKey = key
         var visited = false
@@ -1188,13 +1109,16 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
                     break
                 }
                 let i = entries?.contains(hash, key) ?? -1
-                let original = if (i >= 0 && let Some(list) <- entries) {
+                original = if (i >= 0 && let Some(list) <- entries) {
                     Some(list.valueAt(i))
                 } else {
                     None<V>
                 }
                 view._value = original
                 fn(view)
+                if (conditional && !view.update) {
+                    return None
+                }
                 result = view._value
                 let frozen = unsafe { flags.getUnchecked(index) }
                 let current = cell.load()
@@ -1243,7 +1167,7 @@ public class ConcurrentHashMap<K, V> <: ConcurrentMap<K, V> & Collection<(K, V)>
             }
             break
         }
-        return result
+        return if (conditional) { original } else { result }
     }
 
     @OverflowWrapping

@@ -453,36 +453,7 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
      */
     @When[env != "ohos"]
     public func reduce(operation: (V, V) -> V): Option<V> {
-        if (this.size <= 0) {
-            return None<V>
-        }
-        let curNode: Node<K, V> = this.root
-        var result = curNode.entries[0].value
-        for (i in 1..curNode.entries.size) {
-            var value = curNode.entries[i].value
-            result = operation(result, value)
-        }
-        var deque = ArrayDeque<Node<K, V>>()
-        if (!curNode.isLeaf()) {
-            var childs = curNode.children
-            for (i in 0..childs.size) {
-                deque.addLast(childs[i])
-            }
-        }
-        while (!deque.isEmpty()) {
-            var node = deque.removeFirst().getOrThrow()
-            for (i in 0..node.entries.size) {
-                var value = node.entries[i].value
-                result = operation(result, value)
-            }
-            if (!node.isLeaf()) {
-                var childs = node.children
-                for (i in 0..childs.size) {
-                    deque.addLast(childs[i])
-                }
-            }
-        }
-        return result
+        return values().iterator().reduce(operation)
     }
 
     /**

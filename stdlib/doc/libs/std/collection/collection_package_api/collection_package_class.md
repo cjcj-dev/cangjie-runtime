@@ -514,7 +514,7 @@ main() {
 public func reserve(additional: Int64): Unit
 ```
 
-功能：以指定大小进行扩容。
+功能：预留空间，保证接下来插入 additional 个元素时无需扩容。环形缓冲区需要保留一个空位，因此剩余容量为 capacity - size - 1。
 
 > **说明：**
 >
@@ -522,7 +522,7 @@ public func reserve(additional: Int64): Unit
 > - 若当前剩余容量 ≥ additional，不进行扩容，直接返回。
 > - 若当前剩余容量 < additional，则按以下两者计算最大者执行扩容：
 >     - 1.原始容量的 1.5 倍（结果向下取整）
->     - 2.已使用容量 + additional。
+>     - 2.已使用容量 + additional + 1。
 
 参数：
 
@@ -530,7 +530,7 @@ public func reserve(additional: Int64): Unit
 
 异常：
 
-- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 additional + 已使用容量超过 Int64.Max 时，抛出异常。
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 additional + 已使用容量 + 1 超过 Int64.Max 时，抛出异常。
 
 示例：
 
@@ -3960,8 +3960,7 @@ public func remove(range: Range<Int64>): Unit
 异常：
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 range 的 [step](collection_package_function.md#func-steptint64) 不等于 1 时抛出异常。
-- [IndexOutOfBoundsException](../../core/core_package_api/core_package_exceptions.md#class-indexoutofboundsexception) - 当有效范围非空，且 start 或 end 小于 0，或 end 大于当前 [ArrayList](collection_package_class.md#class-arraylistt) 的长度时抛出。
-- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 range 为以 Int64.Max 结尾的闭区间时，抛出异常。
+- [IndexOutOfBoundsException](../../core/core_package_api/core_package_exceptions.md#class-indexoutofboundsexception) - 当指定的 start 或 end 小于 0，开区间的 end 大于列表长度，或闭区间的 end 大于或等于列表长度时抛出。
 
 示例：
 
@@ -4013,8 +4012,7 @@ public exclave func remove(this @local!, range: Range<Int64>): Unit
 异常：
 
 - [IllegalArgumentException](../../core/core_package_api/core_package_exceptions.md#class-illegalargumentexception) - 当 range 的 step 不等于 1 时抛出异常。
-- [IndexOutOfBoundsException](../../core/core_package_api/core_package_exceptions.md#class-indexoutofboundsexception) - 当有效范围非空，且 start 或 end 小于 0，或 end 大于 [ArrayList](collection_package_class.md#class-arraylistt) 的长度时抛出。
-- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 range 为以 Int64.Max 结尾的闭区间时，抛出异常。
+- [IndexOutOfBoundsException](../../core/core_package_api/core_package_exceptions.md#class-indexoutofboundsexception) - 当指定的 start 或 end 小于 0，开区间的 end 大于列表长度，或闭区间的 end 大于或等于列表长度时抛出。
 
 示例：
 
@@ -4062,7 +4060,7 @@ public func removeIf(predicate: (T) -> Bool): Unit
 
 > **注意：**
 >
-> `predicate` 抛出的异常会传播给调用方。若异常在遍历过程中抛出，列表内容未定义，元素可能丢失或重复。
+> `predicate` 抛出的异常会传播给调用方。此时 removeIf 不执行删除，已创建的迭代器失效，predicate 自身对列表的修改会保留。
 
 示例：
 
@@ -4106,7 +4104,7 @@ public exclave func removeIf(this @local!, predicate: ((T @local!) -> Bool) @loc
 >
 > - 实验性 API，仅用于测试验证，规范和实现仍可能发生变化，请谨慎使用。
 > - 不支持平台：OpenHarmony。
-> - `predicate` 抛出的异常会传播给调用方。若异常在遍历过程中抛出，列表内容未定义，元素可能丢失或重复。
+> - `predicate` 抛出的异常会传播给调用方。此时 removeIf 不执行删除，已创建的迭代器失效，predicate 自身对列表的修改会保留。
 
 参数：
 
@@ -6582,7 +6580,7 @@ main() {
 public func reserve(additional: Int64): Unit
 ```
 
-功能：以指定大小进行扩容。
+功能：预留空间，保证接下来插入 additional 个元素时无需扩容。环形缓冲区需要保留一个空位，因此剩余容量为 capacity - size - 1。
 
 > **说明：**
 >
@@ -6590,7 +6588,7 @@ public func reserve(additional: Int64): Unit
 > - 若当前剩余容量 ≥ additional，不进行扩容，直接返回。
 > - 若当前剩余容量 < additional，则按以下两者计算最大者执行扩容：
 >     - 1.原始容量的 1.5 倍（结果向下取整）
->     - 2.已使用容量 + additional。
+>     - 2.已使用容量 + additional + 1。
 
 参数：
 
@@ -6598,7 +6596,7 @@ public func reserve(additional: Int64): Unit
 
 异常：
 
-- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 additional + 已使用容量超过 Int64.Max 时，抛出异常。
+- [OverflowException](../../core/core_package_api/core_package_exceptions.md#class-overflowexception) - 当 additional + 已使用容量 + 1 超过 Int64.Max 时，抛出异常。
 
 示例：
 
@@ -18419,7 +18417,7 @@ main() {
 public func reduce(operation: (V, V) -> V): Option<V>
 ```
 
-功能：使用第一个值作为初始值，从左向右计算。
+功能：按键的升序遍历，使用第一个键对应的值作为初始值，从左向右计算。
 
 > **注意：**
 >
