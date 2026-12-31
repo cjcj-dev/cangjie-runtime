@@ -13,13 +13,25 @@
  */
 package std.collection
 
-// Flat open-addressed HashMap constants.
-// Slot hash encoding:
-//   even     : unused, or a one-based free list link shifted left by one
-//   odd      : Knuth Fibonacci mixed hash with bit 0 set (top bits select home bucket via >> (shift & 63u64))
+// 16-way aligned SWAR SwissTable + Direct-Indexed SoA HashMap.
+// Control-byte encoding (packed 8-per-UInt64 in ctrl: Array<UInt64>, 2 words per 16-slot group):
+//   0x00..0x7F : occupied slot carrying 7-bit H2 fingerprint (high bit clear)
+//   0x80       : EMPTY (never occupied, or cleared when its 16-slot group already has an EMPTY)
+//   0xFE       : DELETED (tombstone; probes continue, inserts may reuse)
+// Metadata separation (SoA):
+//   ctrl   : Array<UInt64> (pointer-free; never scanned by ZGC)
+//   hashes : Array<Int64>  (pointer-free; odd = live mixed hash, 0 = empty; never scanned by ZGC)
+//   entries: Array<HashMapEntry<K, V>> (key + value co-located in one cache line & one ZGC barrier)
 const HASHMAP_MIN_CAPACITY: Int64 = 8
 const HASHMAP_MAX_CAPACITY: Int64 = 4611686018427387904
 const HASHMAP_MAX_LOAD_LIMIT: Int64 = 3458764513820540928
+
+const CTRL_EMPTY: UInt64 = 0x80u64
+const CTRL_DELETED: UInt64 = 0xFEu64
+
+const SWAR_ONES: UInt64 = 0x0101_0101_0101_0101u64
+const SWAR_HIGH: UInt64 = 0x8080_8080_8080_8080u64
+const SWAR_LANE_MUL: UInt64 = 0x0001_0203_0405_0607u64
 
 @Frozen
 @OverflowWrapping
@@ -27,6 +39,14 @@ func mixHash(hashCode: Int64): Int64 {
     let x = UInt64(hashCode)
     let h = ((x ^ (x >> 32)) * 0x9E3779B97F4A7C15u64) | 1u64
     return Int64(h)
+}
+
+@Frozen
+@OverflowWrapping
+func h2Tag(h: Int64): UInt64 {
+    // Bit 0 is always 1 (live marker); bits 1..7 give 7 full fingerprint bits
+    // disjoint from the top home-group bits for all practical capacities.
+    return (UInt64(h) >> 1) & 0x7Fu64
 }
 
 @Frozen
@@ -74,107 +94,147 @@ func tableSizeForCapacity(required: Int64): Int64 {
     return n + 1
 }
 
-struct HashMapSlot<K, V> {
-    public let hash: Int64
+// 3-op SWAR zero-byte match returning 0x80 in matching byte lanes.
+// Note: EMPTY (0x80) and DELETED (0xFE) always have bit 7 set in x = word ^ splat (since h2 <= 0x7F),
+// so !x & SWAR_HIGH is strictly 0 for non-occupied lanes. Any rare inter-lane borrow false positive
+// on an adjacent occupied lane is rejected by the full 64-bit hashes[s] == h check before K.==.
+@Frozen
+@OverflowWrapping
+func swarMatchH2(word: UInt64, splat: UInt64): UInt64 {
+    let x = word ^ splat
+    return (x - SWAR_ONES) & !x & SWAR_HIGH
+}
+
+// Exact SWAR match for CTRL_EMPTY (0x80): bit 7 == 1 and bit 6 == 0 (excludes occupied and 0xFE).
+// Returns 0x80 in each EMPTY byte lane.
+@Frozen
+@OverflowWrapping
+func swarMatchEmpty(word: UInt64): UInt64 {
+    return word & !(word << 1) & SWAR_HIGH
+}
+
+// Returns true iff any of the 16 control bytes across (w0, w1) is CTRL_EMPTY (0x80).
+@Frozen
+@OverflowWrapping
+func swarHasEmpty2(w0: UInt64, w1: UInt64): Bool {
+    return (((w0 & !(w0 << 1)) | (w1 & !(w1 << 1))) & SWAR_HIGH) != 0u64
+}
+
+// Exact SWAR match for CTRL_EMPTY (0x80) or CTRL_DELETED (0xFE): high bit set.
+@Frozen
+@OverflowWrapping
+func swarMatchEmptyOrDeleted(word: UInt64): UInt64 {
+    return word & SWAR_HIGH
+}
+
+// Index (0..7) of the lowest set 0x80 lane in a non-zero SWAR high-bit mask.
+@Frozen
+@OverflowWrapping
+func swarFirstLane(mask: UInt64): Int64 {
+    return Int64((((mask & (0u64 - mask)) >> 7) * SWAR_LANE_MUL) >> 56)
+}
+
+// Key/value payload co-located so a lookup hit loads both key and value under one ZGC barrier
+// and one cache line, while metadata (ctrl + hashes) lives in pointer-free primitive arrays.
+struct HashMapEntry<K, V> {
     public let key: K
     public let value: V
 
     @Frozen
-    init(h: Int64, k: K, v: V) {
-        hash = h
+    init(k: K, v: V) {
         key = k
         value = v
     }
 
     @When[local_mode_api == "on"]
     @Frozen
-    exclave init(this @local!, h: Int64, k: K @local!, v: V @local!) {
-        hash = h
+    exclave init(this @local!, k: K @local!, v: V @local!) {
         key = k
         value = v
     }
 
-    // Unused entries never retain keys or values.
     @Frozen
-    init(next!: Int64 = 0) {
-        hash = next << 1
+    init() {
         key = unsafe { zeroValue<K>() }
         value = unsafe { zeroValue<V>() }
     }
 
     @When[local_mode_api == "on"]
     @Frozen
-    exclave init(this @local!, next!: Int64 = 0) {
-        hash = next << 1
+    exclave init(this @local!) {
         key = unsafe { zeroValue2<K>() }
         value = unsafe { zeroValue2<V>() }
     }
 }
 
-// Narrow buckets store a 24-bit entry position and an 8-bit probe distance.
-// Larger tables use two words for the position and recover distances from hashes.
-const HASHMAP_NARROW_LIMIT: Int64 = 1 << 24
-const HASHMAP_LONG_PROBE: Int64 = 255
-
-@Frozen
-@OverflowWrapping
-func packedBucket(pos: Int64, distance: Int64): UInt32 {
-    let d = if (distance < HASHMAP_LONG_PROBE) { distance } else { HASHMAP_LONG_PROBE }
-    return UInt32((d << 24) | pos)
-}
-
-// Only ctrl determines occupancy. A mixed hash is odd, so its low byte
-// supplies seven fingerprint bits and can never match the empty byte (0).
-// Occupied buckets index a separate entry pool. This keeps probes compact
-// and lets iterators scan entries directly, without following bucket indices.
+// Direct-indexed 16-way aligned SwissTable + separated pointer-free metadata (ctrl + hashes).
 class HashMapTable<K, V> {
-    let buckets: Array<UInt32>
-    let ctrl: Array<UInt8>
-    let entries: Array<HashMapSlot<K, V>>
+    let ctrl: Array<UInt64>
+    let hashes: Array<Int64>
+    let entries: Array<HashMapEntry<K, V>>
     let size: Int64
-    let shift: UInt64
+    // Precomputed shift+3 for direct 16-slot aligned word-pair index: g2 = (h >> g2Shift) & g2Mask.
+    let g2Shift: UInt64
+    let g2Mask: Int64
 
-    // One-based head of the free list. With no holes, count is the next position.
-    var free: Int64 = 0
+    // Remaining CTRL_EMPTY slots consumable before tombstone cleanup or growth rehash.
+    var growthLeft: Int64 = 0
 
     @Frozen
     init(cap: Int64) {
         size = cap
-        shift = shiftForCap(cap)
-        // A two-word index at this capacity would overflow Int64.
+        if (cap == 0) {
+            g2Shift = 63u64
+            g2Mask = 0
+            ctrl = Array<UInt64>()
+            hashes = Array<Int64>()
+            entries = Array<HashMapEntry<K, V>>()
+            return
+        }
         if (cap == HASHMAP_MAX_CAPACITY) {
             throw IllegalMemoryException("HashMap capacity limit exceeded.")
         }
-        let words = if (cap > HASHMAP_NARROW_LIMIT) { cap * 2 } else { cap }
-        buckets = Array<UInt32>(words, repeat: 0)
-        ctrl = Array<UInt8>(cap, repeat: 0)
-        let n = maxLoadForCap(cap)
-        entries = Array<HashMapSlot<K, V>>(n, repeat: HashMapSlot<K, V>())
+        let nw = if (cap == HASHMAP_MIN_CAPACITY) { 2 } else { cap >> 3 }
+        g2Shift = if (cap == HASHMAP_MIN_CAPACITY) { 63u64 } else { shiftForCap(cap) + 3u64 }
+        g2Mask = if (cap == HASHMAP_MIN_CAPACITY) { 0 } else { nw - 2 }
+        ctrl = Array<UInt64>(nw, repeat: SWAR_HIGH)
+        hashes = Array<Int64>(cap, repeat: 0)
+        entries = Array<HashMapEntry<K, V>>(cap, repeat: HashMapEntry<K, V>())
+        growthLeft = maxLoadForCap(cap)
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     exclave init(this @local!, cap: Int64) {
         size = cap
-        shift = shiftForCap(cap)
-        // A two-word index at this capacity would overflow Int64.
+        if (cap == 0) {
+            g2Shift = 63u64
+            g2Mask = 0
+            ctrl = Array<UInt64>(0, repeat: SWAR_HIGH) @local!
+            hashes = Array<Int64>(0, repeat: 0) @local!
+            entries = Array<HashMapEntry<K, V>>(0, repeat: HashMapEntry<K, V>() @local!) @local!
+            return
+        }
         if (cap == HASHMAP_MAX_CAPACITY) {
             throw IllegalMemoryException("HashMap capacity limit exceeded.")
         }
-        let words = if (cap > HASHMAP_NARROW_LIMIT) { cap * 2 } else { cap }
-        buckets = Array<UInt32>(words, repeat: 0) @local!
-        ctrl = Array<UInt8>(cap, repeat: 0) @local!
-        let n = maxLoadForCap(cap)
-        entries = Array<HashMapSlot<K, V>>(n, repeat: HashMapSlot<K, V>() @local!) @local!
+        let nw = if (cap == HASHMAP_MIN_CAPACITY) { 2 } else { cap >> 3 }
+        g2Shift = if (cap == HASHMAP_MIN_CAPACITY) { 63u64 } else { shiftForCap(cap) + 3u64 }
+        g2Mask = if (cap == HASHMAP_MIN_CAPACITY) { 0 } else { nw - 2 }
+        ctrl = Array<UInt64>(nw, repeat: SWAR_HIGH) @local!
+        hashes = Array<Int64>(cap, repeat: 0) @local!
+        entries = Array<HashMapEntry<K, V>>(cap, repeat: HashMapEntry<K, V>() @local!) @local!
+        growthLeft = maxLoadForCap(cap)
     }
 
     @Frozen
     init(other: HashMapTable<K, V>) {
         size = other.size
-        shift = other.shift
-        free = other.free
+        g2Shift = other.g2Shift
+        g2Mask = other.g2Mask
+        growthLeft = other.growthLeft
         ctrl = other.ctrl.clone()
-        buckets = other.buckets.clone()
+        hashes = other.hashes.clone()
         entries = other.entries.clone()
     }
 
@@ -182,10 +242,11 @@ class HashMapTable<K, V> {
     @Frozen
     exclave init(this @local!, other: HashMapTable<K, V> @local!) {
         size = other.size
-        shift = other.shift
-        free = other.free
+        g2Shift = other.g2Shift
+        g2Mask = other.g2Mask
+        growthLeft = other.growthLeft
         ctrl = other.ctrl.clone()
-        buckets = other.buckets.clone()
+        hashes = other.hashes.clone()
         entries = other.entries.clone()
     }
 
@@ -193,198 +254,139 @@ class HashMapTable<K, V> {
     @Frozen
     exclave init(this @local?, other: HashMapTable<K, V> @local?) {
         size = other.size
-        shift = other.shift
-        free = other.free
+        g2Shift = other.g2Shift
+        g2Mask = other.g2Mask
+        growthLeft = other.growthLeft
         ctrl = other.ctrl.clone()
-        buckets = other.buckets.clone()
+        hashes = other.hashes.clone()
         entries = other.entries.clone()
     }
 
     @Frozen
     @OverflowWrapping
-    func position(idx: Int64): Int64 {
-        let word = Int64(unsafe { buckets.getUnchecked(idx) })
-        if (size <= HASHMAP_NARROW_LIMIT) {
-            return word & (HASHMAP_NARROW_LIMIT - 1)
-        }
-        return word | (Int64(unsafe { buckets.getUnchecked(size + idx) }) << 32)
+    func writeCtrlByte(idx: Int64, tag: UInt64): Unit {
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        let old = unsafe { ctrl.getUnchecked(wi) }
+        unsafe { ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (tag << sh)) }
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     @OverflowWrapping
-    func position(this @local?, idx: Int64): Int64 {
-        let word = Int64(unsafe { buckets.getUnchecked(idx) })
-        if (size <= HASHMAP_NARROW_LIMIT) {
-            return word & (HASHMAP_NARROW_LIMIT - 1)
-        }
-        return word | (Int64(unsafe { buckets.getUnchecked(size + idx) }) << 32)
-    }
-
-    // The caller holds a valid entry position and its cached hash. Locate
-    // its bucket without calling user hashCode or equality a second time.
-    @Frozen
-    @OverflowWrapping
-    func bucketFor(pos: Int64, h: Int64): Int64 {
-        let mask = size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
-        while (true) {
-            if (unsafe { ctrl.getUnchecked(idx) } == UInt8(h & 255) && position(idx) == pos) {
-                return idx
-            }
-            idx = (idx + 1) & mask
-        }
-        return idx
-    }
-
-    @When[local_mode_api == "on"]
-    // The caller holds a valid entry position and its cached hash. Locate
-    // its bucket without calling user hashCode or equality a second time.
-    @Frozen
-    @OverflowWrapping
-    func bucketFor(this @local?, pos: Int64, h: Int64): Int64 {
-        let mask = size - 1
-        var idx = Int64(UInt64(h) >> (shift & 63u64))
-        while (true) {
-            if (unsafe { ctrl.getUnchecked(idx) } == UInt8(h & 255) && position(idx) == pos) {
-                return idx
-            }
-            idx = (idx + 1) & mask
-        }
-        return idx
+    exclave func writeCtrlByte(this @local!, idx: Int64, tag: UInt64): Unit {
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        let old = unsafe { ctrl.getUnchecked(wi) }
+        unsafe { ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (tag << sh)) }
     }
 
     @Frozen
     @OverflowWrapping
-    func writeIndex(idx: Int64, pos: Int64, h: Int64, distance: Int64): Unit {
+    func insertSlot(idx: Int64, h: Int64, k: K, v: V): Unit {
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        let old = unsafe { ctrl.getUnchecked(wi) }
+        if (((old >> sh) & 0xFFu64) == CTRL_EMPTY) {
+            growthLeft--
+        }
         unsafe {
-            ctrl.setUnchecked(idx, UInt8(h & 255))
-            if (size <= HASHMAP_NARROW_LIMIT) {
-                buckets.setUnchecked(idx, packedBucket(pos, distance))
-            } else {
-                buckets.setUnchecked(idx, UInt32(pos & 0xffffffff))
-                buckets.setUnchecked(size + idx, UInt32(pos >> 32))
-            }
+            ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (h2Tag(h) << sh))
+            hashes.setUnchecked(idx, h)
+            entries.setUnchecked(idx, HashMapEntry<K, V>(k, v))
         }
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     @OverflowWrapping
-    exclave func writeIndex(this @local!, idx: Int64, pos: Int64, h: Int64, distance: Int64): Unit {
+    exclave func insertSlot(this @local!, idx: Int64, h: Int64, k: K @local!, v: V @local!): Unit {
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        let old = unsafe { ctrl.getUnchecked(wi) }
+        if (((old >> sh) & 0xFFu64) == CTRL_EMPTY) {
+            growthLeft--
+        }
         unsafe {
-            ctrl.setUnchecked(idx, UInt8(h & 255))
-            if (size <= HASHMAP_NARROW_LIMIT) {
-                buckets.setUnchecked(idx, packedBucket(pos, distance))
-            } else {
-                buckets.setUnchecked(idx, UInt32(pos & 0xffffffff))
-                buckets.setUnchecked(size + idx, UInt32(pos >> 32))
-            }
+            ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (h2Tag(h) << sh))
+            hashes.setUnchecked(idx, h)
+            entries.setUnchecked(idx, HashMapEntry<K, V>(k, v) @local!)
         }
     }
 
-    @Frozen
-    @OverflowWrapping
-    func insert(idx: Int64, slot: HashMapSlot<K, V>, count: Int64): Unit {
-        var pos = count
-        if (free != 0) {
-            pos = free - 1
-            free = unsafe { entries.getUnchecked(pos).hash >> 1 }
-        }
-        let home = Int64(UInt64(slot.hash) >> (shift & 63u64))
-        writeIndex(idx, pos, slot.hash, (idx - home) & (size - 1))
-        unsafe { entries.setUnchecked(pos, slot) }
-    }
-
-    @When[local_mode_api == "on"]
-    @Frozen
-    @OverflowWrapping
-    exclave func insert(this @local!, idx: Int64, slot: HashMapSlot<K, V> @local!, count: Int64): Unit {
-        var pos = count
-        if (free != 0) {
-            pos = free - 1
-            free = unsafe { entries.getUnchecked(pos).hash >> 1 }
-        }
-        let home = Int64(UInt64(slot.hash) >> (shift & 63u64))
-        writeIndex(idx, pos, slot.hash, (idx - home) & (size - 1))
-        unsafe { entries.setUnchecked(pos, slot) }
-    }
-
-    // Backward-shift deletion moves only index words and control bytes.
-    // A bucket can fill the hole iff its probe path crossed the hole.
-    // Saturated distances are reconstructed exactly, even across wraparound.
+    // Aligned 16-slot group erasure: writes CTRL_EMPTY and refunds growthLeft iff the
+    // slot's aligned 16-slot group already contains an EMPTY byte (no probe ever overflowed
+    // this group); otherwise writes CTRL_DELETED. Zeroes key & value for prompt GC reclamation.
     @Frozen
     @OverflowWrapping
     func erase(idx: Int64): Unit {
-        let pos = position(idx)
-        unsafe { entries.setUnchecked(pos, HashMapSlot<K, V>(next: free)) }
-        free = pos + 1
-        let mask = size - 1
-        var hole = idx
-        var cur = (hole + 1) & mask
-        while (true) {
-            let tag = unsafe { ctrl.getUnchecked(cur) }
-            if (tag == 0) {
-                unsafe { ctrl.setUnchecked(hole, 0) }
-                return
-            }
-            let next = position(cur)
-            var distance = Int64(unsafe { buckets.getUnchecked(cur) }) >> 24
-            if (size > HASHMAP_NARROW_LIMIT || distance == HASHMAP_LONG_PROBE) {
-                let h = unsafe { entries.getUnchecked(next).hash }
-                distance = (cur - Int64(UInt64(h) >> (shift & 63u64))) & mask
-            }
-            let gap = (cur - hole) & mask
-            if (distance >= gap) {
-                writeIndex(hole, next, Int64(tag), distance - gap)
-                hole = cur
-            }
-            cur = (cur + 1) & mask
+        unsafe {
+            hashes.setUnchecked(idx, 0)
+            entries.setUnchecked(idx, HashMapEntry<K, V>())
         }
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        if (size == HASHMAP_MIN_CAPACITY) {
+            let old = unsafe { ctrl.getUnchecked(0) }
+            unsafe { ctrl.setUnchecked(0, (old & !(0xFFu64 << sh)) | (CTRL_EMPTY << sh)) }
+            growthLeft++
+            return
+        }
+        let g2 = wi & !1
+        let w0 = unsafe { ctrl.getUnchecked(g2) }
+        let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+        let old = if ((wi & 1) == 0) { w0 } else { w1 }
+        let tag = if (swarHasEmpty2(w0, w1)) {
+            growthLeft++
+            CTRL_EMPTY
+        } else {
+            CTRL_DELETED
+        }
+        unsafe { ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (tag << sh)) }
     }
 
     @When[local_mode_api == "on"]
     @Frozen
     @OverflowWrapping
     exclave func erase(this @local!, idx: Int64): Unit {
-        let pos = position(idx)
-        unsafe { entries.setUnchecked(pos, HashMapSlot<K, V>(next: free) @local!) }
-        free = pos + 1
-        let mask = size - 1
-        var hole = idx
-        var cur = (hole + 1) & mask
-        while (true) {
-            let tag = unsafe { ctrl.getUnchecked(cur) }
-            if (tag == 0) {
-                unsafe { ctrl.setUnchecked(hole, 0) }
-                return
-            }
-            let next = position(cur)
-            var distance = Int64(unsafe { buckets.getUnchecked(cur) }) >> 24
-            if (size > HASHMAP_NARROW_LIMIT || distance == HASHMAP_LONG_PROBE) {
-                let h = unsafe { entries.getUnchecked(next).hash }
-                distance = (cur - Int64(UInt64(h) >> (shift & 63u64))) & mask
-            }
-            let gap = (cur - hole) & mask
-            if (distance >= gap) {
-                writeIndex(hole, next, Int64(tag), distance - gap)
-                hole = cur
-            }
-            cur = (cur + 1) & mask
+        unsafe {
+            hashes.setUnchecked(idx, 0)
+            entries.setUnchecked(idx, HashMapEntry<K, V>() @local!)
         }
+        let wi = idx >> 3
+        let sh = UInt64((idx & 7) << 3)
+        if (size == HASHMAP_MIN_CAPACITY) {
+            let old = unsafe { ctrl.getUnchecked(0) }
+            unsafe { ctrl.setUnchecked(0, (old & !(0xFFu64 << sh)) | (CTRL_EMPTY << sh)) }
+            growthLeft++
+            return
+        }
+        let g2 = wi & !1
+        let w0 = unsafe { ctrl.getUnchecked(g2) }
+        let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+        let old = if ((wi & 1) == 0) { w0 } else { w1 }
+        let tag = if (swarHasEmpty2(w0, w1)) {
+            growthLeft++
+            CTRL_EMPTY
+        } else {
+            CTRL_DELETED
+        }
+        unsafe { ctrl.setUnchecked(wi, (old & !(0xFFu64 << sh)) | (tag << sh)) }
     }
 }
 
 class HashMapKeyIterator<K, V> <: Iterator<K> where K <: Hashable & Equatable<K> {
     private let data: HashMap<K, V>
-    private let slotsArr: Array<HashMapSlot<K, V>>
+    private let hashesArr: Array<Int64>
+    private let entriesArr: Array<HashMapEntry<K, V>>
     private let lockVersion: Int64
     private var index: Int64
 
     @Frozen
     init(map: HashMap<K, V>) {
         data = map
-        slotsArr = map.slots.entries
+        hashesArr = map.slots.hashes
+        entriesArr = map.slots.entries
         lockVersion = map.modCount
         index = 0
     }
@@ -395,15 +397,15 @@ class HashMapKeyIterator<K, V> <: Iterator<K> where K <: Hashable & Equatable<K>
         if (lockVersion != data.modCount) {
             throw ConcurrentModificationException()
         }
-        let arr = slotsArr
-        let len = arr.size
+        let hs = hashesArr
+        let len = hs.size
         var i = index
         while (i < len) {
-            let slot = unsafe { arr.getUnchecked(i) }
+            let h = unsafe { hs.getUnchecked(i) }
             i++
-            if ((slot.hash & 1) != 0) {
+            if ((h & 1) != 0) {
                 index = i
-                return Some(slot.key)
+                return Some(unsafe { entriesArr.getUnchecked(i - 1).key })
             }
         }
         index = len
@@ -413,14 +415,16 @@ class HashMapKeyIterator<K, V> <: Iterator<K> where K <: Hashable & Equatable<K>
 
 class HashMapValueIterator<K, V> <: Iterator<V> where K <: Hashable & Equatable<K> {
     private let data: HashMap<K, V>
-    private let slotsArr: Array<HashMapSlot<K, V>>
+    private let hashesArr: Array<Int64>
+    private let entriesArr: Array<HashMapEntry<K, V>>
     private let lockVersion: Int64
     private var index: Int64
 
     @Frozen
     init(map: HashMap<K, V>) {
         data = map
-        slotsArr = map.slots.entries
+        hashesArr = map.slots.hashes
+        entriesArr = map.slots.entries
         lockVersion = map.modCount
         index = 0
     }
@@ -431,15 +435,15 @@ class HashMapValueIterator<K, V> <: Iterator<V> where K <: Hashable & Equatable<
         if (lockVersion != data.modCount) {
             throw ConcurrentModificationException()
         }
-        let arr = slotsArr
-        let len = arr.size
+        let hs = hashesArr
+        let len = hs.size
         var i = index
         while (i < len) {
-            let slot = unsafe { arr.getUnchecked(i) }
+            let h = unsafe { hs.getUnchecked(i) }
             i++
-            if ((slot.hash & 1) != 0) {
+            if ((h & 1) != 0) {
                 index = i
-                return Some(slot.value)
+                return Some(unsafe { entriesArr.getUnchecked(i - 1).value })
             }
         }
         index = len
@@ -495,14 +499,14 @@ class HashMapKeys<K, V> <: EquatableCollection<K> where K <: Hashable & Equatabl
             return Array<K>()
         }
         let keys = Array<K>(n, repeat: unsafe { zeroValue<K>() })
-        let slotsArr = map.slots.entries
-        let len = slotsArr.size
+        let hs = map.slots.hashes
+        let es = map.slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                unsafe { keys.setUnchecked(index, slot.key) }
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                unsafe { keys.setUnchecked(index, es.getUnchecked(i).key) }
                 index++
             }
             i++
@@ -549,14 +553,14 @@ class HashMapValues<K, V> <: Collection<V> where K <: Hashable & Equatable<K> {
             return Array<V>()
         }
         let values = Array<V>(n, repeat: unsafe { zeroValue<V>() })
-        let slotsArr = map.slots.entries
-        let len = slotsArr.size
+        let hs = map.slots.hashes
+        let es = map.slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                unsafe { values.setUnchecked(index, slot.value) }
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                unsafe { values.setUnchecked(index, es.getUnchecked(i).value) }
                 index++
             }
             i++
@@ -621,7 +625,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
                     throw ConcurrentModificationException()
                 }
                 if (!_isAbsent) {
-                    map.removeEntry(slotIndex, mixedHash)
+                    map.removeAtSlot(slotIndex)
                     lockVersion = map.version()
                     slotIndex = -1
                     _isAbsent = true
@@ -688,8 +692,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         return if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
-            slot.value
+            unsafe { map.slots.entries.getUnchecked(slotIndex).value }
         }
     }
     @When[local_mode_api == "on"]
@@ -701,8 +704,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
-            slot.value
+            unsafe { map.slots.entries.getUnchecked(slotIndex).value }
         }
     }
     @When[local_mode_api == "on"]
@@ -714,8 +716,7 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
         if (_isAbsent) {
             None
         } else {
-            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
-            slot.value
+            unsafe { map.slots.entries.getUnchecked(slotIndex).value }
         }
     }
 
@@ -729,8 +730,9 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
             lockVersion = map.modCount
             _isAbsent = false
         } else {
-            let slot = unsafe { map.slots.entries.getUnchecked(slotIndex) }
-            unsafe { map.slots.entries.setUnchecked(slotIndex, HashMapSlot<K, V>(slot.hash, slot.key, v)) }
+            let es = map.slots.entries
+            let e = unsafe { es.getUnchecked(slotIndex) }
+            unsafe { es.setUnchecked(slotIndex, HashMapEntry<K, V>(e.key, v)) }
         }
     }
 }
@@ -806,7 +808,7 @@ class HashMapLocalEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Eq
 }
 
 /**
- * The hashmap is implemented based on flat open addressing with backward-shift deletion.
+ * The hashmap is implemented as a 16-way aligned SWAR SwissTable with separated metadata arrays.
  *
  * @since 0.18.4
  */
@@ -849,7 +851,6 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (cap == 0) {
             slots = HashMapTable<K, V>(0)
         } else if (let Some(other) <- (elements as HashMap<K, V>) && other.slots.size == cap) {
-            // The source table already has the size a rebuild would pick, so its slots are valid as they are.
             slots = HashMapTable<K, V>(other.slots)
             count = other.count
             threshold = other.threshold
@@ -1073,6 +1074,8 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
 
     /**
      * Returns value associated with key, or None if not present.
+     * Loads only `ctrl` before probing (2 ZGC barriers on miss); on H2 hit, loads
+     * `hashes` and `entries` once under a single check.
      *
      * @since 0.18.4
      */
@@ -1084,43 +1087,118 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        let savedMod = modCount
         let ctrl = slotsArr.ctrl
-        let buckets = slotsArr.buckets
-        let entries = slotsArr.entries
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        while (true) {
-            // Both reads depend only on idx. Keep the payload load behind
-            // the fingerprint test, including on collisions.
-            let word = unsafe { buckets.getUnchecked(idx) }
-            let tag = unsafe { ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+        let g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & slotsArr.g2Mask
+        let splat = h2Tag(h) * SWAR_ONES
+        let w0 = unsafe { ctrl.getUnchecked(g2) }
+        let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+        var m0 = swarMatchH2(w0, splat)
+        var m1 = swarMatchH2(w1, splat)
+        if ((m0 | m1) == 0u64) {
+            if (swarHasEmpty2(w0, w1)) {
                 return None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = if (slotsArr.size <= HASHMAP_NARROW_LIMIT) {
-                Int64(word) & (HASHMAP_NARROW_LIMIT - 1)
-            } else {
-                slotsArr.position(idx)
-            }
-            let slot = unsafe { entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
+            return getOverflow(slotsArr, h, splat, g2, key)
+        }
+        let hs = slotsArr.hashes
+        let es = slotsArr.entries
+        let savedMod = modCount
+        let base0 = g2 << 3
+        while (m0 != 0u64) {
+            let s = base0 | swarFirstLane(m0)
+            m0 &= m0 - 1u64
+            if (unsafe { hs.getUnchecked(s) } == h) {
+                let e = unsafe { es.getUnchecked(s) }
+                if (key == e.key) {
                     if (modCount == savedMod) {
-                        let fresh = unsafe { entries.getUnchecked(pos) }
-                        return Some(fresh.value)
+                        return Some(unsafe { es.getUnchecked(s).value })
                     }
-                    return Some(slot.value)
+                    return Some(e.value)
                 }
                 if (modCount != savedMod) {
                     return getReentrant(h, key)
                 }
             }
-            idx = (idx + 1) & mask
+        }
+        let base1 = base0 + 8
+        while (m1 != 0u64) {
+            let s = base1 | swarFirstLane(m1)
+            m1 &= m1 - 1u64
+            if (unsafe { hs.getUnchecked(s) } == h) {
+                let e = unsafe { es.getUnchecked(s) }
+                if (key == e.key) {
+                    if (modCount == savedMod) {
+                        return Some(unsafe { es.getUnchecked(s).value })
+                    }
+                    return Some(e.value)
+                }
+                if (modCount != savedMod) {
+                    return getReentrant(h, key)
+                }
+            }
+        }
+        if (swarHasEmpty2(w0, w1)) {
+            return None
+        }
+        return getOverflow(slotsArr, h, splat, g2, key)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func getOverflow(slotsArr: HashMapTable<K, V>, h: Int64, splat: UInt64, startG2: Int64, key: K): ?V {
+        let ctrl = slotsArr.ctrl
+        let g2Mask = slotsArr.g2Mask
+        var g2 = startG2
+        var step2: Int64 = 0
+        let savedMod = modCount
+        while (true) {
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return Some(unsafe { es.getUnchecked(s).value })
+                            }
+                            return Some(e.value)
+                        }
+                        if (modCount != savedMod) {
+                            return getReentrant(h, key)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return Some(unsafe { es.getUnchecked(s).value })
+                            }
+                            return Some(e.value)
+                        }
+                        if (modCount != savedMod) {
+                            return getReentrant(h, key)
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
+                return None
+            }
         }
         return None
     }
@@ -1128,35 +1206,94 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func getReentrant(h: Int64, key: K): ?V {
+        let splat = h2Tag(h) * SWAR_ONES
         while (count > 0) {
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                return None
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                if (swarHasEmpty2(w0, w1)) {
                     return None
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount == savedMod) {
-                            let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                            return Some(fresh.value)
-                        }
-                        return Some(slot.value)
-                    }
-                    if (modCount != savedMod) {
-                        break
-                    }
-                }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return None
@@ -1171,23 +1308,66 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return e.value
+                        }
+                    }
+                }
+            }
+            return None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return e.value
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return e.value
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                return slot.value
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return None
     }
@@ -1200,23 +1380,66 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return Some(e.value)
+                        }
+                    }
+                }
+            }
+            return None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return Some(e.value)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            return Some(e.value)
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                return Some(slot.value)
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return None
     }
@@ -1240,82 +1463,179 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             allocateInitial(HASHMAP_MIN_CAPACITY)
         }
         let slotsArr = slots
-        let mask = slotsArr.size - 1
+        let cap = slotsArr.size
         let savedMod = modCount
         let ctrl = slotsArr.ctrl
-        let home = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        var idx = home
+        let tag = h2Tag(h)
+        let splat = tag * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let w0 = unsafe { ctrl.getUnchecked(0) }
+            var m = swarMatchH2(w0, splat)
+            var swapSlot: Int64 = -1
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return addReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return addReentrant(h, key, value)
+                        }
+                        if (swapSlot < 0) {
+                            swapSlot = s
+                        }
+                    }
+                }
+            }
+            if (count >= threshold) {
+                return addGrowAndInsert(h, key, value)
+            }
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+            if (swapSlot >= 0) {
+                let prev = unsafe { slotsArr.entries.getUnchecked(swapSlot) }
+                slotsArr.insertSlot(target, h, prev.key, prev.value)
+                unsafe { slotsArr.entries.setUnchecked(swapSlot, HashMapEntry<K, V>(key, value)) }
+            } else {
+                slotsArr.insertSlot(target, h, key, value)
+            }
+            count++
+            modCount++
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
+        var firstTomb: Int64 = -1
+        var swapSlot: Int64 = -1
         while (true) {
-            let tag = unsafe { ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return addReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return addReentrant(h, key, value)
+                        }
+                        if (swapSlot < 0) {
+                            swapSlot = s
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return addReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return addReentrant(h, key, value)
+                        }
+                        if (swapSlot < 0) {
+                            swapSlot = s
+                        }
+                    }
+                }
+            }
+            let e0 = swarMatchEmpty(w0)
+            let e1 = swarMatchEmpty(w1)
+            if ((e0 | e1) != 0u64) {
                 if (count >= threshold) {
                     return addGrowAndInsert(h, key, value)
                 }
-                if (slotsArr.free == 0 && slotsArr.size <= HASHMAP_NARROW_LIMIT) {
-                    // A new entry can be appended without reading any existing payload.
-                    unsafe {
-                        ctrl.setUnchecked(idx, UInt8(h & 255))
-                        slotsArr.buckets.setUnchecked(idx, packedBucket(count, (idx - home) & mask))
-                        slotsArr.entries.setUnchecked(count, HashMapSlot<K, V>(h, key, value))
+                if (firstTomb >= 0) {
+                    if (swapSlot >= 0) {
+                        let prev = unsafe { slotsArr.entries.getUnchecked(swapSlot) }
+                        slotsArr.insertSlot(firstTomb, h, prev.key, prev.value)
+                        unsafe { slotsArr.entries.setUnchecked(swapSlot, HashMapEntry<K, V>(key, value)) }
+                    } else {
+                        slotsArr.insertSlot(firstTomb, h, key, value)
                     }
+                    count++
+                    modCount++
+                    return Option<V>.None
+                }
+                if (slotsArr.growthLeft <= 0) {
+                    return addRehashAndInsert(h, key, value)
+                }
+                let target: Int64
+                if (e0 != 0u64) {
+                    let lane = swarFirstLane(e0)
+                    let sh = UInt64(lane << 3)
+                    target = (g2 << 3) | lane
+                    unsafe { ctrl.setUnchecked(g2, (w0 & !(0xFFu64 << sh)) | (tag << sh)) }
                 } else {
-                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                    let lane = swarFirstLane(e1)
+                    let sh = UInt64(lane << 3)
+                    target = ((g2 + 1) << 3) | lane
+                    unsafe { ctrl.setUnchecked(g2 + 1, (w1 & !(0xFFu64 << sh)) | (tag << sh)) }
+                }
+                slotsArr.growthLeft--
+                unsafe {
+                    slotsArr.hashes.setUnchecked(target, h)
+                    if (swapSlot >= 0) {
+                        let prev = slotsArr.entries.getUnchecked(swapSlot)
+                        slotsArr.entries.setUnchecked(target, prev)
+                        slotsArr.entries.setUnchecked(swapSlot, HashMapEntry<K, V>(key, value))
+                    } else {
+                        slotsArr.entries.setUnchecked(target, HashMapEntry<K, V>(key, value))
+                    }
                 }
                 count++
                 modCount++
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
-                    if (modCount != savedMod) {
-                        return addReentrant(h, key, value)
+            if (firstTomb < 0) {
+                let d0 = swarMatchEmptyOrDeleted(w0)
+                if (d0 != 0u64) {
+                    firstTomb = (g2 << 3) | swarFirstLane(d0)
+                } else {
+                    let d1 = swarMatchEmptyOrDeleted(w1)
+                    if (d1 != 0u64) {
+                        firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
                     }
-                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                    let oldValue: Option<V> = Some(fresh.value)
-                    unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
-                    return oldValue
-                }
-                if (modCount != savedMod) {
-                    return addReentrant(h, key, value)
-                }
-                if (idx == home && tryHomeSwapInsert(slotsArr, mask, idx, h, key, value)) {
-                    return Option<V>.None
                 }
             }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
-    }
-
-    // Both keys have the same full hash. Keep the home bucket metadata
-    // intact and move its former payload to the newly allocated entry.
-    @Frozen
-    @OverflowWrapping
-    private func tryHomeSwapInsert(slotsArr: HashMapTable<K, V>, mask: Int64, idx: Int64,
-                                   h: Int64, key: K, value: V): Bool {
-        let nextIdx = (idx + 1) & mask
-        if (unsafe { slotsArr.ctrl.getUnchecked(nextIdx) } != 0) {
-            return false
-        }
-        if (count >= threshold) {
-            addGrowAndInsert(h, key, value)
-            return true
-        }
-        let pos = slotsArr.position(idx)
-        let currentSlot = unsafe { slotsArr.entries.getUnchecked(pos) }
-        unsafe {
-            slotsArr.insert(nextIdx, currentSlot, count)
-            slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, key, value))
-        }
-        count++
-        modCount++
-        return true
     }
 
     @Frozen
@@ -1334,50 +1654,169 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         return Option<V>.None
     }
 
+    // Tombstones exhausted growthLeft while count < threshold: clear tombstones at
+    // the same capacity when at least cap/8 headroom remains, else double capacity.
+    @Frozen
+    @OverflowWrapping
+    private func addRehashAndInsert(h: Int64, key: K, value: V): Option<V> {
+        let oldCap = slots.size
+        if (count > threshold - (oldCap >> 3) && oldCap < HASHMAP_MAX_CAPACITY) {
+            rehash(oldCap << 1)
+        } else {
+            rehash(oldCap)
+        }
+        insertAbsentFresh(h, key, value)
+        return Option<V>.None
+    }
+
     @Frozen
     @OverflowWrapping
     private func addReentrant(h: Int64, key: K, value: V): Option<V> {
+        let splat = h2Tag(h) * SWAR_ONES
         while (true) {
             if (slots.size == 0) {
                 allocateInitial(HASHMAP_MIN_CAPACITY)
             }
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            let home = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-            var idx = home
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                let w0 = unsafe { ctrl.getUnchecked(0) }
+                var m = swarMatchH2(w0, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                if (count >= threshold) {
+                    return addGrowAndInsert(h, key, value)
+                }
+                let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+                slotsArr.insertSlot(target, h, key, value)
+                count++
+                modCount++
+                return Option<V>.None
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
+            var firstTomb: Int64 = -1
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                let e0 = swarMatchEmpty(w0)
+                let e1 = swarMatchEmpty(w1)
+                if ((e0 | e1) != 0u64) {
                     if (count >= threshold) {
                         return addGrowAndInsert(h, key, value)
                     }
-                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                    if (firstTomb >= 0) {
+                        slotsArr.insertSlot(firstTomb, h, key, value)
+                        count++
+                        modCount++
+                        return Option<V>.None
+                    }
+                    if (slotsArr.growthLeft <= 0) {
+                        return addRehashAndInsert(h, key, value)
+                    }
+                    let target = if (e0 != 0u64) {
+                        (g2 << 3) | swarFirstLane(e0)
+                    } else {
+                        ((g2 + 1) << 3) | swarFirstLane(e1)
+                    }
+                    slotsArr.insertSlot(target, h, key, value)
                     count++
                     modCount++
                     return Option<V>.None
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount != savedMod) {
-                            break
+                if (firstTomb < 0) {
+                    let d0 = swarMatchEmptyOrDeleted(w0)
+                    if (d0 != 0u64) {
+                        firstTomb = (g2 << 3) | swarFirstLane(d0)
+                    } else {
+                        let d1 = swarMatchEmptyOrDeleted(w1)
+                        if (d1 != 0u64) {
+                            firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
                         }
-                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                        let oldValue: Option<V> = Some(fresh.value)
-                        unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
-                        return oldValue
-                    }
-                    if (modCount != savedMod) {
-                        break
                     }
                 }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return Option<V>.None
@@ -1395,41 +1834,131 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             threshold = maxLoadForCap(cap)
         }
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let w0 = unsafe { ctrl.getUnchecked(0) }
+            var m = swarMatchH2(w0, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+            }
+            if (count >= threshold) {
+                rehash(cap << 1)
+                insertAbsentFresh(h, key, value)
+                return Option<V>.None
+            }
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
+        var firstTomb: Int64 = -1
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+            }
+            let e0 = swarMatchEmpty(w0)
+            let e1 = swarMatchEmpty(w1)
+            if ((e0 | e1) != 0u64) {
                 if (count >= threshold) {
-                    let oldCap = slotsArr.size
-                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                    if (cap >= HASHMAP_MAX_CAPACITY) {
                         if (count >= HASHMAP_MAX_CAPACITY - 1) {
                             throw IllegalMemoryException("HashMap capacity limit exceeded.")
                         }
                         insertAbsentFresh(h, key, value)
                         return Option<V>.None
                     }
-                    rehash(oldCap << 1)
+                    rehash(cap << 1)
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
+                if (firstTomb >= 0) {
+                    slotsArr.insertSlot(firstTomb, h, key, value)
+                    count++
+                    modCount++
+                    return Option<V>.None
+                }
+                if (slotsArr.growthLeft <= 0) {
+                    if (count > threshold - (cap >> 3) && cap < HASHMAP_MAX_CAPACITY) {
+                        rehash(cap << 1)
+                    } else {
+                        rehash(cap)
+                    }
+                    insertAbsentFresh(h, key, value)
+                    return Option<V>.None
+                }
+                let target = if (e0 != 0u64) {
+                    (g2 << 3) | swarFirstLane(e0)
+                } else {
+                    ((g2 + 1) << 3) | swarFirstLane(e1)
+                }
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
+            if (firstTomb < 0) {
+                let d0 = swarMatchEmptyOrDeleted(w0)
+                if (d0 != 0u64) {
+                    firstTomb = (g2 << 3) | swarFirstLane(d0)
+                } else {
+                    let d1 = swarMatchEmptyOrDeleted(w1)
+                    if (d1 != 0u64) {
+                        firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
+                    }
+                }
             }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && lookupKey == slot.key) {
-                let oldValue: Option<V> @local! = Option<V>.Some(slot.value) @local!
-                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
-                return oldValue
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -1447,39 +1976,127 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             allocateInitial(HASHMAP_MIN_CAPACITY)
         }
         let slotsArr = slots
-        let mask = slotsArr.size - 1
+        let cap = slotsArr.size
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let w0 = unsafe { ctrl.getUnchecked(0) }
+            var m = swarMatchH2(w0, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return Some(unsafe { es.getUnchecked(s).value })
+                            }
+                            return Some(e.value)
+                        }
+                        if (modCount != savedMod) {
+                            return addIfAbsentReentrant(h, key, value)
+                        }
+                    }
+                }
+            }
+            if (count >= threshold) {
+                return addGrowAndInsert(h, key, value)
+            }
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
+        var firstTomb: Int64 = -1
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return Some(unsafe { es.getUnchecked(s).value })
+                            }
+                            return Some(e.value)
+                        }
+                        if (modCount != savedMod) {
+                            return addIfAbsentReentrant(h, key, value)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return Some(unsafe { es.getUnchecked(s).value })
+                            }
+                            return Some(e.value)
+                        }
+                        if (modCount != savedMod) {
+                            return addIfAbsentReentrant(h, key, value)
+                        }
+                    }
+                }
+            }
+            let e0 = swarMatchEmpty(w0)
+            let e1 = swarMatchEmpty(w1)
+            if ((e0 | e1) != 0u64) {
                 if (count >= threshold) {
                     return addGrowAndInsert(h, key, value)
                 }
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                if (firstTomb >= 0) {
+                    slotsArr.insertSlot(firstTomb, h, key, value)
+                    count++
+                    modCount++
+                    return Option<V>.None
+                }
+                if (slotsArr.growthLeft <= 0) {
+                    return addRehashAndInsert(h, key, value)
+                }
+                let target = if (e0 != 0u64) {
+                    (g2 << 3) | swarFirstLane(e0)
+                } else {
+                    ((g2 + 1) << 3) | swarFirstLane(e1)
+                }
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
-                    if (modCount == savedMod) {
-                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                        return Some(fresh.value)
+            if (firstTomb < 0) {
+                let d0 = swarMatchEmptyOrDeleted(w0)
+                if (d0 != 0u64) {
+                    firstTomb = (g2 << 3) | swarFirstLane(d0)
+                } else {
+                    let d1 = swarMatchEmptyOrDeleted(w1)
+                    if (d1 != 0u64) {
+                        firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
                     }
-                    return Some(slot.value)
-                }
-                if (modCount != savedMod) {
-                    return addIfAbsentReentrant(h, key, value)
                 }
             }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -1487,44 +2104,139 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func addIfAbsentReentrant(h: Int64, key: K, value: V): ?V {
+        let splat = h2Tag(h) * SWAR_ONES
         while (true) {
             if (slots.size == 0) {
                 allocateInitial(HASHMAP_MIN_CAPACITY)
             }
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                let w0 = unsafe { ctrl.getUnchecked(0) }
+                var m = swarMatchH2(w0, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                if (count >= threshold) {
+                    return addGrowAndInsert(h, key, value)
+                }
+                let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+                slotsArr.insertSlot(target, h, key, value)
+                count++
+                modCount++
+                return Option<V>.None
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
+            var firstTomb: Int64 = -1
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount == savedMod) {
+                                    return Some(unsafe { es.getUnchecked(s).value })
+                                }
+                                return Some(e.value)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                let e0 = swarMatchEmpty(w0)
+                let e1 = swarMatchEmpty(w1)
+                if ((e0 | e1) != 0u64) {
                     if (count >= threshold) {
                         return addGrowAndInsert(h, key, value)
                     }
-                    slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                    if (firstTomb >= 0) {
+                        slotsArr.insertSlot(firstTomb, h, key, value)
+                        count++
+                        modCount++
+                        return Option<V>.None
+                    }
+                    if (slotsArr.growthLeft <= 0) {
+                        return addRehashAndInsert(h, key, value)
+                    }
+                    let target = if (e0 != 0u64) {
+                        (g2 << 3) | swarFirstLane(e0)
+                    } else {
+                        ((g2 + 1) << 3) | swarFirstLane(e1)
+                    }
+                    slotsArr.insertSlot(target, h, key, value)
                     count++
                     modCount++
                     return Option<V>.None
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount == savedMod) {
-                            let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                            return Some(fresh.value)
+                if (firstTomb < 0) {
+                    let d0 = swarMatchEmptyOrDeleted(w0)
+                    if (d0 != 0u64) {
+                        firstTomb = (g2 << 3) | swarFirstLane(d0)
+                    } else {
+                        let d1 = swarMatchEmptyOrDeleted(w1)
+                        if (d1 != 0u64) {
+                            firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
                         }
-                        return Some(slot.value)
-                    }
-                    if (modCount != savedMod) {
-                        break
                     }
                 }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return Option<V>.None
@@ -1543,35 +2255,94 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
+        let cap = slotsArr.size
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return replaceReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return replaceReentrant(h, key, value)
+                        }
+                    }
+                }
+            }
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return replaceReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return replaceReentrant(h, key, value)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return replaceReentrant(h, key, value)
+                            }
+                            let fresh = unsafe { es.getUnchecked(s) }
+                            let oldValue: Option<V> = Some(fresh.value)
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                            return oldValue
+                        }
+                        if (modCount != savedMod) {
+                            return replaceReentrant(h, key, value)
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
-                    if (modCount != savedMod) {
-                        return replaceReentrant(h, key, value)
-                    }
-                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                    let oldValue: Option<V> = Some(fresh.value)
-                    unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
-                    return oldValue
-                }
-                if (modCount != savedMod) {
-                    return replaceReentrant(h, key, value)
-                }
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -1579,37 +2350,106 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func replaceReentrant(h: Int64, key: K, value: V): ?V {
+        let splat = h2Tag(h) * SWAR_ONES
         while (count > 0) {
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                return Option<V>.None
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let fresh = unsafe { es.getUnchecked(s) }
+                                let oldValue: Option<V> = Some(fresh.value)
+                                unsafe { es.setUnchecked(s, HashMapEntry<K, V>(fresh.key, value)) }
+                                return oldValue
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                if (swarHasEmpty2(w0, w1)) {
                     return Option<V>.None
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount != savedMod) {
-                            break
-                        }
-                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                        let oldValue: Option<V> = Some(fresh.value)
-                        unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, fresh.key, value)) }
-                        return oldValue
-                    }
-                    if (modCount != savedMod) {
-                        break
-                    }
-                }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return Option<V>.None
@@ -1623,31 +2463,114 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             allocateInitial(HASHMAP_MIN_CAPACITY)
         }
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let w0 = unsafe { ctrl.getUnchecked(0) }
+            var m = swarMatchH2(w0, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value)) }
+                            return
+                        }
+                    }
+                }
+            }
+            if (count >= threshold) {
+                addGrowAndInsert(h, key, value)
+                return
+            }
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
+        var firstTomb: Int64 = -1
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value)) }
+                            return
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value)) }
+                            return
+                        }
+                    }
+                }
+            }
+            let e0 = swarMatchEmpty(w0)
+            let e1 = swarMatchEmpty(w1)
+            if ((e0 | e1) != 0u64) {
                 if (count >= threshold) {
                     addGrowAndInsert(h, key, value)
                     return
                 }
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+                if (firstTomb >= 0) {
+                    slotsArr.insertSlot(firstTomb, h, key, value)
+                    count++
+                    modCount++
+                    return
+                }
+                if (slotsArr.growthLeft <= 0) {
+                    addRehashAndInsert(h, key, value)
+                    return
+                }
+                let target = if (e0 != 0u64) {
+                    (g2 << 3) | swarFirstLane(e0)
+                } else {
+                    ((g2 + 1) << 3) | swarFirstLane(e1)
+                }
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
                 return
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
+            if (firstTomb < 0) {
+                let d0 = swarMatchEmptyOrDeleted(w0)
+                if (d0 != 0u64) {
+                    firstTomb = (g2 << 3) | swarFirstLane(d0)
+                } else {
+                    let d1 = swarMatchEmptyOrDeleted(w1)
+                    if (d1 != 0u64) {
+                        firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
+                    }
+                }
             }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value)) }
-                return
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
     }
 
@@ -1655,49 +2578,7 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     protected exclave func putWithoutResize(this @local!, key: K @local!, value: V @local!): Unit {
-        let lookupKey: K @local? = key
-        let h = mixHash(lookupKey.hashCode())
-        if (slots.size == 0) {
-            let cap = HASHMAP_MIN_CAPACITY
-            slots = HashMapTable<K, V>(cap) @local!
-            threshold = maxLoadForCap(cap)
-        }
-        let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
-                if (count >= threshold) {
-                    let oldCap = slotsArr.size
-                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
-                        if (count >= HASHMAP_MAX_CAPACITY - 1) {
-                            throw IllegalMemoryException("HashMap capacity limit exceeded.")
-                        }
-                        insertAbsentFresh(h, key, value)
-                        return
-                    }
-                    rehash(oldCap << 1)
-                    insertAbsentFresh(h, key, value)
-                    return
-                }
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
-                count++
-                modCount++
-                return
-            }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && lookupKey == slot.key) {
-                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
-                return
-            }
-            idx = (idx + 1) & mask
-        }
+        let _ = add(key, value)
     }
 
     /**
@@ -1712,34 +2593,94 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return HashMapEntryView<K, V>(true, key, h, -1, this)
         }
+        let splat = h2Tag(h) * SWAR_ONES
         while (count > 0) {
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                return HashMapEntryView<K, V>(false, key, h, s, this)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                return HashMapEntryView<K, V>(true, key, h, -1, this)
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                return HashMapEntryView<K, V>(false, key, h, s, this)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                return HashMapEntryView<K, V>(false, key, h, s, this)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                if (swarHasEmpty2(w0, w1)) {
                     return HashMapEntryView<K, V>(true, key, h, -1, this)
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount != savedMod) {
-                            break
-                        }
-                        return HashMapEntryView<K, V>(false, key, h, pos, this)
-                    }
-                    if (modCount != savedMod) {
-                        break
-                    }
-                }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return HashMapEntryView<K, V>(true, key, h, -1, this)
@@ -1804,40 +2745,128 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             threshold = maxLoadForCap(cap)
         }
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let w0 = unsafe { ctrl.getUnchecked(0) }
+            var m = swarMatchH2(w0, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let existing: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            return existing
+                        }
+                    }
+                }
+            }
+            if (count >= threshold) {
+                rehash(cap << 1)
+                insertAbsentFresh(h, key, value)
+                return Option<V>.None
+            }
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(w0))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
+        var firstTomb: Int64 = -1
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let existing: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            return existing
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let existing: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            return existing
+                        }
+                    }
+                }
+            }
+            let e0 = swarMatchEmpty(w0)
+            let e1 = swarMatchEmpty(w1)
+            if ((e0 | e1) != 0u64) {
                 if (count >= threshold) {
-                    let oldCap = slotsArr.size
-                    if (oldCap >= HASHMAP_MAX_CAPACITY) {
+                    if (cap >= HASHMAP_MAX_CAPACITY) {
                         if (count >= HASHMAP_MAX_CAPACITY - 1) {
                             throw IllegalMemoryException("HashMap capacity limit exceeded.")
                         }
                         insertAbsentFresh(h, key, value)
                         return Option<V>.None
                     }
-                    rehash(oldCap << 1)
+                    rehash(cap << 1)
                     insertAbsentFresh(h, key, value)
                     return Option<V>.None
                 }
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
+                if (firstTomb >= 0) {
+                    slotsArr.insertSlot(firstTomb, h, key, value)
+                    count++
+                    modCount++
+                    return Option<V>.None
+                }
+                if (slotsArr.growthLeft <= 0) {
+                    if (count > threshold - (cap >> 3) && cap < HASHMAP_MAX_CAPACITY) {
+                        rehash(cap << 1)
+                    } else {
+                        rehash(cap)
+                    }
+                    insertAbsentFresh(h, key, value)
+                    return Option<V>.None
+                }
+                let target = if (e0 != 0u64) {
+                    (g2 << 3) | swarFirstLane(e0)
+                } else {
+                    ((g2 + 1) << 3) | swarFirstLane(e1)
+                }
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
+            if (firstTomb < 0) {
+                let d0 = swarMatchEmptyOrDeleted(w0)
+                if (d0 != 0u64) {
+                    firstTomb = (g2 << 3) | swarFirstLane(d0)
+                } else {
+                    let d1 = swarMatchEmptyOrDeleted(w1)
+                    if (d1 != 0u64) {
+                        firstTomb = ((g2 + 1) << 3) | swarFirstLane(d1)
+                    }
+                }
             }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && lookupKey == slot.key) {
-                let existing: Option<V> @local! = Option<V>.Some(slot.value) @local!
-                return existing
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -1852,25 +2881,72 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         let lookupKey: K @local? = key
         let h = mixHash(lookupKey.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+            }
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (lookupKey == e.key) {
+                            let oldValue: Option<V> @local! = Option<V>.Some(e.value) @local!
+                            unsafe { es.setUnchecked(s, HashMapEntry<K, V>(e.key, value) @local!) }
+                            return oldValue
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && lookupKey == slot.key) {
-                let oldValue: Option<V> @local! = Option<V>.Some(slot.value) @local!
-                unsafe { slotsArr.entries.setUnchecked(pos, HashMapSlot<K, V>(h, slot.key, value) @local!) }
-                return oldValue
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -1888,35 +2964,91 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
+        let cap = slotsArr.size
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return removeReentrant(h, key)
+                            }
+                            let removedVal = unsafe { es.getUnchecked(s).value }
+                            removeAtSlot(s)
+                            return Some(removedVal)
+                        }
+                        if (modCount != savedMod) {
+                            return removeReentrant(h, key)
+                        }
+                    }
+                }
+            }
+            return None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return removeReentrant(h, key)
+                            }
+                            let removedVal = unsafe { es.getUnchecked(s).value }
+                            removeAtSlot(s)
+                            return Some(removedVal)
+                        }
+                        if (modCount != savedMod) {
+                            return removeReentrant(h, key)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount != savedMod) {
+                                return removeReentrant(h, key)
+                            }
+                            let removedVal = unsafe { es.getUnchecked(s).value }
+                            removeAtSlot(s)
+                            return Some(removedVal)
+                        }
+                        if (modCount != savedMod) {
+                            return removeReentrant(h, key)
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
-                    if (modCount != savedMod) {
-                        return removeReentrant(h, key)
-                    }
-                    let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                    let removedVal = fresh.value
-                    removeAtSlot(idx)
-                    return Some(removedVal)
-                }
-                if (modCount != savedMod) {
-                    return removeReentrant(h, key)
-                }
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return None
     }
@@ -1924,37 +3056,103 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func removeReentrant(h: Int64, key: K): Option<V> {
+        let splat = h2Tag(h) * SWAR_ONES
         while (count > 0) {
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let removedVal = unsafe { es.getUnchecked(s).value }
+                                removeAtSlot(s)
+                                return Some(removedVal)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                return None
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let removedVal = unsafe { es.getUnchecked(s).value }
+                                removeAtSlot(s)
+                                return Some(removedVal)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            let e = unsafe { es.getUnchecked(s) }
+                            if (key == e.key) {
+                                if (modCount != savedMod) {
+                                    restart = true
+                                    break
+                                }
+                                let removedVal = unsafe { es.getUnchecked(s).value }
+                                removeAtSlot(s)
+                                return Some(removedVal)
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                if (swarHasEmpty2(w0, w1)) {
                     return None
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        if (modCount != savedMod) {
-                            break
-                        }
-                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                        let removedVal = fresh.value
-                        removeAtSlot(idx)
-                        return Some(removedVal)
-                    }
-                    if (modCount != savedMod) {
-                        break
-                    }
-                }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return None
@@ -1969,25 +3167,72 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            let removedVal: V @local! = e.value
+                            removeAtSlot(s)
+                            return Option<V>.Some(removedVal) @local!
+                        }
+                    }
+                }
+            }
+            return Option<V>.None
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            let removedVal: V @local! = e.value
+                            removeAtSlot(s)
+                            return Option<V>.Some(removedVal) @local!
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            let removedVal: V @local! = e.value
+                            removeAtSlot(s)
+                            return Option<V>.Some(removedVal) @local!
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return Option<V>.None
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                let removedVal: V @local! = slot.value
-                removeAtSlot(idx)
-                return Option<V>.Some(removedVal) @local!
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return Option<V>.None
     }
@@ -2017,18 +3262,20 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let entries = slots.entries
+        let hs = slots.hashes
+        let es = slots.entries
         var lockVersion = modCount
         var i = 0
-        while (i < entries.size) {
-            let slot = unsafe { entries.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let shouldRemove = predicate(slot.key, slot.value)
+        while (i < hs.size) {
+            let h = unsafe { hs.getUnchecked(i) }
+            if ((h & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                let shouldRemove = predicate(e.key, e.value)
                 if (lockVersion != modCount) {
                     throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
                 }
                 if (shouldRemove) {
-                    removeEntry(i, slot.hash)
+                    removeAtSlot(i)
                     lockVersion = modCount
                 }
             }
@@ -2042,18 +3289,20 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let entries = slots.entries
+        let hs = slots.hashes
+        let es = slots.entries
         var lockVersion = modCount
         var i = 0
-        while (i < entries.size) {
-            let slot = unsafe { entries.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let shouldRemove = predicate(slot.key, slot.value)
+        while (i < hs.size) {
+            let h = unsafe { hs.getUnchecked(i) }
+            if ((h & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                let shouldRemove = predicate(e.key, e.value)
                 if (lockVersion != modCount) {
                     throw ConcurrentModificationException("The predicate cannot contain a modify operation.")
                 }
                 if (shouldRemove) {
-                    removeEntry(i, slot.hash)
+                    removeAtSlot(i)
                     lockVersion = modCount
                 }
             }
@@ -2070,9 +3319,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     public func clear(): Unit {
         if (count > 0) {
-            slots.ctrl.fill(0)
-            slots.entries.fill(HashMapSlot<K, V>())
-            slots.free = 0
+            slots.ctrl.fill(SWAR_HIGH)
+            slots.hashes.fill(0)
+            slots.entries.fill(HashMapEntry<K, V>())
+            slots.growthLeft = threshold
             count = 0
         }
         modCount++
@@ -2082,9 +3332,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @When[local_mode_api == "on"]
     public exclave func clear(this @local!) {
         if (count > 0) {
-            slots.ctrl.fill(0)
-            slots.entries.fill(HashMapSlot<K, V>() @local!)
-            slots.free = 0
+            slots.ctrl.fill(SWAR_HIGH)
+            slots.hashes.fill(0)
+            slots.entries.fill(HashMapEntry<K, V>() @local!)
+            slots.growthLeft = threshold
             count = 0
         }
         modCount++
@@ -2173,29 +3424,102 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+        let ctrl = slotsArr.ctrl
+        let g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & slotsArr.g2Mask
+        let splat = h2Tag(h) * SWAR_ONES
+        let w0 = unsafe { ctrl.getUnchecked(g2) }
+        let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+        var m0 = swarMatchH2(w0, splat)
+        var m1 = swarMatchH2(w1, splat)
+        if ((m0 | m1) == 0u64) {
+            if (swarHasEmpty2(w0, w1)) {
                 return false
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
+            return containsOverflow(slotsArr, h, splat, g2, key)
+        }
+        let hs = slotsArr.hashes
+        let es = slotsArr.entries
+        let savedMod = modCount
+        let base0 = g2 << 3
+        while (m0 != 0u64) {
+            let s = base0 | swarFirstLane(m0)
+            m0 &= m0 - 1u64
+            if (unsafe { hs.getUnchecked(s) } == h) {
+                if (key == unsafe { es.getUnchecked(s).key }) {
                     return true
                 }
                 if (modCount != savedMod) {
                     return containsReentrant(h, key)
                 }
             }
-            idx = (idx + 1) & mask
+        }
+        let base1 = base0 + 8
+        while (m1 != 0u64) {
+            let s = base1 | swarFirstLane(m1)
+            m1 &= m1 - 1u64
+            if (unsafe { hs.getUnchecked(s) } == h) {
+                if (key == unsafe { es.getUnchecked(s).key }) {
+                    return true
+                }
+                if (modCount != savedMod) {
+                    return containsReentrant(h, key)
+                }
+            }
+        }
+        if (swarHasEmpty2(w0, w1)) {
+            return false
+        }
+        return containsOverflow(slotsArr, h, splat, g2, key)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func containsOverflow(slotsArr: HashMapTable<K, V>, h: Int64, splat: UInt64, startG2: Int64, key: K): Bool {
+        let ctrl = slotsArr.ctrl
+        let g2Mask = slotsArr.g2Mask
+        var g2 = startG2
+        var step2: Int64 = 0
+        let savedMod = modCount
+        while (true) {
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        if (key == unsafe { es.getUnchecked(s).key }) {
+                            return true
+                        }
+                        if (modCount != savedMod) {
+                            return containsReentrant(h, key)
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        if (key == unsafe { es.getUnchecked(s).key }) {
+                            return true
+                        }
+                        if (modCount != savedMod) {
+                            return containsReentrant(h, key)
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
+                return false
+            }
         }
         return false
     }
@@ -2203,31 +3527,82 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     private func containsReentrant(h: Int64, key: K): Bool {
+        let splat = h2Tag(h) * SWAR_ONES
         while (count > 0) {
             let savedMod = modCount
             let slotsArr = slots
-            let mask = slotsArr.size - 1
-            var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+            let cap = slotsArr.size
+            let ctrl = slotsArr.ctrl
+            var restart = false
+            if (cap == HASHMAP_MIN_CAPACITY) {
+                var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+                if (m != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    while (m != 0u64) {
+                        let s = swarFirstLane(m)
+                        m &= m - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                return true
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (restart) { continue }
+                return false
+            }
+            let g2Mask = slotsArr.g2Mask
+            var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+            var step2: Int64 = 0
             while (true) {
-                let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-                if (tag == 0) {
+                let w0 = unsafe { ctrl.getUnchecked(g2) }
+                let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+                var m0 = swarMatchH2(w0, splat)
+                var m1 = swarMatchH2(w1, splat)
+                if ((m0 | m1) != 0u64) {
+                    let hs = slotsArr.hashes
+                    let es = slotsArr.entries
+                    let base0 = g2 << 3
+                    while (m0 != 0u64) {
+                        let s = base0 | swarFirstLane(m0)
+                        m0 &= m0 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                return true
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                    let base1 = base0 + 8
+                    while (m1 != 0u64) {
+                        let s = base1 | swarFirstLane(m1)
+                        m1 &= m1 - 1u64
+                        if (unsafe { hs.getUnchecked(s) } == h) {
+                            if (key == unsafe { es.getUnchecked(s).key }) {
+                                return true
+                            }
+                            if (modCount != savedMod) {
+                                restart = true
+                                break
+                            }
+                        }
+                    }
+                    if (restart) { break }
+                }
+                if (swarHasEmpty2(w0, w1)) {
                     return false
                 }
-                if (tag != UInt8(h & 255)) {
-                    idx = (idx + 1) & mask
-                    continue
-                }
-                let pos = slotsArr.position(idx)
-                let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-                if (slot.hash == h) {
-                    if (key == slot.key) {
-                        return true
-                    }
-                    if (modCount != savedMod) {
-                        break
-                    }
-                }
-                idx = (idx + 1) & mask
+                step2 += 2
+                g2 = (g2 + step2) & g2Mask
             }
         }
         return false
@@ -2242,23 +3617,57 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h && key == unsafe { es.getUnchecked(s).key }) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h && key == unsafe { es.getUnchecked(s).key }) {
+                        return true
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h && key == unsafe { es.getUnchecked(s).key }) {
+                        return true
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 return false
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                return true
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return false
     }
@@ -2311,13 +3720,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                newMap.putWithoutResize(slot.key, transform(slot.key, slot.value))
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                newMap.putWithoutResize(e.key, transform(e.key, e.value))
             }
             i++
         }
@@ -2332,14 +3742,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let nv: R @local! = transform(slot.key, slot.value)
-                newMap.putWithoutResize(slot.key, nv)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                let nv: R @local! = transform(e.key, e.value)
+                newMap.putWithoutResize(e.key, nv)
             }
             i++
         }
@@ -2353,13 +3764,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                newMap.putWithoutResize(slot.key, transform(slot.value))
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                newMap.putWithoutResize(e.key, transform(e.value))
             }
             i++
         }
@@ -2374,14 +3786,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let nv: R @local! = transform(slot.value)
-                newMap.putWithoutResize(slot.key, nv)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                let nv: R @local! = transform(e.value)
+                newMap.putWithoutResize(e.key, nv)
             }
             i++
         }
@@ -2395,13 +3808,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
-                newMap.putWithoutResize(slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (predicate(e.key, e.value)) {
+                    newMap.putWithoutResize(e.key, e.value)
+                }
             }
             i++
         }
@@ -2416,13 +3832,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (this.count == 0) {
             return newMap
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
-                newMap.putWithoutResize(slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (predicate(e.key, e.value)) {
+                    newMap.putWithoutResize(e.key, e.value)
+                }
             }
             i++
         }
@@ -2436,13 +3855,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                action(slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                action(e.key, e.value)
             }
             i++
         }
@@ -2454,13 +3874,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                action(slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                action(e.key, e.value)
             }
             i++
         }
@@ -2472,13 +3893,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && !predicate(slot.key, slot.value)) {
-                return false
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (!predicate(e.key, e.value)) {
+                    return false
+                }
             }
             i++
         }
@@ -2491,13 +3915,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && !predicate(slot.key, slot.value)) {
-                return false
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (!predicate(e.key, e.value)) {
+                    return false
+                }
             }
             i++
         }
@@ -2510,13 +3937,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return false
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
-                return true
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (predicate(e.key, e.value)) {
+                    return true
+                }
             }
             i++
         }
@@ -2529,13 +3959,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return false
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
-                return true
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (predicate(e.key, e.value)) {
+                    return true
+                }
             }
             i++
         }
@@ -2554,13 +3987,16 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return true
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key, slot.value)) {
-                return false
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                if (predicate(e.key, e.value)) {
+                    return false
+                }
             }
             i++
         }
@@ -2574,13 +4010,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return result
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                result = operation(result, e.key, e.value)
             }
             i++
         }
@@ -2595,13 +4032,14 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return result
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                result = operation(result, e.key, e.value)
             }
             i++
         }
@@ -2614,22 +4052,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return None<V>
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         var result = unsafe { zeroValue<V>() }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
+            let h = unsafe { hs.getUnchecked(i) }
             i++
-            if ((slot.hash & 1) != 0) {
-                result = slot.value
+            if ((h & 1) != 0) {
+                result = unsafe { es.getUnchecked(i - 1).value }
                 break
             }
         }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                result = operation(result, unsafe { es.getUnchecked(i).value })
             }
             i++
         }
@@ -2643,22 +4081,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (count == 0) {
             return Option<V>.None
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var i = 0
         var result: V @local! = unsafe { zeroValue2<V>() }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
+            let h = unsafe { hs.getUnchecked(i) }
             i++
-            if ((slot.hash & 1) != 0) {
-                result = slot.value
+            if ((h & 1) != 0) {
+                result = unsafe { es.getUnchecked(i - 1).value }
                 break
             }
         }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                result = operation(result, unsafe { es.getUnchecked(i).value })
             }
             i++
         }
@@ -2673,36 +4111,94 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         }
         let h = mixHash(key.hashCode())
         let slotsArr = slots
-        let mask = slotsArr.size - 1
+        let cap = slotsArr.size
         let savedMod = modCount
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let ctrl = slotsArr.ctrl
+        let splat = h2Tag(h) * SWAR_ONES
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            var m = swarMatchH2(unsafe { ctrl.getUnchecked(0) }, splat)
+            if (m != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                while (m != 0u64) {
+                    let s = swarFirstLane(m)
+                    m &= m - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return unsafe { es.getUnchecked(s).value }
+                            }
+                            return e.value
+                        }
+                        if (modCount != savedMod) {
+                            return match (getReentrant(h, key)) {
+                                case Some(v) => v
+                                case None => throw NoneValueException("Value does not exist.")
+                            }
+                        }
+                    }
+                }
+            }
+            throw NoneValueException("Value does not exist.")
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
+            let w0 = unsafe { ctrl.getUnchecked(g2) }
+            let w1 = unsafe { ctrl.getUnchecked(g2 + 1) }
+            var m0 = swarMatchH2(w0, splat)
+            var m1 = swarMatchH2(w1, splat)
+            if ((m0 | m1) != 0u64) {
+                let hs = slotsArr.hashes
+                let es = slotsArr.entries
+                let base0 = g2 << 3
+                while (m0 != 0u64) {
+                    let s = base0 | swarFirstLane(m0)
+                    m0 &= m0 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return unsafe { es.getUnchecked(s).value }
+                            }
+                            return e.value
+                        }
+                        if (modCount != savedMod) {
+                            return match (getReentrant(h, key)) {
+                                case Some(v) => v
+                                case None => throw NoneValueException("Value does not exist.")
+                            }
+                        }
+                    }
+                }
+                let base1 = base0 + 8
+                while (m1 != 0u64) {
+                    let s = base1 | swarFirstLane(m1)
+                    m1 &= m1 - 1u64
+                    if (unsafe { hs.getUnchecked(s) } == h) {
+                        let e = unsafe { es.getUnchecked(s) }
+                        if (key == e.key) {
+                            if (modCount == savedMod) {
+                                return unsafe { es.getUnchecked(s).value }
+                            }
+                            return e.value
+                        }
+                        if (modCount != savedMod) {
+                            return match (getReentrant(h, key)) {
+                                case Some(v) => v
+                                case None => throw NoneValueException("Value does not exist.")
+                            }
+                        }
+                    }
+                }
+            }
+            if (swarHasEmpty2(w0, w1)) {
                 throw NoneValueException("Value does not exist.")
             }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h) {
-                if (key == slot.key) {
-                    if (modCount == savedMod) {
-                        let fresh = unsafe { slotsArr.entries.getUnchecked(pos) }
-                        return fresh.value
-                    }
-                    return slot.value
-                }
-                if (modCount != savedMod) {
-                    return match (getReentrant(h, key)) {
-                        case Some(v) => v
-                        case None => throw NoneValueException("Value does not exist.")
-                    }
-                }
-            }
-            idx = (idx + 1) & mask
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         throw NoneValueException("Value does not exist.")
     }
@@ -2710,59 +4206,19 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave operator func [](this @local!, key: K @local?): V @local! {
-        if (count == 0) {
-            throw NoneValueException("Value does not exist!\n")
+        match (get(key)) {
+            case Some(v) => v
+            case None => throw NoneValueException("Value does not exist!\n")
         }
-        let h = mixHash(key.hashCode())
-        let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
-                throw NoneValueException("Value does not exist!\n")
-            }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                return slot.value
-            }
-            idx = (idx + 1) & mask
-        }
-        throw NoneValueException("Value does not exist!\n")
     }
     @Frozen
     @OverflowWrapping
     @When[local_mode_api == "on"]
     public exclave operator func [](this @local?, key: K @local?): V @local? {
-        if (count == 0) {
-            throw NoneValueException("Value does not exist!\n")
+        match (get(key)) {
+            case Some(v) => v
+            case None => throw NoneValueException("Value does not exist!\n")
         }
-        let h = mixHash(key.hashCode())
-        let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
-        while (true) {
-            let tag = unsafe { slotsArr.ctrl.getUnchecked(idx) }
-            if (tag == 0) {
-                throw NoneValueException("Value does not exist!\n")
-            }
-            if (tag != UInt8(h & 255)) {
-                idx = (idx + 1) & mask
-                continue
-            }
-            let pos = slotsArr.position(idx)
-            let slot = unsafe { slotsArr.entries.getUnchecked(pos) }
-            if (slot.hash == h && key == slot.key) {
-                return slot.value
-            }
-            idx = (idx + 1) & mask
-        }
-        throw NoneValueException("Value does not exist!\n")
     }
 
     @Frozen
@@ -2837,14 +4293,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             return Array<(K, V)>()
         }
         let arr = Array<(K, V)>(n, repeat: unsafe { (zeroValue<K>(), zeroValue<V>()) })
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                unsafe { arr.setUnchecked(index, (slot.key, slot.value)) }
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                unsafe { arr.setUnchecked(index, (e.key, e.value)) }
                 index++
             }
             i++
@@ -2861,14 +4318,15 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
         if (n == 0) {
             return arr
         }
-        let slotsArr = slots.entries
-        let len = slotsArr.size
+        let hs = slots.hashes
+        let es = slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let pair: (K, V) @local! = (slot.key, slot.value)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e = unsafe { es.getUnchecked(i) }
+                let pair: (K, V) @local! = (e.key, e.value)
                 arr[index] = pair
                 index++
             }
@@ -2884,37 +4342,78 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             "call it on the @local! form.")
     }
 
-    // Compact live entries and rebuild the index in one pass using cached hashes.
+    // Rebuild the aligned 16-way SwissTable index in one pass using cached hashes.
     @Frozen
     @OverflowWrapping
     private func rehash(newCap: Int64): Unit {
         let newSlots = HashMapTable<K, V>(newCap)
-        let newMask = newCap - 1
-        let newShift = newSlots.shift
-        let entries = slots.entries
-        var pos: Int64 = 0
+        let newCtrl = newSlots.ctrl
+        let newHashes = newSlots.hashes
+        let newEntries = newSlots.entries
+        let oldHashes = slots.hashes
+        let oldEntries = slots.entries
+        let oldLen = oldHashes.size
         var i: Int64 = 0
-        while (pos < count) {
-            let slot = unsafe { entries.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let home = Int64(UInt64(slot.hash) >> (newShift & 63u64))
-                var idx = home
-                while (unsafe { newSlots.ctrl.getUnchecked(idx) } != 0) {
-                    idx = (idx + 1) & newMask
-                }
-                if (newCap <= HASHMAP_NARROW_LIMIT) {
+        if (newCap == HASHMAP_MIN_CAPACITY) {
+            var pos: Int64 = 0
+            var w0: UInt64 = SWAR_HIGH
+            while (i < oldLen) {
+                let h = unsafe { oldHashes.getUnchecked(i) }
+                if ((h & 1) != 0) {
+                    let sh = UInt64(pos << 3)
+                    w0 = (w0 & !(0xFFu64 << sh)) | (h2Tag(h) << sh)
                     unsafe {
-                        newSlots.ctrl.setUnchecked(idx, UInt8(slot.hash & 255))
-                        newSlots.buckets.setUnchecked(idx, packedBucket(pos, (idx - home) & newMask))
+                        newHashes.setUnchecked(pos, h)
+                        newEntries.setUnchecked(pos, oldEntries.getUnchecked(i))
                     }
-                } else {
-                    newSlots.writeIndex(idx, pos, slot.hash, (idx - home) & newMask)
+                    pos++
                 }
-                unsafe { newSlots.entries.setUnchecked(pos, slot) }
-                pos++
+                i++
             }
-            i++
+            unsafe { newCtrl.setUnchecked(0, w0) }
+        } else {
+            let newMask = newSlots.g2Mask
+            let newShift = newSlots.g2Shift
+            var moved: Int64 = 0
+            while (moved < count) {
+                let h = unsafe { oldHashes.getUnchecked(i) }
+                if ((h & 1) != 0) {
+                    var g2 = Int64(UInt64(h) >> (newShift & 63u64)) & newMask
+                    var step2: Int64 = 0
+                    var s: Int64 = 0
+                    let tag = h2Tag(h)
+                    while (true) {
+                        let w0 = unsafe { newCtrl.getUnchecked(g2) }
+                        let e0 = swarMatchEmptyOrDeleted(w0)
+                        if (e0 != 0u64) {
+                            let lane = swarFirstLane(e0)
+                            let sh = UInt64(lane << 3)
+                            unsafe { newCtrl.setUnchecked(g2, (w0 & !(0xFFu64 << sh)) | (tag << sh)) }
+                            s = (g2 << 3) | lane
+                            break
+                        }
+                        let w1 = unsafe { newCtrl.getUnchecked(g2 + 1) }
+                        let e1 = swarMatchEmptyOrDeleted(w1)
+                        if (e1 != 0u64) {
+                            let lane = swarFirstLane(e1)
+                            let sh = UInt64(lane << 3)
+                            unsafe { newCtrl.setUnchecked(g2 + 1, (w1 & !(0xFFu64 << sh)) | (tag << sh)) }
+                            s = ((g2 + 1) << 3) | lane
+                            break
+                        }
+                        step2 += 2
+                        g2 = (g2 + step2) & newMask
+                    }
+                    unsafe {
+                        newHashes.setUnchecked(s, h)
+                        newEntries.setUnchecked(s, oldEntries.getUnchecked(i))
+                    }
+                    moved++
+                }
+                i++
+            }
         }
+        newSlots.growthLeft = maxLoadForCap(newCap) - count
         slots = newSlots
         threshold = maxLoadForCap(newCap)
         modCount++
@@ -2925,25 +4424,68 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     private exclave func rehash(this @local!, newCap: Int64): Unit {
         let newSlots: HashMapTable<K, V> @local! = HashMapTable<K, V>(newCap) @local!
-        let newMask = newCap - 1
-        let newShift = newSlots.shift
-        let entries = slots.entries
-        var pos: Int64 = 0
+        let newCtrl = newSlots.ctrl
+        let oldHashes = slots.hashes
+        let oldEntries = slots.entries
+        let oldLen = oldHashes.size
         var i: Int64 = 0
-        while (pos < count) {
-            let slot = unsafe { entries.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let home = Int64(UInt64(slot.hash) >> (newShift & 63u64))
-                var idx = home
-                while (unsafe { newSlots.ctrl.getUnchecked(idx) } != 0) {
-                    idx = (idx + 1) & newMask
+        if (newCap == HASHMAP_MIN_CAPACITY) {
+            var pos: Int64 = 0
+            while (i < oldLen) {
+                let h = unsafe { oldHashes.getUnchecked(i) }
+                if ((h & 1) != 0) {
+                    newSlots.writeCtrlByte(pos, h2Tag(h))
+                    unsafe {
+                        newSlots.hashes.setUnchecked(pos, h)
+                        newSlots.entries.setUnchecked(pos, oldEntries.getUnchecked(i))
+                    }
+                    pos++
                 }
-                newSlots.writeIndex(idx, pos, slot.hash, (idx - home) & newMask)
-                unsafe { newSlots.entries.setUnchecked(pos, slot) }
-                pos++
+                i++
             }
-            i++
+        } else {
+            let newMask = newSlots.g2Mask
+            let newShift = newSlots.g2Shift
+            var moved: Int64 = 0
+            while (moved < count) {
+                let h = unsafe { oldHashes.getUnchecked(i) }
+                if ((h & 1) != 0) {
+                    var g2 = Int64(UInt64(h) >> (newShift & 63u64)) & newMask
+                    var step2: Int64 = 0
+                    var s: Int64 = 0
+                    let tag = h2Tag(h)
+                    while (true) {
+                        let w0 = unsafe { newCtrl.getUnchecked(g2) }
+                        let e0 = swarMatchEmptyOrDeleted(w0)
+                        if (e0 != 0u64) {
+                            let lane = swarFirstLane(e0)
+                            let sh = UInt64(lane << 3)
+                            unsafe { newCtrl.setUnchecked(g2, (w0 & !(0xFFu64 << sh)) | (tag << sh)) }
+                            s = (g2 << 3) | lane
+                            break
+                        }
+                        let w1 = unsafe { newCtrl.getUnchecked(g2 + 1) }
+                        let e1 = swarMatchEmptyOrDeleted(w1)
+                        if (e1 != 0u64) {
+                            let lane = swarFirstLane(e1)
+                            let sh = UInt64(lane << 3)
+                            unsafe { newCtrl.setUnchecked(g2 + 1, (w1 & !(0xFFu64 << sh)) | (tag << sh)) }
+                            s = ((g2 + 1) << 3) | lane
+                            break
+                        }
+                        step2 += 2
+                        g2 = (g2 + step2) & newMask
+                    }
+                    unsafe {
+                        newSlots.hashes.setUnchecked(s, h)
+                        newSlots.entries.setUnchecked(s, oldEntries.getUnchecked(i))
+                    }
+                    moved++
+                }
+                i++
+            }
         }
+        newSlots.growthLeft = maxLoadForCap(newCap) - count
         slots = newSlots
         threshold = maxLoadForCap(newCap)
         modCount++
@@ -2953,17 +4495,20 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @OverflowWrapping
     func compactClone(): HashMap<K, V> {
-        let oldSlots = slots.entries
         if (slots.size == tableSizeForCapacity(count)) {
             return HashMap<K, V>(this)
         }
         let copy = HashMap<K, V>(count)
         if (count > 0) {
+            let oldHashes = slots.hashes
+            let oldEntries = slots.entries
+            let len = oldHashes.size
             var i = 0
-            while (i < oldSlots.size) {
-                let slot = unsafe { oldSlots.getUnchecked(i) }
-                if ((slot.hash & 1) != 0) {
-                    copy.insertAbsentFresh(slot.hash, slot.key, slot.value)
+            while (i < len) {
+                let h = unsafe { oldHashes.getUnchecked(i) }
+                if ((h & 1) != 0) {
+                    let e = unsafe { oldEntries.getUnchecked(i) }
+                    copy.insertAbsentFresh(h, e.key, e.value)
                 }
                 i++
             }
@@ -2975,16 +4520,37 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     private func insertAbsentFresh(h: Int64, key: K, value: V): Int64 {
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(0) }))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return target
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            if (unsafe { slotsArr.ctrl.getUnchecked(idx) } == 0) {
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value), count)
+            let e0 = swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(g2) })
+            if (e0 != 0u64) {
+                let target = (g2 << 3) | swarFirstLane(e0)
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
-                return slotsArr.position(idx)
+                return target
             }
-            idx = (idx + 1) & mask
+            let e1 = swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(g2 + 1) })
+            if (e1 != 0u64) {
+                let target = ((g2 + 1) << 3) | swarFirstLane(e1)
+                slotsArr.insertSlot(target, h, key, value)
+                count++
+                modCount++
+                return target
+            }
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
         return -1
     }
@@ -2994,16 +4560,37 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @OverflowWrapping
     private exclave func insertAbsentFresh(this @local!, h: Int64, key: K @local!, value: V @local!): Unit {
         let slotsArr = slots
-        let mask = slotsArr.size - 1
-        var idx = Int64(UInt64(h) >> (slotsArr.shift & 63u64))
+        let cap = slotsArr.size
+        let ctrl = slotsArr.ctrl
+        if (cap == HASHMAP_MIN_CAPACITY) {
+            let target = swarFirstLane(swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(0) }))
+            slotsArr.insertSlot(target, h, key, value)
+            count++
+            modCount++
+            return
+        }
+        let g2Mask = slotsArr.g2Mask
+        var g2 = Int64(UInt64(h) >> (slotsArr.g2Shift & 63u64)) & g2Mask
+        var step2: Int64 = 0
         while (true) {
-            if (unsafe { slotsArr.ctrl.getUnchecked(idx) } == 0) {
-                slotsArr.insert(idx, HashMapSlot<K, V>(h, key, value) @local!, count)
+            let e0 = swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(g2) })
+            if (e0 != 0u64) {
+                let target = (g2 << 3) | swarFirstLane(e0)
+                slotsArr.insertSlot(target, h, key, value)
                 count++
                 modCount++
                 return
             }
-            idx = (idx + 1) & mask
+            let e1 = swarMatchEmptyOrDeleted(unsafe { ctrl.getUnchecked(g2 + 1) })
+            if (e1 != 0u64) {
+                let target = ((g2 + 1) << 3) | swarFirstLane(e1)
+                slotsArr.insertSlot(target, h, key, value)
+                count++
+                modCount++
+                return
+            }
+            step2 += 2
+            g2 = (g2 + step2) & g2Mask
         }
     }
 
@@ -3025,24 +4612,18 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             rehash(oldCap << 1)
             return insertAbsentFresh(h, key, value)
         }
+        if (slots.growthLeft <= 0) {
+            let oldCap = slots.size
+            if (count > threshold - (oldCap >> 3) && oldCap < HASHMAP_MAX_CAPACITY) {
+                rehash(oldCap << 1)
+            } else {
+                rehash(oldCap)
+            }
+            return insertAbsentFresh(h, key, value)
+        }
         return insertAbsentFresh(h, key, value)
     }
 
-    // Iterators and views track stable entry positions, even when a cluster wraps.
-    @Frozen
-    @OverflowWrapping
-    func removeEntry(pos: Int64, h: Int64): Unit {
-        removeAtSlot(slots.bucketFor(pos, h))
-    }
-
-    @When[local_mode_api == "on"]
-    @Frozen
-    @OverflowWrapping
-    private exclave func removeEntry(this @local!, pos: Int64, h: Int64): Unit {
-        removeAtSlot(slots.bucketFor(pos, h))
-    }
-
-    // Backward-shift deletion (Knuth Algorithm R): preserves probe invariants with zero tombstones.
     @Frozen
     @OverflowWrapping
     func removeAtSlot(slotIdx: Int64): Unit {
@@ -3237,14 +4818,14 @@ class HashMapKeysLocal<K, V> <: EquatableCollection<K> where K <: Hashable & Equ
         if (n == 0) {
             return arr
         }
-        let slotsArr = map.slots.entries
-        let len = slotsArr.size
+        let hs = map.slots.hashes
+        let es = map.slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let e: K @local! = slot.key
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e: K @local! = unsafe { es.getUnchecked(i).key }
                 arr[index] = e
                 index++
             }
@@ -3296,13 +4877,14 @@ class HashMapKeysIteratorLocal<K, V> <: Iterator<K> where K <: Hashable & Equata
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots.entries
-        let len = slotsArr.size
+        let hs = data.slots.hashes
+        let es = data.slots.entries
+        let len = hs.size
         while (pos < len) {
-            let slot = unsafe { slotsArr.getUnchecked(pos) }
+            let h = unsafe { hs.getUnchecked(pos) }
             pos++
-            if ((slot.hash & 1) != 0) {
-                let k: K @local! = slot.key
+            if ((h & 1) != 0) {
+                let k: K @local! = unsafe { es.getUnchecked(pos - 1).key }
                 return Option<K>.Some(k) @local!
             }
         }
@@ -3316,13 +4898,14 @@ class HashMapKeysIteratorLocal<K, V> <: Iterator<K> where K <: Hashable & Equata
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots.entries
-        let len = slotsArr.size
+        let hs = data.slots.hashes
+        let es = data.slots.entries
+        let len = hs.size
         while (pos < len) {
-            let slot = unsafe { slotsArr.getUnchecked(pos) }
+            let h = unsafe { hs.getUnchecked(pos) }
             pos++
-            if ((slot.hash & 1) != 0) {
-                let k: K @local? = slot.key
+            if ((h & 1) != 0) {
+                let k: K @local? = unsafe { es.getUnchecked(pos - 1).key }
                 let r: Option<K> @local? = Option<K>.Some(k)
                 return r
             }
@@ -3391,14 +4974,14 @@ class HashMapValuesLocal<K, V> <: Collection<V> where K <: Hashable & Equatable<
         if (n == 0) {
             return arr
         }
-        let slotsArr = map.slots.entries
-        let len = slotsArr.size
+        let hs = map.slots.hashes
+        let es = map.slots.entries
+        let len = hs.size
         var index = 0
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                let e: V @local! = slot.value
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let e: V @local! = unsafe { es.getUnchecked(i).value }
                 arr[index] = e
                 index++
             }
@@ -3450,13 +5033,14 @@ class HashMapValuesIteratorLocal<K, V> <: Iterator<V> where K <: Hashable & Equa
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots.entries
-        let len = slotsArr.size
+        let hs = data.slots.hashes
+        let es = data.slots.entries
+        let len = hs.size
         while (pos < len) {
-            let slot = unsafe { slotsArr.getUnchecked(pos) }
+            let h = unsafe { hs.getUnchecked(pos) }
             pos++
-            if ((slot.hash & 1) != 0) {
-                let v: V @local! = slot.value
+            if ((h & 1) != 0) {
+                let v: V @local! = unsafe { es.getUnchecked(pos - 1).value }
                 return Option<V>.Some(v) @local!
             }
         }
@@ -3470,13 +5054,14 @@ class HashMapValuesIteratorLocal<K, V> <: Iterator<V> where K <: Hashable & Equa
         if (lockVersion != data.version()) {
             throw ConcurrentModificationException()
         }
-        let slotsArr = data.slots.entries
-        let len = slotsArr.size
+        let hs = data.slots.hashes
+        let es = data.slots.entries
+        let len = hs.size
         while (pos < len) {
-            let slot = unsafe { slotsArr.getUnchecked(pos) }
+            let h = unsafe { hs.getUnchecked(pos) }
             pos++
-            if ((slot.hash & 1) != 0) {
-                let v: V @local? = slot.value
+            if ((h & 1) != 0) {
+                let v: V @local? = unsafe { es.getUnchecked(pos - 1).value }
                 let r: Option<V> @local? = Option<V>.Some(v)
                 return r
             }
@@ -3491,7 +5076,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
     private var remaining: Int64
     private var lastIdx: Int64
     private let data: HashMap<K, V>
-    private let slotsArr: Array<HashMapSlot<K, V>>
+    private let hashesArr: Array<Int64>
+    private let entriesArr: Array<HashMapEntry<K, V>>
 
     /**
      * Initialize the iterator and transfer the hashmap.
@@ -3501,7 +5087,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
     @Frozen
     public init(map: HashMap<K, V>) {
         data = map
-        slotsArr = map.slots.entries
+        hashesArr = map.slots.hashes
+        entriesArr = map.slots.entries
         lockVersion = map.version()
         remaining = map.count
         offset = 0
@@ -3511,7 +5098,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
     @When[local_mode_api == "on"]
     public exclave init(this @local!, map: HashMap<K, V> @local!) {
         data = map
-        slotsArr = map.slots.entries
+        hashesArr = map.slots.hashes
+        entriesArr = map.slots.entries
         lockVersion = map.version()
         remaining = map.count
         offset = 0
@@ -3521,7 +5109,8 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
     @When[local_mode_api == "on"]
     public exclave init(this @local?, map: HashMap<K, V> @local?) {
         data = map
-        slotsArr = map.slots.entries
+        hashesArr = map.slots.hashes
+        entriesArr = map.slots.entries
         lockVersion = map.version()
         remaining = map.count
         offset = 0
@@ -3544,17 +5133,18 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             lastIdx = -1
             return Option<(K, V)>.None
         }
-        let arr = slotsArr
-        let cap = arr.size
+        let hs = hashesArr
+        let cap = hs.size
         var s = offset
         while (s < cap) {
-            let slot = unsafe { arr.getUnchecked(s) }
+            let h = unsafe { hs.getUnchecked(s) }
             s++
-            if ((slot.hash & 1) != 0) {
+            if ((h & 1) != 0) {
                 offset = s
                 remaining--
                 lastIdx = s - 1
-                return Some((slot.key, slot.value))
+                let e = unsafe { entriesArr.getUnchecked(s - 1) }
+                return Some((e.key, e.value))
             }
         }
         offset = cap
@@ -3573,17 +5163,18 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             lastIdx = -1
             return Option<(K, V)>.None
         }
-        let arr = slotsArr
-        let cap = arr.size
+        let hs = hashesArr
+        let cap = hs.size
         var s = offset
         while (s < cap) {
-            let slot = unsafe { arr.getUnchecked(s) }
+            let h = unsafe { hs.getUnchecked(s) }
             s++
-            if ((slot.hash & 1) != 0) {
+            if ((h & 1) != 0) {
                 offset = s
                 remaining--
                 lastIdx = s - 1
-                return Option<(K, V)>.Some((slot.key, slot.value))
+                let e = unsafe { entriesArr.getUnchecked(s - 1) }
+                return Option<(K, V)>.Some((e.key, e.value))
             }
         }
         offset = cap
@@ -3602,17 +5193,18 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
             lastIdx = -1
             return Option<(K, V)>.None
         }
-        let arr = slotsArr
-        let cap = arr.size
+        let hs = hashesArr
+        let cap = hs.size
         var s = offset
         while (s < cap) {
-            let slot = unsafe { arr.getUnchecked(s) }
+            let h = unsafe { hs.getUnchecked(s) }
             s++
-            if ((slot.hash & 1) != 0) {
+            if ((h & 1) != 0) {
                 offset = s
                 remaining--
                 lastIdx = s - 1
-                return Some((slot.key, slot.value))
+                let e = unsafe { entriesArr.getUnchecked(s - 1) }
+                return Some((e.key, e.value))
             }
         }
         offset = cap
@@ -3632,17 +5224,18 @@ public class HashMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equ
         if (lockVersion != data.modCount) {
             throw ConcurrentModificationException()
         }
-        if (data.count <= 0 || lastIdx < 0 || lastIdx >= slotsArr.size) {
+        if (data.count <= 0 || lastIdx < 0 || lastIdx >= hashesArr.size) {
             return None<(K, V)>
         }
-        let slot = unsafe { slotsArr.getUnchecked(lastIdx) }
-        if ((slot.hash & 1) == 0) {
+        let h = unsafe { hashesArr.getUnchecked(lastIdx) }
+        if ((h & 1) == 0) {
             return None<(K, V)>
         }
-        // Only bucket indices shift. Unvisited entries keep their positions.
-        data.removeEntry(lastIdx, slot.hash)
+        let e = unsafe { entriesArr.getUnchecked(lastIdx) }
+        // Slots never shift on deletion; unvisited entries keep their positions.
+        data.removeAtSlot(lastIdx)
         lastIdx = -1
         lockVersion = data.modCount
-        return Some((slot.key, slot.value))
+        return Some((e.key, e.value))
     }
 }

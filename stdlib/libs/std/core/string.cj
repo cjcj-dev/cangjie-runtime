@@ -2448,6 +2448,53 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return 0
     }
 
+    // Little-endian word loads for equality checks where byte order is irrelevant.
+    @Frozen
+    @OverflowWrapping
+    private static const func readU32LE(data: RawArray<Byte>, offset: Int64): UInt32 {
+        return UInt32(arrayGetUnchecked(data, offset)) |
+            (UInt32(arrayGetUnchecked(data, offset + 1)) << 8) |
+            (UInt32(arrayGetUnchecked(data, offset + 2)) << 16) |
+            (UInt32(arrayGetUnchecked(data, offset + 3)) << 24)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private static const func readU64LE(data: RawArray<Byte>, offset: Int64): UInt64 {
+        return UInt64(arrayGetUnchecked(data, offset)) |
+            (UInt64(arrayGetUnchecked(data, offset + 1)) << 8) |
+            (UInt64(arrayGetUnchecked(data, offset + 2)) << 16) |
+            (UInt64(arrayGetUnchecked(data, offset + 3)) << 24) |
+            (UInt64(arrayGetUnchecked(data, offset + 4)) << 32) |
+            (UInt64(arrayGetUnchecked(data, offset + 5)) << 40) |
+            (UInt64(arrayGetUnchecked(data, offset + 6)) << 48) |
+            (UInt64(arrayGetUnchecked(data, offset + 7)) << 56)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private static const func readU32LELocal(data: RawArray<Byte> @local?, offset: Int64): UInt32 {
+        return UInt32(arrayGetUnchecked<Byte>(data, offset)) |
+            (UInt32(arrayGetUnchecked<Byte>(data, offset + 1)) << 8) |
+            (UInt32(arrayGetUnchecked<Byte>(data, offset + 2)) << 16) |
+            (UInt32(arrayGetUnchecked<Byte>(data, offset + 3)) << 24)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private static const func readU64LELocal(data: RawArray<Byte> @local?, offset: Int64): UInt64 {
+        return UInt64(arrayGetUnchecked<Byte>(data, offset)) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 1)) << 8) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 2)) << 16) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 3)) << 24) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 4)) << 32) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 5)) << 40) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 6)) << 48) |
+            (UInt64(arrayGetUnchecked<Byte>(data, offset + 7)) << 56)
+    }
+
     // Use byte loads so unaligned slices are valid on every target. Packing in
     // big-endian order lets an unsigned word comparison preserve byte order.
     @Frozen
@@ -2741,35 +2788,95 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return if (a < b) { Ordering.LT } else { Ordering.GT }
     }
 
+    // Bulk >= 32 B equality kept out of equalBytes so the 0..31 B overlapping-word
+    // fast path stays loop-free without frame spills or GC safepoint polling.
+    @OverflowWrapping
+    private static const func equalLongBlocks(a: RawArray<Byte>, x: Int64, b: RawArray<Byte>, y: Int64,
+                                              size: Int64): Bool {
+        if (IS_SIMD_SUPPORTED) {
+            if (size <= 64) {
+                return vectorCompare32(a, x, b, y) == 32 &&
+                    vectorCompare32(a, x + size - 32, b, y + size - 32) == 32
+            }
+            return firstUnequalVector(a, x, b, y, size) == size
+        }
+        let last = size - 8
+        var i = 0
+        while (i < last) {
+            if (readU64LE(a, x + i) != readU64LE(b, y + i)) {
+                return false
+            }
+            i += 8
+        }
+        return readU64LE(a, x + last) == readU64LE(b, y + last)
+    }
+
+    // Branch-minimal overlapping-word byte equality for short slices (0..31 B),
+    // with vectorized 32-byte/128-byte comparison for >= 32 B. Every read stays
+    // strictly inside [0, size) with zero out-of-bounds accesses.
     @Frozen
     @OverflowWrapping
     private static const func equalBlocks(a: RawArray<Byte>, x: Int64, b: RawArray<Byte>, y: Int64,
                                          size: Int64): Bool {
-        var i = 0
-        if (size < 8) {
-            if (size == 1) {
-                return arrayGetUnchecked(a, x) == arrayGetUnchecked(b, y)
+        if (size < 17) {
+            if (size >= 8) {
+                let last = size - 8
+                return ((readU64LE(a, x) ^ readU64LE(b, y)) |
+                    (readU64LE(a, x + last) ^ readU64LE(b, y + last))) == 0u64
             }
-            if (size == 2) {
-                return arrayGetUnchecked(a, x) == arrayGetUnchecked(b, y) &&
-                    arrayGetUnchecked(a, x + 1) == arrayGetUnchecked(b, y + 1)
+            if (size >= 4) {
+                let last = size - 4
+                return ((readU32LE(a, x) ^ readU32LE(b, y)) |
+                    (readU32LE(a, x + last) ^ readU32LE(b, y + last))) == 0u32
             }
-            return compareBytesCommon(a, x, b, y, size) == 0
+            if (size == 0) {
+                return true
+            }
+            let mid = size >> 1
+            return ((arrayGetUnchecked(a, x) ^ arrayGetUnchecked(b, y)) |
+                (arrayGetUnchecked(a, x + mid) ^ arrayGetUnchecked(b, y + mid)) |
+                (arrayGetUnchecked(a, x + size - 1) ^ arrayGetUnchecked(b, y + size - 1))) == 0u8
         }
-        if (!IS_SIMD_SUPPORTED || size < 32) {
+        if (size < 32) {
+            return ((readU64LE(a, x) ^ readU64LE(b, y)) |
+                (readU64LE(a, x + 8) ^ readU64LE(b, y + 8)) |
+                (readU64LE(a, x + size - 16) ^ readU64LE(b, y + size - 16)) |
+                (readU64LE(a, x + size - 8) ^ readU64LE(b, y + size - 8))) == 0u64
+        }
+        return equalLongBlocks(a, x, b, y, size)
+    }
+
+    @Frozen
+    @OverflowWrapping
+    @When[local_mode_api == "on"]
+    private static const func equalBlocksLocal(a: RawArray<Byte> @local?, x: Int64,
+                                              b: RawArray<Byte> @local?, y: Int64, size: Int64): Bool {
+        if (size == 0) {
+            return true
+        }
+        if (size >= 8 && size <= 16) {
             let last = size - 8
-            if (last <= 8) {
-                return readWord(a, x) == readWord(b, y) && readWord(a, x + last) == readWord(b, y + last)
-            }
-            while (i < last) {
-                if (readWord(a, x + i) != readWord(b, y + i)) {
-                    return false
-                }
-                i += 8
-            }
-            return readWord(a, x + last) == readWord(b, y + last)
+            return ((readU64LELocal(a, x) ^ readU64LELocal(b, y)) |
+                (readU64LELocal(a, x + last) ^ readU64LELocal(b, y + last))) == 0u64
         }
-        return firstUnequalVector(a, x, b, y, size) == size
+        if (size >= 4 && size < 8) {
+            let last = size - 4
+            return ((readU32LELocal(a, x) ^ readU32LELocal(b, y)) |
+                (readU32LELocal(a, x + last) ^ readU32LELocal(b, y + last))) == 0u32
+        }
+        if (size < 4) {
+            let mid = size >> 1
+            return ((arrayGetUnchecked<Byte>(a, x) ^ arrayGetUnchecked<Byte>(b, y)) |
+                (arrayGetUnchecked<Byte>(a, x + mid) ^ arrayGetUnchecked<Byte>(b, y + mid)) |
+                (arrayGetUnchecked<Byte>(a, x + size - 1) ^ arrayGetUnchecked<Byte>(b, y + size - 1))) == 0u8
+        }
+        if (size < 32) {
+            return ((readU64LELocal(a, x) ^ readU64LELocal(b, y)) |
+                (readU64LELocal(a, x + 8) ^ readU64LELocal(b, y + 8)) |
+                (readU64LELocal(a, x + size - 16) ^ readU64LELocal(b, y + size - 16)) |
+                (readU64LELocal(a, x + size - 8) ^ readU64LELocal(b, y + size - 8))) == 0u64
+        }
+        return compareBytes(a, x, b, y, size) == 0
     }
 
     // Long common prefixes only need one mask test per vector.
@@ -2971,12 +3078,42 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         return sameStorage(other) || firstVectorDiff(other) == VECTOR_OFFSET_32
     }
 
+    // Loop-free overlapping-word byte equality for 0..31 B; >= 32 B calls equalLongBlocks
+    // so short-string comparisons avoid frame setup, register spills, and safepoint polling.
     @Frozen
+    @OverflowWrapping
     private const func equalBytes(other: String): Bool {
-        if (sameStorage(other)) {
+        let n = Int64(length)
+        if (n == 0 || sameStorage(other)) {
             return true
         }
-        return equalBlocks(myData, Int64(start), other.myData, Int64(other.start), size)
+        let a = myData
+        let x = Int64(start)
+        let b = other.myData
+        let y = Int64(other.start)
+        if (n < 17) {
+            if (n >= 8) {
+                let last = n - 8
+                return ((readU64LE(a, x) ^ readU64LE(b, y)) |
+                    (readU64LE(a, x + last) ^ readU64LE(b, y + last))) == 0u64
+            }
+            if (n >= 4) {
+                let last = n - 4
+                return ((readU32LE(a, x) ^ readU32LE(b, y)) |
+                    (readU32LE(a, x + last) ^ readU32LE(b, y + last))) == 0u32
+            }
+            let mid = n >> 1
+            return ((arrayGetUnchecked(a, x) ^ arrayGetUnchecked(b, y)) |
+                (arrayGetUnchecked(a, x + mid) ^ arrayGetUnchecked(b, y + mid)) |
+                (arrayGetUnchecked(a, x + n - 1) ^ arrayGetUnchecked(b, y + n - 1))) == 0u8
+        }
+        if (n < 32) {
+            return ((readU64LE(a, x) ^ readU64LE(b, y)) |
+                (readU64LE(a, x + 8) ^ readU64LE(b, y + 8)) |
+                (readU64LE(a, x + n - 16) ^ readU64LE(b, y + n - 16)) |
+                (readU64LE(a, x + n - 8) ^ readU64LE(b, y + n - 8))) == 0u64
+        }
+        return equalLongBlocks(a, x, b, y, n)
     }
 
     @Frozen
@@ -2985,10 +3122,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (this.length != other.length) {
             return false
         }
-        if (intrinsicRefEqRawArray(this.myData, other.myData) && this.start == other.start) {
+        if (this.length == 0 || (intrinsicRefEqRawArray(this.myData, other.myData) && this.start == other.start)) {
             return true
         }
-        return compareBytes(this.myData, Int64(this.start), other.myData, Int64(other.start), Int64(this.length)) == 0
+        return equalBlocksLocal(this.myData, Int64(this.start), other.myData, Int64(other.start), Int64(this.length))
     }
 
     @Frozen
@@ -2997,10 +3134,10 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
         if (this.length != other.length) {
             return false
         }
-        if (intrinsicRefEqRawArray(this.myData, other.myData) && this.start == other.start) {
+        if (this.length == 0 || (intrinsicRefEqRawArray(this.myData, other.myData) && this.start == other.start)) {
             return true
         }
-        compareBytes(this.myData, Int64(this.start), other.myData, Int64(other.start), Int64(this.length)) == 0
+        return equalBlocksLocal(this.myData, Int64(this.start), other.myData, Int64(other.start), Int64(this.length))
     }
 
     // Returns true if and only if the two string are not identical.

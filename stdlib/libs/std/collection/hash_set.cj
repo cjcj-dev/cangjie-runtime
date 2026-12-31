@@ -325,13 +325,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result.add(transform(slot.key))
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                result.add(transform(unsafe { es.getUnchecked(i).key }))
             }
             i++
         }
@@ -351,13 +351,16 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key)) {
-                result.add(slot.key)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                let k = unsafe { es.getUnchecked(i).key }
+                if (predicate(k)) {
+                    result.add(k)
+                }
             }
             i++
         }
@@ -377,13 +380,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                match (transform(slot.key)) {
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                match (transform(unsafe { es.getUnchecked(i).key })) {
                     case Some(v) => result.add(v)
                     case None => ()
                 }
@@ -404,13 +407,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                action(slot.key)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                action(unsafe { es.getUnchecked(i).key })
             }
             i++
         }
@@ -428,12 +431,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return true
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && !predicate(slot.key)) {
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && !predicate(unsafe { es.getUnchecked(i).key })) {
                 return false
             }
             i++
@@ -453,12 +456,12 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return false
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0 && predicate(slot.key)) {
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0 && predicate(unsafe { es.getUnchecked(i).key })) {
                 return true
             }
             i++
@@ -492,13 +495,13 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return result
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.key)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                result = operation(result, unsafe { es.getUnchecked(i).key })
             }
             i++
         }
@@ -517,22 +520,22 @@ public class HashSet<T> <: Set<T> where T <: Hashable & Equatable<T> {
         if (myMap.count == 0) {
             return None<T>
         }
-        let slotsArr = myMap.slots.entries
-        let len = slotsArr.size
+        let hs = myMap.slots.hashes
+        let es = myMap.slots.entries
+        let len = hs.size
         var i = 0
         var result: T = unsafe { zeroValue<T>() }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
+            let h = unsafe { hs.getUnchecked(i) }
             i++
-            if ((slot.hash & 1) != 0) {
-                result = slot.key
+            if ((h & 1) != 0) {
+                result = unsafe { es.getUnchecked(i - 1).key }
                 break
             }
         }
         while (i < len) {
-            let slot = unsafe { slotsArr.getUnchecked(i) }
-            if ((slot.hash & 1) != 0) {
-                result = operation(result, slot.key)
+            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
+                result = operation(result, unsafe { es.getUnchecked(i).key })
             }
             i++
         }
