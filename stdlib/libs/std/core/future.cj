@@ -105,11 +105,8 @@ public class Future<T> {
     }
 
     /**
-     * Blocking the current thread,
-     * waiting for the result of the thread corresponding to this Future<T> object.
-     * If the corresponding thread has not completed execution within `ns` nanoseconds,
-     * the method will return `Option<T>.None`.
-     * If `ns <= 0`, same as `get()`.
+     * Waits for the result for up to `timeout`. A nonpositive timeout is equivalent to `get()`.
+     * @throws TimeoutException if the thread has not finished when the timeout expires.
      * @throws Exception or Error if an exception occurs in the corresponding thread.
      */
     public func get(timeout: Duration): T {
@@ -123,7 +120,6 @@ public class Future<T> {
             } else {
                 timeout.toNanoseconds()
             }
-            // Wait for `ns` nanoseconds
             unsafe { futureWait(this, timeoutNanos) }
             // Check whether the future is complete
             let isCompleteAfterWait = unsafe { futureIsComplete(this) }

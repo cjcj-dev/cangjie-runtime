@@ -174,6 +174,10 @@ public class UdpSocket <: DatagramSocket {
      * This function makes no effect if invoked multiple times or if we invoke disconnect without connect invocation.
      */
     public func disconnect(): Unit {
+        if (!impl.isBound) {
+            impl.checkNotClosed()
+            return
+        }
         impl.disconnect()
     }
 

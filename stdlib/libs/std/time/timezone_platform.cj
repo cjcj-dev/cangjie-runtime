@@ -147,11 +147,13 @@ func initLocalDefault(): TimeZone {
         return TimeZone.UTC
     }
     let duration = Duration.minute * offset
-    let hour = duration.toHours()
-    let minute = duration.abs().toMinutes() % 60
     let cname: CString = unsafe { CJ_TIME_GetLocalTimeZoneProperty() }
     let name = if (cname.isNull()) {
-        "UTC${hour.format("+.2")}:${minute.format(".2")}"
+        let sign = if (offset < 0) { "-" } else { "+" }
+        let magnitude = duration.abs()
+        let hour = magnitude.toHours()
+        let minute = magnitude.toMinutes() % 60
+        "UTC${sign}${hour.format(".2")}:${minute.format(".2")}"
     } else {
         let str = cname.toString() // Always valid utf8 sequence
         unsafe { LibC.free(cname) }

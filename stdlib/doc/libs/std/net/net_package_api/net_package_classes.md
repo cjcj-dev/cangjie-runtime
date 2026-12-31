@@ -1747,6 +1747,8 @@ public func getAddressBytes(): Array<Byte>
 
 功能：返回此 [IPSocketAddress](net_package_classes.md#class-ipsocketaddress) 对象的原始地址的 [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> 表示，内容布局与 `sockaddr_in` 或 `sockaddr_in6` 一致。
 
+对于 IPv6 地址，`scopeId` 为 `None` 和 `Some(0)` 时，`sockaddr_in6` 的 `sin6_scope_id` 字段均为 0。将原生套接字地址转换回仓颉地址时，0 表示默认区域，`scopeId` 为 `None`。非零范围 ID 保持不变。
+
 返回值：
 
 - [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> - [IPSocketAddress](net_package_classes.md#class-ipsocketaddress) 对象的原始地址的 [Array](../../core/core_package_api/core_package_structs.md#struct-arrayt)\<[Byte](../../core/core_package_api/core_package_types.md#type-byte)> 表示。

@@ -280,12 +280,18 @@ public class Directory {
         if (destFullPath == srcFullPath) {
             return
         }
-        if (destFullPath.startsWith(srcFullPath) && destFullPath.removePrefix(srcFullPath).startsWith(SLASH_STRING)) {
+        if (isSubdirectory(srcFullPath, destFullPath)) {
             throw FSException("Cannot copy: destination '${destinationDirPath}' is a subdirectory of source '${sourceDirPath}'.")
         }
         if (copyDirectory(srcFullPath, destFullPath) == -1) {
             throw FSException("Failed to copy directory from '${sourceDirPath}' to '${destinationDirPath}'.")
         }
+    }
+
+    // Canonical roots already end in a separator. Other prefixes must end at a component boundary.
+    static func isSubdirectory(source: String, destination: String): Bool {
+        destination.size > source.size && destination.startsWith(source) &&
+            (source.endsWith(SLASH_STRING) || destination.removePrefix(source).startsWith(SLASH_STRING))
     }
 
     /*

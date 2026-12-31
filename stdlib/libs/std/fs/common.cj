@@ -25,6 +25,9 @@ private func stripResolutionSuffixes(rawPath: String): String {
     var raw = rawPath
     while (raw.size > 1) {
         if (raw.endsWith("/.")) {
+            if (raw.size == 2) {
+                return "/"
+            }
             raw = raw.removeSuffix("/.")
         } else if (raw.endsWith("/")) {
             raw = raw.removeSuffix("/")

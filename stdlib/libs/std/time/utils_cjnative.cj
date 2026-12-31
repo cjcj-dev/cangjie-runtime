@@ -28,9 +28,9 @@ foreign func CJ_TIME_Now(): NativeClock
 foreign func CJ_TIME_MonotonicNow(): NativeClock
 
 /**
- * Get current unix second, unix nanosecond and monotonic ticks.
+ * Reads the real-time clock. Use monoNow() for the monotonic clock.
  *
- * @return a tuple containing second, nanosecond, monotonic second.
+ * @return a tuple containing seconds since the Unix epoch, nanoseconds within the second.
  *
  * @since 0.18.4
  */

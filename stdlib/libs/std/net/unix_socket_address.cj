@@ -49,12 +49,12 @@ public class UnixSocketAddress <: SocketAddress & Equatable<UnixSocketAddress> {
             }
         }
 
-        _rawBytes = path[..lastIdx]
+        _rawBytes = path[..lastIdx].clone()
         if (_isAbstract) {
             _path = String.empty
         } else {
             _path = try {
-                String.fromUtf8(path[..lastIdx])
+                String.fromUtf8(_rawBytes)
             } catch (e: Exception) {
                 String.empty
             }
@@ -103,13 +103,8 @@ public class UnixSocketAddress <: SocketAddress & Equatable<UnixSocketAddress> {
     }
 
     public operator func ==(other: UnixSocketAddress): Bool {
-        if (_len != other._len) {
-            return false
-        }
-        if (_isAbstract || other._isAbstract) {
-            return _rawBytes == other._rawBytes
-        }
-        return _path == other._path
+        // Distinct non-UTF-8 paths can have the same empty display string.
+        return _rawBytes == other._rawBytes
     }
 
     public operator func !=(other: UnixSocketAddress): Bool {
