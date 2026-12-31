@@ -448,6 +448,9 @@ func countUncRootSegments(raw: Array<Byte>, start: Int64): Int64 {
 @When[os == "Windows" && local_mode_api == "on"]
 func getRootLen(path: String @local?): Int64 {
     let raw = unsafe { path.rawData() }
+    if (raw.size == 0) {
+        return 0
+    }
     // "c:" || "c:\\"
     if (raw.size > 1 && raw[1] == b':' && raw[0].isAsciiLetter()) {
         if (raw.size > 2 && isSlash(raw[2])) {
@@ -505,6 +508,9 @@ func getRootLen(path: String @local?): Int64 {
 @When[os == "Windows" && local_mode_api != "on"]
 func getRootLen(path: String): Int64 {
     let raw = unsafe { path.rawData() }
+    if (raw.size == 0) {
+        return 0
+    }
     // "c:" || "c:\\"
     if (raw.size > 1 && raw[1] == b':' && raw[0].isAsciiLetter()) {
         if (raw.size > 2 && isSlash(raw[2])) {

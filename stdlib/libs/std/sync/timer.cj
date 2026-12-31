@@ -228,13 +228,17 @@ public class Timer <: Equatable<Timer> & Hashable {
      * Calling `cancel` more than once is equal to calling only once.
      */
     public func cancel(): Unit {
-        if (isEnabled.compareAndSwap(true, false)) {
-            if (inScheduler.load() && cancelAccounted.compareAndSwap(false, true)) {
-                scheduler.addCancelCount()
-                if (!inScheduler.load() && cancelAccounted.compareAndSwap(true, false)) {
-                    scheduler.subCancelCount()
-                }
-            }
+        if (!isEnabled.compareAndSwap(true, false) || !inScheduler.load()) {
+            return
+        }
+
+        // Once the flag is visible, removal can immediately consume this reservation.
+        scheduler.addCancelCount()
+        if (!cancelAccounted.compareAndSwap(false, true)) {
+            scheduler.subCancelCount()
+        } else if (!inScheduler.load() && cancelAccounted.compareAndSwap(true, false)) {
+            // Removal raced publication and missed the flag.
+            scheduler.subCancelCount()
         }
     }
 

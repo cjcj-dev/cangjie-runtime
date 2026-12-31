@@ -110,7 +110,9 @@ public class PooledDatasource <: Datasource {
     }
 
     /**
-     * Maximum number of idle connections. If the number of idle connections exceeds the value of this parameter, the idle connections will be closed. If the value is less than or equal to 0, the value is Int32.Max.
+     * Maximum number of idle connections retained by each health check.
+     * Returned connections can exceed this limit until the next check closes the excess.
+     * If the value is less than or equal to 0, the value is Int32.Max.
      *
      * @since 0.40.1
      */
@@ -189,10 +191,13 @@ public class PooledDatasource <: Datasource {
      * @since 0.40.1
      */
     public func close(): Unit {
-        if (!isclosed.compareAndSwap(false, true)) {
-            return
+        let first = isclosed.compareAndSwap(false, true)
+        try {
+            pool.close()
+        } finally {
+            if (first) {
+                datasource.close()
+            }
         }
-        pool.close()
-        datasource.close()
     }
 }

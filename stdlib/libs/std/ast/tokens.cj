@@ -71,12 +71,15 @@ public open class Tokens <: ToString & Iterable<Token> & ToBytes {
     protected var tokens: ArrayList<Token> = ArrayList<Token>(0)
 
     func refreshPosition() {
-        var newTokens: ArrayList<Token> = ArrayList<Token>(0)
-        for (tk in tokens) {
+        // Concatenations share frozen children and have an empty backing list.
+        // Refresh the logical sequence without mutating any shared snapshots.
+        let result = if (this is ConcatTokens) { Tokens() } else { this }
+        let newTokens = ArrayList<Token>(size)
+        for (tk in this) {
             newTokens.add(refreshPos(tk, tk.pos.fileID, tk.pos.line, tk.pos.column))
         }
-        tokens = newTokens
-        return this
+        result.tokens = newTokens
+        return result
     }
 
     /* Constructors */
@@ -85,21 +88,31 @@ public open class Tokens <: ToString & Iterable<Token> & ToBytes {
     public init() {
     }
 
+    private static func requireBytes(buf: Array<UInt8>, off: Int64, length: Int64): Unit {
+        if (length > buf.size - off) {
+            throw IllegalArgumentException("Truncated token data at offset ${off}: expected ${length} bytes.")
+        }
+    }
+
     /** Create a new tokens from tokens' bytes. */
     init(buf: Array<UInt8>) {
         if (buf.size == 0) {
             return
         }
         var off: Int64 = 0
+        requireBytes(buf, off, 4)
         let sizeOfTokens: UInt32 = getUInt32(buf[off..off + 4])
         off = off + 4
         for (_ in 0..Int64(sizeOfTokens)) {
+            requireBytes(buf, off, 2 + 4) // kind and byte length
             let tokenId: UInt16 = getUInt16(buf[off..off + 2])
             off = off + 2
             let strLen = getUInt32(buf[off..off + 4])
             off = off + 4
+            requireBytes(buf, off, Int64(strLen))
             let value: String = getString(buf, off, strLen)
-            off = off + value.size
+            off += Int64(strLen)
+            requireBytes(buf, off, 3 * 4 + 2) // position and quote flag
             let fileID: UInt32 = getUInt32(buf[off..off + 4])
             off = off + 4
             let line: Int32 = getInt32(buf[off..off + 4])
@@ -117,6 +130,7 @@ public open class Tokens <: ToString & Iterable<Token> & ToBytes {
                 token.isSingleQuote = true
             }
             if (tokenKind == TokenKind.MULTILINE_RAW_STRING) {
+                requireBytes(buf, off, 2)
                 token.delimiterNum = getUInt16(buf[off..off + 2])
                 off = off + 2
             }
@@ -307,51 +321,32 @@ public open class Tokens <: ToString & Iterable<Token> & ToBytes {
     }
 
     public func toBytes(): Array<UInt8> {
-        let numberOfTokens: Int64 = this.size
-        if (numberOfTokens == 0) {
-            return Array<UInt8>(0, {_ => 0})
-        }
-
-        let size = getSize()
-        let arr = Array<UInt8>(size, repeat: 0)
-        var start = 0
-
-        start = castUInt32ToBytes(arr, start, UInt32(numberOfTokens))
-
-        for (i in 0..numberOfTokens) {
-            start = this[i].toBytes(arr, start)
-        }
-
-        return arr
+        return toBytes(0)
     }
 
     func toBytes(startFrom: Int64): Array<UInt8> {
-        let numberOfTokens: Int64 = this.size - startFrom
-        if (numberOfTokens <= 0) {
-            return Array<UInt8>(0, {_ => 0})
+        if (startFrom < 0) {
+            throw IndexOutOfBoundsException("Negative token offset '${startFrom}'.")
+        }
+        let end = size
+        if (startFrom >= end) {
+            return Array<UInt8>()
+        }
+        let count = end - startFrom
+        if (count > Int64(UInt32.Max)) {
+            throw IllegalArgumentException("Token count '${count}' exceeds the UInt32 serialization limit.")
         }
 
-        let size = getSize(startFrom: startFrom)
-        let arr = Array<UInt8>(size, repeat: 0)
-        var start = 0
-
-        start = castUInt32ToBytes(arr, start, UInt32(numberOfTokens))
-
-        for (i in startFrom..this.size) {
+        var byteCount = 4 // UInt32 token count
+        for (i in startFrom..end) {
+            byteCount += this[i].getSize()
+        }
+        let arr = Array<UInt8>(byteCount, repeat: 0)
+        var start = castUInt32ToBytes(arr, 0, UInt32(count))
+        for (i in startFrom..end) {
             start = this[i].toBytes(arr, start)
         }
-
         return arr
-    }
-
-    func getSize(startFrom!: Int64 = 0) {
-        let numberOfTokens: Int64 = this.size
-        var size = 0;
-        for (i in startFrom..numberOfTokens) {
-            size += this[i].getSize()
-        }
-        let size_numberOfTokens = 4
-        return size + size_numberOfTokens
     }
 }
 
@@ -637,6 +632,9 @@ class ConcatTokens <: Tokens {
 
         let end = if (range.hasEnd) {
             if (range.isClosed) {
+                if (range.end >= size) {
+                    throw IndexOutOfBoundsException("Closed endpoint '${range.end}' exceeds token bounds of size '${size}'.")
+                }
                 range.end + 1
             } else {
                 range.end

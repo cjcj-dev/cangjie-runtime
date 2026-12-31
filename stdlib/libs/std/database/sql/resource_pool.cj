@@ -11,10 +11,11 @@ package std.database.sql
 import std.collection.ArrayList
 import std.collection.concurrent.LinkedBlockingQueue
 import std.time.DateTime
-import std.sync.{Timer, CatchupStyle, AtomicBool, Mutex}
+import std.sync.{Timer, CatchupStyle, AtomicBool, Mutex, Condition}
 
 class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
     let mux = Mutex()
+    private let drained: Condition
     let liveEntries = ArrayList<Entry<T>>()
     let idleEntry: LinkedBlockingQueue<Entry<T>>
     var options: Options<T>
@@ -23,6 +24,9 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
     var isclosed = AtomicBool(false)
 
     init(options: Options<T>) {
+        synchronized(mux) {
+            drained = mux.condition()
+        }
         this.options = options
         idleEntry = LinkedBlockingQueue<Entry<T>>()
         entryCount = 0
@@ -60,13 +64,12 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
                     }
                 }
             }
-            for (e in toDiscard) {
-                this.discard(e)
-            }
+            discardAll(toDiscard)
         }
     }
     /**
-     * Maximum number of idle connections. If the number of idle connections exceeds this value, the excess connections are disconnected.
+     * Idle limit applied during maintenance. Returns may temporarily exceed this limit
+     * until the next health check disconnects excess idle connections.
      * If the value is less than or equal to 0, Int32.Max is used.
      */
     public mut prop maxIdleSize: Int32 {
@@ -104,39 +107,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         if (isclosed.load()) {
             return
         }
-        checkMaxLifeTime()
-        checkIdleTimeout()
-    }
-
-    func checkMaxLifeTime() {
-        let count: Int64
-        synchronized(mux) {
-            count = idleEntry.size
-        }
-        let survivors = ArrayList<Entry<T>>()
-        for (_ in 0..count) {
-            let item = idleEntry.tryRemove()
-            match (item) {
-                case Some(v) =>
-                    synchronized(mux) {
-                        v.isIdle = false
-                    }
-                    if (!v.isValid || isclosed.load() ||
-                        DateTime.now().toUnixTimeStamp() - v.creationTime > options.maxLifeTime) {
-                        v.isValid = false
-                        this.discard(v)
-                    } else {
-                        survivors.add(v)
-                    }
-                case _ => break
-            }
-        }
-        for (entry in survivors) {
-            this.release(entry)
-        }
-    }
-
-    func checkIdleTimeout() {
+        // One sweep checks both the idle timeout and the maximum lifetime.
         let idleCount: Int64
         synchronized(mux) {
             idleCount = idleEntry.size
@@ -150,17 +121,18 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
                     synchronized(mux) {
                         v.isIdle = false
                     }
-                    if (v.isValid && !isclosed.load()) {
-                        appendLegalIdleEntry(v, list)
-                    } else {
-                        v.isValid = false
-                        this.discard(v)
-                    }
+                    appendLegalIdleEntry(v, list)
                 case _ => break
             }
         }
         for (entry in list) {
-            this.release(entry)
+            // A concurrent close may turn a return into a destruction. A failing
+            // driver must not strand the rest of the entries outside the queue.
+            try {
+                this.release(entry)
+            } catch (e: Exception) {
+                eprintln("exception ${e.message}")
+            }
         }
     }
 
@@ -201,16 +173,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             throw SqlException("Acquired entries exceed maxSize '${maxSize}'.")
         }
 
-        try {
-            return createEntry()
-        } catch (e: Exception) {
-            synchronized(mux) {
-                if (entryCount > 0) {
-                    entryCount--
-                }
-            }
-            throw e
-        }
+        return createEntry()
     }
 
     public func acquire(timeout: Duration): Option<Entry<T>> {
@@ -225,49 +188,41 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             }
         }
         if (shouldCreate) {
-            try {
-                return createEntry()
-            } catch (e: Exception) {
-                synchronized(mux) {
-                    if (entryCount > 0) {
-                        entryCount--
-                    }
-                }
-                throw e
-            }
+            return createEntry()
         }
         return getIdleEntry(timeout)
     }
 
-    func createEntry(): Option<Entry<T>> {
-        var value = options.constructor()
-        match (value) {
-            case Some(v) =>
-                let entry = Entry<T>(this, v)
-                let closed = synchronized(mux) {
-                    if (isclosed.load()) {
-                        entry.discarded = true
-                        entry.isValid = false
-                        true
-                    } else {
-                        liveEntries.add(entry)
-                        false
-                    }
+    // Own the caller's reservation until it transfers to a live entry.
+    private func createEntry(): Option<Entry<T>> {
+        var registered = false
+        try {
+            let value = options.constructor().getOrThrow({ =>
+                Exception("Internal error: failed to create entry from constructor.")
+            })
+            let entry = Entry<T>(this, value)
+            synchronized(mux) {
+                if (!isclosed.load()) {
+                    liveEntries.add(entry)
+                    registered = true
+                    return entry
                 }
-                if (closed) {
-                    try {
-                        options.destructor(entry.value)
-                    } finally {
-                        synchronized(mux) {
-                            if (entryCount > 0) {
-                                entryCount--
-                            }
-                        }
-                    }
-                    return None
-                }
-                return entry
-            case None => throw Exception("Internal error: failed to create entry from constructor.")
+            }
+            options.destructor(value)
+            return None
+        } finally {
+            if (!registered) {
+                releaseReservation()
+            }
+        }
+    }
+
+    private func releaseReservation(): Unit {
+        synchronized(mux) {
+            entryCount--
+            if (entryCount == 0 && isclosed.load()) {
+                drained.notifyAll()
+            }
         }
     }
 
@@ -340,11 +295,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             try {
                 options.destructor(entry.value)
             } finally {
-                synchronized(mux) {
-                    if (entryCount > 0) {
-                        entryCount--
-                    }
-                }
+                releaseReservation()
             }
         }
         return
@@ -354,20 +305,42 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         return isclosed.load()
     }
 
-    public func close() {
-        if (!isclosed.compareAndSwap(false, true)) { // compareAndSwap return true if the value equal first parameter.
-            return
-        }
-        let toClose = ArrayList<Entry<T>>()
-        synchronized(mux) {
-            ticker.cancel()
-            while (let Some(v) <- idleEntry.tryRemove()) {
-                v.isIdle = false
-                toClose.add(v)
+    private func discardAll(entries: ArrayList<Entry<T>>): Unit {
+        var failure: ?Exception = None
+        for (entry in entries) {
+            try {
+                discard(entry)
+            } catch (e: Exception) {
+                if (failure.isNone()) {
+                    failure = Some(e)
+                }
             }
         }
-        for (v in toClose) {
-            this.discard(v)
+        if (let Some(e) <- failure) {
+            throw e
+        }
+    }
+
+    public func close(): Unit {
+        let toClose = ArrayList<Entry<T>>()
+        synchronized(mux) {
+            if (isclosed.compareAndSwap(false, true)) {
+                ticker.cancel()
+                while (let Some(v) <- idleEntry.tryRemove()) {
+                    v.isIdle = false
+                    toClose.add(v)
+                }
+            }
+        }
+        try {
+            discardAll(toClose)
+        } finally {
+            // Reservations include in-flight construction and destruction.
+            synchronized(mux) {
+                while (entryCount != 0) {
+                    drained.wait()
+                }
+            }
         }
     }
 
@@ -384,7 +357,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         let maxIdleLimit = synchronized(mux) {
             if (options.maxIdleSize < options.maxSize) { options.maxIdleSize } else { options.maxSize }
         }
-        if (idle > options.idleTimeout || Int32(list.size) >= maxIdleLimit ||
+        if (!v.isValid || isclosed.load() || idle > options.idleTimeout || Int32(list.size) >= maxIdleLimit ||
             DateTime.now().toUnixTimeStamp() - v.creationTime > options.maxLifeTime) {
             try {
                 v.isValid = false

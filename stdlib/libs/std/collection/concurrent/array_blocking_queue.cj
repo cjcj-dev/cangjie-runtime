@@ -50,6 +50,9 @@ public class ArrayBlockingQueue<E> {
 
     let unsignedCapacity: UInt64 // the unsigned version of the capacity
 
+    // Restart at slot zero in an even round, including for non-power-of-two capacities.
+    private let ticketPeriod: UInt64
+
     public init(capacity: Int64) {
         if (capacity <= 0) {
             throw IllegalArgumentException("Invalid capacity '${capacity}': expected a positive value.")
@@ -61,6 +64,7 @@ public class ArrayBlockingQueue<E> {
         state = Array<AtomicUInt64>(wordCount, {_ => AtomicUInt64(0)})
 
         unsignedCapacity = UInt64(capacity)
+        ticketPeriod = UInt64.Max - UInt64.Max % (2 * unsignedCapacity)
     }
 
     @Deprecated[message: "Use the other version of `init` instead."]
@@ -79,6 +83,7 @@ public class ArrayBlockingQueue<E> {
         state = Array<AtomicUInt64>(wordCount, {_ => AtomicUInt64(0)})
 
         unsignedCapacity = UInt64(capacity)
+        ticketPeriod = UInt64.Max - UInt64.Max % (2 * unsignedCapacity)
 
         for (e in elements) {
             tryEnqueue(e)
@@ -88,17 +93,21 @@ public class ArrayBlockingQueue<E> {
     /**
      * Returns the number of elements in the BlockingQueue.
      *
-     * It ensures to return the accurate number of elements in the BlockingQueue in sequential.
-     * Note that getting 'size' prop is not atomic!
-     * So, if elements are added or removed during execution of getting 'size',
-     * the 'size' may be inaccurate.
+     * Accurate in sequential use. During concurrent operations the estimate
+     * stays between zero and capacity, but may already be stale when returned.
      */
     @Frozen
     public prop size: Int64 {
         get() {
-            let front = reserved.load()
-            let rear = allocated.load()
-            return Int64(rear - front)
+            // A removal and replacement between the two reads could otherwise
+            // count both the removed element and its replacement.
+            var front: UInt64
+            var rear: UInt64
+            do {
+                front = reserved.load()
+                rear = allocated.load()
+            } while (front != reserved.load())
+            return Int64(distance(front, rear))
         }
     }
 
@@ -303,7 +312,7 @@ public class ArrayBlockingQueue<E> {
                         stateStore(index, roundState)
                     }
                 }
-            } else if (roundIndex >= allocated.load()) {
+            } else if (roundIndex == allocated.load()) {
                 return None<E>
             }
         }
@@ -336,7 +345,7 @@ public class ArrayBlockingQueue<E> {
             let roundBit = roundState >> ROUND_BIT
 
             if (matchState(round, roundBit, roundState & STATE_BITS, WRITEABLE)) {
-                if (!allocated.compareAndSwap(roundIndex, roundIndex + 1)) { // LP: if returns true
+                if (!allocated.compareAndSwap(roundIndex, nextTicket(roundIndex))) { // LP: if returns true
                     continue
                 }
 
@@ -349,7 +358,7 @@ public class ArrayBlockingQueue<E> {
                     sendMonitor.unlock()
                 }
                 return true
-            } else if (roundIndex >= reserved.load() + unsignedCapacity) {
+            } else if (distance(reserved.load(), roundIndex) == unsignedCapacity) {
                 return false // buffer full
             }
         }
@@ -403,11 +412,11 @@ public class ArrayBlockingQueue<E> {
                     continue
                 }
 
-                if (reserved.compareAndSwap(roundIndex, roundIndex + 1)) { // LP: a slot is claimed
+                if (reserved.compareAndSwap(roundIndex, nextTicket(roundIndex))) { // LP: a slot is claimed
                     return (true, index, lockedState)
                 }
                 stateStore(index, roundState)
-            } else if (roundIndex >= allocated.load()) {
+            } else if (roundIndex == allocated.load()) {
                 return (false, 0, 0) // buffer empty
             }
         }
@@ -473,12 +482,19 @@ public class ArrayBlockingQueue<E> {
     }
 
     @Frozen
-    @OverflowWrapping
+    private func nextTicket(ticket: UInt64): UInt64 {
+        let next = ticket + 1
+        return if (next == ticketPeriod) { 0 } else { next }
+    }
+
+    @Frozen
+    private func distance(front: UInt64, rear: UInt64): UInt64 {
+        return if (rear >= front) { rear - front } else { ticketPeriod - front + rear }
+    }
+
+    @Frozen
     private func isFull(): Bool {
-        if (allocated.load() >= reserved.load() + unsignedCapacity) {
-            return true
-        }
-        return false
+        return distance(reserved.load(), allocated.load()) == unsignedCapacity
     }
 
     @Frozen
