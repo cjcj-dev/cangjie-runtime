@@ -746,9 +746,9 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         if (isSumOverflow(offset, seconds) || isSumOverflow(d.sec, seconds + offset)) {
             throw ArithmeticException(YEAR_OUT_OF_RANGE)
         }
-        seconds = d.sec + seconds + offset
-        let (year, sec) = toYearAndSecond(seconds)
+        seconds = d.sec + (seconds + offset)
         checkResultYear(seconds)
+        let (year, sec) = toYearAndSecond(seconds)
         let (month, day) = getDate(year, UInt32(sec))
         let hour = sec % SECS_PER_DAY / SECS_PER_HOUR
         let minute = sec % SECS_PER_HOUR / SECS_PER_MINUTE
@@ -793,13 +793,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
      * @throws ArithmeticException if result of year is outside [-999,999,999, 999,999,999], or the result datetime does not exist.
      */
     public func addSeconds(n: Int64): DateTime {
-        if (isSumOverflow(d.sec, n)) {
-            throw ArithmeticException(YEAR_OUT_OF_RANGE)
-        }
-        let seconds = d.sec + n
-        let offset = this.tz.lookup(seconds - SECS_OF_UNIX_TO_AD1)[1]
-        checkResultYear(seconds + offset)
-        return DateTime(seconds, d.ns, this.tz)
+        return addTime(n, 0)
     }
 
     /**
@@ -824,16 +818,7 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
      * @throws ArithmeticException if result of year is outside [-999,999,999, 999,999,999]
      */
     public operator func +(r: Duration): DateTime {
-        checkSecAdd(d.sec, r.sec)
-        var sec = d.sec + r.sec
-        var ns = Int64(d.ns) + Int64(r.ns)
-        if (ns >= NS_PER_SEC) {
-            sec += 1
-            ns -= NS_PER_SEC
-        }
-        let offset = this.tz.lookup(sec - SECS_OF_UNIX_TO_AD1)[1]
-        checkResultYear(sec + offset)
-        return DateTime(sec, UInt32(ns), this.tz)
+        return addTime(r.sec, Int64(r.ns))
     }
 
     /**
@@ -849,13 +834,24 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
         if (r.sec == Int64.Min) {
             throw ArithmeticException(YEAR_OUT_OF_RANGE)
         }
-        checkSecAdd(d.sec, -r.sec)
-        var sec = d.sec - r.sec
-        var ns = Int64(d.ns) - Int64(r.ns)
-        if (ns < 0) {
+        return addTime(-r.sec, -Int64(r.ns))
+    }
+
+    private func addTime(seconds: Int64, nanos: Int64): DateTime {
+        // Carry into the bounded DateTime operand. The duration can span all of Int64.
+        var sec = d.sec
+        var ns = Int64(d.ns) + nanos
+        if (ns >= NS_PER_SEC) {
+            sec += 1
+            ns -= NS_PER_SEC
+        } else if (ns < 0) {
             sec -= 1
             ns += NS_PER_SEC
         }
+        if (seconds < MIN_UTC_SECS - sec || seconds >= MAX_UTC_SECS - sec) {
+            throw ArithmeticException(YEAR_OUT_OF_RANGE)
+        }
+        sec += seconds
         let offset = this.tz.lookup(sec - SECS_OF_UNIX_TO_AD1)[1]
         checkResultYear(sec + offset)
         return DateTime(sec, UInt32(ns), this.tz)
@@ -1131,12 +1127,6 @@ public struct DateTime <: ToString & Hashable & Comparable<DateTime> & Formattab
 
 func isSumOverflow(left: Int64, right: Int64): Bool {
     return (right > 0 && left > Int64.Max - right) || (right < 0 && left < Int64.Min - right)
-}
-
-func checkSecAdd(left: Int64, right: Int64): Unit {
-    if ((right > 0 && left > MAX_UTC_SECS - right) || (right < 0 && left < MIN_UTC_SECS - right)) {
-        throw ArithmeticException(YEAR_OUT_OF_RANGE)
-    }
 }
 
 func checkMul(left: Int64, right: Int64): Unit {

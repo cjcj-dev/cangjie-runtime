@@ -84,34 +84,34 @@ public class ArrayDeque<T> <: Deque<T> {
     @Frozen
     @OverflowWrapping
     public func addFirst(element: T): Unit {
-        _head = if (_head == 0) {
+        var newHead = if (_head == 0) {
             _data.size - 1
         } else {
             _head - 1
         }
-        _data[_head] = element
-        if (_head == _tail) {
-            grow(_data.size + 1, full: true)
+        if (newHead == _tail) {
+            grow()
+            newHead = _data.size - 1
         }
+        _data[newHead] = element
+        _head = newHead
         incModCount()
     }
 
     @Frozen
     @OverflowWrapping
     public func addLast(element: T): Unit {
-        let tail = _tail
-        let capacity = _data.size
-        unsafe { _data.setUnchecked(tail, element) }
-        let newTail = if (tail == capacity - 1) {
+        var newTail = if (_tail == _data.size - 1) {
             0
         } else {
-            tail + 1
+            _tail + 1
         }
-        _tail = newTail
-
         if (newTail == _head) {
-            grow(capacity + 1, full: true)
+            grow()
+            newTail = _tail + 1
         }
+        unsafe { _data.setUnchecked(_tail, element) }
+        _tail = newTail
         _version++
     }
 
@@ -151,19 +151,24 @@ public class ArrayDeque<T> <: Deque<T> {
         return res
     }
 
+    // Grow before consuming the spare slot. The live range becomes [0, size).
     @Frozen
-    private func grow(minCapacity: Int64, full!: Bool = false): Unit {
-        let oldCapacity: Int64 = _data.size
-        var newCapacity: Int64 = oldCapacity + (oldCapacity >> 1)
+    private func grow(minCapacity!: Int64 = 0): Unit {
+        let oldCapacity = _data.size
+        if (oldCapacity == Int64.Max) {
+            throw OverflowException("The required capacity exceeds the maximum allowed Int64.Max.")
+        }
+        let increment = oldCapacity >> 1
+        var newCapacity = if (oldCapacity > Int64.Max - increment) {
+            Int64.Max
+        } else {
+            oldCapacity + increment
+        }
         if (newCapacity < minCapacity) {
             newCapacity = minCapacity
         }
         let newArr: Array<T> = Array<T>(newCapacity, repeat: unsafe { zeroValue<T>() })
-        let newSize: Int64 = if (full) {
-            _data.size
-        } else {
-            size
-        }
+        let newSize = size
 
         if (_head < _tail) {
             // `copyTo(dst, srcStart, dstStart, copyLen)`: the live elements sit
@@ -219,11 +224,15 @@ public class ArrayDeque<T> <: Deque<T> {
     @Frozen
     public func reserve(additional: Int64): Unit {
         // Keep one slot empty so the tail never catches the head during insertion.
-        let free = _data.size - size - 1
+        let count = size
+        let free = _data.size - count - 1
         if (additional <= free) {
             return
         }
-        grow(size + additional + 1)
+        if (additional > Int64.Max - count - 1) {
+            throw OverflowException("The required capacity exceeds the maximum allowed Int64.Max.")
+        }
+        grow(minCapacity: count + additional + 1)
         incModCount()
     }
 

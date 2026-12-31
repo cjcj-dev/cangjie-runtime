@@ -171,11 +171,12 @@ extend<T> Array<T> where T <: Comparable<T> {
     // the value range of the parameter: 0 <= begin < end <= array.size - 1
     @OverflowWrapping
     func heapify(begin: Int64, end: Int64, root: Int64): Unit {
+        let length = end - begin + 1
         var fi: Int64 = root
-        var si = (fi << 1) + 1 // fi * 2 + 1
-        while (begin + si <= end) {
+        while (fi < length / 2) {
+            var si = (fi << 1) + 1
             // si or (si + 1) is taken only once
-            let s = if (begin + si + 1 <= end) {
+            let s = if (si + 1 < length) {
                 let s1 = this[begin + si]
                 let s2 = this[begin + si + 1]
                 if (s1 < s2) {
@@ -195,7 +196,6 @@ extend<T> Array<T> where T <: Comparable<T> {
                 return
             }
             fi = si
-            si = (fi << 1) + 1
         }
     }
 
@@ -661,11 +661,12 @@ extend<T> Array<T> {
     // the value range of the parameter: 0 <= begin < end <= array.size - 1
     @OverflowWrapping
     func heapify(begin: Int64, end: Int64, root: Int64, comparator: (T, T) -> Ordering): Unit {
+        let length = end - begin + 1
         var fi: Int64 = root
-        var si = (fi << 1) + 1 // fi * 2 + 1
-        while (begin + si <= end) {
+        while (fi < length / 2) {
+            var si = (fi << 1) + 1
             // si or (si + 1) is taken only once
-            let s = if (begin + si + 1 <= end) {
+            let s = if (si + 1 < length) {
                 let s1 = this[begin + si]
                 let s2 = this[begin + si + 1]
                 match (comparator(s1, s2)) {
@@ -685,7 +686,6 @@ extend<T> Array<T> {
                 case _ => return
             }
             fi = si
-            si = (fi << 1) + 1
         }
     }
 

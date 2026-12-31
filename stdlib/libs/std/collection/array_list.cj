@@ -3512,10 +3512,11 @@ extend<T> Array<T> {
     // the value range of the parameter: 0 <= begin < end <= array.size - 1
     @OverflowWrapping
     func heapify(start: Int64, finish: Int64, root: Int64, compare: (T, T) -> Ordering): Unit {
+        let length = finish - start + 1
         var parentIndex: Int64 = root
-        var childIndex = (parentIndex << 1) + 1 // parentIndex * 2 + 1
-        while (start + childIndex <= finish) {
-            let selected = if (start + childIndex + 1 <= finish) {
+        while (parentIndex < length / 2) {
+            var childIndex = (parentIndex << 1) + 1
+            let selected = if (childIndex + 1 < length) {
                 let s1 = this[start + childIndex]
                 let s2 = this[start + childIndex + 1]
                 match (compare(s1, s2)) {
@@ -3535,7 +3536,6 @@ extend<T> Array<T> {
                 case _ => return
             }
             parentIndex = childIndex
-            childIndex = (parentIndex << 1) + 1
         }
     }
 
