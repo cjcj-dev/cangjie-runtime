@@ -34,9 +34,8 @@ public class ArgOpt {
     private var arguments: Arguments
 
     /**
-     * Constructor one parameters.
-     * For example : shortArgFormat ="abc:d:".
-     * indicates that the first letter before the colon can be parsed. that's c and d.
+     * In the short option format `"abc:d:"`, a and b are flags. The colons mark c and d
+     * as options that require values.
      *
      * @see init(args: Array<String>, shortArgFormat: String, longArgList:Array<String>.
      * @param shortArgFormat Short parameter.
@@ -48,10 +47,7 @@ public class ArgOpt {
     }
 
     /**
-     * Constructor one parameters.
-     * For example: longArgList = {"testA=", "testB"}, args = {"--testA=foo","--test=bar"}
-     * Because of the r'=' exists after testA in longArgList. you can find the value of.
-     * testA in args. Conversely, no value found.
+     * In the long option list `["testA=", "testB"]`, testA requires a value and testB is a flag.
      *
      * @see init(args: Array<String>, shortArgFormat: String, longArgList: Array<String>).
      * @param longArgList Long parameter set.
@@ -79,24 +75,15 @@ public class ArgOpt {
     }
 
     /**
-     * This constructor is parsed using the ParserHelper class.
-     * which implements the overall round robin scheduling.
-     * The split parameters are placed in ParserHelper.argMap.
-     * The indexes that do not parse parameters are placed in ParserHelper.argsList.
-     * For example No.1: shortArgFormat="abc:d:", args= {"-afoo", "-bofo", "-cbar", "-d"}.
-     * Because indicates that the first letter before the colon can be parsed.
-     * Keys '-a', '-b', '-c', and '-d' have been saved in the key of ParserHelper.argMap.
-     * so the value of r'c' is "bar", the value of r'd' is "".
-     * For example No.2: longArgList= {"testA=", "testB"}, args= {"--testA=foo", "--testB=bar"}.
-     * Because of the r'=' exists after testA in longArgList.
-     * you can find the value of testA in args. Conversely, no value found.
-     * Keys 'testA' and 'testB' have been parsed into the key of ParserHelper.argMap.
-     * However, The values of keys 'testA' and 'testB' depend on the parametric form of 'longArgList'.
-     * For example No.3: longArgList= {"testA=", "testB"},args= {"--testA", "foo", "--testB", "bar"}.
-     * Because of the r'=' exists after testA in longArgList.
-     * But, if '--testA' in 'args' does not have a value (value after r'='), the next value of '--testA' must be obtained.
-     * In addition, the prefix of this next value cannot be '--' or r'-'.
-     * In the same way, Keys 'testA' and 'testB' have been parsed into the key of ParserHelper.argMap.
+     * Parse the supplied arguments according to the short and long option specifications.
+     *
+     * With `shortArgFormat = "abc:d:"`, the arguments `["-a", "-b", "-cbar", "-d", "baz"]`
+     * set the flags a and b and supply the values "bar" for c and "baz" for d.
+     *
+     * With `longArgList = ["testA=", "testB"]`, the arguments `["--testA=foo", "--testB"]`
+     * supply the value "foo" for testA and set the flag testB. Without an inline value,
+     * a required option consumes the next argument even if it begins with a dash.
+     * For example, `["--testA", "--testB"]` gives testA the value "--testB".
      *
      * @see Arguments.init().
      * @see Arguments.getDoubleSign().

@@ -582,9 +582,8 @@ public class Regex {
      * Replaces all subsequence of the input sequence that matches the
      * pattern with the given replacement string from the beginning.
      *
-     * if `limit` is greater than zero then it will replace the string at most `limit` times
-     * if `limit` is non-positive, it will replace the string as many times as possible
-     * if `limit` is zero, return the string
+     * Replace at most `limit` matches. A negative limit replaces all matches.
+     * A zero limit returns the input unchanged.
      *
      * @param input The the input sequence.
      * @param replacement The character sequence to be replaced.

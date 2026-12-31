@@ -709,6 +709,9 @@ public class StringBuilder <: ToString {
         return this.append(Float64(n))
     }
 
+    /**
+     * Ensure room for additional bytes. Non-positive counts leave the capacity unchanged.
+     */
     @Frozen
     @OverflowThrowing
     public func reserve(additional: Int64): Unit {

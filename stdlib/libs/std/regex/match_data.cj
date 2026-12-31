@@ -24,6 +24,11 @@ public struct Position {
     }
 }
 
+/**
+ * Match positions are byte offsets. In byte mode a match or capture can split a UTF-8 rune.
+ * Use `input.toArray()[pos.start..pos.end]` with the original input and a matched position
+ * to retrieve the exact bytes. Use `RegexFlag.Unicode` for character-based matching.
+ */
 public struct MatchData {
     MatchData(
         let input: String,
@@ -34,16 +39,18 @@ public struct MatchData {
     ) {}
 
     /**
-     * Retrive the whole matched string.
+     * Retrieve the whole matched string.
+     * @throws IllegalArgumentException if a match boundary falls inside a UTF-8 rune.
      */
     public func matchString(): String {
         return input[whole.start..whole.end]
     }
 
     /**
-     * Retrive the subsequence of capture group by index.
+     * Retrieve the captured substring by index.
      *
-     * @throws IllegalArgumentException if capture group not enabled, or group is less than zero or larger than groupCount()
+     * @throws IllegalArgumentException if captures are disabled, the group index is invalid,
+     *         or a capture boundary falls inside a UTF-8 rune.
      */
     public func matchString(group: Int64): String {
         let position = matchPosition(group)
@@ -54,9 +61,10 @@ public struct MatchData {
     }
 
     /**
-     * Retrive the subsequence of capture group by name.
+     * Retrieve the captured substring by name.
      *
-     * @throws IllegalArgumentException if capture group not enabled or group name not found
+     * @throws IllegalArgumentException if captures are disabled, the group name is unknown,
+     *         or a capture boundary falls inside a UTF-8 rune.
      */
     public func matchString(group: String): String {
         let position = matchPosition(group)

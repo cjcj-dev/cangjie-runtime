@@ -153,15 +153,15 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
 
 extend<T> BufferedOutputStream<T> <: Resource where T <: Resource {
     /**
-     * Close the current stream.
+     * Close the current stream. The wrapper stays closed even if flushing or closing fails.
      */
     public func close(): Unit {
         if (!isClosed()) {
             try {
                 flush()
             } finally {
-                outputStream.close()
                 _closed = true
+                outputStream.close()
             }
         } else {
             _closed = true

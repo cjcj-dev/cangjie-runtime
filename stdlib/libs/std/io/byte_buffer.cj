@@ -110,8 +110,8 @@ public class ByteBuffer <: IOStream & Seekable {
      *
      * @params buffer - Will read the data to the buffer.
      *
-     * @returns Length of read data.
-     * @throws IllegalArgumentException - If the buffer is empty.
+     * @returns Number of bytes read, or 0 at or past EOF even for an empty buffer.
+     * @throws IllegalArgumentException if the buffer is empty and data remains.
      */
     public func read(buffer: Array<Byte>): Int64 {
         if (_length <= 0) {
@@ -154,9 +154,7 @@ public class ByteBuffer <: IOStream & Seekable {
     /**
      * Read a byte from the buffer.
      *
-     *
-     * @returns read byte.
-     * @throws IllegalArgumentException - If the buffer is empty.
+     * @returns The next byte, or None at or past EOF.
      */
     @Frozen
     public func readByte(): ?Byte {
@@ -180,6 +178,7 @@ public class ByteBuffer <: IOStream & Seekable {
 
     @OverflowWrapping
     func writeRange(buffer: Array<Byte>, offset: Int64, count: Int64): Unit {
+        if (count == 0) { return }
         let length = if (_length >= 0) { _length } else { 0 }
         let pos = start + length
         if (count > myData.size - pos) { reserve(count) }
@@ -200,6 +199,7 @@ public class ByteBuffer <: IOStream & Seekable {
     @OverflowWrapping
     private exclave func writeLocal(this @local!, buffer: Array<Byte> @local?): Unit {
         let bufSize = buffer.size
+        if (bufSize == 0) { return }
         reserve(bufSize)
         let length = if (_length >= 0) { _length } else { 0 }
         copyLocalByteBufferRange(buffer, myData, 0, start + length, bufSize)
@@ -250,9 +250,11 @@ public class ByteBuffer <: IOStream & Seekable {
      * Increases the capacity to ensure that it can hold at least the number of elements specified by the
      * `additional` argument.
      *
+     * Growth adds `additional` to the current capacity, or to the cursor after a seek past EOF.
      * @params additional - The desired additional capacity.
      *
      * @throws IllegalArgumentException - If `additional` is less than 0.
+     * @throws OverflowException if the requested capacity exceeds Int64.Max.
      */
     public func reserve(additional: Int64): Unit {
         if (additional < 0) {
@@ -344,28 +346,28 @@ public class ByteBuffer <: IOStream & Seekable {
     }
 
     private func grow(minCapacity: Int64): Unit {
-        let oldCapacity = myData.size
-        var newCapacity = checkGrowSize(oldCapacity, (oldCapacity >> 1))
-        if (newCapacity < minCapacity) {
-            newCapacity = minCapacity
-        }
-
+        let newCapacity = nextByteBufferCapacity(myData.size, minCapacity)
         let itemData = Array<Byte>(newCapacity, repeat: 0)
         myData.copyTo(itemData, 0, 0, start + _length)
         myData = itemData
     }
     @When[local_mode_api == "on"]
     private exclave func grow(this @local!, minCapacity: Int64): Unit {
-        let oldCapacity = myData.size
-        var newCapacity = checkGrowSize(oldCapacity, (oldCapacity >> 1))
-        if (newCapacity < minCapacity) {
-            newCapacity = minCapacity
-        }
-
+        let newCapacity = nextByteBufferCapacity(myData.size, minCapacity)
         let itemData = Array<Byte>(newCapacity, repeat: 0) @local!
         copyLocalByteBufferRange(myData, itemData, 0, 0, start + _length)
         myData = itemData
     }
+}
+
+// Only the optional 1.5x growth may saturate. The requested capacity is checked separately.
+private func nextByteBufferCapacity(capacity: Int64, minimum: Int64): Int64 {
+    let extra = capacity >> 1
+    if (capacity > Int64.Max - extra) {
+        return Int64.Max
+    }
+    let grown = capacity + extra
+    return if (grown < minimum) { minimum } else { grown }
 }
 
 @OverflowWrapping

@@ -3159,7 +3159,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @OverflowWrapping
     @Frozen
     public operator const func [](range: Range<Int64>): String {
-        let start: Int64 = range.start
+        let start = if (range.hasStart) { range.start } else { 0 }
         var end: Int64 = range.end
         let step: Int64 = range.step
         let isClosed: Bool = range.isClosed
@@ -3197,7 +3197,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @When[local_mode_api == "on"]
     public operator const func [](this @local?, range: Range<Int64>): String @local? {
-        let start: Int64 = range.start
+        let start = if (range.hasStart) { range.start } else { 0 }
         var end: Int64 = range.end
         let step: Int64 = range.step
         let isClosed: Bool = range.isClosed
@@ -3235,7 +3235,7 @@ public struct String <: Collection<Byte> & Comparable<String> & Hashable & ToStr
     @Frozen
     @When[local_mode_api == "on"]
     public exclave operator const func [](this @local!, range: Range<Int64>): String @local! {
-        let start: Int64 = range.start
+        let start = if (range.hasStart) { range.start } else { 0 }
         var end: Int64 = range.end
         let step: Int64 = range.step
         let isClosed: Bool = range.isClosed

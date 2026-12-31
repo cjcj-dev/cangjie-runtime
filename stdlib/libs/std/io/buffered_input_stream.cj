@@ -62,8 +62,8 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
      *
      * @params buffer - Will read from InputStream to the buffer.
      *
-     * @return Size read into the buffer.
-     * @throws IllegalArgumentException - If the `buffer` is empty.
+     * @return Number of bytes read, or 0 at cached EOF even for an empty buffer.
+     * @throws IllegalArgumentException if the buffer is empty and EOF has not been observed.
      */
     @OverflowWrapping
     public func read(buffer: Array<Byte>): Int64 {

@@ -58,11 +58,12 @@ public class Matcher {
     }
 
     /**
-     * Attempts to match the region against the pattern from beginning.
-     * @return MatchData's Option where the entire region matches this matcher's pattern.
+     * Attempts an anchored match at the start of the region without moving the find cursor.
+     * @return The match if it fits within the region, or None.
      */
     public func matchStart(): Option<MatchData> {
-        return regex.findFromAnchored(input, begin, group: true)
+        let result = regex.findFromAnchored(input, begin, group: true)
+        return if (checkBounds(result)) { result } else { None }
     }
 
     private func checkBounds(mdOption: Option<MatchData>): Bool {
@@ -128,7 +129,7 @@ public class Matcher {
     }
 
     /**
-     * Reset the region and find all match data in range of this matcher's region.
+     * Find all matches in the entire input without changing the region or the find cursor.
      */
     public func findAll(): Option<Array<MatchData>> {
         let list = regex.findAll(input, group: true)
@@ -213,9 +214,8 @@ public class Matcher {
     }
 
     /**
-     * if `limit` is greater than zero then it will replace the string at most `limit` times
-     * if `limit` is non-positive, it will replace the string as many times as possible
-     * if `limit` is zero, return the string
+     * Replace at most `limit` matches. A negative limit replaces all matches.
+     * A zero limit returns the input unchanged.
      *
      * @param replacement The character sequence to be replaced.
      * @param limit The limit of replace.

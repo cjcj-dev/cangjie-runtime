@@ -124,7 +124,7 @@ public class StringWriter<T> where T <: OutputStream {
 
     @Frozen
     public func write(v: String): Unit {
-        if (outputBOS._closed) {
+        if (outputBOS.isOutputClosed()) {
             throw IOException("Cannot write to a closed StringWriter.")
         }
         if (v.isEmpty()) {
@@ -180,7 +180,7 @@ public class StringWriter<T> where T <: OutputStream {
     }
 
     private func ensureEnoughOutBuf(dataSize: Int64): Unit {
-        if (outputBOS._closed) {
+        if (outputBOS.isOutputClosed()) {
             throw IOException("Cannot write to a closed StringWriter.")
         }
         if (dataSize > (outputBOS.outBuf.size - outputBOS.curPos)) {
@@ -390,7 +390,7 @@ public class StringWriter<T> where T <: OutputStream {
     @Frozen
     public func writeln(v: String): Unit {
         let out = outputBOS
-        if (out._closed) {
+        if (out.isOutputClosed()) {
             throw IOException("Cannot write to a closed StringWriter.")
         }
         let pos = out.curPos

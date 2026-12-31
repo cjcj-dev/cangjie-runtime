@@ -122,8 +122,8 @@ extend Rune {
             var (char, _) = getPreviousFromUtf8(arr, index)
             throw IllegalArgumentException("Byte index '${index}' is not a Rune boundary, it is inside '${char}'.")
         }
-        // 0b_1111_1xxx and above are invalid UTF-8 sequences (5-6 byte sequences not allowed in Unicode)
-        if (byte >= HIGH_5_UInt8) {
+        // C0 and C1 encode overlong sequences. F5 and above exceed U+10FFFF.
+        if (byte < 0xC2 || byte > 0xF4) {
             throw IllegalArgumentException("Invalid UTF-8 character: byte '${byte}' is not a valid leading byte.")
         }
         return utf8SizeUnchecked(byte)
@@ -201,8 +201,9 @@ extend Rune {
     }
 
     /*
-     * @throws IllegalArgumentException if there is no valid utf8 code
-     *         among `arr[0] ~ arr[index - 1]`.
+     * Returns the rune containing the byte at `index - 1` and its UTF-8 width.
+     * @throws IllegalArgumentException if index is non-positive or the byte belongs to no valid rune.
+     * @throws IndexOutOfBoundsException if index exceeds arr.size.
      */
     @OverflowWrapping
     public static func getPreviousFromUtf8(arr: Array<UInt8>, index: Int64): (Rune, Int64) {
