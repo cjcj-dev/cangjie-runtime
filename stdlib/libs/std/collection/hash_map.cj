@@ -620,7 +620,9 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
             getValue()
         }
         set(value) {
-            if (value.isNone()) {
+            if (let Some(v) <- value) {
+                setValue(v)
+            } else {
                 if (lockVersion != map.version()) {
                     throw ConcurrentModificationException()
                 }
@@ -630,8 +632,6 @@ class HashMapEntryView<K, V> <: MapEntryView<K, V> where K <: Hashable & Equatab
                     slotIndex = -1
                     _isAbsent = true
                 }
-            } else {
-                setValue(value.getOrThrow())
             }
         }
     }

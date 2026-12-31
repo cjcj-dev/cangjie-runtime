@@ -277,11 +277,8 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     private func traverseEntries(visit: (K, V) -> Bool): Bool {
-        let curNode: Node<K, V> = this.root
-        var deque = ArrayDeque<Node<K, V>>()
-        deque.addLast(curNode)
-        while (!deque.isEmpty()) {
-            var node = deque.removeFirst().getOrThrow()
+        let deque = newTraversalDeque()
+        while (let Some(node) <- deque.removeFirst()) {
             for (i in 0..node.entries.size) {
                 var key = node.entries[i].key
                 var value = node.entries[i].value
@@ -289,22 +286,16 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
                     return true
                 }
             }
-            if (!node.isLeaf()) {
-                var childs = node.children
-                for (i in 0..childs.size) {
-                    deque.addLast(childs[i])
-                }
-            }
+            appendChildren(deque, node)
         }
         return false
     }
 
     private func collectMappedEntries<R>(transform: (K, V) -> (K, R)): Array<(K, R)> {
-        var deque = newTraversalDeque()
+        let deque = newTraversalDeque()
         var arr: Array<(K, R)> = unsafe { Array<(K, R)>(this.size, repeat: zeroValue<(K, R)>()) }
         var index = 0
-        while (!deque.isEmpty()) {
-            var node = deque.removeFirst().getOrThrow()
+        while (let Some(node) <- deque.removeFirst()) {
             for (i in 0..node.entries.size) {
                 var key = node.entries[i].key
                 var value = node.entries[i].value
@@ -317,11 +308,10 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     }
 
     private func collectFilteredEntries(predicate: (K, V) -> Bool): Array<(K, V)> {
-        var deque = newTraversalDeque()
+        let deque = newTraversalDeque()
         var arr: Array<(K, V)> = unsafe { Array<(K, V)>(this.size, repeat: zeroValue<(K, V)>()) }
         var index = 0
-        while (!deque.isEmpty()) {
-            var node = deque.removeFirst().getOrThrow()
+        while (let Some(node) <- deque.removeFirst()) {
             for (i in 0..node.entries.size) {
                 var key = node.entries[i].key
                 var value = node.entries[i].value
@@ -425,22 +415,14 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     @When[env != "ohos"]
     public func fold<R>(initial: R, operation: (R, K, V) -> R): R {
         var result = initial
-        let curNode: Node<K, V> = this.root
-        var deque = ArrayDeque<Node<K, V>>()
-        deque.addLast(curNode)
-        while (!deque.isEmpty()) {
-            var node = deque.removeFirst().getOrThrow()
+        let deque = newTraversalDeque()
+        while (let Some(node) <- deque.removeFirst()) {
             for (i in 0..node.entries.size) {
                 var key = node.entries[i].key
                 var value = node.entries[i].value
                 result = operation(result, key, value)
             }
-            if (!node.isLeaf()) {
-                var childs = node.children
-                for (i in 0..childs.size) {
-                    deque.addLast(childs[i])
-                }
-            }
+            appendChildren(deque, node)
         }
         return result
     }
@@ -1056,10 +1038,10 @@ public class TreeMap<K, V> <: OrderedMap<K, V> where K <: Comparable<K> {
     /* Find the parent node of a node. */
     @Frozen
     func parentOf(node: Node<K, V>): SearchResult<K, V> {
-        let parent = node._parent
+        let parent = node._parent.getOrThrow()
         var index = 0
-        for (i in 0..parent.getOrThrow().childrenSize) {
-            if (parent.getOrThrow().getChild(i).getOrThrow().quickEquals(node)) {
+        for (i in 0..parent.childrenSize) {
+            if (parent.getChild(i).getOrThrow().quickEquals(node)) {
                 index = i
                 break
             }
@@ -1201,21 +1183,20 @@ struct TreeMapEntryView<K, V> <: MapEntryView<K, V> where K <: Comparable<K> {
                 throw ConcurrentModificationException()
             }
 
-            if (v.isNone()) {
-                map.remove(key)
-                lockVersion = this.map.version()
-                curNode = SearchResult<K, V>(-1, None)
-            } else {
+            if (let Some(value) <- v) {
                 match (curNode.replaceNode) {
                     case Some(node) =>
                         let entry = node.getEntry(curNode.index).getOrThrow()
-                        node.entries[curNode.index] = TreeMapEntry<K, V>(entry.key, v.getOrThrow())
+                        node.entries[curNode.index] = TreeMapEntry<K, V>(entry.key, value)
                     case None =>
-                        map.add(key, v.getOrThrow())
+                        map.add(key, value)
                         curNode = this.map.searchEntryFromRoot(_key.getOrThrow())
                 }
-                lockVersion = this.map.version()
+            } else {
+                map.remove(key)
+                curNode = SearchResult<K, V>(-1, None)
             }
+            lockVersion = this.map.version()
         }
     }
 

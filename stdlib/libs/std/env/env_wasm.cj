@@ -95,8 +95,10 @@ public func getHomeDirectory(): Path {
 public func getTempDirectory(): Path {
     let tmpDirs: Array<?String> = [getVariable("TMPDIR"), getVariable("TMP"), getVariable("TEMP"),
         getVariable("TEMPDIR")]
-    for (each in tmpDirs where each.isSome()) {
-        return Path(each.getOrThrow())
+    for (dir in tmpDirs) {
+        if (let Some(path) <- dir) {
+            return Path(path)
+        }
     }
     Path("/tmp")
 }

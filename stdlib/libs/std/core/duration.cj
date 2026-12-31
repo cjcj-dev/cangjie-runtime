@@ -505,10 +505,8 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
     public operator func >=(other: Duration): Bool {
         return if (this.sec == other.sec) {
             this.ns >= other.ns
-        } else if (this.sec < other.sec) {
-            false
         } else {
-            true
+            this.sec > other.sec
         }
     }
 
@@ -523,10 +521,8 @@ public struct Duration <: ToString & Hashable & Comparable<Duration> {
     public operator func >(other: Duration): Bool {
         return if (this.sec == other.sec) {
             this.ns > other.ns
-        } else if (this.sec < other.sec) {
-            false
         } else {
-            true
+            this.sec > other.sec
         }
     }
 

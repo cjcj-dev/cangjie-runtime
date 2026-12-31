@@ -306,8 +306,9 @@ public class LinkedList<T> <: Collection<T> {
         let newSize = min(count, _size)
         var node = _head
         for (_ in 0..newSize) {
-            result.addLast(node.getOrThrow().value)
-            node = node.getOrThrow().next
+            let current = node.getOrThrow()
+            result.addLast(current.value)
+            node = current.next
         }
         return result
     }
@@ -333,8 +334,9 @@ public class LinkedList<T> <: Collection<T> {
             node = node.getOrThrow().next
         }
         for (_ in count..size) {
-            result.addLast(node.getOrThrow().value)
-            node = node.getOrThrow().next
+            let current = node.getOrThrow()
+            result.addLast(current.value)
+            node = current.next
         }
         return result
     }
@@ -553,12 +555,9 @@ public class LinkedList<T> <: Collection<T> {
      */
     @When[env != "ohos"]
     public func reduce(operation: (T, T) -> T): Option<T> {
-        if (size == 0) {
-            return None<T>
-        }
-        var node = _head
-        var result: T = node.getOrThrow().value
-        node = node.getOrThrow().next
+        let first = _head ?? return None<T>
+        var result = first.value
+        var node = first.next
         while (let Some(n) <- node) {
             result = operation(result, n.value)
             node = n.next
