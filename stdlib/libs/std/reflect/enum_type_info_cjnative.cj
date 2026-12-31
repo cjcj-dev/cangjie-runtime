@@ -543,14 +543,18 @@ func normalizeConstructorSignature(raw: String): String {
 
 @When[env != "ohos"]
 func findLastTopLevelDot(name: String): Int64 {
-    var angle = 0
+    var depth = 0
     var idx: Int64 = name.size - 1
     while (idx >= 0) {
         match (name[idx]) {
-            case ')' => angle++
-            case '(' => angle--
+            case ')' => depth++
+            case '>' =>
+                if (idx == 0 || name[idx - 1] != b'-') {
+                    depth++
+                }
+            case '(' | '<' => depth--
             case '.' =>
-                if (angle == 0) {
+                if (depth == 0) {
                     return idx
                 }
             case _ => ()

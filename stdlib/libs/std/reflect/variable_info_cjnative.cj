@@ -116,7 +116,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
     /**
      * Returns the instance variable's value for incoming instance.
      *
-     * @throw IllegalTypeException, if the input instance type is different from the instance which this InstanceVariableInfo belong to.
+     * @throw IllegalTypeException, if the receiver is incompatible with the declaring class.
      */
     public func getValue(instance: Any): Any {
         checkDeclaringClassType(instance)
@@ -131,7 +131,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
      *
      * @throw IllegalSetException, if the instance variable is immutable.
      * @throw IllegalTypeException, if the input newValue type is different from the instance variable type.
-     * @throw IllegalTypeException, if the input instance type is different from the instance which this InstanceVariableInfo belong to.
+     * @throw IllegalTypeException, if the receiver is incompatible with the declaring class.
      */
     public func setValue(instance: Any, newValue: Any): Unit {
         if (!this.isMutable()) {
@@ -145,7 +145,7 @@ public class InstanceVariableInfo <: Equatable<InstanceVariableInfo> & Hashable 
     func checkDeclaringClassType(instance: Any): Unit {
         let declaringClassTypeInfo = getFieldDeclaringClassType(_declaringTypeInfo)
         let instanceTypeInfo = TypeInfo.of(instance)
-        if (declaringClassTypeInfo != instanceTypeInfo) {
+        if (!instanceTypeInfo.isSubtypeOf(declaringClassTypeInfo)) {
             throw IllegalTypeException(
                 "Invalid instance type: expected '${declaringClassTypeInfo}', got '${instanceTypeInfo}'.")
         }

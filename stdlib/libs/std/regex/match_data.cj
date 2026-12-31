@@ -28,7 +28,7 @@ public struct MatchData {
     MatchData(
         let input: String,
         let whole: Position,
-        let rc: Int64,
+        let pairCount: Int64,
         let regex!: ?Regex = None,
         let positions!: ?Array<Position> = None
     ) {}
@@ -84,26 +84,23 @@ public struct MatchData {
         if (group == 0) {
             return whole
         }
-        if (positions.isNone() && rc > 1 && group > 0) {
+        if (positions.isNone() && pairCount > 1 && group > 0) {
             throw IllegalArgumentException("Capture group not enabled.")
         }
-        if (group < 0 || group >= rc) {
-            throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${rc - 1}.")
+        if (group < 0 || group >= pairCount) {
+            throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${pairCount - 1}.")
         }
         return positions.getOrThrow()[group]
     }
 
     /**
-     * Retrive the position of the capture group subsequence by index.
+     * Retrieve the position of the capture group by name.
      *
      * @throws IllegalArgumentException if capture group not enabled or group name not found
      */
     public func matchPosition(group: String): Position {
         let owner = regex ?? throw IllegalArgumentException("Capture group not enabled.")
-        let index = owner.nameToIndex(group)
-        // An optional trailing group can be absent from the returned ovector.
-        let groups = positions ?? throw IndexOutOfBoundsException("Unmatched group index: ${index}.")
-        return groups[index]
+        return matchPosition(owner.nameToIndex(group))
     }
 
     @Deprecated[message: "Use member function `public func groupCount(): Int64` instead."]
@@ -115,6 +112,6 @@ public struct MatchData {
      * Get the count of capture groups.
      */
     public func groupCount(): Int64 {
-        return rc - 1
+        return pairCount - 1
     }
 }

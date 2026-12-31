@@ -272,6 +272,8 @@ public class Matcher {
 
         begin = beginIndex
         end = endIndex
+        replaceOffset = 0
+        replacedOption = None
         replacedAtEnd = false
         iteratorOffset = beginIndex
         if (let Some(current) <- iterator) {
@@ -297,16 +299,7 @@ public class Matcher {
      * @throws RegexException if set region failed.
      */
     public func resetRegion(): Matcher {
-        begin = 0
-        end = input.size
-        iteratorOffset = 0
-        if (let Some(current) <- iterator) {
-            current.offset = begin
-        }
-        replaceOffset = 0
-        replacedAtEnd = false
-        replacedOption = None
-        return this
+        return setRegion(0, input.size)
     }
 
     /**

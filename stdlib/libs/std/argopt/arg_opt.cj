@@ -758,7 +758,7 @@ class ArgParser {
                 case ParseState.Start =>
                     if (cur == "--") {
                         state = ParseState.End
-                    } else if (!cur.isEmpty() && cur[0] == b'-') {
+                    } else if (cur.size > 1 && cur[0] == b'-') {
                         state = ParseState.Option
                         _index -= 1
                     } else {

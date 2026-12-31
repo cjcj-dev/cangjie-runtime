@@ -27,7 +27,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         idleEntry = LinkedBlockingQueue<Entry<T>>()
         entryCount = 0
         ticker = Timer.once(Duration.hour) {=> ()}
-        backgroundCheckIdleLife()
+        this.keepaliveTime = options.keepaliveTime
     }
 
     /**
@@ -71,20 +71,33 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
      */
     public mut prop maxIdleSize: Int32 {
         get() {
-            options.maxIdleSize
+            synchronized(mux) {
+                options.maxIdleSize
+            }
         }
         set(value) {
-            if (value <= 0) {
-                options.maxIdleSize = Int32.Max
-            } else {
-                options.maxIdleSize = value
+            synchronized(mux) {
+                options.maxIdleSize = if (value <= 0) { Int32.Max } else { value }
             }
         }
     }
 
-    func backgroundCheckIdleLife() {
-        ticker.cancel()
-        ticker = Timer.repeat(Duration.second, options.keepaliveTime, checkLife, style: Delay)
+    mut prop keepaliveTime: Duration {
+        get() {
+            synchronized(mux) {
+                options.keepaliveTime
+            }
+        }
+        set(value) {
+            synchronized(mux) {
+                if (isclosed.load()) { return }
+                // Validate the interval before cancelling the current timer.
+                let next = Timer.repeat(Duration.second, value, checkLife, style: Delay)
+                ticker.cancel()
+                ticker = next
+                options.keepaliveTime = value
+            }
+        }
     }
 
     func checkLife(): Unit {
@@ -164,6 +177,7 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
             if (valid) {
                 return v
             }
+            this.discard(v)
         } else {
             if (isclosed.load()) {
                 return None
@@ -344,9 +358,9 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
         if (!isclosed.compareAndSwap(false, true)) { // compareAndSwap return true if the value equal first parameter.
             return
         }
-        ticker.cancel()
         let toClose = ArrayList<Entry<T>>()
         synchronized(mux) {
+            ticker.cancel()
             while (let Some(v) <- idleEntry.tryRemove()) {
                 v.isIdle = false
                 toClose.add(v)
@@ -367,10 +381,8 @@ class ResourcePool<T> <: Pool<T> & Equatable<ResourcePool<T>> {
 
     func appendLegalIdleEntry(v: Entry<T>, list: ArrayList<Entry<T>>): Unit {
         var idle = v.idleDuration()
-        let maxIdleLimit = if (options.maxIdleSize < options.maxSize) {
-            options.maxIdleSize
-        } else {
-            options.maxSize
+        let maxIdleLimit = synchronized(mux) {
+            if (options.maxIdleSize < options.maxSize) { options.maxIdleSize } else { options.maxSize }
         }
         if (idle > options.idleTimeout || Int32(list.size) >= maxIdleLimit ||
             DateTime.now().toUnixTimeStamp() - v.creationTime > options.maxLifeTime) {

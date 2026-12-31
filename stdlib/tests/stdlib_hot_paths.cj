@@ -158,7 +158,8 @@ class StdlibHotPaths {
         @Assert(matcher.allCount(), 87)
         matcher.resetString("a-a-a")
         matcher.setRegion(2, 4)
-        @Assert(matcher.allCount(), 2)
+        @Assert(matcher.allCount(), 1)
+        @Assert(matcher.setRegion(2, 5).allCount(), 2)
         @Assert(matcher.findAll().getOrThrow().size, 3)
         for (i in 0..matches.size) {
             @Assert(matches[i].matchPosition().start, 3 * i + 2)

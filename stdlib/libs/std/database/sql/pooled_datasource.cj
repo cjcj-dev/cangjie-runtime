@@ -87,10 +87,10 @@ public class PooledDatasource <: Datasource {
      */
     public mut prop keepaliveTime: Duration {
         get() {
-            pool.options.keepaliveTime
+            pool.keepaliveTime
         }
         set(value) {
-            pool.options.keepaliveTime = value
+            pool.keepaliveTime = value
         }
     }
 

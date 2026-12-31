@@ -125,7 +125,7 @@ func checkMethodGenericArgs(info: CPointer<Unit>, genericArgInfos: Array<CPointe
 func checkStaticDeclaringType(thisType: TypeInfo, declaringTypeInfo: CPointer<Unit>): Unit {
     let name = TypeInfo.getOrCreate(declaringTypeInfo).qualifiedName
     if (thisType.qualifiedName != name) {
-        throw IllegalArgumentException("Invalid type info: expected '${thisType.qualifiedName}', got '${name}'.")
+        throw IllegalArgumentException("Invalid type info: expected '${name}', got '${thisType.qualifiedName}'.")
     }
 }
 
@@ -984,7 +984,7 @@ func getParameters(cp: CPointer<Unit>): ArrayList<ParameterInfo> {
 func checkMethodDeclaringClassType(instance: Any, declaringTypeInfo: CPointer<Unit>): Unit {
     let declaringClassTypeInfo = TypeInfo.getOrCreate(declaringTypeInfo)
     let instanceTypeInfo = TypeInfo.of(instance)
-    if (declaringClassTypeInfo != instanceTypeInfo) {
+    if (!instanceTypeInfo.isSubtypeOf(declaringClassTypeInfo)) {
         throw IllegalTypeException(
             "Invalid instance type: expected '${declaringClassTypeInfo}', got '${instanceTypeInfo}'.")
     }

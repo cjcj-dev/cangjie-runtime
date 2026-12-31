@@ -166,6 +166,9 @@ func strToChar(data: Array<Rune>): Option<Rune> {
     }
     /* Determine a single character. */
     if (data.size == 3) {
+        if (data[1] == r'\'' || data[1] == r'\\') {
+            return None
+        }
         return Option<Rune>.Some(data[1])
     }
     /* Check whether it is Unicode. */

@@ -161,7 +161,7 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
                 this.intArr = EMPTY_ARRAY
                 return
             } else {
-                throw IllegalArgumentException("Invalid argument 'magnitude': value cannot be zero when sign is true.")
+                throw IllegalArgumentException("Invalid argument 'magnitude': value cannot be zero when sign is false.")
             }
         }
         if (byteArray.size <= 8) {
@@ -303,7 +303,7 @@ public struct BigInt <: Comparable<BigInt> & Hashable & ToString {
             (UInt64(n), false)
         } else {
             if (n == IntNative.Min) {
-                (!UInt64(UIntNative.Max >> 1), true)
+                (UInt64(UIntNative.Max >> 1) + 1u64, true)
             } else {
                 (UInt64(-n), true)
             }

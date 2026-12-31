@@ -23,11 +23,13 @@ class ProxyConnection <: Connection {
 
     public prop state: ConnectionState {
         get() {
+            checkOpen()
             return delegate.state
         }
     }
 
     public func getMetaData(): Map<String, String> {
+        checkOpen()
         return delegate.getMetaData()
     }
 
@@ -42,17 +44,19 @@ class ProxyConnection <: Connection {
         poolEntry.release()
     }
 
-    public func prepareStatement(sql: String): Statement {
+    private func checkOpen(): Unit {
         if (isClosed()) {
             throw SqlException("Connection closed")
         }
+    }
+
+    public func prepareStatement(sql: String): Statement {
+        checkOpen()
         return delegate.prepareStatement(sql)
     }
 
     public func createTransaction(): Transaction {
-        if (isClosed()) {
-            throw SqlException("Connection closed")
-        }
+        checkOpen()
         return delegate.createTransaction()
     }
 }

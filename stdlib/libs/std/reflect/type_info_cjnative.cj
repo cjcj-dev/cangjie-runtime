@@ -393,6 +393,10 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
                     dotNum = 0
                     lastParseIdx = idx + 1
                 case '>' =>
+                    if (idx > 0 && qualifiedName[idx - 1] == b'-') {
+                        idx++
+                        continue
+                    }
                     let isPrimitive = checkPrimitive(qualifiedName[lastParseIdx..idx])[0]
                     if (dotNum == 0 && qualifiedName[idx - 1] != b'>' && !isPrimitive &&
                         qualifiedName[lastParseIdx..idx] != "Tuple") {

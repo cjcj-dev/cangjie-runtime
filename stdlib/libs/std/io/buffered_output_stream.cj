@@ -69,7 +69,7 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
      */
     @Frozen
     public func write(buffer: Array<Byte>): Unit {
-        if (_closed) {
+        if (isOutputClosed()) {
             throw IOException("Cannot write to a closed BufferedOutputStream.")
         }
         let len = buffer.size
@@ -99,7 +99,7 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
      * @params v - The byte write to the OutputStream.
      */
     public func writeByte(v: Byte): Unit {
-        if (_closed) {
+        if (isOutputClosed()) {
             throw IOException("Cannot write to a closed BufferedOutputStream.")
         }
         let outBufSize = outBuf.size
@@ -108,6 +108,10 @@ public class BufferedOutputStream<T> <: OutputStream where T <: OutputStream {
         }
         outBuf[curPos] = v
         curPos++
+    }
+
+    func isOutputClosed(): Bool {
+        _closed || ((outputStream as Resource)?.isClosed() ?? false)
     }
 
     func flushOutBuf(): Unit {
@@ -170,7 +174,7 @@ extend<T> BufferedOutputStream<T> <: Resource where T <: Resource {
      * @return true if the current stream has been closed, otherwise returns false.
      */
     public func isClosed(): Bool {
-        _closed || outputStream.isClosed()
+        isOutputClosed()
     }
 }
 

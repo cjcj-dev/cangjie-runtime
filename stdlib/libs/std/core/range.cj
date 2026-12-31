@@ -35,7 +35,8 @@ public struct Range<T> <: Iterable<T> where T <: Countable<T> & Comparable<T> & 
 
     @Frozen
     public func iterator(): Iterator<T> {
-        return RangeIterator<T>(start, last(), step, isEmpty())
+        let empty = isEmpty()
+        return RangeIterator<T>(start, if (empty) { start } else { last() }, step, empty)
     }
 
     public const func isEmpty(): Bool {
@@ -106,7 +107,9 @@ public class RangeIterator<T> <: Iterator<T> where T <: Countable<T> & Comparabl
         var res = cur
         if (hasNext) {
             hasNext = res != _last
-            cur = cur.next(_step)
+            if (hasNext) {
+                cur = cur.next(_step)
+            }
             return Some<T>(res)
         }
         return None<T>

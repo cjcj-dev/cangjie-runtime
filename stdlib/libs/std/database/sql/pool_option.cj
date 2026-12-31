@@ -25,8 +25,8 @@ struct Options<T> {
         constructor: () -> Option<T>,
         destructor: (T) -> Option<Unit>
     ) {
-        this.maxIdleSize = maxIdleSize
-        this.maxSize = maxSize
+        this.maxIdleSize = if (maxIdleSize <= 0) { Int32.Max } else { maxIdleSize }
+        this.maxSize = if (maxSize <= 0) { Int32.Max } else { maxSize }
         this.idleTimeout = idleTimeout
         this.maxLifeTime = maxLifeTime
         this.keepaliveTime = keepaliveTime

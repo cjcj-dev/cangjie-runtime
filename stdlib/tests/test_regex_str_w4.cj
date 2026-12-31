@@ -224,7 +224,7 @@ func testRegexCoreAndCaptures(): Unit {
     checkEq(nm1.matchString("num"), "7", "named num")
     let nm2 = named.find("abc", group: true).getOrThrow()
     checkEq(nm2.matchString("word"), "abc", "named word opt")
-    checkEq(nm2.groupCount(), 1, "named opt groupCount")
+    checkEq(nm2.groupCount(), 3, "named opt groupCount")
 
     // Exact stack-vs-heap ovector boundary: 63 groups (rc=64, stack) vs 64 groups (rc=65, heap) & 70 groups
     for (numGroups in [63, 64, 70]) {

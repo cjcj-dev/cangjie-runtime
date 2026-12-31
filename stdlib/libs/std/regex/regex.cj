@@ -222,6 +222,8 @@ struct BytePattern {
 public class Regex {
     // A reference to the native compiled pattern and its lazy JIT state.
     let re: RegexHandlePtr
+    // Includes the whole match. PCRE2's return code omits trailing unmatched groups.
+    private let pairCount: Int64
     let bytePattern: ?BytePattern
 
     var pattern: String
@@ -263,6 +265,7 @@ public class Regex {
                 }
             }
             this.re = compiled
+            this.pairCount = Int64(CJ_REGEX_GetCaptureCount(compiled)) + 1
             this.bytePattern = BytePattern.parse(pattern, options, compiled)
         }
     }
@@ -409,7 +412,7 @@ public class Regex {
             if (rc < 0) {
                 return None
             }
-            return MatchData(input, Position(span.start, span.end), rc, regex: None)
+            return MatchData(input, Position(span.start, span.end), pairCount, regex: None)
         }
         return findGroups(input, length, start, anchored)
     }
@@ -427,15 +430,15 @@ public class Regex {
         if (rc < 0) {
             return None
         }
-        if (rc <= 1) {
-            return MatchData(input, Position(ovec[0], ovec[1]), rc, regex: Some(this))
+        if (pairCount == 1) {
+            return MatchData(input, Position(ovec[0], ovec[1]), pairCount, regex: Some(this))
         }
         if (rc <= 64) {
-            let positions = Array<Position>(rc, repeat: Position.empty)
+            let positions = Array<Position>(pairCount, repeat: Position(-1, -1))
             for (i in 0..rc) {
                 positions[i] = Position(ovec[2 * i], ovec[2 * i + 1])
             }
-            return MatchData(input, positions[0], rc, regex: Some(this), positions: positions)
+            return MatchData(input, positions[0], pairCount, regex: Some(this), positions: positions)
         }
         let heapOvec = Array<UIntNative>(2 * rc, repeat: 0)
         let rc2 = unsafe {
@@ -451,11 +454,11 @@ public class Regex {
         if (rc2 < 0) {
             return None
         }
-        let positions = Array<Position>(rc2, repeat: Position.empty)
+        let positions = Array<Position>(pairCount, repeat: Position(-1, -1))
         for (i in 0..rc2) {
             positions[i] = Position(heapOvec[2 * i], heapOvec[2 * i + 1])
         }
-        return MatchData(input, positions[0], rc2, regex: Some(this), positions: positions)
+        return MatchData(input, positions[0], pairCount, regex: Some(this), positions: positions)
     }
 
     func allCount(input: String, begin: Int64, end: Int64): Int64 {
@@ -488,12 +491,7 @@ public class Regex {
             return scanner.findAll(input, owner)
         }
         let list = ArrayList<MatchData>()
-        let hasGroups = group && unsafe {
-            let capCount = CJ_REGEX_GetCaptureCount(this.re)
-            let _ = blackBox(this)
-            capCount > 0
-        }
-        if (hasGroups) {
+        if (group && pairCount > 1) {
             var offset = 0
             while (offset <= input.size) {
                 let md = findAt(input, offset, true, false) ?? break
@@ -516,7 +514,7 @@ public class Regex {
                 throwIfMatchError(count)
                 for (i in 0..count) {
                     let span = batch.spans[i]
-                    list.add(MatchData(input, Position(span.start, span.end), Int64(span.matchedPairs), regex: owner))
+                    list.add(MatchData(input, Position(span.start, span.end), pairCount, regex: owner))
                 }
             }
         }
@@ -558,10 +556,10 @@ public class Regex {
      * @param index The the input sequence that matches from index.
      * @return The character that has been replaced.
      *
-     * @throws IndexOutOfBoundsException if index is less than 0 or index is greater than or equal to input.size.
+     * @throws IndexOutOfBoundsException if index is outside the input. Index 0 is also valid for empty input.
      */
     public func replace(input: String, replacement: String, index: Int64): String {
-        if (index < 0 || index >= input.size) {
+        if (index < 0 || (index != 0 && index >= input.size)) {
             throw IndexOutOfBoundsException("Index out of bounds: index is ${index}, but size is ${input.size}.")
         }
 

@@ -26,19 +26,19 @@ public enum SeekPosition {
 }
 
 public func readString<T>(from: T): String where T <: InputStream & Seekable {
-    var data = Array<Byte>(from.remainLength, repeat: 0)
+    let remaining = from.remainLength
+    if (remaining <= 0) { return String.empty }
     return try {
-        from.read(data)
-        String.fromUtf8(data)
+        String.fromUtf8(readToEndWithSize(from, remaining))
     } catch (e: IllegalArgumentException) {
         throw ContentFormatException(e.message)
     }
 }
 
 public unsafe func readStringUnchecked<T>(from: T): String where T <: InputStream & Seekable {
-    var data = Array<Byte>(from.remainLength, repeat: 0)
-    from.read(data)
-    String.fromUtf8Unchecked(data)
+    let remaining = from.remainLength
+    if (remaining <= 0) { return String.empty }
+    String.fromUtf8Unchecked(readToEndWithSize(from, remaining))
 }
 
 /**
