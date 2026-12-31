@@ -23,15 +23,10 @@ public enum Color <: Equatable<Color> {
     | DEFAULT_COLOR
 
     public operator func ==(that: Color): Bool {
-        match (this) {
-            case RED => if (let RED <- that) { true } else { false }
-            case GREEN => if (let GREEN <- that) { true } else { false }
-            case YELLOW => if (let YELLOW <- that) { true } else { false }
-            case BLUE => if (let BLUE <- that) { true } else { false }
-            case CYAN => if (let CYAN <- that) { true } else { false }
-            case MAGENTA => if (let MAGENTA <- that) { true } else { false }
-            case GRAY => if (let GRAY <- that) { true } else { false }
-            case DEFAULT_COLOR => if (let DEFAULT_COLOR <- that) { true } else { false }
+        match ((this, that)) {
+            case (RED, RED) | (GREEN, GREEN) | (YELLOW, YELLOW) | (BLUE, BLUE) |
+                (CYAN, CYAN) | (MAGENTA, MAGENTA) | (GRAY, GRAY) | (DEFAULT_COLOR, DEFAULT_COLOR) => true
+            case _ => false
         }
     }
     public operator func !=(that: Color): Bool { !(this == that) }

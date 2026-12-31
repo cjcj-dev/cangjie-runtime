@@ -17,13 +17,6 @@ public interface Arbitrary<T> {
     static func arbitrary(random: RandomSource): Generator<T>
 }
 
-// this does not compile (backend error)
-// extend Nothing <: Arbitrary<Nothing> {
-//     public static func arbitrary(random: RandomSource): Generator<Nothing> {
-//         Generators.generate<Nothing> { => throw Exception("Arbitrary<Nothing>.generate") }
-//     }
-// }
-
 /*
  * Arbitrary instance for Unit: always returns ()
  */

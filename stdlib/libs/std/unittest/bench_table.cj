@@ -297,25 +297,19 @@ private class BenchBaselineGroup <: BenchTableGroup {
         let batchedBenches = HashMap<TestCaseId, ArrayList<TestCaseId>>()
 
         for ((caseId, steps) in measurementsByCase) {
-            let baselineId = getBaseline(caseId)
-            let hasBaseline = baselineId.isSome()
-
-            let isBaselineItself = isBaseline(caseId)
-            if (!hasBaseline && !isBaselineItself) {
+            if (let Some(baselineId) <- getBaseline(caseId)) {
+                if (measurementsByCase.contains(baselineId)) {
+                    batchedBenches.getOrInsert(baselineId, ArrayList()).add(caseId)
+                } else {
+                    baselineNotFoundBenches.add(caseId)
+                }
+            } else if (!isBaseline(caseId)) {
                 if (steps.size > 1) {
                     batchedBenches.getOrInsert(caseId, ArrayList()).add(caseId)
                 } else {
                     standaloneBenches.add(caseId)
                 }
-                continue
             }
-            if (!hasBaseline)  { continue }
-
-            if (!measurementsByCase.contains(baselineId.getOrThrow())) {
-                baselineNotFoundBenches.add(caseId)
-                continue
-            }
-            batchedBenches.getOrInsert(baselineId.getOrThrow(), ArrayList()).add(caseId)
         }
 
         for ((baselineId, cases) in batchedBenches) {
