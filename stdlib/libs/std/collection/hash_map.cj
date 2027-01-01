@@ -499,17 +499,19 @@ class HashMapKeys<K, V> <: EquatableCollection<K> where K <: Hashable & Equatabl
             return Array<K>()
         }
         let keys = Array<K>(n, repeat: unsafe { zeroValue<K>() })
-        let hs = map.slots.hashes
+        let ctrl = map.slots.ctrl
         let es = map.slots.entries
-        let len = hs.size
         var index = 0
-        var i = 0
-        while (i < len) {
-            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                unsafe { keys.setUnchecked(index, es.getUnchecked(i).key) }
+        var wi = 0
+        while (index < n) {
+            var mask = !unsafe { ctrl.getUnchecked(wi) } & SWAR_HIGH
+            while (mask != 0u64) {
+                let slot = (wi << 3) + swarFirstLane(mask)
+                unsafe { keys.setUnchecked(index, es.getUnchecked(slot).key) }
                 index++
+                mask &= mask - 1u64
             }
-            i++
+            wi++
         }
         return keys
     }
@@ -553,17 +555,19 @@ class HashMapValues<K, V> <: Collection<V> where K <: Hashable & Equatable<K> {
             return Array<V>()
         }
         let values = Array<V>(n, repeat: unsafe { zeroValue<V>() })
-        let hs = map.slots.hashes
+        let ctrl = map.slots.ctrl
         let es = map.slots.entries
-        let len = hs.size
         var index = 0
-        var i = 0
-        while (i < len) {
-            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                unsafe { values.setUnchecked(index, es.getUnchecked(i).value) }
+        var wi = 0
+        while (index < n) {
+            var mask = !unsafe { ctrl.getUnchecked(wi) } & SWAR_HIGH
+            while (mask != 0u64) {
+                let slot = (wi << 3) + swarFirstLane(mask)
+                unsafe { values.setUnchecked(index, es.getUnchecked(slot).value) }
                 index++
+                mask &= mask - 1u64
             }
-            i++
+            wi++
         }
         return values
     }
@@ -4301,18 +4305,22 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
             return Array<(K, V)>()
         }
         let arr = Array<(K, V)>(n, repeat: unsafe { (zeroValue<K>(), zeroValue<V>()) })
-        let hs = slots.hashes
+        // Both EMPTY and DELETED have the high bit set. Drain live lanes in
+        // ascending order, matching the iterator without loading any hashes.
+        let ctrl = slots.ctrl
         let es = slots.entries
-        let len = hs.size
         var index = 0
-        var i = 0
-        while (i < len) {
-            if ((unsafe { hs.getUnchecked(i) } & 1) != 0) {
-                let e = unsafe { es.getUnchecked(i) }
+        var wi = 0
+        while (index < n) {
+            var mask = !unsafe { ctrl.getUnchecked(wi) } & SWAR_HIGH
+            while (mask != 0u64) {
+                let slot = (wi << 3) + swarFirstLane(mask)
+                let e = unsafe { es.getUnchecked(slot) }
                 unsafe { arr.setUnchecked(index, (e.key, e.value)) }
                 index++
+                mask &= mask - 1u64
             }
-            i++
+            wi++
         }
         return arr
     }

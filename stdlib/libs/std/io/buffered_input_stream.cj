@@ -83,9 +83,15 @@ public class BufferedInputStream<T> <: InputStream where T <: InputStream {
             return len
         }
         var count = 0
-        if (availLen == 0 && len == inBuf.size) {
-            // An exact buffer read needs no slice or alignment calculation.
-            count = inputStream.read(buffer)
+        if (availLen == 0 && len >= inBuf.size) {
+            // Pass aligned reads through unchanged. Only slice off a tail
+            // when the normal refill must preserve the read-ahead position.
+            let whole = if (len == inBuf.size) { len } else { len - len % inBuf.size }
+            count = if (whole == len) {
+                inputStream.read(buffer)
+            } else {
+                inputStream.read(buffer.slice(0, whole))
+            }
             if (count == len) { return count }
             if (count <= 0) {
                 availLen = -1

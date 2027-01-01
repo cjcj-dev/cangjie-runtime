@@ -1046,16 +1046,22 @@ private func writeDecDigitsBackwards(buf: Array<Byte>, endPos: Int64, value: UIn
     var v = value
     var p = endPos
     unsafe {
-        while (v > 0xFFFF_FFFFu64) {
-            let q = v / 100u64
-            let r = Int64(v - q * 100u64) << 1
+        // Emit two zero-padded pairs per wide division, leaving 1..4 leading digits.
+        while (v >= 10_000u64) {
+            let q = v / 10_000u64
+            let rem = UInt32(v - q * 10_000u64)
+            let high = rem / 100u32
+            let hi = Int64(high) << 1
+            let lo = Int64(rem - high * 100u32) << 1
+            p -= 4
+            buf.setUnchecked(p, tbl.getUnchecked(hi))
+            buf.setUnchecked(p + 1, tbl.getUnchecked(hi + 1))
+            buf.setUnchecked(p + 2, tbl.getUnchecked(lo))
+            buf.setUnchecked(p + 3, tbl.getUnchecked(lo + 1))
             v = q
-            p -= 2
-            buf.setUnchecked(p, tbl.getUnchecked(r))
-            buf.setUnchecked(p + 1, tbl.getUnchecked(r + 1))
         }
         var v32 = UInt32(v)
-        while (v32 >= 100u32) {
+        if (v32 >= 100u32) {
             let q = v32 / 100u32
             let r = Int64(v32 - q * 100u32) << 1
             v32 = q
@@ -1239,7 +1245,7 @@ private func formatIntFast(arg: UInt64, isSigned: Bool, fmt: String, typeName: S
     let body = count + extra
     let size = if (width > body) { width } else { body }
 
-    let bytes = Array<Byte>(size, repeat: b' ')
+    let bytes = Array<Byte>(size, repeat: if (size == body) { b'0' } else { b' ' })
     var pos = if (flagByte == b'-') { 0 } else { size - body }
     unsafe {
         if (signByte != 0u8) {
@@ -1252,10 +1258,8 @@ private func formatIntFast(arg: UInt64, isSigned: Bool, fmt: String, typeName: S
             pos += 2
         }
         let zeros = count - digitLen
-        var z = 0
-        while (z < zeros) {
-            bytes.setUnchecked(pos + z, b'0')
-            z += 1
+        if (size != body) {
+            for (z in 0..zeros) { bytes.setUnchecked(pos + z, b'0') }
         }
         pos += zeros
         let endPos = pos + digitLen

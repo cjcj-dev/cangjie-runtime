@@ -387,21 +387,30 @@ public class StringBuilder <: ToString {
     @OverflowWrapping
     @Frozen
     public func append(runeArr: Array<Rune>): Unit {
-        if (runeArr.size == 0) {
-            return
-        }
-        this.grow(RunesToUtf8Bytes.getSize(runeArr))
-        var itemLen: Int64 = 0
-        for (i in 0..runeArr.size) {
-            let c = runeArr[i]
-            if (c.isAscii()) {
-                this.data[this.endIndex + itemLen] = UInt8(UInt32(c))
-                itemLen++
-            } else {
-                itemLen += Rune.intoUtf8Array(c, this.data, this.endIndex + itemLen)
+        let n = runeArr.size
+        if (n == 0) { return }
+        var pos = endIndex
+        // Skip sizing only when even four bytes per rune cannot cause growth.
+        if (n <= (data.size - pos) >> 2) {
+            let dst = data.rawptr
+            for (i in 0..n) {
+                let ch = UInt32(arrayGetUnchecked(runeArr.rawptr, runeArr.start + i))
+                pos += Rune.writeUtf8Unchecked(ch, dst, pos)
+            }
+        } else {
+            grow(RunesToUtf8Bytes.getSize(runeArr))
+            let dst = data
+            for (i in 0..n) {
+                let c = arrayGetUnchecked(runeArr.rawptr, runeArr.start + i)
+                // A mutable source may have changed width since the sizing pass.
+                if (dst.size - pos >= 4) {
+                    pos += Rune.writeUtf8Unchecked(UInt32(c), dst.rawptr, pos)
+                } else {
+                    pos += Rune.intoUtf8Array(c, dst, pos)
+                }
             }
         }
-        this.endIndex += itemLen
+        endIndex = pos
     }
 
     @Frozen
