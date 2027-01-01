@@ -263,21 +263,21 @@ extend CString <: ToString {
 
 public struct CStringResource <: Resource {
     public let value: CString
-    private let isFree: Box<Bool> = Box(false)
+    // Struct copies share the same atomic claim on the allocation.
+    private let isFree = AtomicInt64(0)
 
     init(p: CString) {
         this.value = p
     }
 
     public func isClosed(): Bool {
-        return isFree.value
+        return isFree.load() != 0
     }
 
     public func close(): Unit {
-        if (isFree.value) {
+        if (!isFree.compareAndSwap(0, 1)) {
             return
         }
         unsafe { LibC.free(value.getChars()) }
-        isFree.value = true
     }
 }
