@@ -24,6 +24,9 @@ class TypeTemplate {
     }
 
     static func get(typeinfoName: String): TypeTemplate {
+        if (typeinfoName.contains("\0")) {
+            throw InfoNotFoundException("TypeInfo '${typeinfoName}' not found.")
+        }
         let replacedName = typeinfoName.replace("::", "/")
         let name = if (replacedName.contains(".")) {
             unsafe { LibC.mallocCString(replacedName) }
@@ -245,7 +248,7 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
      * If no corresponding type information for incoming qualified name is found, the exception is thrown.
      */
     public static func get(qualifiedName: String): TypeInfo {
-        if (qualifiedName.contains("/")) {
+        if (qualifiedName.contains("\0") || qualifiedName.contains("/")) {
             throw InfoNotFoundException("TypeInfo '${qualifiedName}' not found.")
         }
         // Resolve against the current loader before consulting a wrapper cache.
@@ -362,6 +365,9 @@ sealed abstract class TypeInfo <: Equatable<TypeInfo> & Hashable & ToString {
     }
 
     private static func getInfoPointerByQualifiedName(qualifiedName: String): (String, CPointer<Unit>) {
+        if (qualifiedName.contains("\0")) {
+            throw InfoNotFoundException("TypeInfo '${qualifiedName}' not found.")
+        }
         unsafe {
             let cstring = LibC.mallocCString(qualifiedName)
             let typeInfoPointer = getTypeByQualifiedName(cstring.getChars())
