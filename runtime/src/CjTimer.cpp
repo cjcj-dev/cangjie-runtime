@@ -7,12 +7,24 @@
 
 #include "CjTimer.h"
 
+#include "Base/Log.h"
 #include "Base/Panic.h"
 #include "CjScheduler.h"
 #include "timer.h"
 #include "schedule.h"
 
 namespace MapleRuntime {
+#if !defined(CJCJ_SELFHOST_SYNC) || !defined(CJCJ_SELFHOST_SCHED)
+static void SleepOrReport(int64_t ns)
+{
+    int error = TimerSleep(ns);
+    if (error != 0) {
+        // For example, no timer can be created while the schedule is suspended.
+        LOG(RTLOG_ERROR, "sleep failed because the timer could not be created, error: %d", error);
+    }
+}
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,7 +35,7 @@ void MRT_Sleep(int64_t ns)
         CJThreadTryResched();
         return;
     }
-    TimerSleep(ns);
+    SleepOrReport(ns);
 }
 #elif !defined(CJCJ_SELFHOST_SCHED)
 // Scheduler services for syncLiveSleep when pure-Cangjie rt_sched is disabled.
@@ -31,7 +43,7 @@ void MRT_Sleep(int64_t ns)
 // schedLiveTryResched directly with zero C++ hook overhead.
 uint64_t CJCJ_SyncHookSleep(uint64_t ns, uint64_t, uint64_t)
 {
-    TimerSleep(static_cast<int64_t>(ns));
+    SleepOrReport(static_cast<int64_t>(ns));
     return 0;
 }
 uint64_t CJCJ_SyncHookResched(uint64_t, uint64_t, uint64_t)

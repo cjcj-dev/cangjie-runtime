@@ -28,6 +28,7 @@
 #include "Heap/shared/gcArguments.hpp"
 #include "Heap/z/zHeap.hpp"
 #include "schedule.h"
+#include "timer.h"
 #include "Concurrency/ConcurrencyModel.h"
 #include "ExceptionManager.h"
 #include "ExceptionManager.inline.h"
@@ -790,7 +791,7 @@ bool ReportWaitQueueRetMsg(int err)
     if (err == 0) {
         return true;
     }
-    if (err == WAIT_QUEUE_TIMEOUT) {
+    if (err == WAIT_QUEUE_TIMEOUT || err == ERROR_TIMER_PTR_INVALID) {
         return false;
     }
     if (err == ERRNO_QUEUE_DOESNT_EXIST) {
