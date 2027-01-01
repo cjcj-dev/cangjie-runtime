@@ -110,3 +110,7 @@ cmake_format.py
 
 # just build
 etc/repos-latest.json
+
+# cjpm
+build-script-cache
+cjpm.lock

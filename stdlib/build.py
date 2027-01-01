@@ -7,7 +7,10 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-"""cangjie compiler build entry"""
+"""cangjie compiler build entry
+
+Deprecated: cjpm.toml and build.cj replace this script and the CMake files it drives, see build_std.md.
+"""
 
 import argparse
 import logging

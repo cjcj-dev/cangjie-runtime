@@ -98,3 +98,16 @@ python3 build.py --help
 python3 build.py build --help
 python3 build.py install --help
 ```
+
+## Building with cjpm
+
+`cjpm.toml` and `build.cj` build the same library without Python, and will replace `build.py`. `build.py` is deprecated, but remains the supported entry point until a released cjpm orders the packages of the module `std` by their imports; older versions compile them against the library of the SDK instead.
+
+```shell
+source <path to the source-built cjc, e.g., ..../output/envsetup.sh>
+export CANGJIE_LOCAL_MODE_API=off CANGJIE_ARKTS_INTEROP=off
+export CANGJIE_PCRE2_SOURCE_DIR=<pcre2 checkout, including deps/sljit>
+cjpm build
+```
+
+`target/sdk` then has the layout of an SDK: `modules/<target>/std`, `lib/<target>` and `runtime/lib/<target>`. The comment at the top of `build.cj` lists the other settings. Shared libraries are linked for Linux only.

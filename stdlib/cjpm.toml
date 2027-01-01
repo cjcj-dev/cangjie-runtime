@@ -1,0 +1,77 @@
+# The Cangjie standard library: every directory below libs/std is one package of the module `std`.
+#
+# The host toolchain runs cjpm; the compiler the library is built for comes from `cjpm build --cjc`.
+# build.cj compiles the C shims and pcre2, and stages the SDK layout. See build_std.md.
+[package]
+  name = "std"
+  version = "1.0.0"
+  cjc-version = "1.0.0"
+  description = "Cangjie standard library"
+  output-type = "static"
+  src-dir = "libs/std"
+  # One codegen unit per package keeps the output reproducible.
+  compile-option = "-O2 -j1 --experimental --enable-local-mode --cfg local_mode_api=${CANGJIE_LOCAL_MODE_API} --cfg arkts_interop=${CANGJIE_ARKTS_INTEROP}"
+  build = "build.cj"
+  links = "cangjie-std"
+
+[dependencies]
+
+# std.core defines the prelude, so it cannot import it.
+[package.package-configuration."std.core"]
+  compile-option = "--no-prelude"
+
+# The runtime and flatbuffers interfaces come from the compiler SDK; build.cj lays them out the way cjpm expects.
+[target.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/x86_64-unknown-linux-gnu/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/x86_64-unknown-linux-gnu/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/x86_64-unknown-linux-gnu/flatbuffers/flatbuffers.cjo"
+
+[target.aarch64-unknown-linux-gnu.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/aarch64-unknown-linux-gnu/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/aarch64-unknown-linux-gnu/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/aarch64-unknown-linux-gnu/flatbuffers/flatbuffers.cjo"
+
+[target.x86_64-apple-darwin.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/x86_64-apple-darwin/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/x86_64-apple-darwin/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/x86_64-apple-darwin/flatbuffers/flatbuffers.cjo"
+
+[target.aarch64-apple-darwin.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/aarch64-apple-darwin/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/aarch64-apple-darwin/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/aarch64-apple-darwin/flatbuffers/flatbuffers.cjo"
+
+[target.x86_64-w64-mingw32.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/x86_64-w64-mingw32/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/x86_64-w64-mingw32/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/x86_64-w64-mingw32/flatbuffers/flatbuffers.cjo"
+
+[target.aarch64-linux-ohos.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/aarch64-linux-ohos/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/aarch64-linux-ohos/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/aarch64-linux-ohos/flatbuffers/flatbuffers.cjo"
+
+[target.x86_64-linux-ohos.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/x86_64-linux-ohos/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/x86_64-linux-ohos/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/x86_64-linux-ohos/flatbuffers/flatbuffers.cjo"
+
+[target.arm-linux-ohos.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/arm-linux-ohos/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/arm-linux-ohos/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/arm-linux-ohos/flatbuffers/flatbuffers.cjo"
+
+[target.aarch64-linux-android.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/aarch64-linux-android/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/aarch64-linux-android/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/aarch64-linux-android/flatbuffers/flatbuffers.cjo"
+
+[target.x86_64-linux-android.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/x86_64-linux-android/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/x86_64-linux-android/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/x86_64-linux-android/flatbuffers/flatbuffers.cjo"
+
+[target.arm-linux-android23.bin-dependencies.package-option]
+  "rt_api" = "target/sdk-modules/arm-linux-android23/rt_api/rt_api.cjo"
+  "rt_net" = "target/sdk-modules/arm-linux-android23/rt_net/rt_net.cjo"
+  "flatbuffers" = "target/sdk-modules/arm-linux-android23/flatbuffers/flatbuffers.cjo"

@@ -98,3 +98,16 @@ python3 build.py --help
 python3 build.py build --help
 python3 build.py install --help
 ```
+
+## 使用 cjpm 构建
+
+`cjpm.toml` 和 `build.cj` 无需 Python 即可构建同样的标准库，并将取代 `build.py`。`build.py` 已弃用，但在正式发布的 cjpm 能够按导入关系编排 `std` 模块内的包之前，它仍是受支持的构建入口；旧版 cjpm 会改为依据 SDK 自带的标准库编译各个包。
+
+```shell
+source <源码构建的 cjc 路径，例如 ..../output/envsetup.sh>
+export CANGJIE_LOCAL_MODE_API=off CANGJIE_ARKTS_INTEROP=off
+export CANGJIE_PCRE2_SOURCE_DIR=<pcre2 源码目录，需包含 deps/sljit>
+cjpm build
+```
+
+构建完成后，`target/sdk` 的目录结构与 SDK 一致，包含 `modules/<target>/std`、`lib/<target>` 和 `runtime/lib/<target>`。其余设置见 `build.cj` 开头的注释。目前仅为 Linux 链接动态库。
