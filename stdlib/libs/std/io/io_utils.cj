@@ -138,11 +138,27 @@ public exclave func readToEnd<T>(from: T @local!): Array<Byte> @local! where T <
 }
 
 public func copy(from: InputStream, to!: OutputStream): Int64 {
+    if (let Some(src) <- (from as ByteBuffer) && let Some(dst) <- (to as ByteBuffer) && !refEq(src, dst)) {
+        // Keep the original read boundaries for overlapping views, capacity
+        // growth and the source position on a failing write.
+        var copied = 0
+        while (src._length > 0) {
+            let n = if (src._length < BLOCK_SIZE) { src._length } else { BLOCK_SIZE }
+            let offset = src.start
+            src.start += n
+            src._length -= n
+            dst.writeRange(src.myData, offset, n)
+            copied += n
+        }
+        return copied
+    }
     let tempArr = Array<Byte>(BLOCK_SIZE, repeat: 0)
     var readCount = 0
     while (true) {
         let readRet = from.read(tempArr)
-        if (readRet > 0) {
+        if (readRet == tempArr.size) {
+            to.write(tempArr)
+        } else if (readRet > 0) {
             to.write(tempArr.slice(0, readRet))
         } else {
             break

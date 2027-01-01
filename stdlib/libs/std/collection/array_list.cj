@@ -589,39 +589,26 @@ public class ArrayList<T> <: List<T> {
     @Frozen
     public func add(all!: Collection<T>): Unit {
         match (all) {
-            case arr: Array<T> =>
-                let cSize: Int64 = arr.size
-                if (cSize > 0) {
-                    if (mySize + cSize > myData.size) {
-                        grow(mySize + cSize)
-                    }
-                    arr.copyTo(myData, 0, mySize, cSize)
-                    mySize = mySize + cSize
-                    myVersion++
-                }
-            case arr: ArrayList<T> =>
-                let cSize: Int64 = arr.size
-                if (cSize > 0) {
-                    if (mySize + cSize > myData.size) {
-                        grow(mySize + cSize)
-                    }
-                    arr.myData.copyTo(myData, 0, mySize, cSize)
-                    mySize = mySize + cSize
-                    myVersion++
-                }
+            case arr: Array<T> => appendRange(arr, arr.size)
+            case list: ArrayList<T> => appendRange(list.myData, list.mySize)
             case _ =>
                 let arr = all.toArray()
-                let cSize: Int64 = arr.size
-                if (cSize > 0) {
-                    if (mySize + cSize > myData.size) {
-                        grow(mySize + cSize)
-                    }
-                    arr.copyTo(myData, 0, mySize, cSize)
-                    mySize = mySize + cSize
-                    myVersion++
-                }
+                appendRange(arr, arr.size)
         }
     }
+
+    // Capture the source before growth, including when appending this list to itself.
+    @Frozen
+    private func appendRange(source: Array<T>, count: Int64): Unit {
+        if (count == 0) { return }
+        let pos = mySize
+        let required = pos + count
+        if (required > myData.size) { grow(required) }
+        source.copyTo(myData, 0, pos, count)
+        mySize = required
+        myVersion++
+    }
+
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func add(this @local!, all!: Collection<T> @local!): Unit {
@@ -1258,7 +1245,7 @@ public class ArrayList<T> <: List<T> {
             if (myVersion != lockVersion) {
                 throw ConcurrentModificationException("The transform cannot contain a modify operation.")
             }
-            newList.add(all: tempData)
+            newList.appendRange(tempData.myData, tempData.mySize)
         }
         return newList
     }
