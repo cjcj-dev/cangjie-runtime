@@ -457,7 +457,7 @@ class HashMapValueIterator<K, V> <: Iterator<V> where K <: Hashable & Equatable<
  * @since 0.24.2
  */
 class HashMapKeys<K, V> <: EquatableCollection<K> where K <: Hashable & Equatable<K> {
-    private let map: HashMap<K, V>
+    internal let map: HashMap<K, V>
 
     @Frozen
     init(m: HashMap<K, V>) {
@@ -3239,6 +3239,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
 
     @Frozen
     public func remove(all!: Collection<K>): Unit {
+        if (let view: HashMapKeys<K, V> <- all && refEq(this, view.map)) {
+            if (!isEmpty()) { clear() }
+            return
+        }
         for (key in all) {
             remove(key)
         }
@@ -3246,6 +3250,10 @@ public class HashMap<K, V> <: Map<K, V> where K <: Hashable & Equatable<K> {
     @Frozen
     @When[local_mode_api == "on"]
     public exclave func remove(this @local!, all!: Collection<K> @local?) {
+        if (let view: HashMapKeysLocal<K, V> <- all && refEq(this, view.map)) {
+            if (!isEmpty()) { clear() }
+            return
+        }
         for (key in all) {
             remove(key)
         }
@@ -4738,7 +4746,7 @@ extend<K, V> HashMap<K, V> <: Equatable<HashMap<K, V>> where V <: Equatable<V> {
 
 @When[local_mode_api == "on"]
 class HashMapKeysLocal<K, V> <: EquatableCollection<K> where K <: Hashable & Equatable<K> {
-    private let map: HashMap<K, V>
+    internal let map: HashMap<K, V>
 
     @When[local_mode_api == "on"]
     @Frozen
