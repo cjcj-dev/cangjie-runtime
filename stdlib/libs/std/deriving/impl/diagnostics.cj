@@ -226,21 +226,15 @@ private func appendErrors(body: Body, errors: Collection<Tokens>) {
         let errorsBody = errors |> joinTokens(delimiter: Token(TokenKind.NL, "\n"))
 
         let functionName = Token(TokenKind.IDENTIFIER, "derivingChecks_")
-        let functionName2 = Token(TokenKind.IDENTIFIER, "derivingChecks2_")
+        // Type-check the generated assignments without ever calling this method.
         let errorFunctionDecl = FuncDecl(quote(
             private func $functionName(): Unit {
+                let _ = this.$functionName
                 $errorsBody
-                $functionName2()
-            }
-        ))
-        let unusedHack = FuncDecl(quote(
-            private func $functionName2(): Unit {
-                $functionName()
             }
         ))
 
         body.decls.add(errorFunctionDecl)
-        body.decls.add(unusedHack)
     }
 }
 

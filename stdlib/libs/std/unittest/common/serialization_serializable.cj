@@ -332,8 +332,18 @@ extend Float64 <: Serializable<Float64> {
         return match (dm) {
             case dmf: DataModelFloat => dmf.getValue()
             case dmi: DataModelInt => Float64(dmi.getValue())
+            case tag: DataModelString => nonFiniteFloat(tag.getValue())
             case _ => throw DataModelException("Expected DataModelFloat.")
         }
+    }
+}
+
+private func nonFiniteFloat(tag: String): Float64 {
+    match (tag) {
+        case "NaN" => Float64.NaN
+        case "Infinity" => Float64.Inf
+        case "-Infinity" => -Float64.Inf
+        case _ => throw DataModelException("Expected DataModelFloat.")
     }
 }
 
@@ -365,6 +375,7 @@ extend Float32 <: Serializable<Float32> {
     public static func deserialize(dm: DataModel): Float32 {
         return match (dm) {
             case dmf: DataModelFloat => Float32(dmf.getValue())
+            case tag: DataModelString => Float32(nonFiniteFloat(tag.getValue()))
             case _ => throw DataModelException("Expected DataModelFloat.")
         }
     }
@@ -398,6 +409,7 @@ extend Float16 <: Serializable<Float16> {
     public static func deserialize(dm: DataModel): Float16 {
         return match (dm) {
             case dmf: DataModelFloat => Float16(dmf.getValue())
+            case tag: DataModelString => Float16(nonFiniteFloat(tag.getValue()))
             case _ => throw DataModelException("Expected DataModelFloat.")
         }
     }

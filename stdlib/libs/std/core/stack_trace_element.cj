@@ -44,12 +44,6 @@ public open class StackTraceElement <: ToString {
     }
 }
 
-// Workaround to avoid llvm back-end crash while compiling several `decodeStackTrace` instrinsic invocations
-let decodeStackTraceWrapper = { pcArray: RawArray<UInt64>, j: Int64 =>
-    return decodeStackTrace(
-        arrayGet(pcArray, j * 3), arrayGet(pcArray, j * 3 + 1), arrayGet(pcArray, j * 3 + 2))
-}
-
 protected func getRawStackTrace(): Array<UInt64> {
     let arr = rawArrayAllocate<UInt64>(1)
     rawArrayInitByValue(arr, 1, 0)
@@ -58,7 +52,9 @@ protected func getRawStackTrace(): Array<UInt64> {
 }
 
 protected func decodeRawStackTrace(rawStackTrace: Array<UInt64>, frameIndex: Int64): Option<StackTraceElement> {
-    let data = decodeStackTraceWrapper(rawStackTrace.rawptr, frameIndex)
+    let frames = rawStackTrace.rawptr
+    let offset = frameIndex * 3
+    let data = decodeStackTrace(arrayGet(frames, offset), arrayGet(frames, offset + 1), arrayGet(frames, offset + 2))
 
     if ((data.lineNumber == 0 && arraySize(data.fileName) == 0) || data.lineNumber == -1) {
         return Option<StackTraceElement>.None
