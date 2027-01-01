@@ -653,7 +653,10 @@ void TypeInfo::TryInitMTableNoLock(U32 tiUUID)
 }
 
 namespace {
-inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
+// Type names are "<full package name>:<type name>". Only types from the same full package can rely on the
+// extension data already being in their own mTable; types in different subpackages of the same root package
+// must still search the super types' mTable.
+inline bool IsSamePackage(TypeInfo* itf1, TypeInfo* itf2)
 {
 #ifdef CJCJ_SELFHOST_LOADER
     return _CN9rt_loader18extSameRootPackageHmm(
@@ -662,18 +665,11 @@ inline bool IsSameRootPackage(TypeInfo* itf1, TypeInfo* itf2)
     auto name1 = itf1->GetName();
     auto name2 = itf2->GetName();
     U32 pos = 0U;
-    char ch = name1[pos];
-    // Stop at NUL: equal names with no '.' / ':' are not a shared root
-    // package, and reading past the terminator is OOB (SUSPECT-02).
-    while (ch != '\0' && ch == name2[pos]) {
-        if (ch == '.' || ch == ':') {
+    while (name1[pos] != '\0' && name1[pos] == name2[pos]) {
+        if (name1[pos] == ':') {
             return true;
         }
         ++pos;
-        ch = name1[pos];
-        if ((ch == ':' && name2[pos] == '.') || (ch == '.' && name2[pos] == ':')) {
-            return true;
-        }
     }
     return false;
 #endif
@@ -1212,7 +1208,7 @@ ExtensionData* TypeInfo::FindExtensionDataRecursively(TypeInfo* itf)
 {
     const U32 selfUUID = GetUUID();
     const U32 itfUUID = itf->GetUUID();
-    if (selfUUID == itfUUID || IsSameRootPackage(this, itf)) {
+    if (selfUUID == itfUUID || IsSamePackage(this, itf)) {
         return nullptr;
     }
 
