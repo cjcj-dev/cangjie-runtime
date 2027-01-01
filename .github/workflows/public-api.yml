@@ -1,0 +1,29 @@
+name: Public API
+on: [pull_request, push]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-public-api.mjs
+      - name: Only fold previously registered API into the baseline
+        shell: bash
+        run: |
+          # The first parent of a PR merge is its base. Skip initial bootstrap.
+          if git cat-file -e HEAD^:api/public_surface.txt 2>/dev/null &&
+             ! git diff --quiet HEAD^ HEAD -- api/public_surface.txt; then
+            git grep -h '^[[:space:]]*pkg ' HEAD^ -- api/public_surface.txt ':(glob)api/next/*.txt' |
+              sed 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+              LC_ALL=C sort -u | diff -u - api/public_surface.txt || {
+                echo '::error::Register new API in api/next/<slug>.txt and add a doc/next/ release note. Do not edit the baseline directly.'
+                exit 1
+              }
+          fi
