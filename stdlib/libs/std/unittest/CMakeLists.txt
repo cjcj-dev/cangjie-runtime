@@ -44,7 +44,6 @@ set(UNITTEST_SRCS
     statistics.cj
     strategy_processor.cj
     suite_executor.cj
-    tempdir.cj
     test_case_executor.cj
     test_code.cj
     text_report.cj

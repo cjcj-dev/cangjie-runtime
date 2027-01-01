@@ -858,20 +858,20 @@ extern int32_t CJ_OS_WaitSubProcessExitTimeout(HANDLE processHandle, uint32_t ti
     return 1;
 }
 
-extern int32_t CJ_OS_Terminate(int32_t pid, bool force)
+// Borrow the process object's handle. A concurrent natural exit is distinct
+// from a permission failure so cleanup can accept it without hiding errors.
+extern int32_t CJ_OS_TerminateByHandle(HANDLE processHandle)
 {
-    DWORD pidW = (DWORD)pid;
-    HANDLE processHandle = OpenProcess(PROCESS_TERMINATE, false, pidW);
-    if (processHandle == NULL) {
-        // OpenProcess failure is a failed terminate, not Win32 BOOL success.
+    if (processHandle == NULL || processHandle == INVALID_HANDLE_VALUE) {
         return -1;
     }
-
-    BOOL res = TerminateProcess(processHandle, 1);
-    CloseHandle(processHandle);
-    // Normalize Win32 BOOL to the Unix kill contract used by Process:
-    // zero means success and a negative value means failure.
-    return res ? 0 : -1;
+    if (WaitForSingleObject(processHandle, 0) == WAIT_OBJECT_0) {
+        return 1;
+    }
+    if (TerminateProcess(processHandle, 1)) {
+        return 0;
+    }
+    return WaitForSingleObject(processHandle, 0) == WAIT_OBJECT_0 ? 1 : -1;
 }
 
 static char* GetProcessCommand(HANDLE processHandle)
@@ -1017,7 +1017,9 @@ static char** GetProcessEnvironment(void)
 extern HANDLE CJ_OS_GetProcessHandle(int32_t pid)
 {
     DWORD pidW = (DWORD)pid;
-    return OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pidW);
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pidW);
+    // findProcess must still support inspecting a process we cannot terminate.
+    return handle != NULL ? handle : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pidW);
 }
 
 extern void CJ_OS_CloseProcessHandle(HANDLE handle)

@@ -247,14 +247,6 @@ class WorkerProcess {
             []
         }
 
-        // if the channel is closed then the process is about to end soon
-        // otherwise the process is terminated explicitly by the connection handler due to timeout or an error
-        //    so after termination it's going to end as well
-        // so the waitpid() invication shouldn't run for long time
-        // this is still unsafe though, especially on Windows
-        // because on Windows std.process.SubProcess.wait() may accidentally wait on
-        // a random irrelevant process so we may stuck forever waiting for some random process to exit
-        // this can't be workarounded and need to be entirely rewritten in std.process
         let code = process.wait()
 
         let output = WorkerOutput(process.stdout(), process.stderr())

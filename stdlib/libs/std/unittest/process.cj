@@ -13,11 +13,10 @@ import std.process.*
 import std.sync.AtomicOptionReference
 @When[!wasm]
 import std.fs.*
+@When[!wasm]
+import std.env.getTempDirectory
 @When[os == "Windows"]
 import std.convert.Parsable
-
-@When[!wasm]
-private let TEMP_DIR = TempDirectory()
 
 @When[!wasm]
 struct WrappedProcess {
@@ -48,7 +47,7 @@ struct WrappedProcess {
             return
         }
 
-        process.terminateSilent(force: true)
+        terminateAndReap(process)
     }
 
     func stdout(): Array<Byte> {
@@ -99,36 +98,23 @@ extend Process {
     // with current std.process due to implementation issues
     // causing coroutines scheduler stagnation
     private static func captureFor(ctx: MainExecutionCtx): ?File {
-        match (ctx.outputReporter.capture) {
-            case true => TEMP_DIR.createTempFile(prefix: "test-worker-", suffix: ".stdout")
-            case _ => None
+        if (!ctx.outputReporter.capture) {
+            return None
         }
+        let dir = try {
+            let tmp = getTempDirectory()
+            if (exists(tmp)) { tmp } else { Path(".") }
+        } catch (cause: Exception) {
+            eprintln("Failed to find the temp directory: ${cause}")
+            Path(".")
+        }
+        File.createTemp(dir)
     }
 
     private static func redirectFor(file: ?File): ProcessRedirect {
         match (file) {
             case Some(file) => FromFile(file)
             case None => Inherit
-        }
-    }
-}
-
-@When[!wasm]
-extend SubProcess {
-    
-    func terminateSilent(force!: Bool): Unit {
-        if (isAlive()) {
-            // on Linux it's always alive until we invoke waitpid()
-            // however on Windows process dies concurrently
-            // so we do have a race here and there is a chance to kill something
-            // irrelevant but we have no better solution as it's better than nothing
-            // this must be fixed in std.process and the only workaround is to
-            // use isAlive() and catch exceptions
-            try {
-                terminate(force: force)
-            } catch (cause: Exception) {
-                eprintln("Failed to terminate worker process ${pid}: ${cause}")
-            }
         }
     }
 }

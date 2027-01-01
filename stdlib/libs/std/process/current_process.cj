@@ -252,19 +252,8 @@ public class CurrentProcess <: Process {
      * @return Unit
      */
     protected func terminateAliveProcess(pid: Int32, force: Bool): Unit {
-        let status: Int8 = unsafe { CJ_OS_GetProcessAliveStatus(Int32(pid), this._startTime) }
-        // check the process still running, make sure not kill the wrong process.
-        if (status == PROCESS_STATUS_ALIVE) {
-            CJ_CORE_ExecAtexitCallbacks()
-            unsafe { CJ_OS_Terminate(Int32(pid), force) }
-            return
-        }
-
-        if (status == PROCESS_STATUS_PID_REUSED) {
-            throw ProcessException("Process '${pid}' has been reused: cannot kill the new process.")
-        }
-
-        throw ProcessException("Process '${pid}' does not exist.")
+        CJ_CORE_ExecAtexitCallbacks()
+        super.terminateAliveProcess(pid, force)
     }
 }
 
