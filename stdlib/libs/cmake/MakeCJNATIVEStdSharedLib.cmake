@@ -100,6 +100,12 @@ function(make_cangjie_lib target_name)
     set(output_cj_lib_dir ${output_cj_lib_dir}${SANITIZER_SUBPATH})
     set(output_std_cj_lib_dir ${output_std_cj_lib_dir}${SANITIZER_SUBPATH})
     if(CANGJIE_LIBRARY_IS_SHARED)
+        # RUNTIME_COMMON_LIB_DIR can also point into a bootstrap SDK containing stale stdlib DSOs.
+        # Search the current build before that directory, CANGJIE_TARGET_LIB and CANGJIE_HOME.
+        if(MINGW)
+            list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/bin")
+        endif()
+        list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/lib/${output_std_cj_lib_dir}")
         if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
             if(NOT OHOS AND NOT DARWIN AND NOT MINGW)
                 if(CANGJIE_DISCARD_EH_FRAME)
@@ -142,14 +148,6 @@ function(make_cangjie_lib target_name)
             # OHOS: gnu -> only .gnu.hash
             list(APPEND flags_to_compile "${LINKER_OPTION_PREFIX}--hash-style=gnu")
         endif()
-        # Freshly built stdlib shared libraries must be searched before any
-        # bootstrap/seed SDK directories passed via CANGJIE_TARGET_LIB or
-        # CANGJIE_HOME so downstream stdlib DLLs/DSOs link against the current
-        # build rather than stale seed libraries.
-        if(MINGW)
-            list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/bin")
-        endif()
-        list(APPEND flags_to_compile "-L${CMAKE_BINARY_DIR}/lib/${output_std_cj_lib_dir}")
         foreach(libpath ${CANGJIE_TARGET_LIB})
             list(APPEND flags_to_compile "-L${libpath}")
         endforeach()

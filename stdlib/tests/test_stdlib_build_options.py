@@ -389,6 +389,9 @@ make_cangjie_lib(std-sample IS_SHARED)
                     links = [args for args in cmds if "-shared" in args]
                     self.assertEqual(len(links), 1, cmds)
                     args = links[0]
+                    search_paths = [arg for arg in args if arg.startswith("-L")]
+                    self.assertEqual(search_paths[0], f"-L{(root / name).as_posix()}/lib/linux_x86_64_cjnative",
+                                     search_paths)
                     expected_flag = f"-fuse-ld={lld.as_posix()}"
                     self.assertEqual(expected_flag in args, expect_lld, args)
                     if expect_lld:
