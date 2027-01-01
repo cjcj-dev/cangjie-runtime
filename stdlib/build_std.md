@@ -80,6 +80,8 @@ The build functionality of build.py provides the following additional options:
 - `--target-sysroot`: Specifies the directory of target system libraries (required for cross-compilation)
 - `--build-args`: cjc build options (optional)
 - `--jobs(-j)`: maximum number of concurrent build tasks
+- `--packages`: Compiles only the listed packages and their dependencies, for example `--packages std.core,std.net`. Builds every package by default. Requires Ninja.
+- `--configure-only`: Generates the build directory without compiling.
 - `--hwasan`：Building the HWASAN version of std (for OHOS cross-compilation)
 - `--cjlib-sanitizer-support`： Build sanitizer version of cangjie std library. Valid values: `asan`, `tsan` or `hwasan`.
 - `-W`: Builds without `-Werror` and `-Wall`. By default these warning options are enabled.

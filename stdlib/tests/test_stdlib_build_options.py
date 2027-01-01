@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -436,6 +437,77 @@ make_cangjie_lib(std-sample IS_SHARED)
                         for option, value in [(DEBUG, debug_info), (BITCODE, bitcode)]:
                             self.assertEqual([arg for arg in cmake_args if arg.startswith(f"-D{option}=")],
                                              [f"-D{option}={value}"])
+
+
+class PackageSelection(unittest.TestCase):
+    """build.py --packages and --configure-only against a real CMake/Ninja tree."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.source = Path(work.name) / "std lib"
+        self.source.mkdir()
+        shutil.copy(STDLIB / "build.py", self.source)
+        (self.source / "cmake").mkdir()
+        for toolchain in (STDLIB / "cmake").glob("*_toolchain.cmake"):
+            (self.source / "cmake" / toolchain.name).touch()
+        (self.source / "CMakeLists.txt").write_text(
+            """cmake_minimum_required(VERSION 3.16.5)
+project(PackageSelection NONE)
+foreach(pkg core net unittest unittest.mock)
+    set(native "${CMAKE_BINARY_DIR}/modules/host/std/std.${pkg}.a")
+    set(bitcode "${CMAKE_BINARY_DIR}/modules/host_bc/std/libstd.${pkg}.bc")
+    set(core)
+    if(NOT pkg STREQUAL "core")
+        set(core "${CMAKE_BINARY_DIR}/modules/host/std/std.core.a")
+    endif()
+    add_custom_command(OUTPUT "${native}" COMMAND ${CMAKE_COMMAND} -E touch "${native}" DEPENDS ${core} VERBATIM)
+    add_custom_command(OUTPUT "${bitcode}" COMMAND ${CMAKE_COMMAND} -E touch "${bitcode}" DEPENDS "${native}" VERBATIM)
+    add_custom_target(${pkg} ALL DEPENDS "${native}" "${bitcode}")
+endforeach()
+add_custom_command(OUTPUT lib/std.net.a COMMAND ${CMAKE_COMMAND} -E make_directory lib
+    COMMAND ${CMAKE_COMMAND} -E touch lib/std.net.a VERBATIM)
+add_custom_target(unrelated ALL DEPENDS lib/std.net.a)
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/modules/host/std" "${CMAKE_BINARY_DIR}/modules/host_bc/std")
+""", encoding="utf-8")
+
+    def build(self, *flags):
+        return subprocess.run([sys.executable, "-I", "build.py", "build", "-t", "release", "-j2", *flags],
+                              cwd=self.source, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def outputs(self):
+        build = self.source / "build/build"
+        return sorted(file.relative_to(build).as_posix() for file in build.rglob("*") if file.suffix in (".a", ".bc"))
+
+    def test_configure_only_then_selected_packages_with_dependencies(self):
+        configured = self.build("--configure-only")
+        self.assertEqual(configured.returncode, 0, configured.stdout)
+        self.assertTrue((self.source / "build/build/build.ninja").is_file())
+        self.assertEqual(self.outputs(), [])
+        selected = self.build("--packages", "std.net,std.unittest")
+        self.assertEqual(selected.returncode, 0, selected.stdout)
+        self.assertEqual(self.outputs(), [
+            "modules/host/std/std.core.a", "modules/host/std/std.net.a", "modules/host/std/std.unittest.a",
+            "modules/host_bc/std/libstd.net.bc", "modules/host_bc/std/libstd.unittest.bc",
+        ])
+
+    def test_default_builds_everything(self):
+        built = self.build()
+        self.assertEqual(built.returncode, 0, built.stdout)
+        self.assertEqual(len(self.outputs()), 9)
+
+    def test_invalid_selections_fail_before_compiling(self):
+        for flags, message in [
+            (["--packages", "std.net,std.missing"], "unknown stdlib packages: std.missing"),
+            (["--packages", "std.net,"], "must be comma-separated package names"),
+            (["--packages", "net"], "must be comma-separated package names"),
+            (["--packages", "std.net", "--configure-only"], "not allowed with argument"),
+        ]:
+            with self.subTest(flags=flags):
+                rejected = self.build(*flags)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(message, rejected.stdout)
+                self.assertEqual(self.outputs(), [])
 
 
 if __name__ == "__main__":

@@ -84,6 +84,34 @@ def positive_integer(value):
     return int(value)
 
 
+def package_list(value):
+    names = value.split(",")
+    if not all(re.fullmatch(r"std(\.\w+)+", name) for name in names):
+        raise argparse.ArgumentTypeError("must be comma-separated package names such as std.core,std.net")
+    return names
+
+
+def package_targets(cmake_build_dir, packages, env):
+    """Ninja outputs that compile the packages: each native archive and, when enabled, its LTO bitcode."""
+    listing = subprocess.run(["ninja", "-t", "targets", "all"], cwd=cmake_build_dir, env=env,
+                             stdout=PIPE, universal_newlines=True, check=True).stdout
+    targets = {name: set() for name in packages}
+    for line in listing.splitlines():
+        output, _, rule = line.rpartition(": ")
+        directory, name = os.path.split(output)
+        match = re.fullmatch(r"(?:lib)?(.+)\.(?:a|bc)", name)
+        if rule != "CUSTOM_COMMAND" or os.path.basename(directory) != "std" or not match or match[1] not in targets:
+            continue
+        # CMake lists a relative and an absolute alias for each output. Ninja builds the relative one.
+        relative = os.path.relpath(os.path.join(cmake_build_dir, output), cmake_build_dir)
+        targets[match[1]].add(relative.replace(os.sep, "/"))
+    unknown = [name for name in packages if not targets[name]]
+    if unknown:
+        LOG.error("unknown stdlib packages: %s", ", ".join(unknown))
+        sys.exit(1)
+    return sorted(set().union(*targets.values()))
+
+
 def effective_cpu_count():
     """CPU availability, including affinity and visible ancestor cgroup quotas."""
     count_fn = getattr(os, "process_cpu_count", os.cpu_count)
@@ -389,6 +417,16 @@ def build(args):
     output = subprocess.Popen(cmake_command, cwd=cmake_build_dir, stdout=PIPE, env=env)
     log_output(output)
 
+    if args.configure_only:
+        LOG.info("end configure")
+        return
+
+    if args.packages:
+        if generator != "Ninja":
+            LOG.error("--packages requires Ninja")
+            sys.exit(1)
+        build_cmd.extend(package_targets(cmake_build_dir, args.packages, env))
+
     output = subprocess.Popen(build_cmd, cwd=cmake_build_dir, stdout=PIPE, env=env)
     log_output(output)
 
@@ -627,6 +665,15 @@ def main():
     parser_build.add_argument(
         "-W", dest="werror", action="store_false",
         help="build without -Werror -Wall, for compilers reporting more warnings than the pinned clang"
+    )
+    scope = parser_build.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--packages", type=package_list, metavar="PKG[,PKG...]",
+        help="compile only these packages and their dependencies, e.g. std.core,std.net (default: everything)"
+    )
+    scope.add_argument(
+        "--configure-only", dest="configure_only", action="store_true",
+        help="generate the build directory without compiling"
     )
     local_mode_api = parser_build.add_mutually_exclusive_group()
     local_mode_api.add_argument(

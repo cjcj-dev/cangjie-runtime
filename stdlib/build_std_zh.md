@@ -80,6 +80,8 @@ output
 - `--target-sysroot` ：指定编译目标系统库所在目录（交叉编译需要指定）
 - `--build-args` ：cjc 构建选项（可选）
 - `--jobs(-j)` : 并发构建任务最大数量
+- `--packages` ：只编译列出的包及其依赖，例如 `--packages std.core,std.net`。默认编译全部包。需要 Ninja。
+- `--configure-only` ：只生成构建目录，不编译。
 - `--hwasan` ：构建 hwasan 版本 std（OHOS 交叉编译使用）
 - `--cjlib-sanitizer-support`： 构建 sanitizer 版本的仓颉标准库。可选项有 `asan`, `tsan` 和 `hwasan`。
 - `-W`：构建时不加 `-Werror` 和 `-Wall`。默认会加这两个告警选项。
