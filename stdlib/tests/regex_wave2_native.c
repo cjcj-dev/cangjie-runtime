@@ -289,7 +289,7 @@ static void CheckCacheEviction(void)
     Check(CJ_REGEX_TryCompileCached((const unsigned char*)"a", 1, PCRE2_CASELESS) == NULL,
         "last-key probe distinguishes flags");
     Check(CJ_REGEX_TryCompileCached((const unsigned char*)"a\0(", 3, 0) == NULL,
-        "embedded NUL goes through the CString-compatible compile path");
+        "embedded NUL does not alias a cached prefix");
     CJ_REGEX_FreeCode(hit);
     CJ_REGEX_FreeCode(first);
     CJ_REGEX_FreeCode(second);

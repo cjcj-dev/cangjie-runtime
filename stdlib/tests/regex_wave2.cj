@@ -349,6 +349,11 @@ class RegexWave2 {
             @Assert(worker.get())
         }
         @Assert(retained.matches("xyz:17"))
-        @Assert(Regex("abc\0(", []).matches("abc"))
+        @AssertThrows[RegexException](Regex("abc\0(", []))
+        for (suffix in ["x", "y", "x"]) {
+            let pattern = Regex("abc\0" + suffix, [])
+            @Assert(pattern.matches("abc\0" + suffix))
+            @Assert(!pattern.matches("abc"))
+        }
     }
 }

@@ -492,8 +492,6 @@ extern RegexHandle* CJ_REGEX_TryCompileCached(const unsigned char* pattern, size
     if (length == 0) {
         pattern = (const unsigned char*)"";
     }
-    // Stored keys never contain NUL. A full comparison therefore misses such
-    // inputs and leaves CString truncation to CJ_REGEX_Compile.
     RegexHandle* hit = GetCachedCode(&state->compileCache[state->lastIndex], pattern, length, options);
     if (hit != NULL) {
         return hit;
@@ -510,11 +508,6 @@ extern void CJ_REGEX_Compile(const unsigned char* pattern, size_t length, uint32
     result->re = NULL;
     if (length == 0) {
         pattern = (const unsigned char*)"";
-    }
-    // Preserve the previous CString pattern semantics, including embedded NULs.
-    const unsigned char* terminator = memchr(pattern, 0, length);
-    if (terminator != NULL) {
-        length = (size_t)(terminator - pattern);
     }
 
     CacheEntry* entry = NULL;
