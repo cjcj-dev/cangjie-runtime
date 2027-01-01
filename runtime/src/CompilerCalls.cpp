@@ -1058,7 +1058,7 @@ static ArrayRef CreateStackTrace(const TypeInfo* arrayStackTrace, const TypeInfo
         return {};
     }
     Handle traceHandle(mutator, trace);
-    int stackIndex = 0;
+    MIndex stackIndex = 0;
     for (auto frame : srcSracks) {
         // skip native frame
         if (frame->GetFrameType() == FrameType::NATIVE) {
@@ -1141,7 +1141,7 @@ static ArrayRef GetAllThreadSnapshot(const TypeInfo* arraySnapshot, const TypeIn
         return {};
     }
     Handle recordsHandle(mutator, allRecords);
-    int recordIndex = 0;
+    MIndex recordIndex = 0;
     for (const auto &record : records) {
         HandleMark recordMark(*mutator);
         ThreadSnapshot snapshot;

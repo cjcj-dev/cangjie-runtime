@@ -10,7 +10,9 @@
 #include "CjcjSelfhost/CoreApiBridge.h"
 #endif
 
+#include <cerrno>
 #include <libgen.h>
+#include <limits>
 
 namespace MapleRuntime {
 // NOTE: this file is also compiled into the standalone demangler library,
@@ -432,7 +434,6 @@ size_t CString::ParseSizeFromEnv(const CString& env)
 #if defined(CJCJ_SELFHOST_CORE_API) && defined(CJCJ_SELFHOST_BASE_TARGET)
     return static_cast<size_t>(_CN6rt_api21rtApiParseSizeFromEnvHm(reinterpret_cast<uint64_t>(env.Str())));
 #else
-    size_t tempSize = 0;
     CString noBlankStr = env.RemoveBlankSpace();
     size_t len = noBlankStr.Length();
     if (len <= LAST_CHARACTERS_SIZE) {
@@ -442,24 +443,29 @@ size_t CString::ParseSizeFromEnv(const CString& env)
     CString num = noBlankStr.SubStr(0, len - 2);
     CString unit = noBlankStr.SubStr(len - 2, 2);
 
-    if (IsPosNumber(num)) {
-        tempSize = std::strtoul(num.Str(), nullptr, 0);
-    } else {
+    if (!IsPosNumber(num)) {
+        return 0;
+    }
+    char* end = nullptr;
+    errno = 0;
+    const auto parsed = std::strtoull(num.Str(), &end, 0);
+    if (errno == ERANGE || *end != '\0') {
         return 0;
     }
 
     unit.ToLowerCase();
-
-    if (unit == "kb") {
-        return tempSize;
-    } else if (unit == "mb") {
-        tempSize *= 1024; // unit: 1024 * 1KB = 1MB
+    size_t multiplier = 1;
+    if (unit == "mb") {
+        multiplier = 1024;
     } else if (unit == "gb") {
-        tempSize *= 1024UL * 1024; // unit: 1024 * 1024 * 1KB = 1GB
-    } else {
+        multiplier = 1024UL * 1024;
+    } else if (unit != "kb") {
         return 0;
     }
-    return tempSize;
+    if (parsed > std::numeric_limits<size_t>::max() / multiplier) {
+        return 0;
+    }
+    return static_cast<size_t>(parsed) * multiplier;
 #endif
 }
 

@@ -88,11 +88,18 @@ void TypeGCInfo::FillTypeGCInfo(TypeInfo* ti, CString &gcTibStr, U32 &curSize)
 
 void TypeGCInfo::FillArrayTypeGCInfo(TypeInfo* ti, CString &gcTibStr, U32 &curSize)
 {
-    U16 eleNum = ti->GetFieldNum();
+    // fieldNum is only 16 bits. Advance by the complete ABI extent even
+    // when there are no references to visit.
+    curSize = MRT_ALIGN(curSize, ti->GetAlign());
+    const U32 bytes = ti->GetInstanceSize();
+    if (!ti->HasRefField() || bytes == 0) {
+        curSize += bytes;
+        return;
+    }
     TypeInfo* componentTi = ti->GetComponentTypeInfo();
-    U16 idx = 0;
-    while (idx < eleNum) {
-        idx++;
+    const U32 stride = TypeInfoManager::GetTypeSize(componentTi);
+    CHECK_DETAIL(stride != 0 && bytes % stride == 0, "Invalid VArray component size");
+    for (U32 idx = 0; idx < bytes / stride; ++idx) {
         if (componentTi->IsVArray()) {
             FillArrayTypeGCInfo(componentTi, gcTibStr, curSize);
             continue;
@@ -106,7 +113,7 @@ CString TypeGCInfo::GetGCTibStr(TypeInfo* ti)
     U32 ptrSize = sizeof(void*);
     CString gcTibStr;
     U32 curSize = 0;
-    gcTibStr = CString((ti->GetInstanceSize() + ptrSize - 1) / ptrSize, '0');
+    gcTibStr = CString((static_cast<size_t>(ti->GetInstanceSize()) + ptrSize - 1) / ptrSize, '0');
     if (!ti->HasRefField()) {
         return gcTibStr;
     }
@@ -1887,6 +1894,7 @@ U32 TypeInfoManager::GetTypeSize(TypeInfo* ti)
         case TypeKind::TYPE_KIND_FLOAT64:
         case TypeKind::TYPE_KIND_CSTRING:
         case TypeKind::TYPE_KIND_CPOINTER:
+        case TypeKind::TYPE_KIND_VARRAY:
         case TypeKind::TYPE_KIND_CFUNC: {
             return ti->GetInstanceSize();
         }
@@ -1935,17 +1943,6 @@ U32 TypeInfoManager::GetTypeSize(TypeInfo* ti)
                 totalSize += GetTypeSize(fieldTi);
             }
             return MRT_ALIGN(totalSize, ti->GetAlign());
-        }
-        case TypeKind::TYPE_KIND_VARRAY: {
-            U16 fieldNum = ti->GetFieldNum();
-            TypeInfo* componentTi = ti->GetComponentTypeInfo();
-            U16 align = componentTi->GetAlign();
-            U32 totalSize = 0;
-            for (U16 idx = 0; idx < fieldNum; ++idx) {
-                totalSize = MRT_ALIGN(totalSize, align);
-                totalSize += GetTypeSize(componentTi);
-            }
-            return MRT_ALIGN(totalSize, align);
         }
         default:
             LOG(RTLOG_FATAL, "TypeInfoManager::GetTypeSize no type matched type: %d", type);

@@ -13,6 +13,7 @@
 #include "Base/Log.h"
 #include "Heap/z/zHeap.hpp"
 #include "ObjectManager.inline.h"
+#include "ObjectModel/FieldInfo.h"
 #include "ExceptionManager.inline.h"
 #include "Mutator/Mutator.h"
 #include "schedule.h"
@@ -173,8 +174,20 @@ __attribute__((noinline)) uintptr_t ScopedAllocBuffer::ValueRecordsLowestAddress
 // (ValuePayload::Kind::Uncolored) and root its references in place.
 void* ScopedAllocBuffer::StageValueRecord(TypeInfo* type, BaseObject* box)
 {
+    const MSize capacity = type->GetInstanceSize();
+    if (type->IsEnum() || type->IsTempEnum()) {
+        // A reflected box can be shorter than its parent enum. Only the
+        // selected constructor describes readable bytes and live roots.
+        auto* parent = type->IsEnumCtor() ? type->GetSuperTypeInfo() : type;
+        auto* info = parent == nullptr ? nullptr : parent->GetEnumInfo();
+        CHECK_DETAIL(info != nullptr, "Missing enum receiver metadata");
+        const I32 tag = FieldInitializer::GetEnumTag(static_cast<MObject*>(box), type);
+        CHECK_DETAIL(tag >= 0 && static_cast<U32>(tag) < info->GetNumOfEnumCtor(), "Invalid enum receiver tag");
+        type = info->GetCtorTypeInfo(static_cast<U32>(tag));
+        CHECK_DETAIL(type != nullptr && type->GetInstanceSize() <= capacity, "Invalid enum receiver layout");
+    }
     const MSize size = type->GetInstanceSize();
-    void* record = TakeValueRecord(size);
+    void* record = TakeValueRecord(capacity);
     const MAddress payload = reinterpret_cast<MAddress>(box) + TYPEINFO_PTR_SIZE;
     HeapAccess<>::value_copy(ValuePayload(reinterpret_cast<std::byte*>(payload), size, box, reinterpret_cast<std::byte*>(payload)),
                              ValuePayload(reinterpret_cast<std::byte*>(record), size));

@@ -274,7 +274,7 @@ void ExceptionManager::AndroidDefaultUncaughtTask(const char* summary, const CJE
 void ExceptionManager::DumpException()
 {
     ExceptionWrapper& eWrapper = Mutator::GetMutator()->GetExceptionWrapper();
-    std::vector<uint64_t>& liteFrameInfos = eWrapper.GetLiteFrameInfos();
+    const auto& liteFrameInfos = eWrapper.GetLiteFrameInfos();
     LOG(RTLOG_ERROR, "An exception has occurred:\n");
     MObject* exceptionObject = eWrapper.GetExceptionRef();
     MangleNameHelper helper(exceptionObject->GetTypeInfo()->GetName());
@@ -355,13 +355,11 @@ void ExceptionManager::DumpException()
         PRINT_ERROR("\n");
 #endif
         LOG(RTLOG_ERROR, "\n");
-        constexpr int32_t frameInfoPairLen = 3; // function PC and startpc form one pair in liteFrameInfos
-        // When some frames are folded, arraySize is an odd number and the last frame is invalid.
-        // In this case, the last frame is discarded.
+        // Other reporters still need the fold marker after the frame triples.
+        constexpr size_t frameInfoPairLen = 3;
         SofStackFlag sofFoldedFlag = SofStackFlag::NOT_FOLDED;
         if (liteFrameInfos.size() % frameInfoPairLen == 1) {
             sofFoldedFlag = SofStackFlag(liteFrameInfos.back());
-            liteFrameInfos.pop_back();
         }
 
         if (sofFoldedFlag == SofStackFlag::TOP_FOLDED) {
