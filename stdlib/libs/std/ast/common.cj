@@ -108,40 +108,21 @@ func dumpNodes<N>(name: String, contents: ArrayList<N>, indent: UInt16): String 
 }
 
 /**
- * Return true if two tokens are considered equal somehow(exclude NL, END and position info).
+ * Compare token kinds and values, ignoring NL, END and source positions.
  */
 public func compareTokens(tokens1: Tokens, tokens2: Tokens): Bool {
-    /** Delete newline token first. */
-    func rmNewlineEnd(input: Tokens): Tokens {
-        var tokenArr: Tokens = Tokens()
-        var iterator = input.iterator()
-        while (true) {
-            match (iterator.next()) {
-                case None => break
-                case Some(obj) where obj.kind != TokenKind.NL && obj.kind != TokenKind.END => tokenArr.append(obj);
-                case _ => ()
-            }
-        }
-        return tokenArr
+    func significantTokens(tokens: Tokens): Iterator<Token> {
+        tokens.iterator().filter { token => token.kind != TokenKind.NL && token.kind != TokenKind.END }
     }
-    var tokens1_: Tokens = rmNewlineEnd(tokens1)
-    var tokens2_: Tokens = rmNewlineEnd(tokens2)
 
-    /* Compare tokens. */
-    var size1: Int64 = tokens1_.size
-    var size2: Int64 = tokens2_.size
-    if (size1 != size2) {
-        return false
-    }
-    for (i in 0..size1) {
-        var token1 = tokens1_[i]
-        var token2 = tokens2_[i]
-        /* Skip the check for position. */
-        if (token1.kind != token2.kind || token1.value != token2.value) {
+    let right = significantTokens(tokens2)
+    for (left in significantTokens(tokens1)) {
+        let other = right.next() ?? return false
+        if (left.kind != other.kind || left.value != other.value) {
             return false
         }
     }
-    return true
+    return right.next().isNone()
 }
 
 // ---- render-time verbatim checks (mirror of the real lexer) ----

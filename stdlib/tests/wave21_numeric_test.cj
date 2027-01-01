@@ -56,7 +56,23 @@ func testToString(large: Bool): Unit {
     }
 }
 
+func testBigEndianBytes(): Unit {
+    for (size in 1..=21) {
+        let magnitude = Array<Byte>(size, { i => UInt8(i * 7 + 1) })
+        for (first in [0x01u8, 0x7Fu8, 0x80u8, 0xFFu8]) {
+            magnitude[0] = first
+            let value = BigInt(true, magnitude)
+            let encoded = value.toBytes()
+            let padding = if (first >= 0x80) { 1 } else { 0 }
+            check(encoded.size == size + padding && encoded[padding..] == magnitude, "magnitude size ${size}")
+            check(BigInt(encoded) == value && BigInt((-value).toBytes()) == -value, "round trip size ${size}")
+        }
+    }
+    check(BigInt([0u8, 0, 0]).toBytes() == [0u8], "redundant zero bytes")
+}
+
 main(args: Array<String>): Unit {
+    testBigEndianBytes()
     testModPow()
     testMinScaleSqrt()
     testToString(!args.isEmpty() && args[0] == "--large-string")

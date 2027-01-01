@@ -38,4 +38,19 @@ class MatcherBoundaries {
         @AssertThrows[IllegalArgumentException](md.matchString())
         @Assert(Regex("a.", [RegexFlag.Unicode]).find(input).getOrThrow().matchString(), input)
     }
+
+    @TestCase
+    func captureLookupAndMissingGroups(): Unit {
+        let re = Regex("(?<first>a)(b)?", [])
+        let enabled = re.find("a", group: true).getOrThrow()
+        @Assert(enabled.matchString(0), "a")
+        @Assert(enabled.matchString("first"), "a")
+        @Assert(enabled.matchString(2), "")
+        @AssertThrows[IllegalArgumentException](enabled.matchPosition(3))
+
+        let disabled = re.find("a").getOrThrow()
+        @Assert(disabled.matchString(0), "a")
+        @AssertThrows[IllegalArgumentException](disabled.matchPosition(1))
+        @AssertThrows[IllegalArgumentException](disabled.matchPosition(-1))
+    }
 }

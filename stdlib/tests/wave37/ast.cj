@@ -80,5 +80,12 @@ main(): Int64 {
         rejects<IllegalArgumentException>({ => large.toBytes(1); () }) &&
             rejects<IllegalStateException>({ => large.toBytes(2); () })
     }
+    runCase("compare token kinds and values across ignored tokens") {
+        let name = Token(IDENTIFIER, "v")
+        let padded = Tokens([Token(NL), name.addPosition(1, 2, 3), Token(END)])
+        compareTokens(padded, Tokens(name)) && compareTokens(Tokens(name), padded) &&
+            !compareTokens(padded, Tokens(Token(IDENTIFIER, "w"))) &&
+            !compareTokens(padded, Tokens()) && !compareTokens(Tokens(), padded)
+    }
     failures
 }

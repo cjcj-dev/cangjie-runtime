@@ -237,103 +237,61 @@ func lastIndexOfSlash(path: String): Option<Int64> {
     return tempPath.lastIndexOf(SLASH_CHAR)
 }
 
+// Walk backwards over a run of separators or a single path component.
+// Stop at the root boundary, even when the path contains only separators.
+@When[local_mode_api == "on"]
+private func skipPathRun(path: String @local?, end: Int64, rootLen: Int64, slashes!: Bool): Int64 {
+    var pos = end
+    while (pos > rootLen && isSlash(path[pos - 1]) == slashes) {
+        pos--
+    }
+    pos
+}
+
+@When[local_mode_api != "on"]
+private func skipPathRun(path: String, end: Int64, rootLen: Int64, slashes!: Bool): Int64 {
+    var pos = end
+    while (pos > rootLen && isSlash(path[pos - 1]) == slashes) {
+        pos--
+    }
+    pos
+}
+
 func getParent(path: String): Path {
     let rootLen = getRootLen(path)
-    // skip trailing slashes
-    // end point to the first non slash rune from end, or rootLen - 1
-    var end = path.size - 1
-    while (end >= rootLen) {
-        if (!isSlash(path[end])) {
-            break
-        }
-        end--
-    }
-    // find last slash
-    while (end >= rootLen) {
-        if (isSlash(path[end])) {
-            break
-        }
-        end--
-    }
-    // skip ending slashes
-    while (end >= rootLen) {
-        if (!isSlash(path[end])) {
-            break
-        }
-        end--
-    }
-    return Path(path[..end + 1])
+    let end = skipPathRun(path, path.size, rootLen, slashes: true)
+    let start = skipPathRun(path, end, rootLen, slashes: false)
+    let parentEnd = skipPathRun(path, start, rootLen, slashes: true)
+    Path(path[..parentEnd])
 }
 
 @When[local_mode_api == "on"]
 func getParent(path: String @local!): Path @local! {
     exclave {
         let rootLen = getRootLen(path)
-        var end = path.size - 1
-        while (end >= rootLen) {
-            if (!isSlash(path[end])) {
-                break
-            }
-            end--
-        }
-        while (end >= rootLen) {
-            if (isSlash(path[end])) {
-                break
-            }
-            end--
-        }
-        while (end >= rootLen) {
-            if (!isSlash(path[end])) {
-                break
-            }
-            end--
-        }
+        let end = skipPathRun(path, path.size, rootLen, slashes: true)
+        let start = skipPathRun(path, end, rootLen, slashes: false)
+        let parentEnd = skipPathRun(path, start, rootLen, slashes: true)
         var sb = StringBuilder() @local!
-        sb.append(path[..end + 1])
+        sb.append(path[..parentEnd])
         Path(sb.toString()) @local!
     }
 }
 
 func getFileName(path: String): String {
     let rootLen = getRootLen(path)
-    var end = path.size - 1
-    while (end >= rootLen) {
-        if (!isSlash(path[end])) {
-            break
-        }
-        end--
-    }
-    var start = end
-    while (start >= rootLen) {
-        if (isSlash(path[start])) {
-            return path[start + 1..end + 1]
-        }
-        start--
-    }
-    path[rootLen..end + 1]
+    let end = skipPathRun(path, path.size, rootLen, slashes: true)
+    let start = skipPathRun(path, end, rootLen, slashes: false)
+    path[start..end]
 }
 
 @When[local_mode_api == "on"]
 exclave func getFileName(path: String @local?): String @local! {
     let rootLen = getRootLen(path)
-    var end = path.size - 1
-    while (end >= rootLen) {
-        if (!isSlash(path[end])) {
-            break
-        }
-        end--
-    }
-    var start = end
-    while (start >= rootLen) {
-        if (isSlash(path[start])) {
-            var sb = StringBuilder() @local!
-            sb.append(path[start + 1..end + 1])
-            return sb.toString()
-        }
-        start--
-    }
+    let end = skipPathRun(path, path.size, rootLen, slashes: true)
+    let start = skipPathRun(path, end, rootLen, slashes: false)
     var sb = StringBuilder() @local!
-    sb.append(path[rootLen..end + 1])
+    sb.append(path[start..end])
     sb.toString()
 }
 
