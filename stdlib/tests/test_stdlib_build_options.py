@@ -10,6 +10,7 @@
 from itertools import product
 import os
 from pathlib import Path
+import platform
 import runpy
 import shlex
 import shutil
@@ -400,6 +401,16 @@ make_cangjie_lib(std-sample IS_SHARED)
                                 for tok in args),
                             args,
                         )
+
+    def test_arm_host_detection(self):
+        # platform.uname().processor is empty or "unknown" on many Linux distributions.
+        for machine, expected in [("aarch64", True), ("arm64", True), ("ARM64", True), ("arm", True),
+                                  ("x86_64", False), ("AMD64", False)]:
+            with self.subTest(machine=machine):
+                uname = platform.uname_result("Linux", "host", "6.0", "1", machine)
+                with patch.object(platform, "uname", return_value=uname):
+                    build = runpy.run_path(str(STDLIB / "build.py"))
+                self.assertEqual(build["IS_ARM"], expected)
 
     def test_build_cli_reconfigures_both_cache_values(self):
         main = runpy.run_path(str(STDLIB / "build.py"))["main"]

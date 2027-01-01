@@ -38,7 +38,7 @@ LOG_FILE = os.path.join(LOG_DIR, "cangjie.log")
 IS_WINDOWS = platform.system() == "Windows"
 IS_MACOS = platform.system() == "Darwin"
 IS_LINUX = platform.system() == "Linux"
-IS_ARM = platform.uname().processor in ["aarch64", "arm", "arm64"]
+IS_ARM = platform.machine().lower() in ["aarch64", "arm", "arm64"]
 
 WASM_TARGETS = ("wasm32-wasi", "wasm32-wasip2", "wasm32-wasip3", "wasm32-js")
 
