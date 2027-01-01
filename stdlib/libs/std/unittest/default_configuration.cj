@@ -324,7 +324,7 @@ func registerFileOptions() {
     registerUnittestOption<String>(KeyReportPath.reportPath,
         typeDescription: ("String", "Path where to create report file"))
     registerUnittestOption<String>(KeyReportFormat.reportFormat,
-        typeDescription: ("String", "Report format ('xml' for tests), ('csv', 'csw-raw', 'html' for benchmarks)"))
+        typeDescription: ("String", "Report format ('xml' for tests), ('csv', 'csv-raw', 'html' for benchmarks)"))
     registerUnittestOption<String>(KeyBaselinePath.baselinePath,
         typeDescription: ("String", "Path of previous benchmark report to which to compare"))
 }
