@@ -164,8 +164,10 @@ extend String <: ToTokens {
     public func toTokens(): Tokens {
         let charArray = this.toRuneArray()
         // If the multiline string is """\n abc""", the value of token should be " abc", need to remove prefix("""\n) and suffix(""").
-        if (charArray.size > 6 && this.startsWith("\"\"\"\n") && this.endsWith("\"\"\"")) {
-            return Token(TokenKind.MULTILINE_STRING, String(charArray[4..(charArray.size - 3)])).toTokens()
+        if (charArray.size > 6 && this.endsWith("\"\"\"") &&
+            (this.startsWith("\"\"\"\n") || this.startsWith("\"\"\"\r\n"))) {
+            let prefixSize = if (charArray[3] == r'\r') { 5 } else { 4 }
+            return Token(TokenKind.MULTILINE_STRING, String(charArray[prefixSize..(charArray.size - 3)])).toTokens()
         }
         let kind = if (this.contains("\n")) {
             TokenKind.MULTILINE_STRING
