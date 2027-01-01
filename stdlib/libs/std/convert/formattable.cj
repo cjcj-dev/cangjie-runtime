@@ -607,7 +607,7 @@ func getFlags(c: Rune): Flags {
  * @since 0.17.4
  */
 protected func escapeControlCharacters(str: String): String {
-    var tmp = ""
+    let sb = StringBuilder()
     for (c in str.runes()) {
         var val = match (c) {
             case r'\t' => "\\t"
@@ -619,9 +619,9 @@ protected func escapeControlCharacters(str: String): String {
             case r'\0' => "\\0"
             case _ => escapeOtherControlChar(c)
         }
-        tmp = tmp + val
+        sb.append(val)
     }
-    return tmp
+    return sb.toString()
 }
 
 func escapeOtherControlChar(c: Rune): String {
