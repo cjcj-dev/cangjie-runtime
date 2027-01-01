@@ -249,17 +249,24 @@ public open class Process {
      * @return Process
      */
     static func buildProcess(pid: Int32): Process {
-        let processInfo_cp: CPointer<ProcessInfo> = unsafe { CJ_OS_GetProcessInfoByPid(pid) }
-        if (processInfo_cp.isNull()) {
-            throw ProcessException("Process '${pid}' is not alive.")
-        }
-        let processInfo: ProcessInfo = unsafe { processInfo_cp.read() }
+        // Pin the Windows process object before looking up its metadata.
+        var handle = unsafe { CJ_OS_GetProcessHandle(pid) }
+        var processInfo_cp = CPointer<ProcessInfo>()
         try {
+            processInfo_cp = unsafe { CJ_OS_GetProcessInfoByPid(pid) }
+            if (processInfo_cp.isNull()) {
+                throw ProcessException("Process '${pid}' is not alive.")
+            }
+            let processInfo = unsafe { processInfo_cp.read() }
             let (command, name, workDirPath, arguments, commandLine, environments) = getProcessInfo(processInfo)
             let process = PidProcess(Int64(pid), name, command, arguments, commandLine, workDirPath, environments)
-            process._handle = unsafe { CJ_OS_GetProcessHandle(pid) }
+            process._handle = handle
+            handle = INVALID_HANDLE
             return process
         } finally {
+            if (handle != INVALID_HANDLE) {
+                unsafe { CJ_OS_CloseProcessHandle(handle) }
+            }
             unsafe { CJ_OS_FreeProcessInfo(processInfo_cp) }
         }
     }
@@ -312,6 +319,14 @@ public open class Process {
      * @throws ProcessException - if the pid invaild
      * @return Unit
      */
+    @When[os == "Windows"]
+    protected open func terminateAliveProcess(pid: Int32, _: Bool): Unit {
+        if (unsafe { CJ_OS_TerminateByHandle(_handle) } != 0) {
+            throw ProcessException("Failed to terminate process '${pid}'.")
+        }
+    }
+
+    @When[os != "Windows"]
     protected open func terminateAliveProcess(pid: Int32, force: Bool): Unit {
         let processStatus: Int8 = unsafe { CJ_OS_GetProcessAliveStatus(pid, this._startTime) }
         // check the process still running, make sure not kill the wrong process.
@@ -1324,7 +1339,7 @@ private func executeImpl(
     } catch (e: TimeoutException) {
         // Only this call owns the child. Release its pipes even if reaping fails.
         try {
-            reapSubProcessAfterTimeout(subProcess)
+            terminateAndReap(subProcess)
         } finally {
             subProcess.closeStdStream()
         }

@@ -9,9 +9,15 @@ package std.unittest.diff
 
 import std.convert.Formattable
 import std.math.ceil
+import std.math.FloatingPoint
 import std.unittest.common.PrettyPrinter
 
-interface AssertPrintableFloat<F> where F <: AnyFloat & Formattable & ToString & Equatable<F> {
+protected interface AssertPrintableFloat<F> <: AssertPrintable<F> & FloatingPoint<F> & Formattable & ToString
+    where F <: FloatingPoint<F> & Formattable & ToString {
+    prop hasNestedDiff: Bool {
+        get() { false }
+    }
+
     /*
      * To print the shortest form of float number, we use r'g' specifier which also removes all trailing zeros,
      * there is no way to configure this behaviour specifically,
@@ -26,19 +32,19 @@ interface AssertPrintableFloat<F> where F <: AnyFloat & Formattable & ToString &
         }
     }
 
-    static func pprint(left: F, right: F, delta: F, pp: PrettyPrinter, leftPrefix: String, rightPrefix: String,
+    func pprintForAssertion(pp: PrettyPrinter, right: F, leftPrefix: String, rightPrefix: String,
         level: Int64): PrettyPrinter {
         if (level == 1) {
             pp.pprintNotEqual(leftPrefix, rightPrefix).newLine()
         }
 
         var sigDigits = 6
-        let isLeftSpecialValue = left.isNaN() || left.isInf()
+        let isLeftSpecialValue = isNaN() || isInf()
         let isRightSpecialValue = right.isNaN() || right.isInf()
 
         if (isLeftSpecialValue || isRightSpecialValue) {
-            let leftStr = if (isLeftSpecialValue) { left.toString() } else {
-                addTrailingPointZeroIfNeeded(left.format(".${sigDigits}g"))
+            let leftStr = if (isLeftSpecialValue) { toString() } else {
+                addTrailingPointZeroIfNeeded(format(".${sigDigits}g"))
             }
             let rightStr = if (isRightSpecialValue) { right.toString() } else {
                 addTrailingPointZeroIfNeeded(right.format(".${sigDigits}g"))
@@ -46,13 +52,14 @@ interface AssertPrintableFloat<F> where F <: AnyFloat & Formattable & ToString &
             return pp.pprintFloatDiff(leftStr, rightStr, Option<String>.None, leftPrefix, rightPrefix)
         }
 
-        var leftStr = left.format(".${sigDigits}g")
+        let delta = this - right
+        var leftStr = format(".${sigDigits}g")
         var rightStr = right.format(".${sigDigits}g")
         var deltaStr = delta.format(".${sigDigits}g")
 
         while (leftStr == rightStr && deltaStr != "." && sigDigits <= 50) {
             sigDigits = Int64(ceil(Float64(sigDigits) * 3.0 / 2.0))
-            leftStr = left.format(".${sigDigits}g")
+            leftStr = format(".${sigDigits}g")
             rightStr = right.format(".${sigDigits}g")
             deltaStr = delta.format(".${sigDigits}g")
         }
@@ -111,47 +118,8 @@ extend PrettyPrinter {
     }
 }
 
-// Below are temporary hacks to workaround a compiler issue
-// related to produced wrong symbols for floats (further, linker failed)
-// in case of extending them by `AssertPrintableFloat` directly
+extend Float16 <: AssertPrintableFloat<Float16> {}
 
-interface AnyFloat {
-    func isNaN(): Bool
-    func isInf(): Bool
-}
+extend Float32 <: AssertPrintableFloat<Float32> {}
 
-extend Float16 <: AnyFloat {}
-
-extend Float32 <: AnyFloat {}
-
-extend Float64 <: AnyFloat {}
-
-extend Float16 <: AssertPrintable<Float16> {
-    public prop hasNestedDiff: Bool {
-        get() { false }
-    }
-    public func pprintForAssertion(pp: PrettyPrinter, right: Float16, leftPrefix: String, rightPrefix: String,
-        level: Int64): PrettyPrinter {
-        return AssertPrintableFloat<Float16>.pprint(this, right, this - right, pp, leftPrefix, rightPrefix, level)
-    }
-}
-
-extend Float32 <: AssertPrintable<Float32> {
-    public prop hasNestedDiff: Bool {
-        get() { false }
-    }
-    public func pprintForAssertion(pp: PrettyPrinter, right: Float32, leftPrefix: String, rightPrefix: String,
-        level: Int64): PrettyPrinter {
-        return AssertPrintableFloat<Float32>.pprint(this, right, this - right, pp, leftPrefix, rightPrefix, level)
-    }
-}
-
-extend Float64 <: AssertPrintable<Float64> {
-    public prop hasNestedDiff: Bool {
-        get() { false }
-    }
-    public func pprintForAssertion(pp: PrettyPrinter, right: Float64, leftPrefix: String, rightPrefix: String,
-        level: Int64): PrettyPrinter {
-        return AssertPrintableFloat<Float64>.pprint(this, right, this - right, pp, leftPrefix, rightPrefix, level)
-    }
-}
+extend Float64 <: AssertPrintableFloat<Float64> {}

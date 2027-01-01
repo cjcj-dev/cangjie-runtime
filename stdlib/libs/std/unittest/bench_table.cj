@@ -430,6 +430,10 @@ private open class BenchCaseRow <: BenchTableGroup {
 
     private func addCompareCell(result: Float64, baseline: Float64) {
         props.hasRatioColumn = true
+        if (baseline.isNaN() || baseline.isInf()) {
+            table.addCell("-", color: benchColor)
+            return
+        }
         let ratio = if (isEmptyResult) { 0.0 } else { (result / baseline - 1.0) * 100.0 }
         table.addCell(ratio.format("+.1") + "%", color: if (isEmptyResult) { benchColor } else { percentToColor(ratio) })
     }

@@ -53,11 +53,7 @@ public struct MatchData {
      *         or a capture boundary falls inside a UTF-8 rune.
      */
     public func matchString(group: Int64): String {
-        let position = matchPosition(group)
-        if (position.start == UNCAPTURED_GROUP_INDEX || position.end == UNCAPTURED_GROUP_INDEX) {
-            return String.empty
-        }
-        return input[position.start..position.end]
+        return capturedString(matchPosition(group))
     }
 
     /**
@@ -67,7 +63,10 @@ public struct MatchData {
      *         or a capture boundary falls inside a UTF-8 rune.
      */
     public func matchString(group: String): String {
-        let position = matchPosition(group)
+        return capturedString(matchPosition(group))
+    }
+
+    private func capturedString(position: Position): String {
         if (position.start == UNCAPTURED_GROUP_INDEX || position.end == UNCAPTURED_GROUP_INDEX) {
             return String.empty
         }
@@ -92,13 +91,14 @@ public struct MatchData {
         if (group == 0) {
             return whole
         }
-        if (positions.isNone() && pairCount > 1 && group > 0) {
+        if (let Some(captures) <- positions) {
+            if (group > 0 && group < pairCount) {
+                return captures[group]
+            }
+        } else if (pairCount > 1 && group > 0) {
             throw IllegalArgumentException("Capture group not enabled.")
         }
-        if (group < 0 || group >= pairCount) {
-            throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${pairCount - 1}.")
-        }
-        return positions.getOrThrow()[group]
+        throw IllegalArgumentException("Invalid group index: ${group}, valid range is 0 to ${pairCount - 1}.")
     }
 
     /**

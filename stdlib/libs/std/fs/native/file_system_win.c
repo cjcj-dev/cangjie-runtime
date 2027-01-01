@@ -1416,36 +1416,41 @@ extern FsError* CJ_FS_Rename(const char* sourcePath, const char* destinationPath
 
 extern HANDLE CJ_FS_CreateTempFile(char* path)
 {
-    wchar_t* wPath = Char2Widechar(path);
-    if (NULL == wPath) {
-        return false;
-    }
-    if (_wmktemp(wPath) == NULL) {
-        free(wPath);
+    // The caller reserves six ASCII suffix bytes. Use 30 random bits even on
+    // case-insensitive volumes and let CREATE_NEW arbitrate collisions.
+    static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz234567";
+    const size_t suffixLen = 6;
+    if (path == NULL || strlen(path) < suffixLen) {
         return NULL;
     }
-    HANDLE hFile = CreateFileW(
-        wPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_MODE, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (INVALID_HANDLE_VALUE == hFile) {
+    char* suffix = path + strlen(path) - suffixLen;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        unsigned int bits;
+        if (rand_s(&bits) != 0) {
+            return NULL;
+        }
+        for (size_t i = 0; i < suffixLen; ++i) {
+            suffix[i] = alphabet[bits & 31];
+            bits >>= 5;
+        }
+        wchar_t* wPath = Char2Widechar(path);
+        if (wPath == NULL) {
+            return NULL;
+        }
+        HANDLE file = CreateFileW(wPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_MODE, NULL, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD error = GetLastError();
         free(wPath);
-        return NULL;
+        if (file != INVALID_HANDLE_VALUE) {
+            return file;
+        }
+        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
+            SetLastError(error);
+            return NULL;
+        }
     }
-    char* cPath = Wchar2Char(wPath);
-
-    if (NULL == cPath) {
-        DeleteFileW(wPath);
-        free(wPath);
-        return NULL;
-    }
-    if (!CJStdCopy(path, strlen(path), cPath, strlen(cPath))) {
-        free(cPath);
-        DeleteFileW(wPath);
-        free(wPath);
-        return NULL;
-    }
-    free(cPath);
-    free(wPath);
-    return hFile;
+    SetLastError(ERROR_FILE_EXISTS);
+    return NULL;
 }
 
 /*

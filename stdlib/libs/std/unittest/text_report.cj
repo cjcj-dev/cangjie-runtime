@@ -217,9 +217,6 @@ class PackageTextReport {
         let dir = reportPath.join("benchmarks")
         Directory.ensureExists(dir)
 
-        //temporary workaround for incorrect NaN json serialization
-        baselineReport.removeIf { _, v => v.isNaN() }
-
         let data = baselineReport.serializeInternal().toJson().toJsonString()
         let filePath = dir.join(groupName.toSafeFileName())
         File.writeTo(filePath, data.toArray())

@@ -201,17 +201,17 @@ private func subProcessWait(process: SubProcess, timeout: ?Duration): Int64 {
     return exitCode
 }
 
-// Only execute() and Process.run() abandon their child on timeout. A caller
-// holding a SubProcess can still use its pipes and wait again.
+// Cleanup for execute timeouts and failed worker connections. Unlike public
+// terminate(), cleanup accepts a child that has already exited.
 @When[os == "Windows"]
-func reapSubProcessAfterTimeout(process: SubProcess): Unit {
-    // Windows process handles do not create zombies, but execute() still must
-    // stop a timed-out child before the local SubProcess becomes unreachable.
-    process.terminate(force: true)
+protected func terminateAndReap(process: SubProcess): Unit {
+    if (unsafe { CJ_OS_TerminateByHandle(process._handle) } < 0) {
+        throw ProcessException("Failed to terminate process '${process.pid}'.")
+    }
 }
 
 @When[os != "Windows"]
-func reapSubProcessAfterTimeout(process: SubProcess): Unit {
+protected func terminateAndReap(process: SubProcess): Unit {
     if (process._waitReaped) {
         return
     }

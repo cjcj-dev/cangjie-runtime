@@ -2618,14 +2618,10 @@ func shiftRightToUInt64(int: UInt64, intArr: Array<UInt32>, delta: Int64, shift:
 
 // remove the 0s in most significant index
 func removeLeftZero(bytes: Array<Byte>): Array<Byte> {
-    var i = 0
-    while (i < bytes.size) {
-        if (bytes[i] != 0) {
-            break
-        }
-        i++
+    for (i in 0..bytes.size where bytes[i] != 0) {
+        return bytes[i..]
     }
-    return bytes[i..]
+    return bytes[bytes.size..]
 }
 
 // converting complementary codes into magnitude
@@ -2647,76 +2643,39 @@ func fromBigBytesToSmallU32Array(bytes: Array<Byte>): Array<UInt32> {
     if (bytes.size == 0) {
         return EMPTY_ARRAY
     }
-    // 3: 0b11
-    // whether it can be divisible by 4
-    let oneMore = if ((bytes.size & 3) == 0) {
-        0
-    } else {
-        1
-    }
-    let size = bytes.size >> 2
-    let smallU32 = Array<UInt32>(size + oneMore, repeat: 0)
-    var index = bytes.size - 1
-    for (i in 0..size) {
-        var u32: UInt32 = 0
-        for (j in 0..4) {
-            u32 = u32 | UInt32(bytes[index]) << (j * 8)
-            index--
+    // Store the low word first. The most significant word can be partial.
+    let wordCount = (bytes.size - 1) / 4 + 1
+    let smallU32 = Array<UInt32>(wordCount, repeat: 0)
+    for (i in 0..wordCount) {
+        let end = bytes.size - 4 * i
+        var word: UInt32 = 0
+        for (j in max(0, end - 4)..end) {
+            word = (word << 8) | UInt32(bytes[j])
         }
-        smallU32[i] = u32
-    }
-    if (index >= 0) {
-        var u32: UInt32 = UInt32(bytes[0])
-        for (i in 1..=index) {
-            u32 = u32 << 8
-            u32 = u32 | UInt32(bytes[i])
-        }
-        smallU32[size] = u32
+        smallU32[i] = word
     }
     return smallU32
 }
 
-// remove leading 0s before calling
 func fromBigBytesToU64(bytes: Array<Byte>): UInt64 {
-    if (bytes.size == 0) {
-        return 0
+    var value: UInt64 = 0
+    for (byte in bytes) {
+        value = (value << 8) | UInt64(byte)
     }
-    var u64: UInt64 = UInt64(bytes[0])
-    for (i in 1..bytes.size) {
-        u64 = u64 << 8
-        u64 = u64 | UInt64(bytes[i])
-    }
-    return u64
+    return value
 }
 
-// modify bytes in situ
+// Write from the least significant byte, leaving any leading sign byte intact.
 func fromU64ToBigBytes(byteArr: Array<Byte>, int: UInt64) {
-    var j = 0
-    for (i in byteArr.size - 1..=0 : -1) {
-        if (j == 8) {
-            return
-        }
-        byteArr[i] = UInt8((int & (0xFF << (8 * j))) >> (8 * j))
-        j++
+    for (offset in 0..min(byteArr.size, 8)) {
+        byteArr[byteArr.size - 1 - offset] = UInt8((int >> (8 * offset)) & 0xFF)
     }
 }
 
-// modify bytes in situ
 func fromSmallU32ArrayToBigBytes(byteArr: Array<Byte>, intArr: Array<UInt32>) {
-    var i = byteArr.size - 1
-    var j = 0
-    var index = 0
-    while (i >= 0) {
-        if (j == 4) {
-            j = 0
-            index++
-            if (index >= intArr.size) {
-                break
-            }
-        }
-        byteArr[i] = UInt8((intArr[index] & (0xFF << (8 * j))) >> (8 * j))
-        j++
-        i--
+    for (offset in 0..min(byteArr.size, intArr.size * 4)) {
+        let word = intArr[offset / 4]
+        byteArr[byteArr.size - 1 - offset] = UInt8((word >> (8 * (offset % 4))) & 0xFF)
     }
 }
 
@@ -2753,10 +2712,8 @@ func uInt64Mul(thisInt: UInt64, thatInt: UInt64): (UInt64, UInt32, UInt32) {
 // convert a binary number to an anyBase number, stored in stringArr
 func calculateStrArr(stringArr: Array<UInt64>, big: BigInt, bound: Int64, anyBase: UInt64): Int64 {
     var stringArrBound = bound
-    var i = big.intArr.size - 1
-    while (i >= 0) {
+    for (i in big.intArr.size - 1..=0 : -1) {
         stringArrBound = calculateStrArr(stringArr, UInt64(big.intArr[i]), stringArrBound, anyBase)
-        i--
     }
     stringArrBound = calculateStrArr(stringArr, big.int >> 32, stringArrBound, anyBase)
     return calculateStrArr(stringArr, big.int & 0xFFFF_FFFF, stringArrBound, anyBase)

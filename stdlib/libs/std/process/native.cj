@@ -25,8 +25,6 @@ foreign {
 
     func CJ_OS_GetProcessInfoByPid(pid: Int32): CPointer<ProcessInfo>
 
-    func CJ_OS_Terminate(pid: Int32, force: Bool): Int32
-
     func CJ_OS_GetCurrentPid(): Int32
 
     func CJ_OS_FreeProcessInfo(processInfo_cp: CPointer<ProcessInfo>): Unit
@@ -69,6 +67,8 @@ foreign {
     func CJ_OS_StartProcess(startInfo: CPointer<ProcessStartInfo>): CPointer<ProcessRtnData>
 
     func CJ_OS_WaitSubProcessExit(pid: Int32): Int64
+
+    func CJ_OS_Terminate(pid: Int32, force: Bool): Int32
 
     /*
      * Non-blocking waitpid(WNOHANG) wrapper used by the timeout-correct
@@ -144,6 +144,9 @@ foreign {
     func CJ_OS_GetProcessInfoByHandle(handle: IntNative): CPointer<ProcessInfo>
 
     func CJ_OS_WaitSubProcessExit(handle: IntNative): CPointer<ExitInfo>
+
+    // 0: terminated, 1: already exited, -1: failure.
+    func CJ_OS_TerminateByHandle(handle: IntNative): Int32
 
     /*
      * Bounded wait for the subprocess to exit, used by the timeout-correct

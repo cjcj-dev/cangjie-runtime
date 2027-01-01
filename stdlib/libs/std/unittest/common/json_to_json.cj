@@ -116,7 +116,12 @@ extend DataModel <: ToJson {
             case _: DataModelNull => return JsonNull()
             case dmb: DataModelBool => return JsonBool(dmb.getValue())
             case dmi: DataModelInt => return JsonInt(dmi.getValue())
-            case dmf: DataModelFloat => return JsonFloat(dmf.getValue())
+            case dmf: DataModelFloat =>
+                // JSON numbers must be finite. Decode these tags only in a floating-point context.
+                let value = dmf.getValue()
+                if (value.isNaN()) { return JsonString("NaN") }
+                if (value.isInf()) { return JsonString(if (value < 0.0) { "-Infinity" } else { "Infinity" }) }
+                return JsonFloat(value)
             case dmstr: DataModelString => return JsonString(dmstr.getValue())
             case dmseq: DataModelSeq => return toJson(dmseq)
             case dms: DataModelStruct => return toJson(dms)
